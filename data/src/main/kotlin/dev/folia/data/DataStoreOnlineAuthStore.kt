@@ -40,6 +40,8 @@ class DataStoreOnlineAuthStore(private val context: Context) : OnlineAuthStore {
                     vip = user.optBoolean("vip", false),
                 ),
                 token = json.getString("token"),
+                appToken = json.optString("appToken", "").takeIf(String::isNotBlank),
+                webT1 = json.optString("webT1", "").takeIf(String::isNotBlank),
                 vipToken = json.optString("vipToken", "").takeIf(String::isNotBlank),
                 vipType = json.optInt("vipType", 0),
             )
@@ -63,6 +65,8 @@ class DataStoreOnlineAuthStore(private val context: Context) : OnlineAuthStore {
                     },
                 )
                 put("token", session.token)
+                put("appToken", session.appToken ?: "")
+                put("webT1", session.webT1 ?: "")
                 put("vipToken", session.vipToken ?: "")
                 put("vipType", session.vipType)
             }

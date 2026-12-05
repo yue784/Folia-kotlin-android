@@ -82,15 +82,15 @@ class KugouProvider(
 
     override val playback: OnlinePlaybackProvider = object : OnlinePlaybackProvider {
         /**
-         * 取流顺序（`kugou.js:2930-2975` `resolveKGSongPlayUrl`）：
+         * 取流顺序（`kugou.js:2930-2975` `resolveKGSongPlayUrl`，概念版）：
          *
-         *  1. 登录态 → `/v5/url`（官方客户端签名，最全，会员曲给完整地址）；
-         *  2. 登录态 → `play/getdata`（网页接口，靠 `vip_token` 认权益）；
-         *  3. 游客 → `getSongInfo`（免费曲兜底，付费曲这里只会回试听或不给）。
+         *  0. 有会话但没有 appToken → 先走概念版登录 `/v5/login_by_token` 换一个；
+         *  1. 概念版 appToken → `/v5/url`（会员曲给完整地址）；
+         *  2. 概念版 appToken → `play/getdata`（网页接口，靠 `vip_token` 认权益）；
+         *  3. v5 明确回「需要验证」→ appToken 可能过期，刷新一次再重试；
+         *  4. 游客 → `getSongInfo`（免费曲兜底，付费曲这里只回试听或不给）。
          *
-         * 三条都失败才报错，并把平台的原话带出去：付费曲报
-         * `subscription-required`，其余报 `not-playable`。硬把付费曲当网络错误处理，
-         * 用户会以为是 App 坏了，反复点同一首。
+         * **不能用扫码的网页 token 直接请求 `/v5/url`**：那正是 20028 的根因。
          */
         override suspend fun getAudioSource(song: OnlineSong): OnlineAudioSource? {
             val data = song.sourceRef.providerData
@@ -98,22 +98,43 @@ class KugouProvider(
             val albumId = data["albumId"]
             val albumAudioId = data["albumAudioId"]
             val deviceInfo = device.current()
-            val login = runCatching { authStore.read(id) }.getOrNull()?.let { session ->
-                KugouLogin(
-                    userId = session.user.id,
-                    token = session.token,
-                    vipToken = session.vipToken,
-                    vipType = session.vipType,
-                )
+            val session = runCatching { authStore.read(id) }.getOrNull()
+
+            fun loginOf(s: dev.folia.domain.model.OnlineAuthSession) = KugouLogin(
+                userId = s.user.id,
+                webToken = s.token,
+                appToken = s.appToken,
+                vipToken = s.vipToken,
+                vipType = s.vipType,
+                webT1 = s.webT1,
+            )
+
+            var signedIn = session?.let(::loginOf)
+            // 有账号但没有 appToken：先换一个（老版本只存了网页 token，升级后首次取流走这里）。
+            if (signedIn != null && signedIn.appToken == null) {
+                refreshAppToken()?.let { s -> signedIn = loginOf(s) }
             }
 
             var platformNote: String? = null
-            if (login != null) {
+            signedIn?.let { initialLogin ->
+                var login = initialLogin
                 val v5 = runCatching {
                     KugouTransport.v5Url(hash, albumId, albumAudioId, login, deviceInfo)
                 }.getOrNull()
                 v5?.url?.let { return source(it) }
                 platformNote = v5?.error
+
+                // appToken 失效（20028/20017）→ 刷新一次再试（上游 refreshKGLoginByToken 的语义）。
+                if (platformNote?.contains("20028") == true || platformNote?.contains("20017") == true) {
+                    refreshAppToken()?.let { s ->
+                        login = loginOf(s)
+                        val retried = runCatching {
+                            KugouTransport.v5Url(hash, albumId, albumAudioId, login, deviceInfo)
+                        }.getOrNull()
+                        retried?.url?.let { return source(it) }
+                        if (retried?.error != null) platformNote = retried.error
+                    }
+                }
 
                 val webUrl = runCatching {
                     KugouTransport.playGetData(hash, albumId, albumAudioId, login, deviceInfo)
@@ -121,15 +142,13 @@ class KugouProvider(
                 webUrl?.let { return source(it) }
             }
 
-            val info = KugouTransport.playInfo(hash, albumAudioId, login, deviceInfo)
+            val info = KugouTransport.playInfo(hash, albumAudioId, signedIn, deviceInfo)
             info.url?.let { return source(it) }
 
-            // 20028 = 「本次请求需要验证」：登录态没生效（token 过期 / 设备指纹对不上），
-            // 这时提示「重新登录」比提示「没有版权」有用得多。
             if (platformNote?.contains("20028") == true) {
                 throw OnlineProviderError(
                     code = OnlineErrorCode.AUTH_REQUIRED,
-                    message = "酷狗要求重新验证账号，请退出后重新扫码登录",
+                    message = "概念版登录未生效，请退出后重新扫码登录",
                     providerId = id,
                 )
             }
@@ -142,6 +161,24 @@ class KugouProvider(
                 message = info.reason ?: platformNote ?: "酷狗未返回播放地址",
                 providerId = id,
             )
+        }
+
+        /** 重新走概念版登录，把刷新后的会话写回 store（取流时 appToken 失效用）。 */
+        suspend fun refreshAppToken(): dev.folia.domain.model.OnlineAuthSession? {
+            val s = authStore.read(id) ?: return null
+            val result = runCatching {
+                KugouTransport.loginByToken(
+                    KugouLogin(userId = s.user.id, webToken = s.token, webT1 = s.webT1),
+                    device.current(),
+                )
+            }.getOrNull() ?: return null
+            val refreshed = s.copy(
+                appToken = result.token ?: return null,
+                vipToken = result.vipToken ?: s.vipToken,
+                vipType = if (result.vipType > 0) result.vipType else s.vipType,
+            )
+            runCatching { authStore.write(id, refreshed) }
+            return refreshed
         }
     }
 

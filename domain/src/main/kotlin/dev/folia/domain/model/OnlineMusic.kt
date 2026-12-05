@@ -164,13 +164,20 @@ data class OnlineAuthUser(
  * [token] 与 [user] 分开：token 是凭证，只该被请求层用；UI 只画 user。
  * 两者一起存、一起清，不给出「有账号没凭证」的中间态。
  *
- * [vipToken] / [vipType] 只在酷狗这类「会员权益单独一条凭证」的平台上有值
- * （`kugou.js` 的 `saveKGVipSessionCache`）：网页取流接口 `play/getdata` 要靠它们
- * 才给会员地址，丢了这两个字段，同一个账号只能拿到试听。
+ * 酷狗是概念版平台，凭证有**两级**，不能混：
+ *  - [token]：扫码登录拿到的**网页 token**，只用来换 appToken；
+ *  - [appToken]：概念版 `/v5/login_by_token` 换到的**安卓 token**，取流真正用它
+ *    （`kugou.js:476` `saveKGVipSessionCache({ appToken })`）。
+ *  - [webT1]：网页 cookie 的 t1，换 token 时 AES 加密进 t1 字段。
+ *
+ * [vipToken] / [vipType] 是会员权益字段：概念版登录的 `secu_params` 里加密下发，
+ * 解出来才知道账号是不是会员（不解密会把会员当游客）。
  */
 data class OnlineAuthSession(
     val user: OnlineAuthUser,
     val token: String,
+    val appToken: String? = null,
+    val webT1: String? = null,
     val vipToken: String? = null,
     val vipType: Int = 0,
 )

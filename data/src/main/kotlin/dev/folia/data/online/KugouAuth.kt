@@ -86,23 +86,71 @@ class KugouAuth(
             }?.let(::normalizeAvatar),
             vip = vipType > 0 || vipToken != null,
         )
+        // 概念版登录：把网页 token 换成安卓 appToken（`kugou.js` 扫码成功后
+        // `saveKGVipSessionCache({ appToken: token })` + `/v5/login_by_token` 刷新）。
+        // 换不到 appToken 时仍先落盘网页 token：账号已成立，下次取流会再试一次换 token，
+        // 不能因为一次网络抖动就把已扫成功的登录判为失败。
+        val webT1 = data?.let { firstNonBlank(it.optString("t1"), it.optString("T1")) }
+        var appToken: String? = null
+        var effectiveVipToken = vipToken
+        var effectiveVipType = vipType
+        runCatching {
+            sessionLoginResult(userId, token, webT1, device.current()).let { result ->
+                appToken = result.token
+                if (result.vipToken != null) effectiveVipToken = result.vipToken
+                if (result.vipType > 0) effectiveVipType = result.vipType
+            }
+        }
+
         // 先落盘再回给界面：返回 CONFIRMED 就意味着「下次启动还是登录状态」，
         // 两者不能有一个先成功、另一个失败。
         store.write(
             PROVIDER_ID,
             OnlineAuthSession(
-                user = user,
+                user = user.copy(vip = effectiveVipType > 0 || effectiveVipToken != null),
                 token = token,
-                vipToken = vipToken,
-                vipType = vipType,
+                appToken = appToken,
+                webT1 = webT1,
+                vipToken = effectiveVipToken,
+                vipType = effectiveVipType,
             ),
         )
-        return OnlineQrCheck(OnlineQrPhase.CONFIRMED, user)
+        return OnlineQrCheck(OnlineQrPhase.CONFIRMED, user.copy(vip = effectiveVipType > 0 || effectiveVipToken != null))
     }
 
     override suspend fun signOut() {
         store.write(PROVIDER_ID, null)
     }
+
+    /**
+     * 重新走一次概念版登录换 appToken（取流时 appToken 失效就调它）。
+     *
+     * 只更新凭证字段，不动 user —— 头像昵称是扫码那一次的结果，换 token 不会变。
+     */
+    suspend fun refreshAppToken(): Boolean {
+        val session = store.read(PROVIDER_ID) ?: return false
+        val result = sessionLoginResult(session.user.id, session.token, session.webT1, device.current())
+        if (result.token == null) return false
+        store.write(
+            PROVIDER_ID,
+            session.copy(
+                appToken = result.token,
+                vipToken = result.vipToken ?: session.vipToken,
+                vipType = if (result.vipType > 0) result.vipType else session.vipType,
+            ),
+        )
+        return true
+    }
+
+    private suspend fun sessionLoginResult(
+        userId: String,
+        webToken: String,
+        webT1: String?,
+        deviceInfo: KugouDevice,
+    ): KugouTransport.LoginResult = KugouTransport.loginByToken(
+        KugouLogin(userId = userId, webToken = webToken, webT1 = webT1),
+        deviceInfo,
+    )
 
     /** 昵称里带 `<em>` 高亮（搜索/推荐接口返回的命中标记），原样显示会露出标签。 */
     private fun stripTags(value: String): String =

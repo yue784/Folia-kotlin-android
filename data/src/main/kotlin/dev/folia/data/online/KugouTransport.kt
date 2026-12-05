@@ -1,6 +1,5 @@
 package dev.folia.data.online
 
-import dev.folia.domain.model.OnlineAuthSession
 import dev.folia.domain.model.OnlineErrorCode
 import dev.folia.domain.model.OnlineProviderError
 import org.json.JSONObject
@@ -10,30 +9,42 @@ import java.util.Base64
  * 酷狗请求层（原始接口全部收在这里，别的文件不碰平台 URL）。
  *
  * 每条请求都能在 sonnet 里找到对应实现：
- *  - 匿名搜索：`kugou/kugouTransport.ts:252-307` `requestKugouAnonymousSearch`
- *  - 扫码登录：`kugou.js:4572-4730`（`kgFetchWebSignedGet` + `handleKGLoginQrKey/QrCheck`）
- *  - 登录取流：`kugou.js:1759-1840` `fetchKGAndroidFastSongUrl` → `gateway.kugou.com/v5/url`
+ *  - 匿名搜索：`kugou/kugouTransport.ts:252-307`
+ *  - 扫码登录：`kugou.js:4572-4730`（`handleKGLoginQrKey/QrCheck`）
+ *  - **概念版登录**：`kugou.js:585-710` `refreshKGLoginByToken` → `/v5/login_by_token`
+ *  - **登录取流**：`kugou.js:1759-1840` `fetchKGAndroidFastSongUrl` → `/v5/url`
  *  - 网页取流：`kugou.js:3006-3060` `fetchKGPlayGetData` → `wwwapi.kugou.com/yy/index.php`
  *  - 游客取流：`kugou.js` `fetchKGPlayInfo` → `m.kugou.com/app/i/getSongInfo.php`
- *  - 歌词：`android/.../online/KugouNativeLyrics.kt:15-38`（krcs → lyrics 下载 LRC）
+ *  - 歌词：`android/.../online/KugouNativeLyrics.kt:15-38`
  *
- * **为什么必须登录才有付费曲**：`/v5/url` 用匿名身份请求会直接回
- * `{"errcode":20028,"error":"本次请求需要验证"}`（本机实测）。地址是按 `userid + token`
- * 的会员权益发的，游客只能拿到免费曲；所以取流顺序是「登录走 v5/getdata，没登录或都失败
- * 才退回游客 playInfo」，而不是「游客先试一遍」。
+ * ## 为什么必须有「概念版登录」这一步
  *
- * 所有函数都是 suspend：内部的 [HttpJson] 会切到 IO 线程，调用方在主线程也能安全调。
+ * 上游把平台定位成 `lite`（概念版，`KG_PLATFORM='lite'`、`appid=3116`、
+ * `clientver=11440`），扫码拿到的只是**网页 token**，只能用来换概念版 token：
+ *
+ * ```
+ * 扫码 token（网页） ── /v5/login_by_token（AES p3/t1/t2 + RSA pk）──> 概念版 appToken
+ *        │                                                                    │
+ *        └── 直接拿去 /v5/url → 20028「本次请求需要验证」                    └── /v5/url → 会员地址
+ * ```
+ *
+ * 这一步不能省、不能用网页 token 代替。所有函数都是 suspend：内部 [HttpJson] 切 IO 线程，
+ * 调用方在主线程也能安全调。
  */
 internal object KugouTransport {
 
-    /** 搜索签名盐（`kugouTransport.ts:296`，与官方 Android 客户端的匿名签名一致）。 */
-    private const val SEARCH_SIGN_SALT = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA"
+    // ---- 签名盐 ----
 
-    /** 网页版签名盐（`kugou.js:877` `KG_WEB_SIGN_SALT`）。 */
+    /** 搜索/取流签名盐（`kugou.js:166` `KG_ANDROID_SIGN_SALT`）。 */
+    private const val ANDROID_SIGN_SALT = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA"
+
+    /** 网页登录签名盐（`kugou.js:877` `KG_WEB_SIGN_SALT`）。 */
     private const val WEB_SIGN_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt"
 
-    /** 取流 tracker key 的盐（`kugou.js:170` `KG_TRACKER_SECRET`）。 */
+    /** tracker key 盐（`kugou.js:170`）。 */
     private const val TRACKER_SECRET = "185672dd44712f60bb1736df5a377e82"
+
+    // ---- 端点 ----
 
     private const val SEARCH_ENDPOINT = "http://complexsearch.kugou.com/v2/search/song"
     private const val LEGACY_PLAY_INFO = "https://m.kugou.com/app/i/getSongInfo.php"
@@ -42,75 +53,185 @@ internal object KugouTransport {
     private const val LYRIC_SEARCH = "https://krcs.kugou.com/search"
     private const val LYRIC_DOWNLOAD = "https://lyrics.kugou.com/download"
     private const val LOGIN_USER_BASE = "https://login-user.kugou.com"
+    private const val GATEWAY = "https://gateway.kugou.com"
 
-    // ---- 平台常量（逐条对应 kugou.js 顶部的 KG_*） ----
+    // ---- 概念版常量 ----
 
-    /** 官方 Android 客户端 appid（`kugou.js:28-30` `KG_ANDROID_APPID`）。 */
-    private const val ANDROID_APPID = "3116"
+    /** 概念版 appid（`kugou.js:28` `KG_LITE_APPID`）。 */
+    private const val APPID = "3116"
 
-    /** 取二维码用的 appid（`kugou.js:165` `KG_QR_KEY_APPID`）。 */
-    private const val QR_KEY_APPID = "1001"
+    /** 概念版登录用的 clientver（`kugou.js:29` `KG_LITE_CLIENTVER` = 11440）。 */
+    private const val LITE_CLIENTVER = "11440"
 
-    /** 网页版来源 appid（`kugou.js:164` `KG_SRCAPPID`）。 */
-    private const val SRC_APPID = "2919"
-
-    /** 网页登录接口的 clientver（`kugou.js:29` 的 `KG_LITE_CLIENTVER`）。 */
-    private const val LOGIN_CLIENTVER = "11440"
-
-    /** `/v5/url` 的 clientver（`kugou.js:159` `KG_TRACKER_CLIENTVER`，官方写死值）。 */
+    /** `/v5/url` 写死的 clientver（`kugou.js:159` `KG_TRACKER_CLIENTVER` = 11430）。 */
     private const val TRACKER_CLIENTVER = "11430"
 
-    /** `/v5/url` 的分页参数，三条都来自官方客户端抓包（`kugou.js:160-162`）。 */
+    /** 搜索的 clientver（老接口，保持 11070）。 */
+    private const val SEARCH_CLIENTVER = "11070"
+
     private const val SONG_PAGE_ID = "967177915"
     private const val SONG_PPID = "356753938,823673182,967485191"
     private const val SONG_PID = "411"
 
-    /** 网页版 UA（`kugou.js:25` `KG_UA_PC`）。 */
     private const val WEB_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-
-    /** Android 客户端 UA（`kugou.js:27` `KG_ANDROID_UA`）：`/v5/url` 按它发设备权益。 */
     private const val ANDROID_UA = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"
 
-    // ---------------------------------------------------------------------
-    // 搜索
-    // ---------------------------------------------------------------------
+    /** 取二维码用的 appid（`kugou.js:165`）。 */
+    private const val QR_KEY_APPID = "1001"
+
+    /** 网页版来源 appid（`kugou.js:164`）。 */
+    private const val SRC_APPID = "2919"
+
+    // =====================================================================
+    // 概念版登录：网页 token → 安卓 appToken
+    // =====================================================================
+
+    /** 概念版登录结果。[token] 是换到的 appToken，null = 失败（看 [error]）。 */
+    data class LoginResult(
+        val token: String?,
+        val vipToken: String?,
+        val vipType: Int,
+        val error: String? = null,
+    )
 
     /**
-     * 匿名搜索（游客可用）。
+     * `refreshKGLoginByToken`（`kugou.js:585-710`）。
      *
-     * 参数顺序无关：签名按 key 排序后再拼，服务端也这么算。
-     * `clienttime` 用秒、`mid` 用同一毫秒时间戳的 md5 —— 两者必须来自同一次取时，
-     * 否则服务端会判签名过期。
+     * 请求体是三层加密：
+     *  - `p3` = AES(网页 token + clienttime，登录固定密钥)；
+     *  - `t1` = AES(网页 t1 + 毫秒时间戳，T1 密钥)，`t2` = AES(guid|固定串|mac|dev|毫秒，T2 密钥)；
+     *  - `pk` = RSA(毫秒 + 临时 AES 钥匙原文，概念版 1024 位公钥)，`params` = AES({}) 用临时钥匙派生密钥。
+     *
+     * 回包里的 `secu_params` 仍是用那把临时钥匙加密的，解开才是 vip_token/vip_type —— 不解密
+     * 就会把会员账号当成普通账号。
      */
+    suspend fun loginByToken(login: KugouLogin, device: KugouDevice): LoginResult {
+        if (login.userId.isBlank() || login.webToken.isBlank()) {
+            return LoginResult(null, null, 0, "缺少登录凭证")
+        }
+        if (!device.hasConceptIdentity()) {
+            return LoginResult(null, null, 0, "设备身份不完整，无法走概念版登录")
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val clienttime = nowMs / 1000
+        val envelope = KugouConceptCrypto.encryptParams()
+        val p3 = KugouConceptCrypto.encryptP3(clienttime, login.webToken)
+        val t1 = KugouConceptCrypto.encryptT1(login.webT1.orEmpty(), nowMs)
+        val t2 = KugouConceptCrypto.encryptT2(
+            device.guid,
+            KugouConceptCrypto.T2_DEVICE_SECRET,
+            device.mac,
+            device.dev,
+            nowMs,
+        )
+        val pk = KugouConceptCrypto.encryptPk(nowMs, envelope.key)
+
+        // 字段顺序/值与服务端按 JSON.stringify 收到的原串逐字对应，签名也用同一个串。
+        val bodyJson = buildString {
+            append('{')
+            append("\"dfid\":").append(JSONObject.quote(device.dfid)).append(',')
+            append("\"p3\":").append(JSONObject.quote(p3)).append(',')
+            append("\"plat\":1,")
+            append("\"t1\":").append(JSONObject.quote(t1)).append(',')
+            append("\"t2\":").append(JSONObject.quote(t2)).append(',')
+            append("\"t3\":\"MCwwLDAsMCwwLDAsMCwwLDA=\",")
+            append("\"pk\":").append(JSONObject.quote(pk)).append(',')
+            append("\"params\":").append(JSONObject.quote(envelope.str)).append(',')
+            append("\"userid\":").append(JSONObject.quote(login.userId)).append(',')
+            append("\"clienttime_ms\":").append(nowMs).append(',')
+            append("\"dev\":").append(JSONObject.quote(device.dev))
+            append('}')
+        }
+
+        val params = linkedMapOf(
+            "dfid" to device.dfid,
+            "mid" to device.mid,
+            "uuid" to "-",
+            "appid" to APPID,
+            "clientver" to LITE_CLIENTVER,
+            "clienttime" to clienttime.toString(),
+            "token" to login.webToken,
+            "userid" to login.userId,
+        )
+        // 签名里带上 body 原串（signatureKGAndroidParams(params, bodyJson)）。
+        params["signature"] = androidSignature(params, bodyJson)
+
+        val query = params.entries.joinToString("&") { (key, value) ->
+            "${key.urlEncoded()}=${value.urlEncoded()}"
+        }
+        // 上游走 gateway + x-router：login.user.kugou.com 的三层域名证书在部分网络会校验失败。
+        val body = HttpJson.postJson(
+            "$GATEWAY/v5/login_by_token?$query",
+            body = bodyJson,
+            headers = conceptHeaders(login, device, clienttime) + mapOf(
+                "Content-Type" to "application/json",
+                "x-router" to "login.user.kugou.com",
+            ),
+        )
+
+        if (body.optInt("status", 0) != 1) {
+            return LoginResult(
+                null,
+                null,
+                0,
+                body.optString("error", "").ifBlank { body.optString("errmsg", "概念版登录未成功") },
+            )
+        }
+        var data = body.optJSONObject("data") ?: JSONObject()
+        // 会员字段可能在 secu_params 里加密下发。
+        val encrypted = data.optString("secu_params", "")
+        if (encrypted.isNotBlank()) {
+            val decrypted = KugouConceptCrypto.decryptParams(encrypted, envelope.key)
+            if (!decrypted.isNullOrBlank()) {
+                val parsed = runCatching { JSONObject(decrypted) }.getOrNull()
+                if (parsed != null) {
+                    val merged = JSONObject(data.toString())
+                    parsed.keys().forEach { key -> merged.put(key, parsed.opt(key)) }
+                    data = merged
+                } else {
+                    data.put("token", decrypted)
+                }
+            }
+        }
+        val appToken = firstNonBlank(data.optString("token"), data.optString("t")).orEmpty()
+        val vipToken = firstNonBlank(data.optString("vip_token"), data.optString("vipToken"))
+        val vipType = data.optInt("vip_type", 0).takeIf { it > 0 }
+            ?: data.optInt("vipType", 0).takeIf { it > 0 }
+            ?: 0
+        return LoginResult(appToken.takeIf { it.isNotBlank() }, vipToken, vipType)
+    }
+
+    // =====================================================================
+    // 搜索
+    // =====================================================================
+
+    /** 匿名搜索（游客可用）。 */
     suspend fun search(keyword: String, page: Int, pageSize: Int, device: KugouDevice): JSONObject {
         val clientTimeMs = System.currentTimeMillis()
         val clientTimeSec = clientTimeMs / 1000
-
         val params = linkedMapOf(
             "sorttype" to "0",
             "keyword" to keyword,
             "pagesize" to pageSize.toString(),
             "page" to page.toString(),
             "userid" to "0",
-            "appid" to ANDROID_APPID,
+            "appid" to APPID,
             "token" to "",
             "clienttime" to clientTimeSec.toString(),
             "iscorrection" to "1",
             "uuid" to "-",
             "mid" to device.mid,
             "dfid" to "-",
-            "clientver" to "11070",
+            "clientver" to SEARCH_CLIENTVER,
             "platform" to "AndroidFilter",
         )
-        val signatureSource = params.keys.sorted().joinToString("") { key -> "$key=${params[key]}" }
-        val signature = md5Hex(SEARCH_SIGN_SALT + signatureSource + SEARCH_SIGN_SALT)
-
+        val signature = md5Hex(ANDROID_SIGN_SALT + sortedKv(params) + ANDROID_SIGN_SALT)
         val query = params.entries.joinToString("&") { (key, value) ->
             "${key.urlEncoded()}=${value.urlEncoded()}"
         } + "&signature=${signature.urlEncoded()}"
-
         return HttpJson.getJson(
             "$SEARCH_ENDPOINT?$query",
             headers = mapOf(
@@ -124,73 +245,20 @@ internal object KugouTransport {
         )
     }
 
-    /**
-     * 游客取流的结果。
-     *
-     * 把「没给地址」和「为什么没给」一起带回来：酷狗的付费曲会回
-     * `{"url":"", "error":"需要付费", "pay_type":3}`，把它压成一句「失败」会让用户
-     * 反复点同一首，而实际上这首本来就播不了（契约 01 §6.2 的 `subscription-required`）。
-     */
-    data class PlayInfo(
-        val url: String?,
-        val reason: String?,
-        val payType: Int,
-    )
+    // =====================================================================
+    // 取流
+    // =====================================================================
+
+    data class PlayInfo(val url: String?, val reason: String?, val payType: Int)
+
+    /** `/v5/url` 的结果：失败时把平台原话带出来。 */
+    data class UrlResult(val url: String?, val status: Int, val error: String?)
 
     /**
-     * 游客取流（免费曲的兜底通道）。
+     * 官方概念版取流（`fetchKGAndroidFastSongUrl`）。
      *
-     * 带上会话时服务端会按账号给更好的地址；没会话就是纯粹的未登录请求。
-     */
-    suspend fun playInfo(
-        hash: String,
-        albumAudioId: String?,
-        login: KugouLogin?,
-        device: KugouDevice,
-    ): PlayInfo {
-        if (!HASH_PATTERN.matches(hash)) return PlayInfo(null, "hash 不合法", 0)
-        val query = buildString {
-            append("cmd=playInfo&hash=").append(hash.urlEncoded())
-            if (!albumAudioId.isNullOrBlank()) {
-                append("&album_audio_id=").append(albumAudioId.urlEncoded())
-            }
-        }
-        val body = HttpJson.getJson(
-            "$LEGACY_PLAY_INFO?$query",
-            headers = mapOf(
-                "User-Agent" to ANDROID_UA,
-                "Referer" to "https://m.kugou.com/",
-                "Cookie" to cookieOf(login, device),
-            ),
-        )
-        val url = firstHttpUrl(body.optString("url", ""))
-            ?: firstHttpUrl(body.optString("play_url", ""))
-            ?: firstHttpUrl(body.optString("backup_url", ""))
-        val reason = body.optString("error", "").trim().ifEmpty { null }
-        return PlayInfo(url = url, reason = reason, payType = body.optInt("pay_type", 0))
-    }
-
-    // ---------------------------------------------------------------------
-    // 登录态取流
-    // ---------------------------------------------------------------------
-
-    /** `/v5/url` 的结果：失败时把平台的原话带出来，界面能说清「为什么没播」。 */
-    data class UrlResult(
-        val url: String?,
-        val status: Int,
-        val error: String?,
-    )
-
-    /**
-     * 官方 Android 客户端的取流接口（`fetchKGAndroidFastSongUrl`）。
-     *
-     * 请求要三样东西同时正确，缺一样服务端就回 20028：
-     *  1. `key` = md5(hash + 盐 + appid + mid + userid)，用户身份参与签名；
-     *  2. `signature` = 对全部参数排序拼接后的 Android 签名；
-     *  3. `Cookie` 里带 `userid` 与 `token`（`buildKGLeanCookie`）。
-     *
-     * [quality] 用 128：hash 本身已经指向某个码率的文件，这里只是告诉服务端「按这个档位
-     * 给地址」；给 320/flac 但 hash 是 128 的文件时，服务端会回落而不是报错。
+     * 必须用 appToken（[KugouLogin.appToken]），不是扫码的网页 token。
+     * `key = md5(hash + 盐 + appid + mid + userid)`，mid 是概念版十进制设备号。
      */
     suspend fun v5Url(
         hash: String,
@@ -201,6 +269,7 @@ internal object KugouTransport {
         quality: Int = 128,
     ): UrlResult {
         if (!HASH_PATTERN.matches(hash)) return UrlResult(null, 0, "hash 不合法")
+        val token = login.appToken ?: return UrlResult(null, 0, "没有概念版 appToken")
         val clientTime = System.currentTimeMillis() / 1000
         val userId = login.userId
         val params = linkedMapOf(
@@ -224,9 +293,9 @@ internal object KugouTransport {
             "dfid" to device.dfid,
             "mid" to device.mid,
             "uuid" to "-",
-            "appid" to ANDROID_APPID,
+            "appid" to APPID,
             "clienttime" to clientTime.toString(),
-            "token" to login.token,
+            "token" to token,
             "userid" to userId,
         )
         params["key"] = trackerKey(hash.lowercase(), device.mid, userId)
@@ -237,37 +306,17 @@ internal object KugouTransport {
         }
         val body = HttpJson.getJson(
             "$V5_URL?$query",
-            headers = mapOf(
-                "User-Agent" to ANDROID_UA,
-                "Referer" to "https://www.kugou.com/",
-                "Cookie" to cookieOf(login, device),
-                "dfid" to device.dfid,
-                "clienttime" to clientTime.toString(),
-                "mid" to device.mid,
-                "kg-rc" to "1",
-                "kg-thash" to "5d816a0",
-                "kg-rec" to "1",
-                "kg-rf" to "B9EDA08A64250DEFFBCADDEE00F8F25F",
-                "x-router" to "trackercdn.kugou.com",
-            ),
+            headers = conceptHeaders(login, device, clientTime) + mapOf("x-router" to "trackercdn.kugou.com"),
         )
-        val url = playUrlOf(body)
         return UrlResult(
-            url = url,
+            url = playUrlOf(body),
             status = body.optInt("status", 0),
-            error = body.optString("error", "").trim().ifEmpty {
-                body.optInt("errcode", 0).takeIf { it != 0 }?.let { "errcode=$it" }
-            },
+            error = body.optString("error", "").trim().takeIf { it.isNotBlank() }
+                ?: body.optInt("errcode", 0).takeIf { it != 0 }?.let { "errcode=$it" },
         )
     }
 
-    /**
-     * 网页播放页的取链接口（`fetchKGPlayGetData`）。
-     *
-     * 与 `/v5/url` 互补：v5 走客户端签名，这条走网页 cookie + `vipToken`。
-     * 有的账号/曲目只在其中一条上出地址（尤其是刚续费的会员，v5 的权益缓存还没刷新），
-     * 所以两条都试，谁先给地址用谁。
-     */
+    /** 网页取流兜底（`fetchKGPlayGetData`）：与 v5 互补，有的账号只在这条出地址。 */
     suspend fun playGetData(
         hash: String,
         albumId: String?,
@@ -276,18 +325,18 @@ internal object KugouTransport {
         device: KugouDevice,
     ): String? {
         if (!HASH_PATTERN.matches(hash)) return null
+        val token = login.appToken ?: login.webToken
         val query = buildString {
-            append("r=play/getdata")
-            append("&hash=").append(hash.lowercase().urlEncoded())
+            append("r=play/getdata&hash=").append(hash.lowercase().urlEncoded())
             append("&album_id=").append(albumId?.toLongOrNull()?.toString() ?: "0")
             if (!albumAudioId.isNullOrBlank()) append("&album_audio_id=").append(albumAudioId.urlEncoded())
             append("&mid=").append(device.mid.urlEncoded())
             append("&dfid=").append(device.dfid.urlEncoded())
             append("&platid=4&from=mkugou")
-            append("&appid=").append(ANDROID_APPID)
-            append("&clientver=").append(TRACKER_CLIENTVER)
+            append("&appid=").append(APPID)
+            append("&clientver=").append(LITE_CLIENTVER)
             append("&userid=").append(login.userId.urlEncoded())
-            append("&token=").append(login.token.urlEncoded())
+            append("&token=").append(token.urlEncoded())
             append("&vipType=").append(login.vipType.toString())
             login.vipToken?.takeIf { it.isNotBlank() }?.let { append("&vip_token=").append(it.urlEncoded()) }
         }
@@ -297,25 +346,47 @@ internal object KugouTransport {
                 headers = mapOf(
                     "User-Agent" to WEB_UA,
                     "Referer" to "https://www.kugou.com/",
-                    "Cookie" to cookieOf(login, device),
-                    "Authorization" to "KugooToken ${login.token}",
+                    "Cookie" to leanCookieOf(login, device),
+                    "Authorization" to "KugooToken $token",
                 ),
             )
         }.getOrNull() ?: return null
         return playUrlOf(body.optJSONObject("data") ?: JSONObject())
     }
 
-    // ---------------------------------------------------------------------
-    // 歌词
-    // ---------------------------------------------------------------------
+    /** 游客取流（免费曲兜底）。 */
+    suspend fun playInfo(
+        hash: String,
+        albumAudioId: String?,
+        login: KugouLogin?,
+        device: KugouDevice,
+    ): PlayInfo {
+        if (!HASH_PATTERN.matches(hash)) return PlayInfo(null, "hash 不合法", 0)
+        val query = buildString {
+            append("cmd=playInfo&hash=").append(hash.urlEncoded())
+            if (!albumAudioId.isNullOrBlank()) append("&album_audio_id=").append(albumAudioId.urlEncoded())
+        }
+        val body = HttpJson.getJson(
+            "$LEGACY_PLAY_INFO?$query",
+            headers = mapOf(
+                "User-Agent" to ANDROID_UA,
+                "Referer" to "https://m.kugou.com/",
+                "Cookie" to (login?.let { leanCookieOf(it, device) } ?: "dfid=${device.dfid}"),
+            ),
+        )
+        return PlayInfo(
+            url = firstHttpUrl(body.optString("url", ""))
+                ?: firstHttpUrl(body.optString("play_url", ""))
+                ?: firstHttpUrl(body.optString("backup_url", "")),
+            reason = body.optString("error", "").trim().ifEmpty { null },
+            payType = body.optInt("pay_type", 0),
+        )
+    }
 
-    /**
-     * 歌词。返回带时间轴的 LRC 原文；拿不到返回 null。
-     *
-     * `krcs/search` 返回候选列表（同一 hash 常有多份，含翻译/罗马音），
-     * 逐个下载到第一份**真的含时间戳**的为止 —— 服务端偶尔 HTTP 200 但内容是
-     * `No Action Found!`，只看状态码会把空文本当成歌词。
-     */
+    // =====================================================================
+    // 歌词
+    // =====================================================================
+
     suspend fun lyric(hash: String): String? {
         if (!HASH_PATTERN.matches(hash)) return null
         val search = HttpJson.getJson(
@@ -350,34 +421,25 @@ internal object KugouTransport {
         "Referer" to "https://www.kugou.com/",
     )
 
-    // ---------------------------------------------------------------------
-    // 扫码登录（kugou.js:4572-4730）
-    // ---------------------------------------------------------------------
+    // =====================================================================
+    // 扫码登录
+    // =====================================================================
 
-    /**
-     * 取二维码 + 轮询用户信息：两条都是 `login-user.kugou.com` 的网页签名接口
-     * （`kugou.js:4572-4594` 的 `kgFetchWebSignedGet`）。
-     *
-     * 签名算法与匿名搜索不是同一套：网页版是 `md5(盐 + 按 key 排序的 k=v 直拼 + 盐)`，
-     * 拼的是**原始值**（不 urlencode），签名算完才把整串 query 编码。这两点错一个就 403。
-     */
     private suspend fun loginUserSignedGet(
         path: String,
         extra: Map<String, String>,
         device: KugouDevice,
     ): JSONObject {
         val clientTimeMs = System.currentTimeMillis()
-        val mid = device.mid
         val params = linkedMapOf(
             "dfid" to device.dfid,
-            "mid" to mid,
-            "uuid" to mid,
-            "clientver" to LOGIN_CLIENTVER,
+            "mid" to device.mid,
+            "uuid" to device.mid,
+            "clientver" to LITE_CLIENTVER,
             "clienttime" to (clientTimeMs / 1000).toString(),
         )
         params.putAll(extra)
-        val signatureSource = params.keys.sorted().joinToString("") { key -> "$key=${params[key]}" }
-        params["signature"] = md5Hex(WEB_SIGN_SALT + signatureSource + WEB_SIGN_SALT)
+        params["signature"] = md5Hex(WEB_SIGN_SALT + sortedKv(params) + WEB_SIGN_SALT)
         val query = params.entries.joinToString("&") { (key, value) ->
             "${key.urlEncoded()}=${value.urlEncoded()}"
         }
@@ -391,13 +453,7 @@ internal object KugouTransport {
         )
     }
 
-    /**
-     * 取一张二维码（`kugou.js:4620-4644` `handleKGLoginQrKey`）。
-     *
-     * 返回的 key 用于轮询；`qrcode_img` 是平台**直接给的 PNG data URL**，
-     * 所以客户端不需要二维码编码库（这点与 sonnet 桌面端不同：那边用
-     * `api.qrserver.com` 现画，Android 上不该依赖第三个服务）。
-     */
+    /** 取二维码（平台直接给 PNG data URL，无需二维码库）。 */
     suspend fun qrKey(device: KugouDevice): Pair<String, String?> {
         val body = loginUserSignedGet(
             "/v2/qrcode",
@@ -406,87 +462,94 @@ internal object KugouTransport {
                 "type" to "1",
                 "plat" to "4",
                 "qrcode_txt" to
-                    "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=$ANDROID_APPID&",
+                    "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=$APPID&",
                 "srcappid" to SRC_APPID,
             ),
-            device = device,
+            device,
         )
         val data = body.optJSONObject("data")
         val key = sequenceOf(
-            data?.optString("qrcode"),
-            data?.optString("qrcode_key"),
-            data?.optString("key"),
-            body.optString("qrcode"),
-            body.optString("key"),
-        ).mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }.firstOrNull()
-            ?: return "" to null
+            data?.optString("qrcode"), data?.optString("qrcode_key"), data?.optString("key"),
+            body.optString("qrcode"), body.optString("key"),
+        ).mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }.firstOrNull() ?: return "" to null
         val image = data?.optString("qrcode_img")?.trim()?.takeIf { it.startsWith("data:image") }
         return key to image
     }
 
-    /**
-     * 轮询一次（`kugou.js:4661-4680`）。
-     *
-     * `status`：0 过期 / 1 等待扫码 / 2 待确认 / 4 成功。
-     * 成功时 `data` 里带 `userid`、`token`、`nickname`、`pic`、`vip_token`。
-     */
+    /** 轮询一次：status 0 过期 / 1 等待 / 2 待确认 / 4 成功。 */
     suspend fun qrCheck(key: String, device: KugouDevice): JSONObject {
         if (key.isEmpty()) {
-            throw OnlineProviderError(
-                code = OnlineErrorCode.INVALID_RESPONSE,
-                message = "缺少二维码 key",
-                providerId = "kugou",
-            )
+            throw OnlineProviderError(OnlineErrorCode.INVALID_RESPONSE, "缺少二维码 key", providerId = "kugou")
         }
         return loginUserSignedGet(
             "/v2/get_userinfo_qrcode",
-            mapOf(
-                "plat" to "4",
-                "appid" to ANDROID_APPID,
-                "srcappid" to SRC_APPID,
-                "qrcode" to key,
-            ),
-            device = device,
+            mapOf("plat" to "4", "appid" to APPID, "srcappid" to SRC_APPID, "qrcode" to key),
+            device,
         )
     }
 
-    // ---------------------------------------------------------------------
+    // =====================================================================
     // 内部
-    // ---------------------------------------------------------------------
+    // =====================================================================
 
     /**
-     * tracker key（`buildKGTrackerKey`）：hash + 盐 + appid + mid + userid。
+     * 概念版请求头（`kgFetchAndroidSigned` / `kgPostAndroidSigned` 的 headers）。
      *
-     * userid 只保留数字，非数字一律按 "0"（官方实现里的 `replace(/\D/g, '')`）——
-     * 登录态里 userid 带字母时，key 会和 token 对不上，服务端只回「需要验证」。
+     * Cookie 用 leanCookie：精简掉浏览器那一大坨，但保留 `KUGOU_API_*` 设备字段，
+     * 这正是概念版与普通版的关键差别。
      */
-    private fun trackerKey(hash: String, mid: String, userId: String): String {
-        val digits = userId.filter(Char::isDigit).ifEmpty { "0" }
-        return md5Hex(hash + TRACKER_SECRET + ANDROID_APPID + mid + digits)
-    }
+    private fun conceptHeaders(
+        login: KugouLogin,
+        device: KugouDevice,
+        clientTime: Long,
+    ): Map<String, String> = mapOf(
+        "User-Agent" to ANDROID_UA,
+        "Referer" to "https://www.kugou.com/",
+        "Cookie" to leanCookieOf(login, device),
+        "Authorization" to "KugooToken ${login.appToken ?: login.webToken}",
+        "dfid" to device.dfid,
+        "clienttime" to clientTime.toString(),
+        "mid" to device.mid,
+        "kg-rc" to "1",
+        "kg-thash" to "5d816a0",
+        "kg-rec" to "1",
+        "kg-rf" to "B9EDA08A64250DEFFBCADDEE00F8F25F",
+    )
 
-    /** Android 签名：`md5(盐 + 排序后的 k=v + 盐)`，值用原始形式（`signatureKGAndroidParams`）。 */
-    private fun androidSignature(params: Map<String, String>): String {
-        val source = params.keys.sorted().joinToString("") { key -> "$key=${params[key]}" }
-        return md5Hex(SEARCH_SIGN_SALT + source + SEARCH_SIGN_SALT)
-    }
-
-    /**
-     * 精简 cookie（`buildKGLeanCookie`）。
-     *
-     * 不把整条酷狗 cookie 串塞进来：它体积大且含浏览器侧字段，网关会因此判请求异常。
-     */
-    private fun cookieOf(login: KugouLogin?, device: KugouDevice): String {
-        if (login == null) return "dfid=${device.dfid}"
+    /** `buildKGLeanCookie`：token 放最后（客户端按尾部扫描取当前 token）。 */
+    private fun leanCookieOf(login: KugouLogin, device: KugouDevice): String {
+        val token = login.appToken ?: login.webToken
         return buildString {
             append("userid=").append(login.userId)
             append("; KugooID=").append(login.userId)
-            append("; token=").append(login.token)
-            append("; t=").append(login.token)
+            append("; token=").append(token)
+            append("; t=").append(token)
             if (device.dfid.isNotEmpty() && device.dfid != "-") append("; dfid=").append(device.dfid)
             login.vipToken?.takeIf { it.isNotBlank() }?.let { append("; vip_token=").append(it) }
+            login.webT1?.takeIf { it.isNotBlank() }?.let { append("; t1=").append(it) }
+            if (device.hasConceptIdentity()) {
+                append("; KUGOU_API_PLATFORM=").append(device.platform)
+                append("; KUGOU_API_GUID=").append(device.guid)
+                append("; KUGOU_API_MID=").append(device.mid)
+                append("; KUGOU_API_DEV=").append(device.dev)
+                append("; KUGOU_API_MAC=").append(device.mac)
+                append("; KUGOU_API_WEBGL=").append(device.webgl)
+            }
         }
     }
+
+    /** tracker key：`buildKGTrackerKey`，appid 固定概念版 3116。 */
+    private fun trackerKey(hash: String, mid: String, userId: String): String {
+        val digits = userId.filter(Char::isDigit).ifEmpty { "0" }
+        return md5Hex(hash + TRACKER_SECRET + APPID + mid + digits)
+    }
+
+    /** Android 签名：`md5(盐 + 排序 k=v + data + 盐)`，[data] 是 POST body 原串。 */
+    private fun androidSignature(params: Map<String, String>, data: String = ""): String =
+        md5Hex(ANDROID_SIGN_SALT + sortedKv(params) + data + ANDROID_SIGN_SALT)
+
+    private fun sortedKv(params: Map<String, String>): String =
+        params.keys.sorted().joinToString("") { key -> "$key=${params[key]}" }
 
     /** 从任意层级的响应里挑一个能播的地址（`parseKGPlayUrl`）。 */
     private fun playUrlOf(body: JSONObject): String? {
@@ -497,22 +560,21 @@ internal object KugouTransport {
             body.optJSONObject("data")?.optString("url", ""),
             body.optJSONObject("data")?.optString("play_url", ""),
             body.optJSONObject("data")?.optString("play_backup_url", ""),
-            body.optJSONObject("data")?.optString("playUrl", "") ?: "",
+            body.optJSONObject("data")?.optString("playUrl", ""),
         )
         return candidates.firstNotNullOfOrNull { firstHttpUrl(it) }
     }
 
-    // ---- 扫码登录常量 ----
-
-    /** 酷狗 hash 是 32 位 hex；不合规的直接判死，别把脏参数发给平台。 */
-    private val HASH_PATTERN = Regex("[a-fA-F0-9]{32}")
-
-    /** LRC 时间戳：`[mm:ss]` / `[mm:ss.xx]` / `[mm:ss:xx]`。 */
-    val TIMESTAMP = Regex("\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?\\]")
+    private fun firstNonBlank(vararg values: String): String? =
+        values.firstOrNull { it.isNotBlank() }?.trim()
 
     private fun firstHttpUrl(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.length < 8) return null
         return trimmed.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
     }
+
+    private val HASH_PATTERN = Regex("[a-fA-F0-9]{32}")
+
+    val TIMESTAMP = Regex("\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?\\]")
 }

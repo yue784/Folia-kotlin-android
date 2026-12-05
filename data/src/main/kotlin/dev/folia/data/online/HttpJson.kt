@@ -39,6 +39,44 @@ internal object HttpJson {
         return parse(text, url)
     }
 
+    /** POST JSON（概念版 `/v5/login_by_token` 的 body 是加密后的 JSON 串）。 */
+    suspend fun postJson(
+        url: String,
+        body: String,
+        headers: Map<String, String> = emptyMap(),
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val connection = try {
+            open(url, headers, method = "POST", body = body)
+        } catch (error: Exception) {
+            throw OnlineProviderError(
+                OnlineErrorCode.NETWORK,
+                "地址不合法 @ ${url.substringBefore('?')}：${error.describe()}",
+                cause = error,
+            )
+        }
+        try {
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                throw OnlineProviderError(
+                    code = if (status == 429) OnlineErrorCode.RATE_LIMITED else OnlineErrorCode.NETWORK,
+                    message = "HTTP $status @ ${url.substringBefore('?')}",
+                    httpStatus = status,
+                )
+            }
+            parse(connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }, url)
+        } catch (error: SocketTimeoutException) {
+            throw OnlineProviderError(OnlineErrorCode.TIMEOUT, "请求超时 @ ${url.substringBefore('?')}", cause = error)
+        } catch (error: IOException) {
+            throw OnlineProviderError(
+                OnlineErrorCode.NETWORK,
+                "网络错误 @ ${url.substringBefore('?')}：${error.describe()}",
+                cause = error,
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     /** 同一台设备上多条请求共用一套头；[headers] 里同名的会覆盖默认值。 */
     private fun getTextBlocking(url: String, headers: Map<String, String>): String {
         val connection = try {
@@ -87,9 +125,14 @@ internal object HttpJson {
         )
     }
 
-    private fun open(url: String, headers: Map<String, String>): HttpURLConnection {
+    private fun open(
+        url: String,
+        headers: Map<String, String>,
+        method: String = "GET",
+        body: String? = null,
+    ): HttpURLConnection {
         val connection = URL(url).openConnection() as HttpURLConnection
-        connection.requestMethod = "GET"
+        connection.requestMethod = method
         connection.connectTimeout = CONNECT_TIMEOUT_MS
         connection.readTimeout = READ_TIMEOUT_MS
         connection.instanceFollowRedirects = true
@@ -97,6 +140,10 @@ internal object HttpJson {
         headers.forEach { (key, value) ->
             // 空值发出去会被服务端当成显式空字段（Cookie 尤其明显），直接不发。
             if (value.isNotEmpty()) connection.setRequestProperty(key, value)
+        }
+        if (body != null) {
+            connection.doOutput = true
+            connection.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
         }
         return connection
     }
