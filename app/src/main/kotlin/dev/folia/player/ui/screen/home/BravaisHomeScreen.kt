@@ -42,6 +42,8 @@ fun BravaisHomeScreen(
     onOpenSearch: (String) -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenCollection: (HomeCard) -> Unit,
+    /** 账号入口（书脊工具列）：打开扫码登录窗口。 */
+    onOpenLogin: () -> Unit = {},
     nowPlayingAlbumId: Long? = null,
     reducedMotion: Boolean = dev.folia.player.ui.theme.LocalReducedMotion.current,
     dynamicBackground: Boolean = true,
@@ -67,6 +69,7 @@ fun BravaisHomeScreen(
             onOpenSearch = { onOpenSearch("") },
             onOpenSettings = onOpenSettings,
             onOpenPlayer = onOpenPlayer,
+            onOpenLogin = onOpenLogin,
             nowPlayingAlbumId = nowPlayingAlbumId,
             reducedMotion = reducedMotion,
             dynamicBackground = dynamicBackground,

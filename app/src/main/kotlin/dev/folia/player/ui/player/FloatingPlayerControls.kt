@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +40,7 @@ import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaProgressBar
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.sampleCoverFor
+import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.player.ui.theme.FoliaSize
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
@@ -48,6 +50,10 @@ import dev.folia.player.ui.util.formatTime
 /**
  * 底部播放胶囊（业务组件，对应原版 FloatingPlayerControls）：
  * 玻璃底 + 细边，圆角 28dp；封面/标题点击展开到播放页；循环 / 上一首 / 播放 / 下一首 / 进度条全部真实接通。
+ *
+ * 材质照 `capsuleGlass.ts:11-18` + `bottomDock.css`：
+ * 深色 `bg-black/40`、浅色 `bg-white/60`，描边 `rgba(255,255,255,.09)` / `rgba(0,0,0,.06)`，
+ * 投影 `0 25px 50px -12px rgba(0,0,0,.25)`。
  */
 @Composable
 fun FloatingPlayerControls(
@@ -66,13 +72,26 @@ fun FloatingPlayerControls(
     val colors = FoliaTheme.colors
     val playing = snapshot.status == dev.folia.domain.model.PlaybackStatus.PLAYING
     val durationMs = snapshot.durationMs
+    val capsuleShape = RoundedCornerShape(CAPSULE_RADIUS)
+    val glassColor = if (colors.isDark) {
+        FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_DARK)
+    } else {
+        FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_LIGHT)
+    }
+    val edgeColor = if (colors.isDark) FoliaPanelColors.edgeDark else FoliaPanelColors.edgeLight
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(CAPSULE_RADIUS))
-            .background(colors.surfaceVariant)
-            .border(1.dp, colors.line, RoundedCornerShape(CAPSULE_RADIUS))
+            .shadow(
+                elevation = CAPSULE_ELEVATION,
+                shape = capsuleShape,
+                ambientColor = Color.Black.copy(alpha = 0.25f),
+                spotColor = Color.Black.copy(alpha = 0.25f),
+            )
+            .clip(capsuleShape)
+            .background(glassColor)
+            .border(1.dp, edgeColor, capsuleShape)
             .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.sm),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -195,3 +214,6 @@ private fun repeatIcon(mode: RepeatMode): ImageVector = when (mode) {
 
 private val CAPSULE_RADIUS = 28.dp
 private val COVER_SIZE = 40.dp
+
+/** 投影 `0 25px 50px -12px rgba(0,0,0,.25)`（capsuleGlass.ts:17）。 */
+private val CAPSULE_ELEVATION = 25.dp

@@ -37,38 +37,29 @@ fun FoliaToggle(
     val trackColor = if (checked) TOGGLE_ON_COLOR else colors.primary.copy(alpha = 0.15f)
     val alpha = if (enabled) 1f else 0.4f
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) TOGGLE_TRAVEL else 0.dp,
+        targetValue = if (checked) FoliaSize.toggleTravel else 0.dp,
         animationSpec = tween(FoliaMotion.moveMs, easing = FoliaEase.out),
         label = "toggleThumb",
     )
 
     Box(
         modifier = modifier
-            .size(width = TOGGLE_WIDTH, height = TOGGLE_HEIGHT)
+            .size(width = FoliaSize.toggleWidth, height = FoliaSize.toggleHeight)
             .clip(FoliaRadius.pill)
             .background(trackColor.copy(alpha = trackColor.alpha * alpha))
             .foliaClickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(TOGGLE_PADDING),
+            .padding(FoliaSize.togglePadding),
     ) {
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .offset(x = thumbOffset)
-                .size(THUMB_DIAMETER)
+                .size(FoliaSize.toggleThumb)
                 .clip(CircleShape)
                 .background(colors.knob.copy(alpha = alpha)),
         )
     }
 }
 
-/** 48×24 跑道。 */
-private val TOGGLE_WIDTH = 48.dp
-private val TOGGLE_HEIGHT = 24.dp
-private val TOGGLE_PADDING = 4.dp
-
-/** 拇指 16，行程 = 48 − 4×2 − 16 = 24。 */
-private val THUMB_DIAMETER = 16.dp
-private val TOGGLE_TRAVEL = 24.dp
-
-/** 开启态固定灰蓝（契约 §4.2，不跟随强调色）。 */
+/** 开启态固定灰蓝（Toggle.tsx:39 `rgba(114,119,134,1)`，不跟随强调色）。 */
 private val TOGGLE_ON_COLOR = Color(0xFF727786)

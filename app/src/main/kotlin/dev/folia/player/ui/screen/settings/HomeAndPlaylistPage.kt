@@ -62,10 +62,11 @@ fun HomeAndPlaylistPage(
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
 
     Column(modifier = modifier.fillMaxWidth()) {
-        FoliaSettingsGroup(bare = true) {
+        FoliaSettingsGroup(bare = true, first = true) {
             FoliaSettingBlock(
                 title = "资料库界面",
                 subtitle = active.summary,
+                first = true,
             ) {
                 FoliaSegmented(
                     options = suiteViewModel.options,
@@ -122,6 +123,7 @@ private fun BravaisWallGroup(
         FoliaSettingBlock(
             title = "透光档位",
             subtitle = state.look.summary,
+            first = true,
         ) {
             FoliaSegmented(
                 options = LibraryWallLook.entries,

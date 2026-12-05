@@ -237,6 +237,11 @@ private fun AppNav(
     val current = Screen.entries[backStack.last()]
     // 命令面板（契约 01 号 command-palette）。
     var paletteOpen by remember { mutableStateOf(false) }
+    // 扫码登录窗口。与设置同理，是覆盖层而不是导航目的：底下的首页继续画着，
+    // 关掉窗口就还在原处（sonnet 的 LoginHost 挂在 AppSurface 最外层）。
+    var loginOpen by remember { mutableStateOf(false) }
+    // 与 HomeScreen / LoginWindow 里的是同一个 Activity 级实例（hiltViewModel 同 owner 同类型同实例）。
+    val authViewModel: dev.folia.player.ui.auth.OnlineAuthViewModel = hiltViewModel()
     // 「启动时进入播放页 / 打开播放器」：设置异步载入后只导航一次，不跟用户返回抢。
     var launchHandled by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(openPlayerOnLaunch) {
@@ -252,6 +257,9 @@ private fun AppNav(
         viewModel.snapshot.map { it.currentTrack?.id }.distinctUntilChanged()
     }
     val currentTrackId by currentTrackFlow.collectAsStateWithLifecycle(initialValue = null)
+    // 在线播放的准备状态：搜索页显示「正在准备…」与失败原因（契约 01 §9）。
+    val preparingOnline by viewModel.onlinePreparing.collectAsStateWithLifecycle()
+    val onlineError by viewModel.onlineError.collectAsStateWithLifecycle()
 
     fun navigate(screen: Screen) {
         backStack = backStack + screen.ordinal
@@ -328,11 +336,22 @@ private fun AppNav(
         )
     }
 
+    // 设置是覆盖层而非整屏：sonnet 的 SettingsModal 是 `fixed inset-0 z-[100]`，
+    // 挂在 AppSurface 之上（SettingsModal.tsx:1145-1147），底下的主界面保持可见。
+    // 所以这里底下继续画「进入设置之前那一屏」，设置只叠在最上层。
+    val settingsOpen = current == Screen.Settings
+    val base = if (settingsOpen) {
+        backStack.dropLast(1).lastOrNull { Screen.entries[it] != Screen.Settings }
+            ?.let { Screen.entries[it] } ?: Screen.Home
+    } else {
+        current
+    }
+
     // 移形换影（D9）：覆盖层挂在导航根上，跨页面存活。
     val morph = remember { MorphFlightController() }
     CompositionLocalProvider(LocalMorphFlight provides morph) {
         Box(Modifier.fillMaxSize()) {
-    when (current) {
+    when (base) {
         Screen.Home -> HomeScreen(
             onOpenSettings = { navigate(Screen.Settings) },
             onOpenCommands = { paletteOpen = true },
@@ -344,6 +363,10 @@ private fun AppNav(
             onOpenCollection = { card ->
                 collection = card
                 navigate(Screen.Collection)
+            },
+            onOpenLogin = {
+                authViewModel.open()
+                loginOpen = true
             },
             reducedMotion = homeReducedMotion,
             dynamicBackground = homeDynamicBackground,
@@ -395,6 +418,11 @@ private fun AppNav(
                 if (index >= 0) viewModel.playAt(index)
                 navigateAfterPlay()
             },
+            onPlayOnline = { song ->
+                viewModel.playOnline(song) { navigateAfterPlay() }
+            },
+            preparingTitle = preparingOnline?.name,
+            onlineError = onlineError,
         )
 
         Screen.Player -> PlayerScreen(
@@ -413,11 +441,15 @@ private fun AppNav(
 
         Screen.Tone -> ToneScreen(onBack = ::back)
 
-        Screen.Settings -> SettingsScreen(
-            viewModel = themeViewModel,
-            onBack = ::back,
-        )
+        // 设置由下方覆盖层单独画（见 settingsOpen），这里不占位。
+        Screen.Settings -> Unit
     }
+            if (settingsOpen) {
+                SettingsScreen(viewModel = themeViewModel, onBack = ::back)
+            }
+            if (loginOpen) {
+                dev.folia.player.ui.auth.LoginWindow(onClose = { loginOpen = false })
+            }
             if (paletteOpen) {
                 CommandPalette(entries = commands, onDismiss = { paletteOpen = false })
             }

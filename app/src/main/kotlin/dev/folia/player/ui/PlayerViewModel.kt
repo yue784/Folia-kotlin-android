@@ -4,12 +4,15 @@ import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.folia.domain.model.OnlineProviderError
+import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.Playlist
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.FavoritesRepository
+import dev.folia.domain.repository.OnlineTrackCache
 import dev.folia.domain.repository.PlaybackRestoreStore
 import dev.folia.domain.repository.PlayerController
 import dev.folia.domain.repository.PlaylistRepository
@@ -54,6 +57,7 @@ class PlayerViewModel @Inject constructor(
     private val coverLoader: CoverLoader,
     private val scratchpad: ScratchpadRepository,
     private val settings: SettingsRepository,
+    private val onlineTrackCache: OnlineTrackCache,
 ) : ViewModel() {
 
     val snapshot: StateFlow<PlaybackSnapshot> = player.snapshot
@@ -158,6 +162,46 @@ class PlayerViewModel @Inject constructor(
     fun playQueue(tracks: List<Track>, startIndex: Int = 0) {
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
         player.setQueue(tracks, startIndex)
+    }
+
+    // ---- 在线播放（契约 01）----
+
+    /** 正在准备（解析地址 + 落缓存）的在线歌；非 null 时 UI 显示「准备中」。 */
+    private val _onlinePreparing = MutableStateFlow<OnlineSong?>(null)
+    val onlinePreparing: StateFlow<OnlineSong?> = _onlinePreparing.asStateFlow()
+
+    /** 在线播失败的原因（一次一句，消费后清空）。 */
+    private val _onlineError = MutableStateFlow<String?>(null)
+    val onlineError: StateFlow<String?> = _onlineError.asStateFlow()
+
+    fun clearOnlineError() {
+        _onlineError.value = null
+    }
+
+    /**
+     * 播一首在线歌：解析地址 → 落本地缓存 → 以单曲队列起播。
+     *
+     * 引擎只吃本地 fd（见 [OnlineTrackCache] 的说明），所以这一步是串行的下载，
+     * 期间用 [onlinePreparing] 告诉用户「在准备」，而不是让点击看起来没反应。
+     */
+    fun playOnline(song: OnlineSong, onStarted: (() -> Unit)? = null) {
+        if (_onlinePreparing.value != null) return
+        viewModelScope.launch {
+            _onlinePreparing.value = song
+            _onlineError.value = null
+            try {
+                val track = onlineTrackCache.prepare(song)
+                player.setQueue(listOf(track), 0)
+                // 起播之后再交给上层决定去哪：下载要几秒，先跳页会看到一页空白。
+                onStarted?.invoke()
+            } catch (error: OnlineProviderError) {
+                _onlineError.value = "${song.name}：${error.message}"
+            } catch (error: Exception) {
+                _onlineError.value = "${song.name}：${error.message ?: "在线播放失败"}"
+            } finally {
+                _onlinePreparing.value = null
+            }
+        }
     }
 
     fun togglePlayback() = player.toggle()

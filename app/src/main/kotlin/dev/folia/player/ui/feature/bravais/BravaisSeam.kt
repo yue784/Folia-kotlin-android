@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
@@ -101,6 +102,8 @@ class BravaisSeamActions(
     val onPlay: () -> Unit = {},
     val onShuffle: () -> Unit = {},
     val onSearch: () -> Unit = {},
+    /** 账号入口：打开扫码登录窗口（与 grid 首页的账号胶囊同一个动作）。 */
+    val onAccount: () -> Unit = {},
     val onSettings: () -> Unit = {},
     val onQueue: () -> Unit = {},
     val onMore: () -> Unit = {},
@@ -359,6 +362,14 @@ private fun HomeSeam(
                 icon = Icons.Filled.Search,
                 contentDescription = "搜索",
                 onClick = actions.onSearch,
+                size = iconButton,
+                iconSize = glyph,
+                tint = colors.primary.copy(alpha = 0.66f),
+            )
+            FoliaIconButton(
+                icon = Icons.Filled.AccountCircle,
+                contentDescription = "登录",
+                onClick = actions.onAccount,
                 size = iconButton,
                 iconSize = glyph,
                 tint = colors.primary.copy(alpha = 0.66f),

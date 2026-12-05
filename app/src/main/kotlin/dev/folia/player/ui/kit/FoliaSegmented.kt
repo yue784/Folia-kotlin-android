@@ -5,9 +5,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -18,21 +19,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import dev.folia.player.ui.theme.FoliaControl
 import dev.folia.player.ui.theme.FoliaMotion
-import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 
 /**
- * 通用分段控件（对应 sonnet settings kit 的 `Segmented`）。
+ * 通用分段控件（对应 sonnet settings kit 的 `Segmented.tsx`）。
+ *
+ * 形态照 `Segmented.tsx:128/150/169` 逐条对齐：
+ * 容器 32dp 高、8dp 圆角、2dp 内边距、`fill` 底；
+ * 选项 28dp 高、6dp 圆角、左右留白 12dp（不铺满）/ 6dp（铺满）；
+ * **选中底为 `--st-raise`、字为 `--st-t1`**（不是白底黑字）。
  *
  * 用途：资料库界面切换、透光档位、每块窗数、信息条方向。**不要再手写「Row + clickable + 圆点」**
- * 冒充单选（契约 11 号 B4）——那既不自绘得好看，也没有选中态的动效。
- *
- * 选项等宽排布；选中项用主文字色做底、页面底色做字，未选中项只有文字。
- * 选项超过 4 个时建议改用 [FoliaPictureChoice] 或缩短标签。
+ * 冒充单选（契约 11 号 B4）。
  */
 @Composable
 fun <T> FoliaSegmented(
@@ -42,12 +43,16 @@ fun <T> FoliaSegmented(
     label: (T) -> String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    /** true = 每个选项等分整宽（Sonnet `fill`），false = 按内容宽度排列。 */
+    fill: Boolean = true,
 ) {
     val colors = FoliaTheme.colors
+    val containerShape = RoundedCornerShape(FoliaControl.segmentRadius)
+    val itemShape = RoundedCornerShape(FoliaControl.segmentItemRadius)
     Row(
         modifier = modifier
-            .height(FoliaControl.segmentHeight)
-            .clip(FoliaRadius.pill)
+            .heightIn(min = FoliaControl.segmentHeight)
+            .clip(containerShape)
             .background(colors.fill)
             .alpha(if (enabled) 1f else 0.38f)
             .padding(FoliaControl.segmentInset),
@@ -56,23 +61,36 @@ fun <T> FoliaSegmented(
         options.forEach { option ->
             val active = option == selected
             val background by animateColorAsState(
-                targetValue = if (active) colors.primary else Color.Transparent,
+                targetValue = if (active) colors.raise else Color.Transparent,
                 animationSpec = tween(FoliaMotion.fastMs),
                 label = "segmentBackground",
             )
             val foreground by animateColorAsState(
-                targetValue = if (active) colors.background else colors.textSecondary,
+                targetValue = if (active) colors.primary else colors.textSecondary,
                 animationSpec = tween(FoliaMotion.fastMs),
                 label = "segmentForeground",
             )
+            val itemModifier = if (fill) {
+                Modifier.weight(1f)
+            } else {
+                Modifier
+            }
             Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(FoliaRadius.pill)
+                modifier = itemModifier
+                    // 固定 28dp（Segmented.tsx:150 `h-7`），不能写 fillMaxHeight()：
+                    // 在非滚动父容器里 fillMaxHeight 会取父约束的最大高度，把分段控件
+                    // 撑满整屏（调音页曾因此把下面两个面板挤成 0 高）。
+                    .height(FoliaControl.segmentItemHeight)
+                    .clip(itemShape)
                     .background(background)
                     .foliaClickable(enabled = enabled) { onSelect(option) }
-                    .padding(horizontal = FoliaControl.segmentItemPaddingH),
+                    .padding(
+                        horizontal = if (fill) {
+                            FoliaControl.segmentItemPaddingHFill
+                        } else {
+                            FoliaControl.segmentItemPaddingH
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

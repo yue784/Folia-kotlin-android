@@ -85,6 +85,8 @@ fun BravaisHomeSurface(
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPlayer: () -> Unit,
+    /** 账号入口（书脊工具列的账号图标）：打开扫码登录窗口。 */
+    onOpenLogin: () -> Unit = {},
     modifier: Modifier = Modifier,
     /** 当前播放曲目所属专辑（-1 / null = 没有在播）：用来给对应磁贴勾「正在播放」描边。 */
     nowPlayingAlbumId: Long? = null,
@@ -159,6 +161,7 @@ fun BravaisHomeSurface(
                             BravaisSection.entries.firstOrNull { it.key == key }?.let { section = it }
                         },
                         onSearch = onOpenSearch,
+                        onAccount = onOpenLogin,
                         onSettings = onOpenSettings,
                         onOpenPlayer = onOpenPlayer,
                         onMore = onOpenSettings,

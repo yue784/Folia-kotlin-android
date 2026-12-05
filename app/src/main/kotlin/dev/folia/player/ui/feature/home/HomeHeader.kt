@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -66,6 +65,12 @@ fun HomeHeader(
     onOpenSettings: () -> Unit,
     /** 命令面板（长按标题打开）：触屏没有 Cmd+K，标题是最稳的隐藏入口。 */
     onOpenCommands: () -> Unit = {},
+    /** 已登录的账号；null = 游客，入口显示「登录」。 */
+    authUser: dev.folia.domain.model.OnlineAuthUser? = null,
+    /** 点账号胶囊：打开扫码登录窗口（sonnet `SwitcherPill` 的唯一动作）。 */
+    onOpenLogin: () -> Unit = {},
+    /** 平台支持扫码登录时才画入口；不支持就整块不出现，不画一个点了没反应的按钮。 */
+    showAccount: Boolean = true,
     modifier: Modifier = Modifier,
     /** 媒体库扫描中（契约 21 号 §1.4 的进度环；原型是百分比 conic-gradient，这里用不定长弧）。 */
     scanning: Boolean = false,
@@ -108,9 +113,12 @@ fun HomeHeader(
                 ScanningRing()
             }
 
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.size(FoliaSpacing.md))
 
-            // 右：搜索框（PC md:w-56 → 224px，rounded-full 玻璃底，左图标 16px）
+            // 右：搜索框。
+            // 宽度按 Grid3D.tsx 的 `w-full md:w-56` 走：手机上是**弹性全宽**，桌面档才固定 224。
+            // 这里没有桌面档（单栏手机布局），所以取 weight —— 页头还多了账号胶囊，
+            // 写死 224 会把整行挤出屏幕。
             HomeSearchField(
                 query = searchQuery,
                 onQueryChange = onSearchQueryChange,
@@ -118,7 +126,18 @@ fun HomeHeader(
                 placeholder = if (activeTab == HomeTab.LOCAL) "搜索本地歌曲..." else "搜索歌单...",
                 rest = if (isDaylight) colors.primary.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.05f),
                 focused = if (isDaylight) colors.primary.copy(alpha = 0.1f) else Color.White.copy(alpha = 0.1f),
+                modifier = Modifier.weight(1f),
             )
+
+            if (showAccount) {
+                Spacer(Modifier.size(FoliaSpacing.sm))
+
+                // 账号入口（SwitcherPill）：未登录画平台记号 + 「登录」，登录后画头像 + 昵称。
+                dev.folia.player.ui.auth.HomeAccountPill(
+                    user = authUser,
+                    onOpenLogin = onOpenLogin,
+                )
+            }
         }
 
         // 第二行：一级页签胶囊独占整行
@@ -181,6 +200,7 @@ private fun HomeSearchField(
     placeholder: String,
     rest: Color,
     focused: Color,
+    modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
     BasicTextField(
@@ -194,7 +214,7 @@ private fun HomeSearchField(
         decorationBox = { inner ->
             Row(
                 Modifier
-                    .width(224.dp)
+                    .fillMaxWidth()
                     .clip(FoliaRadius.pill)
                     .background(rest)
                     .border(1.dp, colors.line, FoliaRadius.pill)
@@ -221,6 +241,6 @@ private fun HomeSearchField(
                 }
             }
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
     )
 }

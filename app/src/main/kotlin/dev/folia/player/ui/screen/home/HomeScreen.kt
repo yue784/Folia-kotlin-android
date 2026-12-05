@@ -71,11 +71,15 @@ fun HomeScreen(
     homeViewModel: HomeViewModel = hiltViewModel(),
     suiteViewModel: LibrarySuiteViewModel = hiltViewModel(),
     playerViewModel: dev.folia.player.ui.PlayerViewModel = hiltViewModel(),
+    /** 登录态：首页账号胶囊按它切形态。与登录窗口共用同一个 Activity 级实例。 */
+    authViewModel: dev.folia.player.ui.auth.OnlineAuthViewModel = hiltViewModel(),
     onOpenSettings: () -> Unit,
     onOpenCommands: () -> Unit = {},
     onOpenSearch: (String) -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenCollection: (HomeCard) -> Unit,
+    /** 打开扫码登录窗口（首页账号胶囊的唯一动作）。 */
+    onOpenLogin: () -> Unit,
     /** 「降低拼贴动态」：只影响 bravais 墙，不影响控件微动效。 */
     reducedMotion: Boolean = false,
     /** 「禁用首页动态背景」：关掉墙的倾斜。 */
@@ -84,6 +88,7 @@ fun HomeScreen(
     val content by homeViewModel.content.collectAsStateWithLifecycle()
     val scanning by homeViewModel.scanning.collectAsStateWithLifecycle()
     val activeSuite by suiteViewModel.active.collectAsStateWithLifecycle()
+    val authUser by authViewModel.user.collectAsStateWithLifecycle()
     // 正在播放的曲目（跨页共享同一个 Activity 级 PlayerViewModel）：墙上/卡流上勾「正在播放」。
     // 只订阅「专辑 id 的变化」，播放进度的高频快照不会让首页整页重组。
     val nowPlayingAlbumFlow = remember(playerViewModel) {
@@ -114,6 +119,7 @@ fun HomeScreen(
             onOpenSearch = onOpenSearch,
             onOpenPlayer = onOpenPlayer,
             onOpenCollection = onOpenCollection,
+            onOpenLogin = onOpenLogin,
             nowPlayingAlbumId = nowPlayingAlbumId,
             reducedMotion = reducedMotion,
             dynamicBackground = dynamicBackground,
@@ -128,6 +134,9 @@ fun HomeScreen(
             onOpenSearch = onOpenSearch,
             onOpenPlayer = onOpenPlayer,
             onOpenCollection = onOpenCollection,
+            authUser = authUser,
+            onOpenLogin = onOpenLogin,
+            showAccount = authViewModel.available,
         )
     }
 }
@@ -145,6 +154,9 @@ private fun GridHome(
     onOpenPlayer: () -> Unit,
     onOpenCollection: (HomeCard) -> Unit,
     nowPlayingAlbumId: Long? = null,
+    authUser: dev.folia.domain.model.OnlineAuthUser? = null,
+    onOpenLogin: () -> Unit = {},
+    showAccount: Boolean = true,
 ) {
     var activeTab by rememberSaveable { mutableStateOf(HomeTab.LOCAL) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -165,6 +177,9 @@ private fun GridHome(
                 onOpenSettings = onOpenSettings,
                 onOpenCommands = onOpenCommands,
                 scanning = scanning,
+                authUser = authUser,
+                onOpenLogin = onOpenLogin,
+                showAccount = showAccount,
             )
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
