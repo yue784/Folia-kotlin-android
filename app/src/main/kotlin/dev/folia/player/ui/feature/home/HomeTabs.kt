@@ -14,9 +14,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +72,8 @@ private fun <T> PillTabRow(
     modifier: Modifier = Modifier,
     labelMaxWidth: Dp = Dp.Unspecified,
     itemHeight: Dp = Dp.Unspecified,
+    /** 页签左侧的额外入口（GridViewTabs 的「地图」胶囊 + 竖线分隔）；null = 纯页签。 */
+    leading: (@Composable () -> Unit)? = null,
 ) {
     val springSpec = spring<Dp>(dampingRatio = FoliaTab.snapDampingRatio, stiffness = FoliaTab.snapStiffness)
     // 页签记窗口坐标，滑块渲染时再用容器当前原点现算相对位置：
@@ -113,6 +119,7 @@ private fun <T> PillTabRow(
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
+            leading?.invoke()
             tabs.forEach { tab ->
                 val active = isActive(tab)
                 val targetColor = if (active) activeText else inactiveText
@@ -177,16 +184,69 @@ fun HomeTabBar(
     )
 }
 
-/** 本地页签的 section 页签（GridViewTabs 语义）：文件夹 / 专辑 / 歌手。 */
+/**
+ * 本地页签的 section 页签（GridViewTabs 语义）：地图 / 文件夹 / 专辑 / 歌手。
+ *
+ * 与 sonnet `GridViewTabs.tsx` 一致：胶囊最左是一颗「地图」钮（图标 + 文字），
+ * 用一条 1dp 竖线（`mx-1 h-3.5 w-px`）与后面的类型页签分开——地图是**打开目录页**的入口，
+ * 不是第四个页签（它不参与 section 切换，点击即离开首页去目录 surface）。
+ */
 @Composable
 fun LocalSectionTabs(
     active: LocalSection,
     onSelect: (LocalSection) -> Unit,
+    onOpenMap: () -> Unit,
     modifier: Modifier = Modifier,
+    /** 可见的 section 页签（设置 `show_home_tab_*`）；调用方保证非空。 */
+    sections: List<LocalSection> = LocalSection.entries.toList(),
+    /** 「地图」入口是否显示（设置 `show_home_directory_entry`）。 */
+    showMap: Boolean = true,
 ) {
     val colors = FoliaTheme.colors
+    // 地图钮不是页签：它不参与 section 切换，点了直接离开首页去目录 surface。
+    val mapEntry: (@Composable () -> Unit)? = if (!showMap) {
+        null
+    } else {
+        {
+            Row(
+                Modifier
+                    .clip(FoliaRadius.pill)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onOpenMap,
+                    )
+                    .height(FoliaTab.sectionItemHeight)
+                    .padding(horizontal = FoliaTab.sectionItemPaddingH),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Map,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Box(Modifier.width(6.dp))
+                Text(
+                    text = "地图",
+                    color = colors.textSecondary,
+                    fontSize = FoliaType.hint,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+            // 竖线分隔（sonnet mx-1 h-3.5 w-px，用 1dp / 14dp 等价）。
+            Box(
+                Modifier
+                    .padding(horizontal = 4.dp)
+                    .width(1.dp)
+                    .height(14.dp)
+                    .background(colors.line2),
+            )
+        }
+    }
     PillTabRow(
-        tabs = LocalSection.entries.toList(),
+        tabs = sections,
         label = { it.label },
         isActive = { it == active },
         onSelect = onSelect,
@@ -201,5 +261,6 @@ fun LocalSectionTabs(
         modifier = modifier
             .height(FoliaTab.sectionHeight)
             .padding(FoliaTab.sectionPadding),
+        leading = mapEntry,
     )
 }

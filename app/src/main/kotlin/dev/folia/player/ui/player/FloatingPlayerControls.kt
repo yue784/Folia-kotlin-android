@@ -23,6 +23,10 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -180,9 +184,11 @@ fun FloatingPlayerControls(
 
         Spacer(Modifier.size(FoliaSpacing.sm))
 
+        var scrubFraction by remember { mutableStateOf<Float?>(null) }
+        val shownPositionMs = scrubFraction?.let { (it * durationMs).toLong() } ?: snapshot.positionMs
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = formatTime(snapshot.positionMs),
+                text = formatTime(shownPositionMs),
                 color = colors.textSecondary,
                 fontSize = FoliaType.tag,
                 fontWeight = FontWeight.Medium,
@@ -192,6 +198,7 @@ fun FloatingPlayerControls(
                 onSeekFraction = { fraction ->
                     if (durationMs > 0) onSeek((fraction * durationMs).toLong())
                 },
+                onScrubFraction = { scrubFraction = it },
                 enabled = durationMs > 0,
                 modifier = Modifier
                     .weight(1f)

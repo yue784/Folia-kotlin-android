@@ -68,6 +68,12 @@ fun BravaisCollectionScreen(
     dynamicBackground: Boolean = true,
     /** 「降低转场覆盖动画」：进出层不再淡入淡出，直接切换。 */
     reduceTransitionOverlay: Boolean = dev.folia.player.ui.theme.LocalReducedTransitionOverlay.current,
+    /** 面包屑（契约 04 §3.2）：多级集合时由宿主算好后传进来，单层时为空。 */
+    crumbs: List<dev.folia.domain.navigation.BravaisCrumb> = emptyList(),
+    /** 面包屑点击：退到第 N 层（0 = 回书库）。 */
+    onPopTo: (Int) -> Unit = {},
+    /** 面包屑「…」展开。 */
+    onExpandCrumbs: () -> Unit = {},
     wallLookViewModel: LibraryWallLookViewModel = hiltViewModel(),
 ) {
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
@@ -142,9 +148,12 @@ fun BravaisCollectionScreen(
                                 variant = BravaisSeamSpec.variant(BravaisSurface.COLLECTION, level),
                                 title = card.name,
                                 meta = "${resolved.size} 首 · ${formatTime(totalMs)}",
+                                crumbs = crumbs,
                             ),
                             actions = BravaisSeamActions(
                                 onBack = dismiss,
+                                onPopTo = onPopTo,
+                                onExpandCrumbs = onExpandCrumbs,
                                 onToggleLevel = {
                                     levelOverride = when (level) {
                                         BravaisSeamLevel.FULL -> BravaisSeamLevel.SPINE.ordinal

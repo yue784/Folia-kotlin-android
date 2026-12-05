@@ -63,6 +63,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.model.LatticeLayout
 import dev.folia.domain.model.LatticeRadioTile
+import dev.folia.domain.color.HexColor
 import dev.folia.domain.model.LatticeWallForm
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.Track
@@ -106,6 +107,15 @@ fun LatticeScreen(
     val vignette = settings["lattice_vignette"] != "false"
     val tint = settings["lattice_poster_tint"] != "false"
     val tintIntensity = settings["lattice_poster_tint_intensity"]?.toFloatOrNull() ?: 0.5f
+    // 「自定义叠色」打开时用用户选的色，否则用主题强调色（对应 Lattice.tsx 的
+    // `uses-custom-poster-tint` 分支与 `--lattice-poster-tint-color`）。
+    val tintColor = if (settings["lattice_poster_tint_custom_color"] == "true") {
+        HexColor.parse(settings["lattice_poster_tint_color"] ?: HexColor.FALLBACK)
+            ?.let { Color(0xFF000000.toInt() or it) }
+            ?: FoliaTheme.colors.accent
+    } else {
+        FoliaTheme.colors.accent
+    }
     val badgeCurrentOnly = settings["lattice_badge_current_only"] == "true"
 
     val currentIndex = snapshot.currentTrack?.let { current ->
@@ -134,6 +144,7 @@ fun LatticeScreen(
                         loadCover = viewModel::loadCover,
                         tint = tint,
                         tintIntensity = tintIntensity,
+                        tintColor = tintColor,
                         badgeCurrentOnly = badgeCurrentOnly,
                         reducedMotion = reducedMotion,
                         onPlay = { index -> viewModel.playQueue(queue, index) },
@@ -151,6 +162,7 @@ fun LatticeScreen(
                         loadCover = viewModel::loadCover,
                         tint = tint,
                         tintIntensity = tintIntensity,
+                        tintColor = tintColor,
                         reducedMotion = reducedMotion,
                         onSelect = { index -> viewModel.playQueue(queue, index) },
                     )
@@ -205,6 +217,7 @@ private fun PosterWall(
     loadCover: suspend (Long, Int) -> android.graphics.Bitmap?,
     tint: Boolean,
     tintIntensity: Float,
+    tintColor: Color,
     badgeCurrentOnly: Boolean,
     reducedMotion: Boolean,
     onPlay: (Int) -> Unit,
@@ -257,6 +270,7 @@ private fun PosterWall(
                     badgeCurrentOnly = badgeCurrentOnly,
                     tint = tint,
                     tintIntensity = tintIntensity,
+                    tintColor = tintColor,
                     loadCover = loadCover,
                     onClick = {
                         if (isCurrent) onOpenCurrent() else onPlay(index)
@@ -278,6 +292,7 @@ private fun PosterCard(
     badgeCurrentOnly: Boolean,
     tint: Boolean,
     tintIntensity: Float,
+    tintColor: Color,
     loadCover: suspend (Long, Int) -> android.graphics.Bitmap?,
     onClick: () -> Unit,
     onMoveToNext: () -> Unit,
@@ -314,7 +329,7 @@ private fun PosterCard(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(FoliaTheme.colors.accent.copy(alpha = (tintIntensity * 0.34f).coerceIn(0f, 0.34f))),
+                    .background(tintColor.copy(alpha = (tintIntensity * 0.34f).coerceIn(0f, 0.34f))),
             )
         }
         // 底部压暗，保证白字可读（与 bravais 海报同一条思路）。
@@ -409,6 +424,7 @@ private fun RadioWall(
     loadCover: suspend (Long, Int) -> android.graphics.Bitmap?,
     tint: Boolean,
     tintIntensity: Float,
+    tintColor: Color,
     reducedMotion: Boolean,
     onSelect: (Int) -> Unit,
 ) {
@@ -444,7 +460,7 @@ private fun RadioWall(
                             Modifier
                         },
                     )
-                    .foliaClickable { onSelect(tile.index) },
+                    .foliaTap { onSelect(tile.index) },
             ) {
                 FoliaCover(
                     key = track.albumId,
@@ -457,7 +473,7 @@ private fun RadioWall(
                         Modifier
                             .fillMaxSize()
                             .background(
-                                FoliaTheme.colors.accent.copy(
+                                tintColor.copy(
                                     alpha = (tintIntensity * 0.34f).coerceIn(0f, 0.34f),
                                 ),
                             ),

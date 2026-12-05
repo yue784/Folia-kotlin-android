@@ -152,6 +152,20 @@ class EnginePlayer(
         commitQueue(list, index)
     }
 
+    override fun enqueue(tracks: List<Track>) = post {
+        if (tracks.isEmpty()) return@post
+        val wasEmpty = queueList.isEmpty()
+        val list = queueList + tracks
+        if (wasEmpty) {
+            queueList = list
+            _queue.value = list
+            // 空队列：装载第一首（不自动播），让封面/时长先就位。
+            openIndex(0, autoPlay = false)
+        } else {
+            commitQueue(list, index)
+        }
+    }
+
     override fun moveToEnd(fromIndex: Int) = post {
         if (fromIndex !in queueList.indices) return@post
         val item = queueList[fromIndex]

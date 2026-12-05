@@ -1,6 +1,9 @@
 package dev.folia.player.ui.feature.hexgrid.view
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,16 +15,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
@@ -38,6 +46,18 @@ fun HexGridChrome(
     onBack: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
+    /**
+     * 标题胶囊点击（GridView.tsx:1692-1694：只有存在 Cut-in 面板时才可点，点了开合面板）。
+     * null = 标题不可点（首页墙面等）。
+     */
+    onTitleClick: (() -> Unit)? = null,
+    /** 面板是否展开：标题右侧显示上/下箭头（GridPanelToggleIndicator）。 */
+    titlePanelOpen: Boolean = false,
+    /**
+     * 标题长按 = 打开命令面板。触摸端没有 Ctrl+K，集合页的命令入口就放在标题上
+     * （与首页标题长按同一个手势）；单击仍是信息面板开合，两个动作不抢。
+     */
+    onTitleLongClick: (() -> Unit)? = null,
 ) {
     val colors = FoliaTheme.colors
     // §9.2：返回键底 isDaylight ? rgba(0,0,0,0.05) : rgba(255,255,255,0.08)。
@@ -49,6 +69,8 @@ fun HexGridChrome(
     // 标题/胶囊底：color-mix(in srgb, var(--bg-color) 65%, transparent)。
     val pillBackground = colors.background.copy(alpha = FoliaHexGrid.chromeSurfaceAlpha)
     val pillShape = RoundedCornerShape(percent = 50)
+    // 长按入口不要点击涟漪（会闪一圈水波）。
+    val titleInteraction = remember { MutableInteractionSource() }
 
     Box(
         modifier = modifier
@@ -76,21 +98,47 @@ fun HexGridChrome(
 
         // 中间标题：left-1/2 top-5 -translate-x-1/2（标题 20% 胶囊底 → 用 bg 65% 一致处理）。
         Column(
-            modifier = Modifier.align(Alignment.Center),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .then(
+                    when {
+                        onTitleLongClick != null -> Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .titleCombinedClick(titleInteraction, onTitleClick, onTitleLongClick)
+
+                        onTitleClick != null -> Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .foliaTap(onClick = onTitleClick)
+
+                        else -> Modifier
+                    },
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = title,
-                color = colors.primary,
-                fontSize = FoliaHexGrid.chromeTitleSize,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .clip(pillShape)
-                    .background(pillBackground)
-                    .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.xs),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    color = colors.primary,
+                    fontSize = FoliaHexGrid.chromeTitleSize,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(pillBackground)
+                        .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.xs),
+                )
+                if (onTitleClick != null) {
+                    Icon(
+                        imageVector = if (titlePanelOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        contentDescription = if (titlePanelOpen) "收起信息面板" else "展开信息面板",
+                        tint = colors.primary.copy(alpha = 0.5f),
+                        modifier = Modifier
+                            .padding(start = FoliaSpacing.xs)
+                            .size(18.dp),
+                    )
+                }
+            }
             if (subtitle.isNotEmpty()) {
                 Text(
                     text = subtitle,
@@ -116,3 +164,16 @@ fun HexGridChrome(
         }
     }
 }
+
+/** 标题手势：单击开合信息面板，长按开命令面板；不带涟漪。 */
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.titleCombinedClick(
+    interactionSource: MutableInteractionSource,
+    onClick: (() -> Unit)?,
+    onLongClick: () -> Unit,
+): Modifier = combinedClickable(
+    interactionSource = interactionSource,
+    indication = null,
+    onClick = { onClick?.invoke() },
+    onLongClick = onLongClick,
+)

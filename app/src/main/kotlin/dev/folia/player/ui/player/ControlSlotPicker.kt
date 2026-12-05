@@ -2,7 +2,6 @@ package dev.folia.player.ui.player
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +31,7 @@ import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.RepeatMode
 import dev.folia.player.ui.feature.playerpanel.PanelSkins
 import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaTheme
 
 /**
@@ -66,7 +66,7 @@ fun PlayerControlSlotPicker(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.34f))
-                .clickable(onClick = onDismiss),
+                .foliaTap(onClick = onDismiss),
         ) {
             Column(
                 modifier = Modifier
@@ -77,8 +77,9 @@ fun PlayerControlSlotPicker(
                     .clip(RoundedCornerShape(24.dp))
                     .background(skin.glassFill)
                     .border(1.dp, skin.edge, RoundedCornerShape(24.dp))
-                    .clickable(onClick = {})
-                    .padding(10.dp),
+                    .foliaTap(onClick = {})
+                    // sonnet `rounded-3xl p-2`（契约 12 §3.1）：外框 24dp 圆角 + 8dp 内边距。
+                    .padding(8.dp),
             ) {
                 Text(
                     text = if (side == PlayerControlSlotSide.PRIMARY) "主槽位" else "副槽位",
@@ -90,7 +91,8 @@ fun PlayerControlSlotPicker(
                 PlayerControlSlotAction.entries.chunked(4).forEach { row ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        // `grid-cols-4 gap-1` = 4dp。
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         row.forEach { action ->
                             SlotOption(
@@ -142,7 +144,8 @@ private fun SlotOption(
     val colors = FoliaTheme.colors
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            // 项 `rounded-2xl` = 16dp。
+            .clip(RoundedCornerShape(16.dp))
             .background(
                 when {
                     isCurrent -> colors.accent.copy(alpha = 0.16f)
@@ -151,19 +154,21 @@ private fun SlotOption(
                 },
             )
             .foliaClickable(onClick = onClick)
-            .padding(vertical = 8.dp),
+            // `px-1 py-2` = 4dp / 8dp。
+            .padding(horizontal = 4.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
             imageVector = controlSlotIcon(action, repeatMode, liked = false),
             contentDescription = null,
             tint = if (isCurrent) colors.accent else colors.primary.copy(alpha = 0.82f),
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(18.dp),
         )
         Text(
             text = action.label,
             color = if (isCurrent) colors.accent else colors.textSecondary,
-            fontSize = 9.sp,
+            // `text-[10.5px]`
+            fontSize = 10.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 4.dp),

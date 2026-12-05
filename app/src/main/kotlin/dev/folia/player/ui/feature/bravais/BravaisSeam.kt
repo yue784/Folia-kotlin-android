@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,6 +53,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -64,6 +66,7 @@ import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.LocalReducedMotion
 import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
 
@@ -90,6 +93,12 @@ data class BravaisSeamModel(
     /** 二级切换（本地四行：文件夹 / 专辑 / 歌手 / 歌单；其他页签为空）。 */
     val sections: List<BravaisSeamTab> = emptyList(),
     val selectedSectionKey: String? = null,
+    /**
+     * 面包屑（契约 04 §3.2，对齐 sonnet `BravaisSeamCrumbs`）：书库 › 中间层… › 当前层。
+     * 空 = 不显示（首页 / 单层集合）。由宿主用 domain 的 `buildBravaisCrumbs` 算好后传进来，
+     * 组件不自己推断层级。
+     */
+    val crumbs: List<dev.folia.domain.navigation.BravaisCrumb> = emptyList(),
 )
 
 /** 缝上的交互（全部可空实现，调用方只接自己有的那几个）。 */
@@ -105,6 +114,10 @@ class BravaisSeamActions(
     val onQueue: () -> Unit = {},
     val onMore: () -> Unit = {},
     val onOpenPlayer: () -> Unit = {},
+    /** 面包屑：退到第 N 层（保留 N 层）；0 = 整个关掉回书库。 */
+    val onPopTo: (Int) -> Unit = {},
+    /** 面包屑：「…」展开，露出被折叠的中间层。 */
+    val onExpandCrumbs: () -> Unit = {},
 )
 
 /**
@@ -475,6 +488,87 @@ private fun SpineSeam(
     }
 }
 
+/**
+ * 缝里的面包屑：书库 › 中间层… › 当前层。
+ *
+ * 对齐 sonnet `BravaisSeamCrumbs`（`bravaisCrumbs.ts:48-70` 算、组件只渲染）：
+ * - 根与中间层可点（退到那一层），当前层不可点；
+ * - 「…」点开露出被折叠的中间层（折叠规则在 domain，见 [buildBravaisCrumbs]）；
+ * - 超过一条时整行横向滚，不换行挤压标题。
+ */
+@Composable
+private fun SeamCrumbs(
+    crumbs: List<dev.folia.domain.navigation.BravaisCrumb>,
+    onPopTo: (Int) -> Unit,
+    onExpand: () -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        crumbs.forEachIndexed { index, crumb ->
+            if (index > 0) {
+                Text(
+                    text = "›",
+                    color = colors.primary.copy(alpha = 0.25f),
+                    fontSize = FoliaType.tag,
+                )
+            }
+            when (crumb) {
+                is dev.folia.domain.navigation.BravaisCrumb.Root -> CrumbCell(
+                    label = crumb.label,
+                    active = false,
+                    onClick = { onPopTo(0) },
+                )
+                is dev.folia.domain.navigation.BravaisCrumb.Layer -> CrumbCell(
+                    label = crumb.label,
+                    active = false,
+                    onClick = { onPopTo(crumb.depth) },
+                )
+                is dev.folia.domain.navigation.BravaisCrumb.More -> CrumbCell(
+                    label = "…",
+                    active = false,
+                    onClick = onExpand,
+                )
+                is dev.folia.domain.navigation.BravaisCrumb.Current -> Text(
+                    text = crumb.label,
+                    color = colors.primary.copy(alpha = 0.85f),
+                    fontSize = FoliaType.tag,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 140.dp),
+                )
+                is dev.folia.domain.navigation.BravaisCrumb.Panel -> Text(
+                    text = crumb.label,
+                    color = colors.primary.copy(alpha = 0.45f),
+                    fontSize = FoliaType.tag,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrumbCell(label: String, active: Boolean, onClick: () -> Unit) {
+    Text(
+        text = label,
+        color = FoliaTheme.colors.primary.copy(alpha = if (active) 0.9f else 0.45f),
+        fontSize = FoliaType.tag,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .widthIn(max = 110.dp)
+            .clip(FoliaRadius.pill)
+            .foliaClickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
 /** 集合 · 完整信息条（300dp 宽）：面包屑 + 竖排大标题 + 元数据 + 播放/随机。 */
 @Composable
 private fun FullSeam(
@@ -515,6 +609,15 @@ private fun FullSeam(
                 size = 30.dp,
                 iconSize = 16.dp,
                 tint = colors.primary.copy(alpha = 0.55f),
+            )
+        }
+
+        // 面包屑（契约 04 §3.2）：多级集合时显示「书库 › … › 当前层」，可逐层跳回。
+        if (model.crumbs.isNotEmpty()) {
+            SeamCrumbs(
+                crumbs = model.crumbs,
+                onPopTo = actions.onPopTo,
+                onExpand = actions.onExpandCrumbs,
             )
         }
 

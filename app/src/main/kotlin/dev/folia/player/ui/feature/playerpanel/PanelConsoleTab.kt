@@ -37,7 +37,7 @@ import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 
 /**
- * 混音台：把引擎里真实存在的那条 DSP 链原样摊开。
+ * 链路内容：把引擎里真实存在的那条 DSP 链原样摊开（调音台 Sheet 的「播放」页）。
  *
  * 这里没有「压缩器 / 混响 / 饱和 / 母带」这些 sonnet 的面板——引擎的注册表里没有它们，
  * 画出来就是假控件。能做的、也确实是玩家最需要的是另一件事：
@@ -47,9 +47,8 @@ import dev.folia.player.ui.theme.FoliaType
  * 本文件不做任何音频计算。
  */
 @Composable
-fun PanelConsoleTab(
+internal fun ConsoleChainContent(
     snapshot: PlaybackSnapshot,
-    onOpenTone: () -> Unit,
     modifier: Modifier = Modifier,
     toneViewModel: ToneViewModel = hiltViewModel(),
 ) {
@@ -91,7 +90,6 @@ fun PanelConsoleTab(
                 onToggle = { enabled ->
                     toneViewModel.dispatch(ToneEdit.SetStageEnabled(state.stage, enabled))
                 },
-                onOpenDetail = onOpenTone,
                 // 直通时整链不参与：开关仍然可点（它会顺手解开直通），
                 // 但用压暗表达"现在听到的不是这一格"。
                 dimmed = prescription.passthrough,
@@ -164,7 +162,6 @@ private fun ChainStageRow(
     index: Int,
     state: ChainStageState,
     onToggle: (Boolean) -> Unit,
-    onOpenDetail: () -> Unit,
     dimmed: Boolean,
 ) {
     val colors = FoliaTheme.colors
@@ -213,10 +210,10 @@ private fun ChainStageRow(
                 onCheckedChange = onToggle,
             )
         } else {
-            FoliaTextButton(
-                text = "细调",
-                onClick = onOpenDetail,
-                color = colors.textSecondary,
+            Text(
+                text = "固定",
+                color = colors.textTertiary,
+                fontSize = FoliaType.tag,
             )
         }
     }

@@ -28,6 +28,10 @@ class MediaStoreMusicLibrary(private val context: Context) : MusicLibrary {
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DATA,
             MediaStore.Audio.Media.DATE_ADDED,
+            // 集合页「按文件名 / 修改时间 / 音轨号」排序的三项事实（契约 10 §9.2、sonnet localSongSorting）。
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.TRACK,
+            MediaStore.Audio.Media.DATE_MODIFIED,
         )
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND " +
             "${MediaStore.Audio.Media.DURATION} >= ?"
@@ -49,9 +53,13 @@ class MediaStoreMusicLibrary(private val context: Context) : MusicLibrary {
             val albumIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
             val dataColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
             val dateAddedColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+            val displayNameColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+            val trackNumberColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
+            val dateModifiedColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idColumn)
+                val trackNumber = cursor.getInt(trackNumberColumn)
                 tracks += Track(
                     id = id.toString(),
                     uri = ContentUris.withAppendedId(collection, id).toString(),
@@ -63,6 +71,10 @@ class MediaStoreMusicLibrary(private val context: Context) : MusicLibrary {
                     folderPath = cursor.getString(dataColumn).orEmpty()
                         .substringBeforeLast('/'),
                     dateAddedSeconds = cursor.getLong(dateAddedColumn),
+                    fileName = cursor.getString(displayNameColumn).orEmpty(),
+                    // MediaStore 的 TRACK 用 0 表示「没有编号」，与 sonnet 的 `trackNumber?: number` 同义。
+                    trackNumber = trackNumber.takeIf { it > 0 },
+                    modifiedSeconds = cursor.getLong(dateModifiedColumn),
                 )
             }
         }

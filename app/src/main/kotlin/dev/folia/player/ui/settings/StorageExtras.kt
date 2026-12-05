@@ -1,0 +1,244 @@
+package dev.folia.player.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import dev.folia.domain.config.ConfigCodec
+import dev.folia.player.ui.kit.FoliaSettingRow
+import dev.folia.player.ui.kit.FoliaSettingsGroup
+import dev.folia.player.ui.kit.FoliaTextButton
+import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.theme.FoliaRadius
+import dev.folia.player.ui.theme.FoliaSpacing
+import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.FoliaType
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 存储页的两个真实子组（契约 11 §2.2）。
+ *
+ * 1. **曲库扫描**：自动扫描开关在上面的 [SpecList]（`local_library_auto_scan`），
+ *    这里只补「上次扫描」与「立即重扫」——状态要看得见，否则用户不知道监听有没有在工作。
+ * 2. **配置码**：把本端全部设置项编成一段可复制的文本，换机时贴回来。
+ *    sonnet 的 `ConfigTransferRows` 还带主题与三十组可视化参数，本端没有那套 store，
+ *    所以只带真实存在的设置表；导入前先列差异，用户确认后才写。
+ */
+@Composable
+fun StorageExtras(
+    values: Map<String, String>,
+    onSetAll: (Map<String, String>) -> Unit,
+    lastScanAt: Long?,
+    scanning: Boolean,
+    onRescan: () -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    val clipboard = LocalClipboardManager.current
+
+    var exported by remember { mutableStateOf<String?>(null) }
+    var importText by rememberSaveable { mutableStateOf("") }
+    var pending by remember { mutableStateOf<List<ConfigCodec.Diff>?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+
+    FoliaSettingsGroup(title = "曲库扫描") {
+        FoliaSettingRow(
+            title = "上次扫描",
+            subtitle = if (autoScanHint(values)) "媒体库变化时自动重扫" else "自动扫描已关闭，只在启动与手动时扫描",
+            first = true,
+        ) {
+            Text(
+                text = lastScanAt?.let { formatTime(it) } ?: "还没扫过",
+                color = colors.textTertiary,
+                fontSize = FoliaType.tag,
+            )
+        }
+        FoliaSettingRow(
+            title = "立即重扫",
+            subtitle = if (scanning) "正在读媒体库…" else "按当前媒体库重新生成曲目列表",
+        ) {
+            FoliaTextButton(
+                text = if (scanning) "扫描中" else "重扫",
+                onClick = onRescan,
+                enabled = !scanning,
+            )
+        }
+    }
+
+    FoliaSettingsGroup(title = "配置码（备份与导入）") {
+        FoliaSettingRow(
+            title = "导出设置",
+            subtitle = "把 ${values.size} 项已保存的设置编成一段码，可复制到另一台设备",
+            first = true,
+        ) {
+            FoliaTextButton(
+                text = "生成",
+                onClick = {
+                    exported = ConfigCodec.encode(values)
+                    notice = "已生成，点下面的码可全选复制"
+                },
+            )
+        }
+        exported?.let { code ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = FoliaSpacing.sm, vertical = 6.dp)
+                    .clip(RoundedCornerShape(FoliaRadius.md))
+                    .background(colors.fill2)
+                    .padding(FoliaSpacing.sm),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = code,
+                        color = colors.textSecondary,
+                        fontSize = FoliaType.tag,
+                        lineHeight = FoliaType.tagLineHeight,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                FoliaTextButton(
+                    text = "复制",
+                    onClick = {
+                        clipboard.setText(AnnotatedString(code))
+                        notice = "配置码已复制"
+                    },
+                )
+            }
+        }
+
+        FoliaSettingRow(
+            title = "导入设置",
+            subtitle = "粘贴一段配置码；先看会改动哪些项，确认后再写",
+        ) {
+            FoliaTextButton(
+                text = "检查",
+                enabled = importText.isNotBlank(),
+                onClick = {
+                    val decoded = ConfigCodec.decode(importText)
+                    if (decoded == null) {
+                        notice = "这段码读不了：确认复制完整，或换一段再试"
+                        pending = null
+                    } else {
+                        val diff = ConfigCodec.diff(values, decoded)
+                        pending = diff
+                        notice = if (diff.isEmpty()) "与当前设置一致，没有要改的" else null
+                    }
+                },
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FoliaSpacing.sm, vertical = 6.dp)
+                .clip(RoundedCornerShape(FoliaRadius.md))
+                .background(colors.fill2)
+                .padding(horizontal = FoliaSpacing.sm, vertical = 10.dp),
+        ) {
+            BasicTextField(
+                value = importText,
+                onValueChange = {
+                    importText = it
+                    pending = null
+                    notice = null
+                },
+                textStyle = TextStyle(color = colors.primary, fontSize = FoliaType.tag),
+                cursorBrush = SolidColor(colors.accent),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                decorationBox = { inner ->
+                    if (importText.isEmpty()) {
+                        Text(
+                            "FOLIA-CFG-1:…",
+                            color = colors.textTertiary,
+                            fontSize = FoliaType.tag,
+                        )
+                    }
+                    inner()
+                },
+            )
+        }
+
+        pending?.takeIf { it.isNotEmpty() }?.let { diff ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = FoliaSpacing.sm, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    "将改动 ${diff.size} 项",
+                    color = colors.primary,
+                    fontSize = FoliaType.tag,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                // 逐条列出，最多 8 条：足够让用户认出「这是不是我想导的那份」。
+                diff.take(8).forEach { item ->
+                    Text(
+                        text = "${item.key}：${item.current ?: "（无）"} → ${item.incoming ?: "（无）"}",
+                        color = colors.textTertiary,
+                        fontSize = FoliaType.tag,
+                    )
+                }
+                if (diff.size > 8) {
+                    Text(
+                        "…另有 ${diff.size - 8} 项",
+                        color = colors.textTertiary,
+                        fontSize = FoliaType.tag,
+                    )
+                }
+                FoliaTextButton(
+                    text = "应用这 ${diff.size} 项",
+                    color = colors.accent,
+                    onClick = {
+                        // 只覆盖码里真有的键；`incoming == null` 表示当前侧多出来的项，不动它。
+                        onSetAll(diff.mapNotNull { d -> d.incoming?.let { d.key to it } }.toMap())
+                        notice = "已应用 ${diff.size} 项"
+                        pending = null
+                        importText = ""
+                    },
+                )
+            }
+        }
+
+        notice?.let {
+            Text(
+                text = it,
+                color = colors.textSecondary,
+                fontSize = FoliaType.tag,
+                modifier = Modifier.padding(horizontal = FoliaSpacing.sm, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+private fun autoScanHint(values: Map<String, String>): Boolean =
+    values["local_library_auto_scan"] == "true"
+
+private fun formatTime(millis: Long): String =
+    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(millis))

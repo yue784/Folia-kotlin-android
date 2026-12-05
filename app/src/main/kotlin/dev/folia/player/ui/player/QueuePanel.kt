@@ -2,7 +2,6 @@ package dev.folia.player.ui.player
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.model.Track
 import dev.folia.player.ui.kit.FoliaCover
+import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaTextButton
 import dev.folia.player.ui.kit.sampleCoverFor
@@ -148,7 +148,7 @@ private fun QueueRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(if (isCurrent) colors.fill else Color.Transparent)
-            .clickable(onClick = onPlay)
+            .foliaTap(onClick = onPlay)
             .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {

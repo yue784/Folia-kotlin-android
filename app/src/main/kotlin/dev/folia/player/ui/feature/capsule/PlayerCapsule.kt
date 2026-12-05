@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
@@ -46,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -59,6 +61,7 @@ import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
+import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.domain.playerpanel.CapsuleForm
 import dev.folia.domain.playerpanel.CapsuleGeometry
 import dev.folia.domain.playerpanel.CapsuleMachinery
@@ -66,6 +69,7 @@ import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaProgressBar
 import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.kit.sampleCoverFor
 import dev.folia.player.ui.player.ControlSlotUi
 import dev.folia.player.ui.player.PlayerControlSlotSide
@@ -99,6 +103,8 @@ fun PlayerCapsule(
     onCycleRepeat: () -> Unit,
     onShuffle: () -> Unit,
     onOpenPanel: () -> Unit,
+    /** 快捷行最右的命令入口（sonnet `open-command-palette` 按钮）。 */
+    onOpenCommands: () -> Unit = {},
     reducedMotion: Boolean,
     modifier: Modifier = Modifier,
     initialOffsetDp: Float = 0f,
@@ -116,6 +122,13 @@ fun PlayerCapsule(
 ) {
     val colors = FoliaTheme.colors
     val skin = dev.folia.player.ui.feature.playerpanel.PanelSkins.of(colors.isDark)
+    // 胶囊的玻璃与播放页面板**不是**同一档（契约 12 §3.1）：胶囊是 `bg-black/40` / `bg-white/60`
+    // 的浅玻璃，面板是 0.92/0.95 的厚玻璃。此前复用面板底，胶囊在封面上近乎不透明，与 sonnet 差一截。
+    val capsuleFill = if (colors.isDark) {
+        FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_DARK)
+    } else {
+        FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_LIGHT)
+    }
 
     val expanded = CapsuleGeometry.expandedHeight(HEADER_ROW.value, PROGRESS_ROW.value)
     val fullHeight = CapsuleGeometry.contentHeight(form, expanded)
@@ -182,8 +195,16 @@ fun PlayerCapsule(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(animatedHeight)
+                // sonnet：`0 25px 50px -12px rgba(0,0,0,.25)` + 边沿画在阴影里（契约 12 §3.1）。
+                // Compose 的阴影是四向均匀的，取 20dp 近似那条向下 25px 的柔影；1dp 描边仍单独画。
+                .shadow(
+                    elevation = 20.dp,
+                    shape = RoundedCornerShape(CapsuleGeometry.RADIUS.dp),
+                    ambientColor = Color.Black.copy(alpha = 0.25f),
+                    spotColor = Color.Black.copy(alpha = 0.25f),
+                )
                 .clip(RoundedCornerShape(CapsuleGeometry.RADIUS.dp))
-                .background(skin.glassFill)
+                .background(capsuleFill)
                 .border(1.dp, skin.edge, RoundedCornerShape(CapsuleGeometry.RADIUS.dp)),
         ) {
             // 内部：固定完整高度，底对齐
@@ -204,6 +225,7 @@ fun PlayerCapsule(
                         onShuffle = onShuffle,
                         onCycleRepeat = onCycleRepeat,
                         onOpenPanel = onOpenPanel,
+                        onOpenCommands = onOpenCommands,
                         modifier = Modifier.height(QUICK_ROW),
                     )
                 }
@@ -270,7 +292,7 @@ private fun MainRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .foliaClickable(enabled = enabled, onClick = onTapForm),
+                .foliaTap(enabled = enabled, onClick = onTapForm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             FoliaCover(
@@ -329,7 +351,8 @@ private fun MainRow(
             onClick = onPlayPause,
             enabled = enabled && track != null,
             size = CapsuleGeometry.COVER.dp,
-            iconSize = 22.dp,
+            // sonnet 收起态播放键 h-10 + 图标 17（展开态 h-12 + 20）；本端三形态共用一颗，取 18。
+            iconSize = 18.dp,
             circular = true,
             tint = colors.onAccent,
             container = colors.accent,
@@ -428,6 +451,9 @@ private fun ProgressRow(
     onSeek: (Long) -> Unit,
 ) {
     val colors = FoliaTheme.colors
+    // 拖动/刚松手时显示手指位置对应的时间，避免音频位置把标签拽回去。
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
+    val shownPositionMs = scrubFraction?.let { (it * snapshot.durationMs).toLong() } ?: snapshot.positionMs
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -436,7 +462,7 @@ private fun ProgressRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = formatTime(snapshot.positionMs),
+            text = formatTime(shownPositionMs),
             color = colors.textSecondary.copy(alpha = alpha),
             fontSize = FoliaType.tag,
             fontWeight = FontWeight.Medium,
@@ -446,6 +472,7 @@ private fun ProgressRow(
             onSeekFraction = { fraction ->
                 if (snapshot.durationMs > 0) onSeek((fraction * snapshot.durationMs).toLong())
             },
+            onScrubFraction = { scrubFraction = it },
             enabled = enabled && snapshot.durationMs > 0,
             modifier = Modifier
                 .weight(1f)
@@ -469,14 +496,18 @@ private fun QuickRow(
     onShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onOpenPanel: () -> Unit,
+    onOpenCommands: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = FoliaTheme.colors
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly,
+        // sonnet inline 档是 `gap-0.5`（2dp）的一串圆钮、整行居中，不是四等分的按钮列。
+        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 契约 20 号 §4.1：右侧两个槽位可定制；还没有解析结果时退回原来的随机 / 循环。
+        // 契约 12 §3.1：sonnet 这一行是**图标胶囊行**（`rounded-full p-2` / 图标 16 / 无文字），
+        // 不是一个带标签的按钮列。此前每格都挂一行 9sp 小字，四格挤在一起，离原版最远。
         if (primarySlot != null) {
             SlotActionButton(
                 slot = primarySlot,
@@ -484,7 +515,7 @@ private fun QuickRow(
                 onLongPress = { onSlotLongPress(PlayerControlSlotSide.PRIMARY) },
             )
         } else {
-            QuickAction("随机", Icons.Filled.Shuffle, enabled, onShuffle)
+            QuickAction(Icons.Filled.Shuffle, "随机", enabled, onShuffle)
         }
         if (secondarySlot != null) {
             SlotActionButton(
@@ -493,16 +524,27 @@ private fun QuickRow(
                 onLongPress = { onSlotLongPress(PlayerControlSlotSide.SECONDARY) },
             )
         } else {
-            QuickAction("循环", Icons.Filled.Repeat, enabled, onCycleRepeat)
+            QuickAction(Icons.Filled.Repeat, "循环", enabled, onCycleRepeat)
         }
-        QuickAction("面板", Icons.Filled.KeyboardArrowUp, enabled, onOpenPanel)
-        QuickAction("调音", Icons.Filled.Tune, enabled, onOpenPanel)
+        // `h-4 w-px bg-current opacity-15`：命令之间那道发丝线。
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 2.dp)
+                .width(1.dp)
+                .height(16.dp)
+                .background(colors.primary.copy(alpha = 0.15f)),
+        )
+        QuickAction(Icons.Filled.KeyboardArrowUp, "面板", enabled, onOpenPanel)
+        // 「调音」原来和「面板」指向同一个回调（两颗按钮同目标），撤掉那颗；
+        // 调音台走面板控制页与命令面板两条真实入口。
+        QuickAction(Icons.Filled.Bolt, "命令面板", enabled, onOpenCommands)
     }
 }
 
 /**
  * 可定制槽位按钮：短按执行当前动作，长按（500ms）交给宿主打开原地更换浮层。
- * 动作运行时不可用（如没有歌词时的时间轴）只压暗、不拦长按——否则换不掉。
+ * 参数照 `PlayerControlSlotButton.tsx`：`rounded-full p-2` + 图标 20；激活档深色 `bg-white/20`、
+ * 浅色 `bg-black/10`，其余 `opacity-40`（不是给每格配一行小字）。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -520,68 +562,56 @@ private fun SlotActionButton(
         label = "slotPress",
     )
     val tint = when {
-        !slot.enabled -> colors.textSecondary.copy(alpha = 0.25f)
+        !slot.enabled -> colors.textSecondary.copy(alpha = 0.2f)
         slot.active -> colors.primary
-        else -> colors.textSecondary
+        else -> colors.primary.copy(alpha = 0.4f)
     }
-    Column(
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .clip(CircleShape)
-                .background(
-                    if (slot.active) colors.textSecondary.copy(alpha = 0.14f) else Color.Transparent,
-                )
-                .combinedClickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    enabled = controlsEnabled,
-                    onLongClick = onLongPress,
-                    onClick = { if (slot.enabled) slot.onClick() },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = slot.icon,
-                contentDescription = "${slot.action.label}（长按更换）",
-                tint = tint,
-                modifier = Modifier.size(16.dp),
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(
+                when {
+                    !slot.enabled -> Color.Transparent
+                    slot.active && colors.isDark -> Color.White.copy(alpha = 0.20f)
+                    slot.active -> Color.Black.copy(alpha = 0.10f)
+                    else -> Color.Transparent
+                },
             )
-        }
-        Text(
-            text = slot.action.label,
-            color = if (slot.enabled) colors.textTertiary else colors.textTertiary.copy(alpha = 0.45f),
-            fontSize = MICRO,
-            maxLines = 1,
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = controlsEnabled,
+                onLongClick = onLongPress,
+                onClick = { if (slot.enabled) slot.onClick() },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = slot.icon,
+            contentDescription = "${slot.action.label}（长按更换）",
+            tint = tint,
+            modifier = Modifier.size(20.dp),
         )
     }
 }
 
 @Composable
-private fun QuickAction(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
+private fun QuickAction(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = FoliaTheme.colors
-    Column(
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        FoliaIconButton(
-            icon = icon,
-            contentDescription = label,
-            onClick = onClick,
-            enabled = enabled,
-            size = 28.dp,
-            iconSize = 16.dp,
-            tint = colors.textSecondary,
-        )
-        Text(text = label, color = colors.textTertiary, fontSize = MICRO, maxLines = 1)
-    }
+    FoliaIconButton(
+        icon = icon,
+        contentDescription = label,
+        onClick = onClick,
+        enabled = enabled,
+        size = 32.dp,
+        iconSize = 16.dp,
+        tint = colors.primary.copy(alpha = 0.72f),
+    )
 }
 
 private fun repeatIcon(mode: RepeatMode): ImageVector = when (mode) {

@@ -86,7 +86,9 @@ class AndroidLayoutTest {
 
     @Test
     fun orientation_storageRoundTrip() {
-        assertEquals(Orientation.PORTRAIT, Orientation.fromStorage(null))
+        // 空值 = 跟随系统（不能回落到竖屏锁定，否则系统自动旋转会被应用压掉）。
+        assertEquals(Orientation.AUTO, Orientation.fromStorage(null))
+        assertEquals(Orientation.AUTO, Orientation.fromStorage("auto"))
         assertEquals(Orientation.PORTRAIT, Orientation.fromStorage("portrait"))
         assertEquals(Orientation.LANDSCAPE, Orientation.fromStorage("landscape"))
         assertEquals(null, DeviceType.fromStorage(null))

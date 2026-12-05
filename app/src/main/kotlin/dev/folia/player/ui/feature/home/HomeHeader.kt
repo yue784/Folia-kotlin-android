@@ -8,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +74,8 @@ fun HomeHeader(
 ) {
     val colors = FoliaTheme.colors
     val isDaylight = !colors.isDark
+    // 标题只是长按入口，不要点击涟漪（点标题会闪一圈水波）。
+    val titleInteraction = remember { MutableInteractionSource() }
     // 移动端两行布局（差异表 H4）：PC 三等分单行在手机宽度下会把页签挤扁（"本地"截断成"…"），
     // 第一行放标题+设置+搜索，第二行页签独占整行居中。
     Column(
@@ -87,6 +91,8 @@ fun HomeHeader(
                 fontSize = FoliaType.homeTitle,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.combinedClickable(
+                    interactionSource = titleInteraction,
+                    indication = null,
                     onClick = {},
                     onLongClick = onOpenCommands,
                 ),

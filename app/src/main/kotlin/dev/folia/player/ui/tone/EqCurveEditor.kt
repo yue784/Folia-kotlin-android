@@ -26,6 +26,8 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import dev.folia.domain.model.FilterType
+import dev.folia.domain.model.PeqBand
 import dev.folia.domain.model.Prescription
 import dev.folia.domain.model.ToneEdit
 import dev.folia.domain.tone.EqResponse
@@ -140,7 +142,7 @@ private fun findNearestNode(
     var best = -1
     var bestDist = Float.MAX_VALUE
     p.peq.forEachIndexed { index, band ->
-        if (!band.enabled) return@forEachIndexed
+        if (!band.enabled || !band.hasGain()) return@forEachIndexed
         val x = freqToX(band.freqHz.toDouble(), size.width.toFloat())
         val y = dbToY(band.gainDb.toDouble(), size.height.toFloat())
         val dist = hypot(offset.x - x, offset.y - y)
@@ -150,6 +152,15 @@ private fun findNearestNode(
         }
     }
     return best
+}
+
+/**
+ * 只有峰值/搁架段有"增益"这个自由度。高通/低通（修复页的两只截止滤波器）
+ * 的 gain 在引擎里被忽略，曲线上的节点若还画出来，拖动就是在改一个没人读的值。
+ */
+private fun PeqBand.hasGain(): Boolean = when (type) {
+    FilterType.PEAK, FilterType.LOW_SHELF, FilterType.HIGH_SHELF -> true
+    FilterType.LOW_PASS, FilterType.HIGH_PASS -> false
 }
 
 private val GRID_FREQS = listOf(20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0)
@@ -201,7 +212,7 @@ private fun DrawScope.drawNodes(
     nodeBorder: Color,
 ) {
     p.peq.forEachIndexed { index, band ->
-        if (!band.enabled) return@forEachIndexed
+        if (!band.enabled || !band.hasGain()) return@forEachIndexed
         val x = freqToX(band.freqHz.toDouble(), size.width)
         val y = dbToY(band.gainDb.toDouble(), size.height)
         val radius = if (index == selected) 10.dp.toPx() else 7.dp.toPx()

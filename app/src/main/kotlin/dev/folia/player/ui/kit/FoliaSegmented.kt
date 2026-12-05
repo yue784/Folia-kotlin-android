@@ -3,6 +3,7 @@ package dev.folia.player.ui.kit
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -19,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import dev.folia.player.ui.theme.FoliaControl
 import dev.folia.player.ui.theme.FoliaMotion
 import dev.folia.player.ui.theme.FoliaTheme
@@ -45,6 +47,12 @@ fun <T> FoliaSegmented(
     enabled: Boolean = true,
     /** true = 每个选项等分整宽（Sonnet `fill`），false = 按内容宽度排列。 */
     fill: Boolean = true,
+    /** 每个选项前置的内容（图标 / 色点）；传了就画在文字左边。 */
+    leading: (@Composable (T) -> Unit)? = null,
+    /** 单个选项是否可用（主题来源里「AI / 自定义」没就绪时置灰占位，不整格消失）。 */
+    optionEnabled: (T) -> Boolean = { true },
+    /** 只画 [leading] 不画文字（Sonnet `iconOnly`，亮暗切换那两个太阳/月亮）。 */
+    iconOnly: Boolean = false,
 ) {
     val colors = FoliaTheme.colors
     val containerShape = RoundedCornerShape(FoliaControl.segmentRadius)
@@ -75,6 +83,7 @@ fun <T> FoliaSegmented(
             } else {
                 Modifier
             }
+            val itemOn = enabled && optionEnabled(option)
             Box(
                 modifier = itemModifier
                     // 固定 28dp（Segmented.tsx:150 `h-7`），不能写 fillMaxHeight()：
@@ -83,7 +92,8 @@ fun <T> FoliaSegmented(
                     .height(FoliaControl.segmentItemHeight)
                     .clip(itemShape)
                     .background(background)
-                    .foliaClickable(enabled = enabled) { onSelect(option) }
+                    .alpha(if (itemOn) 1f else 0.35f)
+                    .foliaClickable(enabled = itemOn) { onSelect(option) }
                     .padding(
                         horizontal = if (fill) {
                             FoliaControl.segmentItemPaddingHFill
@@ -93,14 +103,22 @@ fun <T> FoliaSegmented(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = label(option),
-                    color = foreground,
-                    fontSize = FoliaType.row,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    leading?.invoke(option)
+                    if (!iconOnly) {
+                        Text(
+                            text = label(option),
+                            color = foreground,
+                            fontSize = FoliaType.row,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }

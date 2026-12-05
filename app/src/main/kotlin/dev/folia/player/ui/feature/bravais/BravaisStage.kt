@@ -90,6 +90,7 @@ import dev.folia.domain.model.LibraryWallLookRules
 import dev.folia.player.ui.gesture.WallPanMotion
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.kit.sampleCoverFor
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaTheme
@@ -614,7 +615,7 @@ fun BravaisStage(
                     .shadow(12.dp, tabShape)
                     .clip(tabShape)
                     .background(paper)
-                    .foliaClickable {
+                    .foliaTap {
                         // 在当前视口重新裂开（reopenHere）：取最近的块边界，相机让位把它带到正中。
                         val boundary = BravaisFrameGeometry.nearestSeamBoundaryX(centerX)
                         anchorX = boundary

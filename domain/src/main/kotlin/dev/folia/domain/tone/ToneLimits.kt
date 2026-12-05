@@ -27,6 +27,12 @@ object ToneLimits {
     val BAND_GAIN_DB = -24f..24f
     val BAND_Q = 0.1f..18f
 
+    /**
+     * 修复页截止滤波器的 Q。0.707 = Butterworth（最平通带），
+     * 往上是更陡的切峰，往下更缓——都仍在这颗 biquad 的稳定区间内。
+     */
+    val CUT_Q = 0.5f..2f
+
     /** 限幅阈值 dBFS：与 C++ sanitized() 的 -12..0 一致。 */
     val LIMITER_THRESHOLD_DB = -12f..0f
     /** 响度补偿强度：与 C++ sanitized() 的 0..1 一致。 */

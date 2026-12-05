@@ -50,6 +50,7 @@ import dev.folia.player.state.home.LocalSection
 import dev.folia.player.ui.feature.home.GridSlider
 import dev.folia.player.ui.feature.home.HomeHeader
 import dev.folia.player.ui.feature.home.LocalSectionTabs
+import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.state.suite.LibrarySuiteViewModel
 import dev.folia.player.ui.theme.FoliaSpacing
@@ -76,10 +77,18 @@ fun HomeScreen(
     onOpenSearch: (String) -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenCollection: (HomeCard) -> Unit,
+    /** 打开目录页（GridMap 的"地图"入口，仅 grid 分支）。 */
+    onOpenDirectory: () -> Unit = {},
+    /** 打开登录窗口（首页空态里的登录引导）。 */
+    onOpenLogin: () -> Unit = {},
     /** 「降低拼贴动态」：只影响 bravais 墙，不影响控件微动效。 */
     reducedMotion: Boolean = false,
     /** 「禁用首页动态背景」：关掉墙的倾斜。 */
     dynamicBackground: Boolean = true,
+    /** 本地页签可见集（设置 `show_home_tab_*`）；空集按全部处理，避免把页签全关掉后卡死在空页。 */
+    visibleSections: Set<LocalSection> = LocalSection.entries.toSet(),
+    /** 「地图」入口（设置 `show_home_directory_entry`）。 */
+    showDirectoryEntry: Boolean = true,
 ) {
     val content by homeViewModel.content.collectAsStateWithLifecycle()
     val scanning by homeViewModel.scanning.collectAsStateWithLifecycle()
@@ -128,6 +137,10 @@ fun HomeScreen(
             onOpenSearch = onOpenSearch,
             onOpenPlayer = onOpenPlayer,
             onOpenCollection = onOpenCollection,
+            onOpenDirectory = onOpenDirectory,
+            onOpenLogin = onOpenLogin,
+            visibleSections = visibleSections,
+            showDirectoryEntry = showDirectoryEntry,
         )
     }
 }
@@ -144,7 +157,11 @@ private fun GridHome(
     onOpenSearch: (String) -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenCollection: (HomeCard) -> Unit,
+    onOpenDirectory: () -> Unit = {},
+    onOpenLogin: () -> Unit = {},
     nowPlayingAlbumId: Long? = null,
+    visibleSections: Set<LocalSection> = LocalSection.entries.toSet(),
+    showDirectoryEntry: Boolean = true,
 ) {
     var activeTab by rememberSaveable { mutableStateOf(HomeTab.LOCAL) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -170,13 +187,20 @@ private fun GridHome(
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when (val state = content) {
                     HomeContent.Loading -> Unit
-                    HomeContent.Empty -> EmptyLibrary(scanning = scanning, onRetry = onRefresh)
+                    HomeContent.Empty -> EmptyLibrary(
+                        scanning = scanning,
+                        onRetry = onRefresh,
+                        onOpenLogin = onOpenLogin,
+                    )
                     is HomeContent.Ready -> HomeBody(
                         activeTab = activeTab,
                         ready = state,
                         loadCover = loadCover,
                         onOpenCollection = onOpenCollection,
+                        onOpenDirectory = onOpenDirectory,
                         nowPlayingAlbumId = nowPlayingAlbumId,
+                        visibleSections = visibleSections,
+                        showDirectoryEntry = showDirectoryEntry,
                     )
                 }
             }
@@ -233,9 +257,38 @@ private fun HomeBody(
     ready: HomeContent.Ready,
     loadCover: suspend (Long, Int) -> Bitmap?,
     onOpenCollection: (HomeCard) -> Unit,
+    onOpenDirectory: () -> Unit = {},
     nowPlayingAlbumId: Long? = null,
+    visibleSections: Set<LocalSection> = LocalSection.entries.toSet(),
+    showDirectoryEntry: Boolean = true,
+    settingsViewModel: SettingsViewModel = hiltViewModel(),
 ) {
     var sectionState by rememberSaveable(stateSaver = LocalSectionStateSaver) { mutableStateOf(LocalSectionState()) }
+    val sections = remember(visibleSections) {
+        LocalSection.entries.filter { it in visibleSections }.ifEmpty { LocalSection.entries.toList() }
+    }
+    val settings by settingsViewModel.values.collectAsStateWithLifecycle()
+    val rememberPosition = settings["remember_home_card_position"] != "false"
+    var positionRestored by rememberSaveable { mutableStateOf(false) }
+
+    // `remember_home_card_position`：设置表加载完成后恢复一次分栏焦点。
+    // 只恢复一次——之后用户怎么翻卡就是当前状态，不能被一条迟到的设置值拽回去。
+    LaunchedEffect(settings.isNotEmpty(), rememberPosition) {
+        if (positionRestored || settings.isEmpty()) return@LaunchedEffect
+        positionRestored = true
+        if (!rememberPosition) return@LaunchedEffect
+        val saved = settings["home_focus_${sectionState.section.key}"]?.toIntOrNull() ?: return@LaunchedEffect
+        if (saved != sectionState.focusedIndex) sectionState = sectionState.withFocused(saved)
+    }
+    LaunchedEffect(sectionState.section, sectionState.focusedIndex, positionRestored, rememberPosition) {
+        if (positionRestored && rememberPosition) {
+            settingsViewModel.set("home_focus_${sectionState.section.key}", sectionState.focusedIndex.toString())
+        }
+    }
+    // 当前分栏被设置隐藏时落到第一个仍可见的分栏（否则页签没了、内容还停在被隐藏的那一栏）。
+    LaunchedEffect(sections) {
+        if (sectionState.section !in sections) sectionState = sectionState.withSection(sections.first())
+    }
 
     Column(Modifier.fillMaxSize()) {
         // 二级 section 页签：仅本地页签（PC GridViewTabs；GridMap「全部专辑」入口本轮不做，差异表 H2）。
@@ -247,6 +300,9 @@ private fun HomeBody(
                 LocalSectionTabs(
                     active = sectionState.section,
                     onSelect = { sectionState = sectionState.withSection(it) },
+                    onOpenMap = onOpenDirectory,
+                    sections = sections,
+                    showMap = showDirectoryEntry,
                 )
             }
         }
@@ -283,6 +339,7 @@ private fun HomeBody(
 private fun EmptyLibrary(
     scanning: Boolean,
     onRetry: () -> Unit,
+    onOpenLogin: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -313,6 +370,23 @@ private fun EmptyLibrary(
                 modifier = Modifier
                     .background(FoliaTheme.colors.primary.copy(alpha = 0.1f), RoundedCornerShape(percent = 50))
                     .foliaClickable(onClick = onRetry)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+            )
+            // 本地曲库空、在线也没登录时的那一句引导（对应 sonnet 的 HomeLoginPanel：
+            // 没人登录的首页先请人登录）。本地有歌时这一整块不出现，不打扰本地用户。
+            Text(
+                text = "或者登录在线服务器",
+                color = FoliaTheme.colors.textTertiary,
+                fontSize = FoliaType.hint,
+            )
+            Text(
+                text = "登录 Navidrome",
+                color = FoliaTheme.colors.onAccent,
+                fontSize = FoliaType.row,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .background(FoliaTheme.colors.accent, RoundedCornerShape(percent = 50))
+                    .foliaClickable(onClick = onOpenLogin)
                     .padding(horizontal = 24.dp, vertical = 12.dp),
             )
         }

@@ -17,21 +17,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.playerpanel.PanelLayout
-import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.theme.FoliaEase
 import dev.folia.player.ui.theme.FoliaMotion
 import dev.folia.player.ui.theme.FoliaRadius
@@ -54,7 +51,6 @@ fun UnifiedPanel(
     tabs: List<PanelTab>,
     selected: PanelTab,
     onSelect: (PanelTab) -> Unit,
-    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     header: @Composable () -> Unit,
     content: @Composable ColumnScope.(PanelTab) -> Unit,
@@ -119,30 +115,7 @@ fun UnifiedPanel(
                 }
             }
 
-            PanelHandle(onDismiss = onDismiss)
         }
-    }
-}
-
-/** 底部圆把手：收起态只剩它（`PanelHandle`）。 */
-@Composable
-fun PanelHandle(
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(24.dp)
-            .foliaClickable(onClick = onDismiss),
-        contentAlignment = Alignment.Center,
-    ) {
-        Spacer(
-            modifier = Modifier
-                .size(width = 40.dp, height = 4.dp)
-                .clip(FoliaRadius.pill)
-                .background(FoliaTheme.colors.line),
-        )
     }
 }
 

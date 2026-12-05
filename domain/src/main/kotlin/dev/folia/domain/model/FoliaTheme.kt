@@ -68,6 +68,14 @@ data class FoliaTheme(
     }
 }
 
+/**
+ * 主题来源（sonnet `ThemeMode` 的 default / ai / custom 三态，播放页面板的「主题来源」行）。
+ *
+ * 与 [ThemeMode] 正交：[ThemeMode] 决定亮暗，本枚举决定这套颜色从哪来。
+ * 本端只有 默认 与 自定义 两态真实可用（AI 需要在线服务，未接），不可用的显示为置灰占位。
+ */
+enum class ThemeSource { DEFAULT, AI, CUSTOM }
+
 /** 主题模式：跟随系统 / 强制深色 / 强制浅色。 */
 enum class ThemeMode {
     SYSTEM, DARK, LIGHT;
