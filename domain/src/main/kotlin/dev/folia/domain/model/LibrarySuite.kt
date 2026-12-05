@@ -4,15 +4,20 @@ package dev.folia.domain.model
  * 资料库界面（sonnet 的 Library Suite）：用户口中的「网格主题 / bravais 主题」。
  *
  * ## 并列关系（契约 11 号的核心不变量）
- * 三套 suite 是**平级**的，不存在「bravais 是 grid 的子模式」这类包含 / 继承关系：
+ * 两套 suite 是**平级**的，不存在「bravais 是 grid 的子模式」这类包含 / 继承关系：
  *  - 每套独立实现同一组 surface（home / collection / artist / account）；
  *  - 某一套没实现的 surface 由默认 suite（[GRID]）兜底渲染——兜底 ≠ 包含；
- *  - 三套共享同一条切换机制（[dev.folia.domain.library.SwitchLibrarySuite]）。
+ *  - 两套共享同一条切换机制（[dev.folia.domain.library.SwitchLibrarySuite]）。
  *
  * ## 与 sonnet 的差异（有意为之）
  * sonnet 用 `string + 运行时 registry` 是为了「构建期裁剪 + 第三方注入」。原生单应用
  * 没有这个需求，用枚举固定全集，换来 when 穷尽与编译期安全；「本构建里可用的集合」
  * 由 [LibrarySuiteIndex.available] 表达。
+ *
+ * ## 已移除：TUI（文本界面）
+ * 2026-12-05 按产品决定移除纯文本终端套件（`LibraryTuiView` 那套等宽列表）：本端定位是
+ * 触摸端，文本列表没有对应交互形态。持久化里旧值 `"TUI"` 会被 [DataStoreLibrarySuiteRepository]
+ * 解析不到、回落初始选择，不需要迁移。
  */
 enum class LibrarySuiteId(
     /** 设置页分段控件上的短标签。 */
@@ -27,12 +32,6 @@ enum class LibrarySuiteId(
     BRAVAIS(
         label = "Bravais 墙面",
         summary = "砖石墙面：卡片嵌在墙洞里，左侧竖排入口，信息条从墙缝裂开。",
-    ),
-
-    /** 开发版专用；正式构建的可用集合里不含它（对应 sonnet 的 available=false）。 */
-    TUI(
-        label = "文本界面",
-        summary = "纯文本列表，开发调试用，正式构建不提供。",
     ),
 }
 
@@ -75,7 +74,7 @@ data class LibrarySuiteIndex(
 
 /**
  * 交接能力（契约 18 号 §4.6 D6）：bravais 声明 `stageWallHandoff: true`（进/出 Lattice 时两面墙
- * 短暂同时挂载、翻牌交接），grid / TUI 不声明。
+ * 短暂同时挂载、翻牌交接），grid 不声明。
  *
  * 本期 Lattice（队列拼贴）不在范围内，所以交接以「整层淡入淡出」代替（契约允许的降级），
  * 但能力位保留：将来 Lattice 落地时直接读它决定是否走完整交接。

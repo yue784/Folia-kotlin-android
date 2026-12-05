@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.folia.data.DataStoreDeviceProfileRepository
 import dev.folia.data.DataStoreFavoritesRepository
+import dev.folia.data.DataStoreHudProjectionRepository
 import dev.folia.data.DataStoreLibrarySuiteRepository
 import dev.folia.data.DataStoreLibraryWallLookRepository
 import dev.folia.data.DataStorePlaybackRestoreStore
@@ -23,8 +24,12 @@ import dev.folia.data.online.KugouDeviceIdentity
 import dev.folia.data.online.KugouProvider
 import dev.folia.data.online.OnlineMusicRepository
 import dev.folia.data.online.PersistentKugouDevice
+import dev.folia.data.navidrome.NavidromeConfigStore
+import dev.folia.data.navidrome.NavidromeProvider
+import dev.folia.data.navidrome.NavidromeRepository
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.DeviceProfileRepository
+import dev.folia.domain.repository.HudProjectionRepository
 import dev.folia.domain.repository.FavoritesRepository
 import dev.folia.domain.repository.LibrarySuiteRepository
 import dev.folia.domain.repository.LibraryWallLookRepository
@@ -120,10 +125,32 @@ object AppModule {
     @Singleton
     fun provideOnlineMusicFacade(
         device: KugouDeviceIdentity,
+        navidrome: NavidromeRepository,
     ): OnlineMusicFacade {
         OnlineProviderRegistry.register(KugouProvider(device))
+        // Navidrome 一直注册着（设置页要能配置它），没配置时 isReadyForUse 为假，
+        // 不出现在搜索来源里——见 NavidromeProvider 的说明。
+        OnlineProviderRegistry.register(NavidromeProvider(navidrome))
         return OnlineMusicRepository()
     }
+
+    /**
+     * Navidrome 配置（订阅服务）。
+     *
+     * 单例 + 构造时同步读一次：搜索来源的过滤是同步判断（`isReadyForUse`），
+     * 不能每次等一次磁盘读。配置文件只有四个字段，首次读的代价可以忽略。
+     */
+    @Provides
+    @Singleton
+    fun provideNavidromeConfigStore(
+        @ApplicationContext context: Context,
+        @ApplicationScope scope: CoroutineScope,
+    ): NavidromeConfigStore = NavidromeConfigStore(context, scope)
+
+    @Provides
+    @Singleton
+    fun provideNavidromeRepository(store: NavidromeConfigStore): NavidromeRepository =
+        NavidromeRepository(store)
 
     /**
      * 酷狗设备身份（mid / dfid）。
@@ -168,6 +195,12 @@ object AppModule {
     @Singleton
     fun provideLibrarySuiteRepository(@ApplicationContext context: Context): LibrarySuiteRepository =
         DataStoreLibrarySuiteRepository(context)
+
+    /** HUD 投影开关：三件窗口效果（横屏 / 最亮 / 镜像）的唯一持久化状态。 */
+    @Provides
+    @Singleton
+    fun provideHudProjectionRepository(@ApplicationContext context: Context): HudProjectionRepository =
+        DataStoreHudProjectionRepository(context)
 
     /** Bravais 墙面偏好：bravais 专属，不进 FoliaTheme（契约 11 号 B3）。 */
     @Provides

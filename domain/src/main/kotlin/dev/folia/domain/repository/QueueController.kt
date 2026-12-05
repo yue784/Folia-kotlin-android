@@ -17,6 +17,12 @@ interface QueueController {
     /** 插到当前曲目之后（下一首），保持当前曲目不变。 */
     fun insertNext(track: Track)
 
+    /**
+     * 追加到队尾（「加入队列」，对应 sonnet `addAllToQueue`）。
+     * 队列为空时装载第一首但不自动播（保持"加了不抢播"的语义）。
+     */
+    fun enqueue(tracks: List<Track>)
+
     /** 把 [fromIndex] 移到队尾。 */
     fun moveToEnd(fromIndex: Int)
 

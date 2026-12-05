@@ -10,7 +10,7 @@ import dev.folia.domain.model.PlayerControlSlotAction
  * 桌面专属（🖥️）、在线音源与 AI（需网络/凭证）按契约排除，不在导航中伪造入口。
  * 每项的默认值与键名逐条取自契约 23 号 §三。
  */
-enum class SettingKind { TOGGLE, SEGMENTED, SLIDER, SELECT, PICTURE }
+enum class SettingKind { TOGGLE, SEGMENTED, SLIDER, SELECT, PICTURE, COLOR }
 
 data class SettingOption(val value: String, val label: String)
 
@@ -26,9 +26,30 @@ data class SettingSpec(
     val step: Float = 0f,
     val unit: String = "",
     val visible: (Map<String, String>) -> Boolean = { true },
+    /**
+     * 本端不能生效的原因；null = 真能生效。
+     *
+     * 为什么保留这些项而不删掉：设置页是 sonnet 的信息架构，用户会来找这些开关。
+     * 删掉会变成"功能失踪"，画一个能拨但什么也不改的开关则是假控件。折中是：
+     * 收进页面底部的「本端不适用」折叠组，逐条写明为什么——将来补上歌词层/引擎交叉淡化，
+     * 把这一行删掉即可，不用去翻是不是漏了某个设置。
+     */
+    val unavailable: String? = null,
 )
 
-data class SettingsPage(val id: String, val group: String, val title: String, val specs: List<SettingSpec>)
+/**
+ * 折叠组（对应 sonnet `FoldedGroup`）：低频的几项收成一行，点开才铺。
+ * [ids] 按展示顺序列出 [SettingsPage.specs] 里要收进这一组的项；未列出的项照常平铺在上方。
+ */
+data class SettingFold(val title: String, val ids: List<String>)
+
+data class SettingsPage(
+    val id: String,
+    val group: String,
+    val title: String,
+    val specs: List<SettingSpec>,
+    val folds: List<SettingFold> = emptyList(),
+)
 
 object SettingsSchema {
 
@@ -38,27 +59,37 @@ object SettingsSchema {
     private fun toggle(
         id: String, title: String, default: Boolean, subtitle: String? = null,
         visible: (Map<String, String>) -> Boolean = { true },
-    ) = SettingSpec(id, title, SettingKind.TOGGLE, default.toString(), subtitle, visible = visible)
+        unavailable: String? = null,
+    ) = SettingSpec(id, title, SettingKind.TOGGLE, default.toString(), subtitle, visible = visible, unavailable = unavailable)
 
     private fun seg(
         id: String, title: String, default: String, options: List<SettingOption>,
         subtitle: String? = null, visible: (Map<String, String>) -> Boolean = { true },
-    ) = SettingSpec(id, title, SettingKind.SEGMENTED, default, subtitle, options, visible = visible)
+        unavailable: String? = null,
+    ) = SettingSpec(id, title, SettingKind.SEGMENTED, default, subtitle, options, visible = visible, unavailable = unavailable)
 
     private fun slider(
         id: String, title: String, default: Float, min: Float, max: Float, step: Float = 0f,
         unit: String = "", subtitle: String? = null, visible: (Map<String, String>) -> Boolean = { true },
-    ) = SettingSpec(id, title, SettingKind.SLIDER, default.toString(), subtitle, min = min, max = max, step = step, unit = unit, visible = visible)
+        unavailable: String? = null,
+    ) = SettingSpec(id, title, SettingKind.SLIDER, default.toString(), subtitle, min = min, max = max, step = step, unit = unit, visible = visible, unavailable = unavailable)
 
     private fun select(
         id: String, title: String, default: String, options: List<SettingOption>,
         subtitle: String? = null, visible: (Map<String, String>) -> Boolean = { true },
-    ) = SettingSpec(id, title, SettingKind.SELECT, default, subtitle, options, visible = visible)
+        unavailable: String? = null,
+    ) = SettingSpec(id, title, SettingKind.SELECT, default, subtitle, options, visible = visible, unavailable = unavailable)
+
+    private fun color(
+        id: String, title: String, default: String,
+        subtitle: String? = null, visible: (Map<String, String>) -> Boolean = { true },
+    ) = SettingSpec(id, title, SettingKind.COLOR, default, subtitle, visible = visible)
 
     private fun picture(
         id: String, title: String, default: String, options: List<SettingOption>,
         subtitle: String? = null, visible: (Map<String, String>) -> Boolean = { true },
-    ) = SettingSpec(id, title, SettingKind.PICTURE, default, subtitle, options, visible = visible)
+        unavailable: String? = null,
+    ) = SettingSpec(id, title, SettingKind.PICTURE, default, subtitle, options, visible = visible, unavailable = unavailable)
 
     private fun isOn(state: Map<String, String>, id: String): Boolean = state[id] == "true"
 
@@ -77,7 +108,8 @@ object SettingsSchema {
                 opts("ai" to "AI", "cover" to "封面取色"),
             ),
             toggle("prefer_custom_theme", "优先自定义主题", false),
-            toggle("keyword_coloring_enabled", "全局关键词着色", true),
+            toggle("keyword_coloring_enabled", "全局关键词着色", true,
+            unavailable = "本端没有歌词渲染层，关键词着色没有作用对象"),
         ),
     )
 
@@ -96,6 +128,11 @@ object SettingsSchema {
                 "lattice_poster_tint_custom_color", "自定义叠色", false,
                 visible = { isOn(it, "lattice_poster_tint") },
             ),
+            color(
+                "lattice_poster_tint_color", "叠色颜色", "#161419",
+                subtitle = "取色器里拖动手柄，松手生效",
+                visible = { isOn(it, "lattice_poster_tint") && isOn(it, "lattice_poster_tint_custom_color") },
+            ),
             slider(
                 "lattice_poster_tint_intensity", "叠色强度", 0.5f, 0f, 1f, 0.01f,
                 visible = { isOn(it, "lattice_poster_tint") },
@@ -103,22 +140,47 @@ object SettingsSchema {
             toggle("lattice_badge_current_only", "仅当前卡显示角标", false),
             toggle("auto_hide_player_chrome", "自动隐藏播放页控件", false),
             toggle(
+                "transparent_player_background", "播放页背景透明", false,
+                subtitle = "窗口底色让开，播放页只留内容与胶囊（面板里的同名开关写同一个值）",
+            ),
+            toggle(
                 "auto_hide_cursor_with_player_chrome", "随控件一起隐藏光标", true,
                 visible = { isOn(it, "auto_hide_player_chrome") },
-            ),
+                unavailable = "触摸端没有鼠标光标，随控件隐藏光标不适用"),
             toggle("hide_player_progress_bar", "隐藏播放进度条", false),
-            toggle("hide_player_translation_subtitle", "隐藏翻译字幕", false),
+            slider(
+                "player_bottom_bar_offset", "播放条纵向位置", 0f, 0f, 96f, 1f, unit = "dp",
+                subtitle = "也可以在播放页直接上下拖动胶囊调整，两处写同一个值",
+            ),
+            toggle("hide_player_translation_subtitle", "隐藏翻译字幕", false,
+            unavailable = "本端没有字幕层，翻译字幕不存在"),
             toggle("hide_player_right_panel_button", "隐藏右侧面板按钮", false),
             toggle("always_show_player_back_button", "总是显示返回键", false),
             toggle("always_show_track_switch_buttons", "总是显示切歌键", true),
             toggle("show_open_panel_close_button", "面板显示关闭键", true),
-            seg("stage_track_pill_mode", "舞台曲目标签", "auto", opts("auto" to "自动", "always" to "常显", "never" to "不显示")),
+            seg("stage_track_pill_mode", "舞台曲目标签", "auto", opts("auto" to "自动", "always" to "常显", "never" to "不显示"),
+            unavailable = "本端没有舞台（直播 / OBS）图层，舞台曲目标签无处显示"),
             slider(
                 "stage_track_pill_timeout", "标签停留时长", 10f, 3f, 60f, 0f, unit = "s",
                 visible = { it["stage_track_pill_mode"] == "auto" },
+                unavailable = "本端没有舞台图层"),
+            toggle("stage_track_pill_on_home", "首页显示舞台标签", false,
+            unavailable = "本端没有舞台图层"),
+            toggle("stage_track_pill_in_obs", "OBS 中显示舞台标签", false,
+            unavailable = "本端没有 OBS 输出"),
+        ),
+        // 播放页界面（PlayerPage.tsx:414 PLAYER_UI）：低频，收进一张折叠卡。
+        folds = listOf(
+            SettingFold(
+                title = "播放页界面",
+                ids = listOf(
+                    "hide_player_progress_bar",
+                    "hide_player_translation_subtitle",
+                    "hide_player_right_panel_button",
+                    "always_show_player_back_button",
+                    "always_show_track_switch_buttons",
+                ),
             ),
-            toggle("stage_track_pill_on_home", "首页显示舞台标签", false),
-            toggle("stage_track_pill_in_obs", "OBS 中显示舞台标签", false),
         ),
     )
 
@@ -126,7 +188,8 @@ object SettingsSchema {
     private val home = SettingsPage(
         id = "home", group = "界面", title = "主页与歌单",
         specs = listOf(
-            picture("grid3d_card_style", "网格卡片样式", "image", opts("image" to "图片", "card" to "卡片")),
+            picture("grid3d_card_style", "网格卡片样式", "image", opts("image" to "图片", "card" to "卡片"),
+            unavailable = "卡片样式由「网格全出血封面」与相纸卡两档承担，本端不另设一套"),
             toggle("remember_home_card_position", "记住首页卡片位置", true),
             toggle("grid_view_full_bleed_cover", "网格全出血封面", false),
             toggle(
@@ -141,6 +204,15 @@ object SettingsSchema {
                 opts("strip" to "条", "line" to "线", "dot" to "点", "shapes" to "图形"),
             ),
             slider("scratchpad_handle_position", "把手位置", 0.5f, 0f, 1f, 0.01f),
+            // 首页本地页签的可见性（对应 sonnet `HomePage.tsx` 的 showHomeTab* 一组）。
+            // 关掉某一类只是不画它的页签，集合本身仍在（从目录页照样进得去）。
+            toggle("show_home_tab_folders", "显示「文件夹」页签", true),
+            toggle("show_home_tab_albums", "显示「专辑」页签", true),
+            toggle("show_home_tab_artists", "显示「歌手」页签", true),
+            toggle(
+                "show_home_directory_entry", "显示「地图」入口", true,
+                subtitle = "地图是首页左端的目录入口；关掉后仍可从集合页进目录",
+            ),
         ),
     )
 
@@ -148,26 +220,34 @@ object SettingsSchema {
     private val graphics = SettingsPage(
         id = "graphics", group = "界面", title = "动画与性能",
         specs = listOf(
-            toggle("folia_ai_inference_disabled", "禁用 AI 推理", true),
+            toggle("folia_ai_inference_disabled", "禁用 AI 推理", true,
+            unavailable = "本端不含 AI 推理，没有可禁用的模型"),
             toggle("enable_static_mode", "静态模式", false),
             toggle("disable_home_dynamic_background", "禁用首页动态背景", false),
-            toggle("enable_player_page_native_blur", "播放页原生模糊", false),
-            toggle("visualizer_frame_rate", "限制歌词帧率", true),
+            toggle("enable_player_page_native_blur", "播放页原生模糊", false,
+            unavailable = "播放页由 Compose 直接绘制，尚未接离屏模糊"),
+            toggle("visualizer_frame_rate", "限制歌词帧率", true,
+            unavailable = "本端未实现歌词 / 可视化渲染层"),
             seg(
                 "visualizer_frame_rate_value", "帧率上限", "120",
                 opts("30" to "30", "60" to "60", "90" to "90", "120" to "120"),
                 visible = { isOn(it, "visualizer_frame_rate") },
-            ),
-            seg("lyric_render_scale", "歌词渲染倍率", "1", opts("0.5" to "0.5×", "0.75" to "0.75×", "1" to "1×", "1.5" to "1.5×", "2" to "2×")),
-            seg("lyric_antialias", "歌词抗锯齿", "auto", opts("auto" to "自动", "on" to "开", "off" to "关")),
-            toggle("glow_blur_quantize", "辉光量化修复", false),
+                unavailable = "本端未实现歌词 / 可视化渲染层"),
+            seg("lyric_render_scale", "歌词渲染倍率", "1", opts("0.5" to "0.5×", "0.75" to "0.75×", "1" to "1×", "1.5" to "1.5×", "2" to "2×"),
+            unavailable = "本端未实现歌词渲染层"),
+            seg("lyric_antialias", "歌词抗锯齿", "auto", opts("auto" to "自动", "on" to "开", "off" to "关"),
+            unavailable = "本端未实现歌词渲染层"),
+            toggle("glow_blur_quantize", "辉光量化修复", false,
+            unavailable = "本端未实现歌词辉光层"),
             toggle("reduce_motion_follow_system", "跟随系统降低动态", false),
             toggle("reduce_motion_lattice", "降低拼贴动态", false),
             toggle("reduce_motion_transition_overlay", "降低转场覆盖动画", false),
             toggle("reduce_motion_collection_morph", "降低集合变形动画", false),
-            toggle("reduce_motion_monet_background", "降低莫奈背景动画", false),
+            toggle("reduce_motion_monet_background", "降低莫奈背景动画", false,
+            unavailable = "本端没有莫奈动态背景，没有可降的动态"),
             toggle("reduce_motion_ui_micro_motion", "降低控件微动效", false),
-            toggle("reduce_motion_settings_scroll", "降低设置滚动动画", false),
+            toggle("reduce_motion_settings_scroll", "降低设置滚动动画", false,
+            unavailable = "设置滚动由 Compose 原生滚动承担，没有额外的滚动动画"),
         ),
     )
 
@@ -175,16 +255,21 @@ object SettingsSchema {
     private val playback = SettingsPage(
         id = "playback", group = "音乐", title = "播放控制",
         specs = listOf(
-            toggle("automix_enabled", "无缝过渡", false),
-            seg("transition_mode", "过渡模式", "crossfade", opts("crossfade" to "淡入淡出", "automix" to "自动混音")),
+            toggle("automix_enabled", "无缝过渡", false,
+            unavailable = "引擎没有交叉淡化与自动混音，过渡只能硬切"),
+            seg("transition_mode", "过渡模式", "crossfade", opts("crossfade" to "淡入淡出", "automix" to "自动混音"),
+            unavailable = "引擎没有交叉淡化与自动混音，过渡只能硬切"),
             slider(
                 "crossfade_max_seconds", "淡入淡出时长", 5f, 1f, 25f, unit = "s",
                 visible = { it["transition_mode"] != "automix" },
-            ),
+                unavailable = "引擎没有交叉淡化，时长无处生效"),
             toggle("transition_performance", "过渡性能模式", false),
-            toggle("transition_animation_ring", "过渡环形动画", false),
-            toggle("transition_animation_card", "过渡卡片动画", false),
-            seg("replay_gain_mode", "响度归一", "auto", opts("off" to "关", "auto" to "自动", "track" to "单曲", "album" to "专辑")),
+            toggle("transition_animation_ring", "过渡环形动画", false,
+            unavailable = "过渡动画跟随「自动混音」，引擎未提供过渡，故不适用"),
+            toggle("transition_animation_card", "过渡卡片动画", false,
+            unavailable = "过渡动画跟随「自动混音」，引擎未提供过渡，故不适用"),
+            seg("replay_gain_mode", "响度归一", "auto", opts("off" to "关", "auto" to "自动", "track" to "单曲", "album" to "专辑"),
+            unavailable = "曲目没有 ReplayGain 扫描数据，响度归一无法计算"),
             toggle("playback_fade", "播放淡入淡出", true),
             // 胶囊右侧两个可定制槽位（契约 20 号 §4.1）：和长按槽位打开的浮层读写同一组键。
             select(
@@ -199,7 +284,8 @@ object SettingsSchema {
             ),
             seg("queue_default_behavior", "入队行为", "append", opts("append" to "追加", "next" to "下一首")),
             toggle("auto_skip_unplayable", "自动跳过不可播", false),
-            toggle("shuffle_round_no_repeat", "打乱一轮不重复", false),
+            toggle("shuffle_round_no_repeat", "打乱一轮不重复", false,
+            unavailable = "打乱由引擎一次洗牌完成，尚未维护「本轮已播」集合"),
         ),
     )
 
@@ -207,10 +293,14 @@ object SettingsSchema {
     private val lyrics = SettingsPage(
         id = "lyrics", group = "音乐", title = "歌词",
         specs = listOf(
-            toggle("auto_use_best_lyric", "自动选择最佳歌词", true),
-            toggle("keep_provider_word_timing", "保留音源逐字时序", true),
-            seg("local_lyrics_priority", "本地歌词优先", "local", opts("local" to "本地", "online" to "在线")),
-            toggle("auto_ai_lyric_segmentation", "AI 自动断句", false),
+            toggle("auto_use_best_lyric", "自动选择最佳歌词", true,
+            unavailable = "本端未实现歌词层"),
+            toggle("keep_provider_word_timing", "保留音源逐字时序", true,
+            unavailable = "本端未实现歌词层"),
+            seg("local_lyrics_priority", "本地歌词优先", "local", opts("local" to "本地", "online" to "在线"),
+            unavailable = "本端未实现歌词层"),
+            toggle("auto_ai_lyric_segmentation", "AI 自动断句", false,
+            unavailable = "本端未实现歌词层"),
         ),
     )
 
@@ -221,12 +311,14 @@ object SettingsSchema {
             select(
                 "app_language", "语言", "system",
                 opts("system" to "跟随系统", "zh-CN" to "简体中文", "zh-TW" to "繁體中文", "en" to "English", "in" to "Bahasa", "vi" to "Tiếng Việt"),
-            ),
+                unavailable = "当前只有中文文案，未接多语言资源"),
             toggle("auto_play_on_launch", "启动时自动播放", false),
             toggle("auto_jump_to_visualizer_on_launch", "启动时进入播放页", false),
             toggle("open_player_on_launch", "启动时打开播放器", false),
-            seg("ponder_hint_visibility", "思索提示", "unseen", opts("always" to "始终", "unseen" to "未读时", "off" to "关闭")),
-            toggle("ponder_touch_button", "思索触控按钮", true),
+            seg("ponder_hint_visibility", "思索提示", "unseen", opts("always" to "始终", "unseen" to "未读时", "off" to "关闭"),
+            unavailable = "「思索」功能本端未实现，没有提示可显示"),
+            toggle("ponder_touch_button", "思索触控按钮", true,
+            unavailable = "「思索」功能本端未实现"),
             toggle("keep_screen_awake", "保持屏幕常亮", false),
         ),
     )
@@ -235,8 +327,10 @@ object SettingsSchema {
     private val interaction = SettingsPage(
         id = "interaction", group = "应用", title = "快捷操作",
         specs = listOf(
-            seg("grid_slide_target", "网格滑动目标", "filter", opts("filter" to "筛选", "command-palette" to "命令面板")),
-            toggle("grid_palette_hotkey", "裸按 S 筛选", false),
+            seg("grid_slide_target", "网格滑动目标", "filter", opts("filter" to "筛选", "command-palette" to "命令面板"),
+            unavailable = "首页横向滑动用于翻卡，不承接筛选 / 命令面板"),
+            toggle("grid_palette_hotkey", "裸按 S 筛选", false,
+            unavailable = "裸按 S 是键盘手势，触摸端没有这个入口"),
         ),
     )
 
@@ -244,17 +338,28 @@ object SettingsSchema {
     private val storage = SettingsPage(
         id = "storage", group = "应用", title = "存储与备份",
         specs = listOf(
-            toggle("enable_media_cache", "启用媒体缓存", true),
-            toggle("prebuild_tracks", "预构建曲目", true),
+            toggle("enable_media_cache", "启用媒体缓存", true,
+            unavailable = "本地曲目直接读文件，没有需要缓存的在线流"),
+            toggle("prebuild_tracks", "预构建曲目", true,
+            unavailable = "曲库在启动时整表扫描，没有可预构建的二级索引"),
             toggle("local_library_auto_scan", "本地曲库自动扫描", false),
         ),
+    )
+
+    // ---- 连接 / 集成 ----
+    // 这一页的条目不是设置项，是服务器配置表单（服务器地址/用户名/密码 + 测试连接），
+    // 由 SettingsScreen 的 "integration" 分支画（对应 sonnet 的 NavidromeRows）。
+    private val integration = SettingsPage(
+        id = "integration", group = "连接", title = "在线服务器",
+        specs = emptyList(),
     )
 
     // ---- 高级 / 模组 ----
     private val mods = SettingsPage(
         id = "mods", group = "高级", title = "模组",
         specs = listOf(
-            toggle("enable_mod_system", "启用模组系统", true),
+            toggle("enable_mod_system", "启用模组系统", true,
+            unavailable = "本端没有模组加载器"),
         ),
     )
 
@@ -262,15 +367,25 @@ object SettingsSchema {
     private val developer = SettingsPage(
         id = "developer", group = "高级", title = "开发者",
         specs = listOf(
-            toggle("perf_diagnostics", "性能诊断", false),
-            toggle("console_log_capture", "控制台日志捕获", false),
+            toggle("perf_diagnostics", "性能诊断", false,
+            unavailable = "帧率 / 内存浮层尚未接入（诊断导出与崩溃日志已有）"),
+            toggle("console_log_capture", "控制台日志捕获", false,
+            unavailable = "日志走系统 logcat，未接应用内捕获"),
         ),
     )
 
-    val groups: List<String> = listOf("界面", "音乐", "应用", "高级")
+    // ---- 帮助（侧栏脚部固定入口，不是设置分类；specs 为空，界面由 HelpPage 自己画）----
+    // `HelpPage.tsx:18-24`：它不进 pages/index 的设置分类，搜索也不列它。
+    // 这里放成最后一组的一页，侧栏自然落在底部，导航/返回逻辑不用另写一套。
+    private val help = SettingsPage(
+        id = "help", group = "帮助", title = "帮助",
+        specs = emptyList(),
+    )
+
+    val groups: List<String> = listOf("界面", "音乐", "连接", "应用", "高级", "帮助")
 
     val pages: List<SettingsPage> = listOf(
-        appearance, player, home, graphics, playback, lyrics, general, interaction, storage, mods, developer,
+        appearance, player, home, graphics, playback, lyrics, integration, general, interaction, storage, mods, developer, help,
     )
 
     fun pagesOf(group: String): List<SettingsPage> = pages.filter { it.group == group }

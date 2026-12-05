@@ -26,4 +26,7 @@ class SettingsViewModel @Inject constructor(
     )
 
     fun set(key: String, value: String) = viewModelScope.launch { repo.set(key, value) }
+
+    /** 批量写（配置码导入）：一次落盘，避免逐条写触发多次重组。 */
+    fun setAll(entries: Map<String, String>) = viewModelScope.launch { repo.setAll(entries) }
 }

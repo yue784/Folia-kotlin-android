@@ -21,6 +21,15 @@ data class Track(
     val folderPath: String = "",
     /** 加入媒体库的时间（秒）。组封面取「最近加入、带封面的那首」，对齐 PC getLocalCoverUrl。 */
     val dateAddedSeconds: Long = 0,
+    /**
+     * 文件名（含后缀，MediaStore DISPLAY_NAME）。本地排序「按文件名」用；
+     * 在线歌曲没有磁盘文件，留空。
+     */
+    val fileName: String = "",
+    /** 音轨号（MediaStore TRACK；0 / 缺失记为 null）。「按音轨号」排序用。 */
+    val trackNumber: Int? = null,
+    /** 文件最后修改时间（秒，MediaStore DATE_MODIFIED）。「按修改时间」排序用。 */
+    val modifiedSeconds: Long = 0,
 ) {
     val displaySubtitle: String
         get() = if (artist.isBlank()) album else artist

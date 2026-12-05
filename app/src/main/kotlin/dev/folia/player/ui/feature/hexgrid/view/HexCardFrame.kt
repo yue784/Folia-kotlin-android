@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
 import dev.folia.domain.model.GridMorph
@@ -57,9 +58,19 @@ internal fun HexCardFrame(
     revealedIds: MutableSet<String>? = null,
     /** 是否是正在播放的那一条。 */
     isCurrent: Boolean = false,
+    /** 卡面歌手/专辑链接（见 PolaroidCard）。 */
+    onOpenArtist: (() -> Unit)? = null,
+    onOpenAlbum: (() -> Unit)? = null,
+    /** 目录页批选：已选中（画勾选角标）/ 点卡即切换（不再要求先居中）。 */
+    isSelected: Boolean = false,
+    tapSelects: Boolean = false,
 ) {
-    val cardWidth: Dp = with(LocalDensity.current) { layout.box.cardWidth.toDp() }
-    val cardHeight: Dp = with(LocalDensity.current) { layout.box.cardHeight.toDp() }
+    val density = LocalDensity.current
+    // 异构节点（歌手页的头像 / 简介）自带尺寸；普通卡沿用整墙卡盒。
+    val cardWidthPx = item.widthDp?.let { with(density) { it.dp.toPx() } } ?: layout.box.cardWidth
+    val cardHeightPx = item.heightDp?.let { with(density) { it.dp.toPx() } } ?: layout.box.cardHeight
+    val cardWidth: Dp = with(density) { cardWidthPx.toDp() }
+    val cardHeight: Dp = with(density) { cardHeightPx.toDp() }
 
     // 级联入场（契约 18 号 §4.5 / 21 号 §3.3）：短推进 + 轻微缩放 + 紧错峰，**不倾斜**。
     // 环距越远起步越晚；种子来自卡 id，跨重组稳定。滚动新进视野只播一次。
@@ -106,8 +117,8 @@ internal fun HexCardFrame(
                 // 延迟读取：只触发 placement pass，不触发重组（§6 性能关键）。
                 val frame = frameState.value
                 IntOffset(
-                    (containerCenterX + frame.centerX - layout.box.cardWidth / 2f).roundToInt(),
-                    (containerCenterY + frame.centerY - layout.box.cardHeight / 2f).roundToInt(),
+                    (containerCenterX + frame.centerX - cardWidthPx / 2f).roundToInt(),
+                    (containerCenterY + frame.centerY - cardHeightPx / 2f).roundToInt(),
                 )
             }
             .zIndex(zIndexState.value.toFloat())
@@ -126,16 +137,40 @@ internal fun HexCardFrame(
                 transformOrigin = TransformOrigin.Center
             },
     ) {
-        PolaroidCard(
-            item = item,
-            layout = layoutMode,
-            cardWidth = cardWidth,
-            cardHeight = cardHeight,
-            cache = cache,
-            isFocused = isFocused,
-            isCurrent = isCurrent,
-            onCenter = onCenter,
-            onSelect = onSelect,
-        )
+        when (item.kind) {
+            HexItemKind.AVATAR -> ArtistAvatarCard(
+                item = item,
+                size = cardWidth,
+                cache = cache,
+                isFocused = isFocused,
+                onCenter = onCenter,
+                onSelect = onSelect,
+            )
+
+            HexItemKind.BIO -> ArtistBioCard(
+                item = item,
+                width = cardWidth,
+                height = cardHeight,
+                isFocused = isFocused,
+                onCenter = onCenter,
+                onSelect = onSelect,
+            )
+
+            HexItemKind.CARD -> PolaroidCard(
+                item = item,
+                layout = layoutMode,
+                cardWidth = cardWidth,
+                cardHeight = cardHeight,
+                cache = cache,
+                isFocused = isFocused,
+                isCurrent = isCurrent,
+                onCenter = onCenter,
+                onSelect = onSelect,
+                onOpenArtist = onOpenArtist,
+                onOpenAlbum = onOpenAlbum,
+                isSelected = isSelected,
+                tapSelects = tapSelects,
+            )
+        }
     }
 }

@@ -15,13 +15,14 @@ class LibrarySuiteTest {
 
     @Test
     fun `resolveId 对不可用 suite 回退默认`() {
+        // available 只含 GRID 时 BRAVAIS 就是「本构建没有的 suite」（等价于 sonnet 的构建期裁剪）。
         val index = LibrarySuiteIndex(
-            available = listOf(LibrarySuiteId.GRID, LibrarySuiteId.BRAVAIS),
+            available = listOf(LibrarySuiteId.GRID),
             defaultSuite = LibrarySuiteId.GRID,
         )
-        assertEquals(LibrarySuiteId.GRID, index.resolveId(LibrarySuiteId.TUI))
-        assertEquals(LibrarySuiteId.BRAVAIS, index.resolveId(LibrarySuiteId.BRAVAIS))
-        assertFalse(index.has(LibrarySuiteId.TUI))
+        assertEquals(LibrarySuiteId.GRID, index.resolveId(LibrarySuiteId.BRAVAIS))
+        assertEquals(LibrarySuiteId.GRID, index.resolveId(LibrarySuiteId.GRID))
+        assertFalse(index.has(LibrarySuiteId.BRAVAIS))
     }
 
     @Test(expected = IllegalArgumentException::class)
@@ -37,7 +38,7 @@ class LibrarySuiteTest {
         assertTrue(isGridActive(LibrarySuiteId.GRID))
         assertFalse(isGridActive(LibrarySuiteId.BRAVAIS))
         assertTrue(isBravaisActive(LibrarySuiteId.BRAVAIS))
-        assertFalse(isBravaisActive(LibrarySuiteId.TUI))
+        assertFalse(isBravaisActive(LibrarySuiteId.GRID))
     }
 }
 
@@ -92,18 +93,31 @@ class SwitchLibrarySuiteTest {
     @Test
     fun `不可用的目标什么都不做`() = runTest {
         val repo = FakeRepository(LibrarySuiteId.GRID)
-        val switcher = SwitchLibrarySuite(index(), repo)
+        // 这个 index 里 BRAVAIS 不可用（构建期裁剪场景）。
+        val switcher = SwitchLibrarySuite(
+            index = LibrarySuiteIndex(
+                available = listOf(LibrarySuiteId.GRID),
+                defaultSuite = LibrarySuiteId.GRID,
+            ),
+            repository = repo,
+        )
 
-        switcher.switch(LibrarySessionKeys.HOME, LibrarySuiteId.TUI)
+        switcher.switch(LibrarySessionKeys.HOME, LibrarySuiteId.BRAVAIS)
 
         assertTrue(repo.writes.isEmpty())
     }
 
     @Test
     fun `存的是本构建没有的 suite 时按生效值比较`() = runTest {
-        // 旧记录 TUI 在正式构建里不存在 → 生效的是 GRID → 切 GRID 不算一次切换。
-        val repo = FakeRepository(LibrarySuiteId.TUI)
-        val switcher = SwitchLibrarySuite(index(), repo)
+        // 存储里留着 BRAVAIS，但本构建可用集只有 GRID → 生效的是 GRID → 切 GRID 不算一次切换。
+        val repo = FakeRepository(LibrarySuiteId.BRAVAIS)
+        val switcher = SwitchLibrarySuite(
+            index = LibrarySuiteIndex(
+                available = listOf(LibrarySuiteId.GRID),
+                defaultSuite = LibrarySuiteId.GRID,
+            ),
+            repository = repo,
+        )
 
         switcher.switch(LibrarySessionKeys.HOME, LibrarySuiteId.GRID)
 

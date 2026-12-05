@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.folia.player.ui.feature.hexgrid.state.HexCoverCache
+import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.sampleCoverFor
 import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.theme.FoliaSpacing
@@ -69,7 +71,19 @@ data class HexGridItemUi(
     val coverAlbumId: Long = -1,
     /** tracks 模式：有播放钮、双击封面选择。 */
     val isTrack: Boolean = false,
+    /** 卡型：普通相纸卡 / 歌手页头像 / 歌手页简介。后两者不是相纸，画法完全不同。 */
+    val kind: HexItemKind = HexItemKind.CARD,
+    /** 本卡自己的尺寸（dp）。null = 用整墙统一的卡盒（普通曲目墙）。 */
+    val widthDp: Float? = null,
+    val heightDp: Float? = null,
+    /** 简介卡正文（[HexItemKind.BIO] 用）。 */
+    val longText: String = "",
+    /** 简介卡统计行（例如「42 首歌 • 6 张专辑」）。 */
+    val footnote: String = "",
 )
+
+/** 卡型（歌手页要在一张六边形墙上混排三种东西，sonnet `ArtistGridCards.tsx:121-238`）。 */
+enum class HexItemKind { CARD, AVATAR, BIO }
 
 /** 两种卡片布局（契约 §7.2）。 */
 enum class PolaroidLayout {
@@ -107,6 +121,14 @@ fun PolaroidCard(
     modifier: Modifier = Modifier,
     /** 正在播放（契约 21 号 §4.3）：2dp 强调色描边 + 内发光。 */
     isCurrent: Boolean = false,
+    /** 歌手行可点 → 歌手页（PolaroidCard.tsx:244 PolaroidCardArtists）。 */
+    onOpenArtist: (() -> Unit)? = null,
+    /** 专辑行可点 → 专辑集合（PolaroidCard.tsx:254-262 openAlbum）。 */
+    onOpenAlbum: (() -> Unit)? = null,
+    /** 目录页批选：选中时描边换成强调色并盖一层浅色，右上角出现勾选钮。 */
+    isSelected: Boolean = false,
+    /** 批选模式下点卡即切换选中——不要求"先居中再点"，否则连点两张卡要点四次。 */
+    tapSelects: Boolean = false,
 ) {
     val colors = FoliaTheme.colors
     val shape = RoundedCornerShape(FoliaHexGrid.cardRadius)
@@ -124,12 +146,25 @@ fun PolaroidCard(
             )
             .clip(shape)
             .border(
-                width = if (isCurrent) 2.dp else FoliaHexGrid.cardBorder,
-                color = if (isCurrent) colors.accent else colors.line2,
+                width = when {
+                    isSelected -> 2.5.dp
+                    isCurrent -> 2.dp
+                    else -> FoliaHexGrid.cardBorder
+                },
+                color = when {
+                    isSelected -> colors.accent
+                    isCurrent -> colors.accent
+                    else -> colors.line2
+                },
                 shape = shape,
             )
             .background(
-                if (isCurrent) {
+                if (isSelected) {
+                    Brush.horizontalGradient(
+                        0f to colors.accent.copy(alpha = 0.22f),
+                        0.35f to Color.Transparent,
+                    )
+                } else if (isCurrent) {
                     Brush.horizontalGradient(
                         0f to colors.accent.copy(alpha = 0.18f),
                         0.18f to Color.Transparent,
@@ -141,13 +176,32 @@ fun PolaroidCard(
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = { if (isFocused) onSelect() else onCenter() },
+                onClick = { if (tapSelects || isFocused) onSelect() else onCenter() },
                 onDoubleClick = { if (item.isTrack) onSelect() },
             ),
     ) {
         when (layout) {
-            PolaroidLayout.FULL_BLEED -> FullBleedContent(item, cache, onSelect)
-            PolaroidLayout.POLAROID -> PolaroidContent(item, cardWidth, cache)
+            PolaroidLayout.FULL_BLEED -> FullBleedContent(item, cache, onSelect, onOpenArtist, onOpenAlbum)
+            PolaroidLayout.POLAROID -> PolaroidContent(item, cardWidth, cache, onOpenArtist, onOpenAlbum)
+        }
+        if (isSelected) {
+            // 勾选角标：批选时一眼看出哪几张在选中集里（描边在暗封面上不够醒目）。
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(FoliaHexGrid.cardPadding / 2)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(colors.accent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = "已选中",
+                    tint = colors.onAccent,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
     }
 }
@@ -158,6 +212,8 @@ private fun FullBleedContent(
     item: HexGridItemUi,
     cache: HexCoverCache,
     onSelect: () -> Unit,
+    onOpenArtist: (() -> Unit)?,
+    onOpenAlbum: (() -> Unit)?,
 ) {
     val colors = FoliaTheme.colors
     Box(Modifier.fillMaxSize()) {
@@ -195,6 +251,7 @@ private fun FullBleedContent(
                     fontSize = FoliaHexGrid.cardMetaSize,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = onOpenArtist?.let { Modifier.foliaClickable(onClick = it) } ?: Modifier,
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -205,7 +262,9 @@ private fun FullBleedContent(
                         fontSize = FoliaHexGrid.cardMonoSize,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .then(onOpenAlbum?.let { Modifier.foliaClickable(onClick = it) } ?: Modifier),
                     )
                 }
                 item.durationText?.let {
@@ -247,6 +306,8 @@ private fun PolaroidContent(
     item: HexGridItemUi,
     cardWidth: Dp,
     cache: HexCoverCache,
+    onOpenArtist: (() -> Unit)?,
+    onOpenAlbum: (() -> Unit)?,
 ) {
     val colors = FoliaTheme.colors
     Column(
@@ -285,6 +346,7 @@ private fun PolaroidContent(
                     fontSize = FoliaHexGrid.cardMetaSize,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = onOpenArtist?.let { Modifier.foliaClickable(onClick = it) } ?: Modifier,
                 )
             }
             if (item.detail.isNotEmpty()) {
@@ -294,6 +356,7 @@ private fun PolaroidContent(
                     fontSize = FoliaHexGrid.cardMonoSize,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = onOpenAlbum?.let { Modifier.foliaClickable(onClick = it) } ?: Modifier,
                 )
             }
         }
@@ -302,7 +365,7 @@ private fun PolaroidContent(
 
 /** 封面（§7.4）：位图就绪显示；未就绪显示占位底 + 唱片图标（加载中 3s 匀速旋转）。 */
 @Composable
-private fun HexCardCover(
+internal fun HexCardCover(
     albumId: Long,
     cache: HexCoverCache,
     fallbackColor: Color,

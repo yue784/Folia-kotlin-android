@@ -20,6 +20,9 @@ android {
 
     buildFeatures {
         compose = true
+        // 只为 TUI 套件的 debug/release 分流（`BuildConfig.DEBUG`）开这一项；
+        // AGP 8 默认不生成 BuildConfig，不开就引用不到。
+        buildConfig = true
     }
 
     compileOptions {
@@ -61,4 +64,6 @@ dependencies {
     implementation(libs.androidx.media)
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
+
+    testImplementation(libs.junit)
 }

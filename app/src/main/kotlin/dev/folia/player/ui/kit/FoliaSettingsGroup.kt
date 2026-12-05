@@ -98,8 +98,10 @@ fun FoliaSettingsGroup(
  */
 @Composable
 fun FoliaSettingRow(
-    title: String,
+    title: String = "",
     modifier: Modifier = Modifier,
+    /** 标题位自定义内容（如带状态点的 [FoliaStatus]）；非空时不再画 [title] 文本。 */
+    titleContent: (@Composable () -> Unit)? = null,
     subtitle: String? = null,
     enabled: Boolean = true,
     sub: Boolean = false,
@@ -140,14 +142,14 @@ fun FoliaSettingRow(
 
     if (stacked) {
         Column(modifier = rowModifier) {
-            RowLabel(title = title, subtitle = subtitle, enabled = enabled)
+            RowLabel(title = title, subtitle = subtitle, enabled = enabled, titleContent = titleContent)
             Spacer(Modifier.height(FoliaSpacing.sm))
             Column(modifier = Modifier.fillMaxWidth()) { trailing() }
         }
     } else {
         Row(modifier = rowModifier, verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                RowLabel(title = title, subtitle = subtitle, enabled = enabled)
+                RowLabel(title = title, subtitle = subtitle, enabled = enabled, titleContent = titleContent)
             }
             Spacer(Modifier.width(FoliaControl.rowGap))
             trailing()
@@ -157,15 +159,24 @@ fun FoliaSettingRow(
 
 /** 行标签 + 可选说明（Row.tsx:124-151）。 */
 @Composable
-private fun RowLabel(title: String, subtitle: String?, enabled: Boolean) {
+private fun RowLabel(
+    title: String,
+    subtitle: String?,
+    enabled: Boolean,
+    titleContent: (@Composable () -> Unit)? = null,
+) {
     val colors = FoliaTheme.colors
-    Text(
-        text = title,
-        color = colors.primary.copy(alpha = if (enabled) 1f else 0.4f),
-        fontSize = FoliaType.rowEmphasis,
-        lineHeight = FoliaType.rowLineHeight,
-        fontWeight = FontWeight.Medium,
-    )
+    if (titleContent != null) {
+        titleContent()
+    } else {
+        Text(
+            text = title,
+            color = colors.primary.copy(alpha = if (enabled) 1f else 0.4f),
+            fontSize = FoliaType.rowEmphasis,
+            lineHeight = FoliaType.rowLineHeight,
+            fontWeight = FontWeight.Medium,
+        )
+    }
     if (subtitle != null) {
         Text(
             text = subtitle,

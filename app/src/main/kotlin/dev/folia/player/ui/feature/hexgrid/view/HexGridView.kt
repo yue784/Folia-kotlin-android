@@ -92,6 +92,23 @@ fun HexGridView(
     minCardOpacity: Float = FoliaHexGrid.minOpacityDefault,
     /** 方形卡片（设置项 `grid_view_square_card`）。 */
     squareCards: Boolean = false,
+    /** 卡面歌手行点击（tracks 模式），参数是条目 id；null = 不可点。 */
+    onOpenArtist: ((String) -> Unit)? = null,
+    /** 卡面专辑行点击（tracks 模式），参数是条目 id；null = 不可点。 */
+    onOpenAlbum: ((String) -> Unit)? = null,
+    /**
+     * 自定义坐标（歌手页的异构布局）：**dp 世界**坐标，内部按 density 换算成 px。
+     * null = 普通曲目墙的单螺旋。
+     */
+    coordsOverride: List<HexGridCoord>? = null,
+    /** 布局包络盒（dp 值）；异构卡尺寸时由调用方给最大卡尺寸。null = 断点表 + 方卡开关。 */
+    boxOverride: GridCardBox? = null,
+    /** 首次进入时居中的下标（歌手页是简介卡，普通墙是 0）。 */
+    initialFocusIndex: Int = 0,
+    /** 批选模式（目录页）：非焦点卡也直接触发 [onSelect]（用于切换选中），不再先居中。 */
+    tapSelects: Boolean = false,
+    /** 已选中的条目 id：画强调描边与勾选角标。 */
+    selectedIds: Set<String> = emptySet(),
 ) {
     if (items.isEmpty()) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -114,8 +131,8 @@ fun HexGridView(
         val jobs = remember { HexGestureJobs() }
 
         // ---- §3.1 断点：视口宽 dp（08 号规范 1 CSS px = 1 dp），几何全部转 px ----
-        val box: GridCardBox = remember(maxWidth.value, squareCards) {
-            resolveGridViewCardBox(maxWidth.value).let { if (squareCards) squareGridCardBox(it) else it }
+        val box: GridCardBox = remember(maxWidth.value, squareCards, boxOverride) {
+            boxOverride ?: resolveGridViewCardBox(maxWidth.value).let { if (squareCards) squareGridCardBox(it) else it }
         }
         val boxPx = remember(box, densityScale) {
             GridCardBox(
@@ -139,8 +156,10 @@ fun HexGridView(
             )
         }
         // ---- §2.4 螺旋坐标（同一 index 永远同一 cube；数量/间距变化才重建）----
-        val coords = remember(items.size, boxPx) {
-            resolveHexGridCoords(items.size, boxPx.spacingX, boxPx.spacingY)
+        val coords = remember(items.size, boxPx, coordsOverride, densityScale) {
+            coordsOverride?.map {
+                it.copy(baseX = it.baseX * densityScale, baseY = it.baseY * densityScale)
+            } ?: resolveHexGridCoords(items.size, boxPx.spacingX, boxPx.spacingY)
         }
         val coordByKey = remember(coords) { buildHexCoordKeyIndex(coords) }
         // ---- §5.2 拖拽边界 ----
@@ -215,11 +234,18 @@ fun HexGridView(
         }
 
         // ---- §5.6 首次定位只允许一次（shouldApplyInitialGridFocus）----
-        var appliedInitialFocus by remember { mutableStateOf(false) }
+        // 绑定相机实例：换歌手页会换一台相机，首轮定位必须重新执行。
+        var appliedInitialFocus by remember(camera) { mutableStateOf(false) }
         LaunchedEffect(coords.isNotEmpty()) {
             if (!appliedInitialFocus && coords.isNotEmpty()) {
                 appliedInitialFocus = true
-                if (!camera.restored) centerOnIndex(jobs, scope, camera, bounds, coords, 0, animated = false)
+                if (!camera.restored) {
+                    centerOnIndex(
+                        jobs, scope, camera, bounds, coords,
+                        initialFocusIndex.coerceIn(0, coords.lastIndex),
+                        animated = false,
+                    )
+                }
             }
         }
 
@@ -331,9 +357,13 @@ fun HexGridView(
                         layoutMode = layoutMode,
                         onCenter = { centerOnIndex(jobs, scope, camera, bounds, coords, index, animated = true) },
                         onSelect = { onSelect(index) },
+                        onOpenArtist = onOpenArtist?.let { open -> { open(items[index].id) } },
+                        onOpenAlbum = onOpenAlbum?.let { open -> { open(items[index].id) } },
                         cascadeTravelPx = cascadeTravelPx,
                         revealedIds = revealedIds,
                         isCurrent = items[index].id == currentId,
+                        isSelected = items[index].id in selectedIds,
+                        tapSelects = tapSelects,
                     )
                 }
             }

@@ -33,6 +33,7 @@ class LibrarySuiteViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val index = LibrarySuiteIndex(
+        // 文本套件（TUI）已按产品决定移除：本端是触摸端，两套渲染器（网格 / bravais）即全集。
         available = DEFAULT_LIBRARY_SUITE_AVAILABLE,
         defaultSuite = LibrarySuiteId.GRID,
     )

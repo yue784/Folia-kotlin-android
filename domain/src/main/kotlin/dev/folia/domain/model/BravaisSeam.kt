@@ -133,7 +133,7 @@ object BravaisSeamSpec {
 /**
  * surface 路由：点歌单 = 当前 suite 内 home → collection，不切 suite。
  *
- * 与 11 号的 `LibrarySuiteId { GRID, BRAVAIS, TUI }` 对应；这里用轻量布尔表达「bravais 是否声明了某个 surface」。
+ * 与 11 号的 `LibrarySuiteId { GRID, BRAVAIS }` 对应；这里用轻量布尔表达「bravais 是否声明了某个 surface」。
  * bravais 声明 home / collection / artist；account 未声明 → 回退 grid。
  */
 object BravaisSurfaceRoute {

@@ -2,18 +2,23 @@ package dev.folia.player.ui.screen.command
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -57,11 +62,23 @@ import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.LocalReducedMotion
 
-/** 命令 + 它真正要做的事。UI 只发意图，动作由调用方注入（见 `AppNav` 的组装）。 */
+/**
+ * 命令 + 它真正要做的事。UI 只发意图，动作由调用方注入（见 `AppNav` 的组装）。
+ *
+ * [surface] = 选中即预览的实时面板（对齐 sonnet 的 30 个 surface）：音量、队列、睡眠定时、
+ * 网格外观、资料库外观、动态效果。不改变"点行即执行"的主路径，只是让用户在按下去之前
+ * 先看见当前值并就地调整。
+ */
 @Immutable
 data class CommandEntry(
     val command: AppCommand,
     val run: () -> Unit,
+    val surface: (@Composable () -> Unit)? = null,
+    /**
+     * 点行后是否关面板。选择器类命令（叠色、墙面透光）不关：用户多半要在预览里接着调，
+     * 每点一次就重开面板等于把"就地调"这件事废掉。
+     */
+    val dismissOnRun: Boolean = true,
 )
 
 /**
@@ -84,6 +101,11 @@ fun CommandPalette(
         CommandSearch.filter(entries.map { it.command }, query)
             .mapNotNull { command -> entries.firstOrNull { it.command.id == command.id } }
     }
+    // 预览选中项：默认选中第一条带 surface 的命令（打开就有东西看，不必先摸索）。
+    var previewId by remember {
+        mutableStateOf(entries.firstOrNull { it.surface != null }?.command?.id)
+    }
+    val preview = results.firstOrNull { it.command.id == previewId } ?: results.firstOrNull { it.surface != null }
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -106,116 +128,161 @@ fun CommandPalette(
                 .foliaTap(onClick = onDismiss),
             contentAlignment = Alignment.TopCenter,
         ) {
-            Column(
-                Modifier
-                    .padding(top = 88.dp)
-                    .widthIn(max = 560.dp)
-                    .fillMaxWidth(0.92f)
-                    .clip(RoundedCornerShape(FoliaRadius.window))
-                    .background(colors.window)
-                    .border(1.dp, colors.line2, RoundedCornerShape(FoliaRadius.window))
-                    // 吃掉点击，避免点到卡片上时把面板关掉
-                    .foliaTap(onClick = {}),
-            ) {
-                Row(
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val wide = maxWidth >= 720.dp
+                val panelWidth = if (wide) 900.dp else maxWidth * 0.92f
+                Column(
                     Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.md),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(top = 88.dp)
+                        .widthIn(max = panelWidth)
+                        .fillMaxWidth(if (wide) 1f else 0.92f)
+                        .clip(RoundedCornerShape(FoliaRadius.window))
+                        .background(colors.window)
+                        .border(1.dp, colors.line2, RoundedCornerShape(FoliaRadius.window))
+                        // 吃掉点击，避免点到卡片上时把面板关掉
+                        .foliaTap(onClick = {}),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = null,
-                        tint = colors.textTertiary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Box(Modifier.weight(1f).padding(horizontal = FoliaSpacing.md)) {
-                        if (query.isEmpty()) {
-                            Text(
-                                text = "搜索命令、设置、页面…",
-                                color = colors.textTertiary,
-                                fontSize = FoliaType.rowEmphasis,
-                            )
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = colors.primary, fontSize = FoliaType.rowEmphasis),
-                            cursorBrush = SolidColor(colors.accent),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(
-                                onGo = {
-                                    results.firstOrNull()?.let {
-                                        it.run()
-                                        onDismiss()
-                                    }
-                                },
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester),
-                        )
-                    }
-                    Text(
-                        text = "${results.size}",
-                        color = colors.textTertiary,
-                        fontSize = FoliaType.tag,
-                    )
-                }
-
-                Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
-
-                if (results.isEmpty()) {
-                    Box(
-                        Modifier.fillMaxWidth().padding(vertical = 40.dp),
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.md),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "没有这条命令",
-                            color = colors.textTertiary,
-                            fontSize = FoliaType.row,
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = null,
+                            tint = colors.textTertiary,
+                            modifier = Modifier.size(18.dp),
                         )
-                    }
-                } else {
-                    LazyColumn(
-                        Modifier.fillMaxWidth().heightIn(max = 420.dp),
-                        contentPadding = PaddingValues(vertical = FoliaSpacing.xs),
-                    ) {
-                        items(results, key = { it.command.id }) { entry ->
-                            val index = results.indexOf(entry)
-                            val showSection = index == 0 || results[index - 1].command.section != entry.command.section
-                            Column {
-                                if (showSection) {
-                                    Text(
-                                        text = entry.command.section,
-                                        color = colors.textTertiary,
-                                        fontSize = FoliaType.tag,
-                                        modifier = Modifier.padding(
-                                            start = FoliaSpacing.lg,
-                                            top = FoliaSpacing.sm,
-                                            bottom = 2.dp,
-                                        ),
-                                    )
-                                }
-                                CommandRow(
-                                    command = entry.command,
-                                    onClick = {
-                                        entry.run()
-                                        onDismiss()
-                                    },
+                        Box(Modifier.weight(1f).padding(horizontal = FoliaSpacing.md)) {
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = "搜索命令、设置、页面…",
+                                    color = colors.textTertiary,
+                                    fontSize = FoliaType.rowEmphasis,
                                 )
                             }
+                            BasicTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = colors.primary, fontSize = FoliaType.rowEmphasis),
+                                cursorBrush = SolidColor(colors.accent),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(
+                                    onGo = {
+                                        results.firstOrNull()?.let {
+                                            it.run()
+                                            onDismiss()
+                                        }
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester),
+                            )
+                        }
+                        Text(
+                            text = "${results.size}",
+                            color = colors.textTertiary,
+                            fontSize = FoliaType.tag,
+                        )
+                    }
+
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
+
+                    if (wide) {
+                        Row(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
+                            CommandList(
+                                results = results,
+                                modifier = Modifier.weight(1f),
+                                previewId = previewId,
+                                onPreview = { previewId = it },
+                                onRun = { entry ->
+                                    entry.run()
+                                    if (entry.dismissOnRun) onDismiss()
+                                },
+                            )
+                            if (preview?.surface != null) {
+                                Box(Modifier.width(1.dp).fillMaxHeight().background(colors.line))
+                                SurfacePane(
+                                    title = preview.command.title,
+                                    modifier = Modifier.width(320.dp),
+                                ) { preview.surface!!() }
+                            }
+                        }
+                    } else {
+                        CommandList(
+                            results = results,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                            previewId = previewId,
+                            onPreview = { previewId = it },
+                            onRun = { entry ->
+                                entry.run()
+                                if (entry.dismissOnRun) onDismiss()
+                            },
+                        )
+                        if (preview?.surface != null) {
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
+                            SurfacePane(
+                                title = preview.command.title,
+                                // 预览栏限高：面板本身不再长高，超出的部分在栏内滚。
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                            ) { preview.surface!!() }
                         }
                     }
-                }
 
-                Spacer(Modifier.height(FoliaSpacing.xs))
-                Text(
-                    text = if (reducedMotion) "点一条执行" else "点一条执行 · 回车执行第一条",
-                    color = colors.textTertiary,
-                    fontSize = FoliaType.tag,
-                    modifier = Modifier.padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.sm),
+                    Spacer(Modifier.height(FoliaSpacing.xs))
+                    Text(
+                        text = if (reducedMotion) "点一条执行 · 点「预览」看当前值" else "点一条执行 · 回车执行第一条 · 点「预览」看当前值",
+                        color = colors.textTertiary,
+                        fontSize = FoliaType.tag,
+                        modifier = Modifier.padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.sm),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommandList(
+    results: List<CommandEntry>,
+    modifier: Modifier = Modifier,
+    previewId: String?,
+    onPreview: (String) -> Unit,
+    onRun: (CommandEntry) -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    if (results.isEmpty()) {
+        Box(modifier.padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
+            Text("没有这条命令", color = colors.textTertiary, fontSize = FoliaType.row)
+        }
+        return
+    }
+    LazyColumn(modifier, contentPadding = PaddingValues(vertical = FoliaSpacing.xs)) {
+        items(results, key = { it.command.id }) { entry ->
+            val index = results.indexOf(entry)
+            val showSection = index == 0 || results[index - 1].command.section != entry.command.section
+            Column {
+                if (showSection) {
+                    Text(
+                        text = entry.command.section,
+                        color = colors.textTertiary,
+                        fontSize = FoliaType.tag,
+                        modifier = Modifier.padding(
+                            start = FoliaSpacing.lg,
+                            top = FoliaSpacing.sm,
+                            bottom = 2.dp,
+                        ),
+                    )
+                }
+                CommandRow(
+                    command = entry.command,
+                    selected = entry.command.id == previewId,
+                    hasSurface = entry.surface != null,
+                    onClick = { onRun(entry) },
+                    onPreview = { onPreview(entry.command.id) },
                 )
             }
         }
@@ -223,13 +290,49 @@ fun CommandPalette(
 }
 
 @Composable
-private fun CommandRow(command: AppCommand, onClick: () -> Unit) {
+private fun SurfacePane(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    Column(
+        modifier
+            .background(colors.surface.copy(alpha = 0.6f))
+            // 取色器 + 滑块这类 surface 比预览栏高，窄屏上必须能滚，不然下半截被裁掉。
+            .verticalScroll(rememberScrollState())
+            .padding(FoliaSpacing.lg),
+    ) {
+        Text(
+            text = title,
+            color = colors.textTertiary,
+            fontSize = FoliaType.tag,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(FoliaSpacing.sm))
+        content()
+    }
+}
+
+@Composable
+private fun CommandRow(
+    command: AppCommand,
+    selected: Boolean,
+    hasSurface: Boolean,
+    onClick: () -> Unit,
+    onPreview: () -> Unit,
+) {
     val colors = FoliaTheme.colors
     Row(
         Modifier
             .fillMaxWidth()
+            .padding(horizontal = FoliaSpacing.xs)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) colors.primary.copy(alpha = 0.08f) else Color.Transparent)
             .foliaTap(onClick = onClick)
-            .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.sm),
+            .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.md),
     ) {
@@ -251,6 +354,18 @@ private fun CommandRow(command: AppCommand, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (hasSurface) {
+            Text(
+                text = "预览",
+                color = if (selected) colors.accent else colors.textTertiary,
+                fontSize = FoliaType.tag,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(colors.primary.copy(alpha = if (selected) 0.10f else 0.05f))
+                    .foliaTap(onClick = onPreview)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
         }
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardReturn,

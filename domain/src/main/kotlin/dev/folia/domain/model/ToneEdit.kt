@@ -70,6 +70,20 @@ sealed interface ToneEdit {
     data class SetBandQ(val index: Int, val q: Float) : ToneEdit
 
     /**
+     * 「修复」页的一只截止滤波器（低频截止 / 高频截止）。
+     *
+     * 它最终写进的仍是 `peq` 列表里一只 `HIGH_PASS / LOW_PASS` 段——没有第二份状态，
+     * 均衡器「高级」里能立刻看到同一段。用独立意图而不是让 UI 自己算下标，
+     * 是因为「段不存在就追加、满了不追加」的规则只该由 domain 裁决一次。
+     */
+    data class ConfigureCut(
+        val cut: CutFilter,
+        val enabled: Boolean,
+        val hz: Float,
+        val q: Float = 0.707f,
+    ) : ToneEdit
+
+    /**
      * 图形 EQ 拖拽节点：一次手势同时改频率与增益。
      * 必须是原子意图——拆成两次 dispatch 会让曲线抖两下、并触发两次落盘。
      */

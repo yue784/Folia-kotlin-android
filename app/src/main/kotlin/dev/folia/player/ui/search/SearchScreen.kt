@@ -1,6 +1,7 @@
 package dev.folia.player.ui.search
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,11 +12,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -24,33 +33,38 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.kit.foliaTap
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.Track
-import dev.folia.player.ui.kit.FoliaSegmented
-import dev.folia.player.ui.theme.FoliaColors
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 
 /**
- * 搜索页：本地曲库 + 在线音源两路。
+ * 搜索工作区（契约 07 §1）：**来源 × 种类** 两排页签 + 结果区 + 历史。
  *
- * 本地一路仍是原来的即时过滤；在线一路走 [OnlineSearchViewModel] → [OnlineMusicFacade]，
- * 结果点击后由上层解析地址、落缓存并起播（见 `PlayerViewModel.playOnline`）。
- * 两路共用同一个输入框，但**不混排**：本地与在线的「同名不同源」必须能被用户区分，
- * 这跟 sonnet 把 local / online 分区展示的做法一致。
+ * 布局对齐 sonnet `SearchWorkspace`：来源排恒显（全部 / 各平台 / 本地），
+ * 种类排在来源声明多种时才画；查询为空时显示历史而不是空白。
+ * 「全部」把本地与各平台混排（本地先出、在线后到），每行带来源角标，避免同名不同源分不清。
  */
 @Composable
 fun SearchScreen(
@@ -59,28 +73,40 @@ fun SearchScreen(
     onBack: () -> Unit,
     onPick: (Track) -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * 搜索结果里点歌手名 → 打开歌手页（契约 01 §6 三级菜单的另一入口，对齐 sonnet 搜索结果的
+     * `open-artist` 动作）。null = 不提供入口。
+     */
+    onOpenArtist: ((Track) -> Unit)? = null,
     onPlayOnline: (OnlineSong) -> Unit = {},
     preparingTitle: String? = null,
     onlineError: String? = null,
-    onlineViewModel: OnlineSearchViewModel = hiltViewModel(),
+    /** S7/L4：登录态已失效的来源 id（目前只有 `navidrome`）；结果行打角标、顶部给一条重登提示。 */
+    expiredProviderIds: Set<String> = emptySet(),
+    /** L4：点顶部提示的「重新登录」。null = 不提供入口（没有可重登的平台）。 */
+    onRelogin: (() -> Unit)? = null,
+    /** S10：结果行尾三颗动作（本地行）。null = 不画那颗。 */
+    onEnqueue: ((Track) -> Unit)? = null,
+    onSaveToPlaylist: ((Track) -> Unit)? = null,
+    onCollect: ((Track) -> Unit)? = null,
+    viewModel: SearchWorkspaceViewModel = hiltViewModel(),
 ) {
-    var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(initialQuery)) }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    val online by onlineViewModel.state.collectAsStateWithLifecycle()
+    var query by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(initialQuery))
+    }
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val history by viewModel.history.collectAsStateWithLifecycle()
+    val sources by viewModel.sources.collectAsStateWithLifecycle()
     val colors = FoliaTheme.colors
 
-    val q = query.text.trim()
-    val results = remember(q, tracks) {
-        if (q.isBlank()) emptyList()
-        else tracks.filter {
-            it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true)
-        }
+    // 首次进入带上首页搜索框的词：立刻搜一次（不记历史——用户还没"提交"）。
+    LaunchedEffect(Unit) {
+        // 设置页可能刚配好一个新平台：进搜索页先重读来源。
+        viewModel.refreshSources()
+        if (initialQuery.isNotBlank()) viewModel.onQueryChange(initialQuery, tracks)
     }
 
-    fun submit(text: String) {
-        query = TextFieldValue(text)
-        if (tab == 1) onlineViewModel.search(text)
-    }
+    val q = query.text.trim()
 
     Column(modifier = modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(FoliaSpacing.md))
@@ -93,11 +119,11 @@ fun SearchScreen(
                 value = query,
                 onValueChange = {
                     query = it
-                    if (tab == 1) onlineViewModel.search(it.text)
+                    viewModel.onQueryChange(it.text, tracks)
                 },
                 placeholder = {
                     Text(
-                        if (tab == 0) "搜索本地曲库" else "搜索在线音源",
+                        if (state.sourceId == SearchWorkspaceViewModel.SOURCE_LOCAL) "搜索本地曲库" else "搜索单曲、歌手、专辑",
                         fontSize = 13.sp,
                         color = colors.textTertiary,
                     )
@@ -110,6 +136,21 @@ fun SearchScreen(
                         modifier = Modifier.size(18.dp),
                     )
                 },
+                trailingIcon = {
+                    if (query.text.isNotEmpty()) {
+                        IconButton(onClick = {
+                            query = TextFieldValue("")
+                            viewModel.onQueryChange("", tracks)
+                        }) {
+                            Icon(
+                                Icons.Default.Close,
+                                "清空",
+                                tint = colors.textTertiary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(50),
                 colors = TextFieldDefaults.colors(
@@ -121,162 +162,509 @@ fun SearchScreen(
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = { viewModel.submit(query.text, tracks) },
+                ),
                 modifier = Modifier.fillMaxWidth().height(48.dp),
             )
         }
 
-        Spacer(Modifier.height(FoliaSpacing.sm))
-        FoliaSegmented(
-            options = listOf(0, 1),
-            selected = tab,
-            onSelect = {
-                tab = it
-                if (it == 1 && q.isNotBlank()) onlineViewModel.search(q)
-            },
-            label = { if (it == 0) "本地" else "在线" },
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Spacer(Modifier.height(FoliaSpacing.sm))
-        when (tab) {
-            0 -> LocalResults(q, results, onPick, colors)
-            else -> OnlineResults(
-                query = q,
-                state = online,
-                preparingTitle = preparingTitle,
-                error = onlineError,
-                onPlay = onPlayOnline,
-                colors = colors,
-            )
+        // L4：在线账号失效时，先在最上面说清楚，别让用户以为只是「搜不到」。
+        if (expiredProviderIds.isNotEmpty()) {
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            ExpiredBanner(onRelogin = onRelogin)
         }
-    }
-}
 
-@Composable
-private fun LocalResults(
-    q: String,
-    results: List<Track>,
-    onPick: (Track) -> Unit,
-    colors: FoliaColors,
-) {
-    if (q.isBlank()) {
-        Text("输入关键词搜索本地曲库", fontSize = 13.sp, color = colors.textTertiary, modifier = Modifier.padding(16.dp))
-        return
-    }
-    Text(
-        "${results.size} 条结果",
-        fontSize = 12.sp,
-        color = colors.textTertiary,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-    )
-    LazyColumn {
-        items(results, key = { it.id }) { track ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onPick(track) }
-                    .padding(vertical = 12.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(track.title, fontSize = 14.sp, color = colors.primary)
-                    Text(track.displaySubtitle, fontSize = 12.sp, color = colors.textSecondary)
+        Spacer(Modifier.height(FoliaSpacing.sm))
+        // 来源排（searchSources.ts）：横向可滚，全部 → 平台 → 本地。
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs)) {
+            items(sources, key = { it.id }) { source ->
+                SourcePill(
+                    label = source.label,
+                    selected = state.sourceId == source.id,
+                    onClick = { viewModel.setSource(source.id) },
+                )
+            }
+        }
+
+        // 种类排：只有多于一种时才出现（sonnet 的规则；当前平台只声明单曲）。
+        val kinds = viewModel.kindsOf(state.sourceId)
+        if (kinds.size > 1) {
+            Spacer(Modifier.height(FoliaSpacing.xs))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs)) {
+                items(kinds, key = { it.id }) { kind ->
+                    SourcePill(
+                        label = kind.label,
+                        selected = state.kind == kind,
+                        onClick = { viewModel.setKind(kind) },
+                    )
                 }
             }
         }
+
+        Spacer(Modifier.height(FoliaSpacing.sm))
+        if (q.isEmpty()) {
+            HistorySection(
+                history = history,
+                onPick = { word ->
+                    query = TextFieldValue(word)
+                    viewModel.submit(word, tracks)
+                },
+                onRemove = viewModel::removeHistory,
+                onClear = viewModel::clearHistory,
+            )
+            return@Column
+        }
+
+        Results(
+            state = state,
+            preparingTitle = preparingTitle,
+            playbackError = onlineError,
+            onPick = onPick,
+            onOpenArtist = onOpenArtist,
+            onPlayOnline = onPlayOnline,
+            onLoadMore = viewModel::loadMore,
+            expiredProviderIds = expiredProviderIds,
+            onEnqueue = onEnqueue,
+            onSaveToPlaylist = onSaveToPlaylist,
+            onCollect = onCollect,
+        )
     }
 }
 
 @Composable
-private fun OnlineResults(
-    query: String,
-    state: OnlineSearchViewModel.UiState,
-    preparingTitle: String?,
-    error: String?,
-    onPlay: (OnlineSong) -> Unit,
-    colors: FoliaColors,
+private fun SourcePill(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = FoliaTheme.colors
+    Text(
+        text = label,
+        color = if (selected) colors.onAccent else colors.textSecondary,
+        fontSize = 12.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(if (selected) colors.accent else colors.fill)
+            .foliaClickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
+}
+
+/** 最近搜索：点词重搜，右侧小叉删单条，右上「清空」。 */
+@Composable
+private fun HistorySection(
+    history: List<String>,
+    onPick: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onClear: () -> Unit,
 ) {
-    if (query.isBlank()) {
+    val colors = FoliaTheme.colors
+    if (history.isEmpty()) {
         Text(
-            "输入关键词搜索在线音源",
+            "输入关键词搜索单曲、歌手、专辑",
             fontSize = 13.sp,
             color = colors.textTertiary,
             modifier = Modifier.padding(16.dp),
         )
         return
     }
-    when {
-        state.loading -> Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.textSecondary)
-            Spacer(Modifier.width(10.dp))
-            Text("搜索中…", fontSize = 13.sp, color = colors.textTertiary)
-        }
-
-        state.error != null -> Text(
-            state.error,
-            fontSize = 13.sp,
-            color = colors.textSecondary,
-            modifier = Modifier.padding(16.dp),
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("最近搜索", fontSize = 12.sp, color = colors.textTertiary, modifier = Modifier.weight(1f))
+        Text(
+            "清空",
+            fontSize = 12.sp,
+            color = colors.textTertiary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(percent = 50))
+                .foliaClickable(onClick = onClear)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
         )
-
-        else -> {
-            val preparing = preparingTitle
-            if (preparing != null) {
+    }
+    LazyColumn {
+        itemsIndexed(history, key = { _, word -> word }) { _, word ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    "正在准备「$preparing」…",
-                    fontSize = 12.sp,
-                    color = colors.textTertiary,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                    text = word,
+                    fontSize = 14.sp,
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .foliaTap { onPick(word) }
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
                 )
-            }
-            if (error != null) {
-                Text(
-                    error,
-                    fontSize = 12.sp,
-                    color = colors.textSecondary,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                )
-            }
-            Text(
-                "${state.songs.size} 条结果",
-                fontSize = 12.sp,
-                color = colors.textTertiary,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-            )
-            LazyColumn {
-                items(state.songs, key = { "${it.sourceRef.providerId}:${it.id}" }) { song ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPlay(song) }
-                            .padding(vertical = 12.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(song.name, fontSize = 14.sp, color = colors.primary)
-                            Text(
-                                buildString {
-                                    append(song.artistText)
-                                    song.album?.name?.takeIf { it.isNotBlank() }?.let {
-                                        append(" · ")
-                                        append(it)
-                                    }
-                                },
-                                fontSize = 12.sp,
-                                color = colors.textSecondary,
-                            )
-                        }
-                        Text(
-                            song.sourceRef.providerId,
-                            fontSize = 11.sp,
-                            color = colors.textTertiary,
-                        )
-                    }
+                IconButton(onClick = { onRemove(word) }) {
+                    Icon(
+                        Icons.Default.Close,
+                        "删除这条历史",
+                        tint = colors.textTertiary,
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun Results(
+    state: SearchWorkspaceViewModel.UiState,
+    preparingTitle: String?,
+    playbackError: String?,
+    onPick: (Track) -> Unit,
+    onOpenArtist: ((Track) -> Unit)?,
+    onPlayOnline: (OnlineSong) -> Unit,
+    onLoadMore: () -> Unit,
+    expiredProviderIds: Set<String> = emptySet(),
+    onEnqueue: ((Track) -> Unit)? = null,
+    onSaveToPlaylist: ((Track) -> Unit)? = null,
+    onCollect: ((Track) -> Unit)? = null,
+) {
+    val colors = FoliaTheme.colors
+    if (state.loading && state.isEmpty) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = colors.textSecondary,
+            )
+            Spacer(Modifier.width(10.dp))
+            Text("搜索中…", fontSize = 13.sp, color = colors.textTertiary)
+        }
+        return
+    }
+
+    LazyColumn {
+        item {
+            Column {
+                preparingTitle?.let {
+                    Text(
+                        "正在准备「$it」…",
+                        fontSize = 12.sp,
+                        color = colors.textTertiary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                    )
+                }
+                playbackError?.let {
+                    Text(
+                        it,
+                        fontSize = 12.sp,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                    )
+                }
+                state.error?.let {
+                    Text(
+                        it,
+                        fontSize = 12.sp,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+
+        val total = state.local.size + state.online.size
+        item {
+            Text(
+                "$total 条结果",
+                fontSize = 12.sp,
+                color = colors.textTertiary,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+        }
+
+        if (state.sourceId == SearchWorkspaceViewModel.SOURCE_ALL) {
+            // 混排：本地 / 在线交替，角标标明来源（本地先出，在线到达后插进来）。
+            val rows = interleaveRows(state.local, state.online)
+            itemsIndexed(rows, key = { _, row -> row.key }) { _, row ->
+                when (row) {
+                    is SearchRow.Local -> LocalRow(
+                        track = row.track,
+                        onPick = onPick,
+                        onOpenArtist = onOpenArtist,
+                        badge = "本地",
+                        onEnqueue = onEnqueue,
+                        onSaveToPlaylist = onSaveToPlaylist,
+                        onCollect = onCollect,
+                    )
+                    is SearchRow.Online -> OnlineRow(
+                        song = row.song,
+                        onPlay = onPlayOnline,
+                        sourceLabel = row.song.sourceRef.providerId,
+                        expired = row.song.sourceRef.providerId in expiredProviderIds,
+                    )
+                }
+            }
+        } else if (state.sourceId == SearchWorkspaceViewModel.SOURCE_LOCAL) {
+            if (state.local.isEmpty()) {
+                item { EmptyHint("本地曲库里没有匹配") }
+            }
+            items(state.local, key = { it.id }) { track ->
+                LocalRow(
+                    track = track,
+                    onPick = onPick,
+                    onOpenArtist = onOpenArtist,
+                    badge = null,
+                    onEnqueue = onEnqueue,
+                    onSaveToPlaylist = onSaveToPlaylist,
+                    onCollect = onCollect,
+                )
+            }
+        } else {
+            if (state.online.isEmpty()) {
+                item { EmptyHint(if (state.loading) "搜索中…" else "没有匹配的单曲") }
+            }
+            items(state.online, key = { "${it.sourceRef.providerId}:${it.id}" }) { song ->
+                OnlineRow(
+                    song = song,
+                    onPlay = onPlayOnline,
+                    sourceLabel = null,
+                    expired = song.sourceRef.providerId in expiredProviderIds,
+                )
+            }
+        }
+
+        item {
+            if (state.hasMore) {
+                Text(
+                    text = if (state.loadingMore) "加载中…" else "加载更多",
+                    fontSize = 13.sp,
+                    color = colors.accent,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .foliaTap(enabled = !state.loadingMore, onClick = onLoadMore)
+                        .padding(vertical = 16.dp),
+                    textAlign = TextAlign.Center,
+                )
+            } else {
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyHint(text: String) {
+    Text(
+        text,
+        fontSize = 13.sp,
+        color = FoliaTheme.colors.textTertiary,
+        modifier = Modifier.padding(16.dp),
+    )
+}
+
+@Composable
+private fun LocalRow(
+    track: Track,
+    onPick: (Track) -> Unit,
+    onOpenArtist: ((Track) -> Unit)?,
+    badge: String?,
+    onEnqueue: ((Track) -> Unit)? = null,
+    onSaveToPlaylist: ((Track) -> Unit)? = null,
+    onCollect: ((Track) -> Unit)? = null,
+) {
+    val colors = FoliaTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .foliaTap { onPick(track) }
+            .padding(vertical = 12.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                track.title,
+                fontSize = 14.sp,
+                color = colors.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                buildString {
+                    append(track.displaySubtitle)
+                    track.album.takeIf { it.isNotBlank() && it != track.displaySubtitle }?.let {
+                        append(" · ")
+                        append(it)
+                    }
+                },
+                fontSize = 12.sp,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (onOpenArtist != null && track.artist.isNotBlank()) {
+            Text(
+                text = track.artist,
+                fontSize = 12.sp,
+                color = colors.accent,
+                maxLines = 1,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(colors.accent.copy(alpha = 0.12f))
+                    .foliaClickable { onOpenArtist(track) }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+        // 行尾三颗（sonnet `SearchResultRow` 的 collect / save-to-playlist / add-to-queue）：
+        // 只对本地曲目出现——在线曲目的入队与歌单依赖平台能力位，本端两个平台都没声明，
+        // 画出来就是必然失败的按钮。
+        RowAction(Icons.Default.BookmarkAdd, "存进速记簿", onCollect?.let { run -> { run(track) } })
+        RowAction(Icons.Default.Star, "加入歌单", onSaveToPlaylist?.let { run -> { run(track) } })
+        RowAction(Icons.Default.Add, "加入队列", onEnqueue?.let { run -> { run(track) } })
+        Badge(badge)
+    }
+}
+
+@Composable
+private fun OnlineRow(
+    song: OnlineSong,
+    onPlay: (OnlineSong) -> Unit,
+    sourceLabel: String?,
+    expired: Boolean = false,
+) {
+    val colors = FoliaTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .foliaTap { onPlay(song) }
+            .padding(vertical = 12.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                song.name,
+                fontSize = 14.sp,
+                color = colors.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                buildString {
+                    append(song.artistText)
+                    song.album?.name?.takeIf { it.isNotBlank() }?.let {
+                        append(" · ")
+                        append(it)
+                    }
+                },
+                fontSize = 12.sp,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (expired) {
+            Text(
+                "登录已过期",
+                fontSize = 10.sp,
+                color = colors.warn,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(colors.warn.copy(alpha = 0.12f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+        }
+        Badge(sourceLabel)
+    }
+}
+
+/** 行尾小动作钮：null 就不画（能力不支持时不留空位）。 */
+@Composable
+private fun RowAction(icon: ImageVector, label: String, onClick: (() -> Unit)?) {
+    if (onClick == null) return
+    IconButton(onClick = onClick, modifier = Modifier.size(32.dp)) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = FoliaTheme.colors.textTertiary,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+/** 登录失效横幅（L4）：一行说清 + 一个可点的「重新登录」。 */
+@Composable
+private fun ExpiredBanner(onRelogin: (() -> Unit)?) {
+    val colors = FoliaTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.warn.copy(alpha = 0.10f))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "在线账号登录已过期，结果可能不完整",
+            fontSize = 12.sp,
+            color = colors.primary,
+            modifier = Modifier.weight(1f),
+        )
+        if (onRelogin != null) {
+            Text(
+                "重新登录",
+                fontSize = 12.sp,
+                color = colors.accent,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(percent = 50))
+                    .foliaClickable(onClick = onRelogin)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Badge(text: String?) {
+    if (text == null) return
+    Text(
+        text = text,
+        fontSize = 10.sp,
+        color = FoliaTheme.colors.textTertiary,
+        modifier = Modifier
+            .padding(start = 8.dp)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(FoliaTheme.colors.primary.copy(alpha = 0.06f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
+private sealed interface SearchRow {
+    val key: String
+
+    data class Local(val track: Track) : SearchRow {
+        override val key: String get() = "local:${track.id}"
+    }
+
+    data class Online(val song: OnlineSong) : SearchRow {
+        override val key: String get() = "online:${song.sourceRef.providerId}:${song.id}"
+    }
+}
+
+/** 本地与在线交替（本地先出，不会把一屏全占满）。 */
+private fun interleaveRows(local: List<Track>, online: List<OnlineSong>): List<SearchRow> {
+    val rows = ArrayList<SearchRow>(local.size + online.size)
+    val max = maxOf(local.size, online.size)
+    for (i in 0 until max) {
+        local.getOrNull(i)?.let { rows += SearchRow.Local(it) }
+        online.getOrNull(i)?.let { rows += SearchRow.Online(it) }
+    }
+    return rows
+
 }

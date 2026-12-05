@@ -234,19 +234,27 @@ private fun BandEditor(
             )
 
             ToneSliderRow(
-                label = "频率",
+                label = if (band.type == FilterType.LOW_PASS || band.type == FilterType.HIGH_PASS) {
+                    "截止频率"
+                } else {
+                    "频率"
+                },
                 valueText = formatHz(band.freqHz),
                 value = freqToSlider(band.freqHz),
                 valueRange = 0f..1f,
                 onChange = { onEdit(ToneEdit.SetBandFrequency(index, sliderToFreq(it))) },
             )
-            ToneSliderRow(
-                label = "增益",
-                valueText = formatDb(band.gainDb),
-                value = band.gainDb,
-                valueRange = ToneLimits.BAND_GAIN_DB,
-                onChange = { onEdit(ToneEdit.SetBandGain(index, it)) },
-            )
+            // 低通/高通的 gain 在 C++ 里根本不参与系数计算（只读 freq 与 q），
+            // 所以这里不画增益滑杆——修复页创建的两只截止段打开后也不会出现假控件。
+            if (band.type != FilterType.LOW_PASS && band.type != FilterType.HIGH_PASS) {
+                ToneSliderRow(
+                    label = "增益",
+                    valueText = formatDb(band.gainDb),
+                    value = band.gainDb,
+                    valueRange = ToneLimits.BAND_GAIN_DB,
+                    onChange = { onEdit(ToneEdit.SetBandGain(index, it)) },
+                )
+            }
             ToneSliderRow(
                 label = "Q",
                 valueText = formatQ(band.q),

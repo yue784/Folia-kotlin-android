@@ -111,6 +111,17 @@ object ToneReducer {
             },
         )
 
+        is ToneEdit.ConfigureCut -> tuning(
+            current,
+            RepairCuts.configure(
+                prescription = current,
+                cut = edit.cut,
+                enabled = edit.enabled,
+                hz = edit.hz,
+                q = edit.q,
+            ),
+        )
+
         is ToneEdit.MoveBand -> tuning(
             current,
             current.updateBand(edit.index) {

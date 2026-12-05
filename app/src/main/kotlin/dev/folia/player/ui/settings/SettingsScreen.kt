@@ -66,9 +66,12 @@ import dev.folia.domain.device.DeviceType
 import dev.folia.domain.device.Orientation
 import dev.folia.domain.model.ThemeMode
 import dev.folia.player.integration.CrashLog
-import dev.folia.player.ui.kit.FoliaChipRow
+import dev.folia.player.ui.kit.FoliaColorPicker
+import dev.folia.player.ui.kit.FoliaFoldedGroup
 import dev.folia.player.ui.kit.FoliaPictureChoice
 import dev.folia.player.ui.kit.FoliaSegmented
+import dev.folia.player.ui.kit.FoliaSelect
+import dev.folia.player.ui.kit.FoliaSelectOption
 import dev.folia.player.ui.kit.FoliaSettingBlock
 import dev.folia.player.ui.kit.FoliaSettingRow
 import dev.folia.player.ui.kit.FoliaSettingsGroup
@@ -77,6 +80,7 @@ import dev.folia.player.ui.kit.FoliaSlider
 import dev.folia.player.ui.kit.FoliaTextButton
 import dev.folia.player.ui.kit.FoliaToggle
 import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.screen.settings.HomeAndPlaylistPage
 import dev.folia.player.ui.state.device.DeviceProfileViewModel
 import dev.folia.player.ui.theme.FoliaControl
@@ -107,6 +111,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     settingsViewModel: SettingsViewModel = hiltViewModel(),
     deviceViewModel: DeviceProfileViewModel = hiltViewModel(),
+    playerViewModel: dev.folia.player.ui.PlayerViewModel = hiltViewModel(),
 ) {
     val values by settingsViewModel.values.collectAsStateWithLifecycle()
     var groupIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -219,21 +224,46 @@ fun SettingsScreen(
                                     SectionAnchor("device", anchors) {
                                         AppearanceDeviceSection(deviceViewModel = deviceViewModel)
                                     }
-                                    SpecList(page.specs, values, settingsViewModel::set)
+                                    SpecList(page, values, settingsViewModel::set)
                                 }
 
                                 "home" -> {
                                     HomeAndPlaylistPage()
-                                    SpecList(page.specs, values, settingsViewModel::set, firstGroup = false)
+                                    SpecList(page, values, settingsViewModel::set, firstGroup = false)
+                                }
+
+                                "integration" -> {
+                                    dev.folia.player.ui.account.NavidromeSettingsSection(
+                                        accountViewModel = hiltViewModel(),
+                                        first = true,
+                                    )
+                                    // sonnet 集成页还有同步服务器 / 舞台模式 / Discord / 歌词接口 /
+                                    // 市场五组；本端没有对应能力，按「不画假开关」收进折叠组。
+                                    IntegrationUnavailable()
                                 }
 
                                 "developer" -> {
-                                    SpecList(page.specs, values, settingsViewModel::set, firstGroup = true)
+                                    SpecList(page, values, settingsViewModel::set, firstGroup = true)
                                     CrashLogSection()
                                 }
 
+                                "storage" -> {
+                                    SpecList(page, values, settingsViewModel::set, firstGroup = true)
+                                    val scanning by playerViewModel.scanning.collectAsStateWithLifecycle()
+                                    val lastScanAt by playerViewModel.lastScanAt.collectAsStateWithLifecycle()
+                                    StorageExtras(
+                                        values = values,
+                                        onSetAll = settingsViewModel::setAll,
+                                        lastScanAt = lastScanAt,
+                                        scanning = scanning,
+                                        onRescan = playerViewModel::refreshLibrary,
+                                    )
+                                }
+
+                                "help" -> dev.folia.player.ui.settings.help.HelpPage()
+
                                 else -> SpecList(
-                                    page.specs,
+                                    page,
                                     values,
                                     settingsViewModel::set,
                                     firstGroup = true,
@@ -463,7 +493,7 @@ private fun SettingsDrawer(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = if (colors.isDark) 0.5f else 0.3f))
-                    .foliaClickable(onClick = onDismiss),
+                    .foliaTap(onClick = onDismiss),
             )
         }
         AnimatedVisibility(
@@ -530,7 +560,7 @@ private fun SettingsSideList(
                         .height(FoliaControl.sideItemHeight)
                         .clip(RoundedCornerShape(FoliaControl.sideItemRadius))
                         .background(if (active) colors.fill2 else Color.Transparent)
-                        .foliaClickable { onSelectPage(groupName, p) }
+                        .foliaTap { onSelectPage(groupName, p) }
                         .padding(horizontal = FoliaControl.sideItemPaddingH),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -588,12 +618,17 @@ private fun SearchResults(
             hits.forEachIndexed { index, (p, spec) ->
                 FoliaSettingRow(
                     title = spec.title,
-                    subtitle = "${p.group} / ${p.title}",
+                    // 不适用项也进搜索（用户会来找它），但要当场说清"打开也调不了"。
+                    subtitle = if (spec.unavailable != null) {
+                        "${p.group} / ${p.title} · 本端不适用：${spec.unavailable}"
+                    } else {
+                        "${p.group} / ${p.title}"
+                    },
                     first = index == 0,
                     onClick = { onOpen(p) },
                 ) {
                     Text(
-                        text = "打开",
+                        text = if (spec.unavailable != null) "不适用" else "打开",
                         color = colors.textSecondary,
                         fontSize = FoliaType.hint,
                     )
@@ -667,36 +702,136 @@ private fun AppearanceDeviceSection(deviceViewModel: DeviceProfileViewModel) {
                 steps = (AndroidLayout.UI_SCALE_MAX - AndroidLayout.UI_SCALE_MIN) / AndroidLayout.UI_SCALE_STEP - 1,
             )
         }
-        FoliaSettingBlock(title = "方向", subtitle = "默认竖屏；横屏手机进入紧凑档") {
+        FoliaSettingBlock(
+            title = "方向",
+            subtitle = "跟随系统时由系统的自动旋转开关决定；横屏手机进入紧凑档",
+        ) {
             FoliaSegmented(
                 options = Orientation.entries,
                 selected = profile.orientation,
                 onSelect = deviceViewModel::setOrientation,
-                label = { if (it == Orientation.PORTRAIT) "竖屏" else "横屏" },
+                label = {
+                    when (it) {
+                        Orientation.AUTO -> "跟随系统"
+                        Orientation.PORTRAIT -> "竖屏"
+                        Orientation.LANDSCAPE -> "横屏"
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
     }
 }
 
-/** 通用渲染：按注册表把每一项画成对应控件，值直连 DataStore。 */
+/**
+ * 通用渲染：按注册表把每一项画成对应控件，值直连 DataStore。
+ *
+ * [SettingsPage.folds] 里的项从平铺列表摘出来，页尾各成一张折叠卡（对应 sonnet `FoldedGroup`）；
+ * 折叠组内的行一律 `first = false`，由行自己画顶部 hairline。
+ */
 @Composable
 private fun SpecList(
-    specs: List<SettingSpec>,
+    page: SettingsPage,
     values: Map<String, String>,
     onChange: (String, String) -> Unit,
     firstGroup: Boolean = false,
 ) {
+    val visible = page.specs.filter { it.visible(values) }
+    // 本端生效的项照常铺；不能生效的收进页底折叠组（见 SettingSpec.unavailable 的说明）。
+    val active = visible.filter { it.unavailable == null }
+    val blocked = visible.filter { it.unavailable != null }
+    val foldedIds = page.folds.flatMap { it.ids }.toSet()
     FoliaSettingsGroup(bare = true, first = firstGroup) {
-        specs.filter { it.visible(values) }.forEachIndexed { index, spec ->
-            when (spec.kind) {
-                SettingKind.TOGGLE -> ToggleItem(spec, values, onChange, first = index == 0)
-                SettingKind.SEGMENTED -> SegmentedItem(spec, values, onChange, first = index == 0)
-                SettingKind.SLIDER -> SliderItem(spec, values, onChange, first = index == 0)
-                SettingKind.SELECT -> SelectItem(spec, values, onChange, first = index == 0)
-                SettingKind.PICTURE -> PictureItem(spec, values, onChange, first = index == 0)
+        active.filterNot { it.id in foldedIds }.forEachIndexed { index, spec ->
+            SpecItem(spec, values, onChange, first = index == 0)
+        }
+    }
+    page.folds.forEach { fold ->
+        val items = fold.ids.mapNotNull { id -> active.firstOrNull { it.id == id } }
+        if (items.isEmpty()) return@forEach
+        FoliaFoldedGroup(title = fold.title) {
+            items.forEach { spec -> SpecItem(spec, values, onChange, first = false) }
+        }
+    }
+    if (blocked.isNotEmpty()) {
+        FoliaFoldedGroup(title = "本端不适用 ${blocked.size} 项") {
+            blocked.forEachIndexed { index, spec ->
+                UnavailableItem(spec, first = index == 0)
             }
         }
+    }
+}
+
+/**
+ * 「本端不适用」行：**不画开关**，只写标题与原因。
+ *
+ * 这些项来自 sonnet 的设置表，但本端没有对应能力（歌词层、舞台、引擎交叉淡化…）。
+ * 画一个能拨却不改变任何东西的开关是假控件；直接删掉又会让用户找不到。
+ * 所以收进折叠组并逐条说明——点开能看到"为什么"，关着时不占页面注意力。
+ */
+/**
+ * 集成页里 sonnet 有、本端没有的五组（2026-12-05 登记）。
+ *
+ * 与设置项的「本端不适用」同一处理方式：不画能拨的开关，逐条写明缺什么。
+ * 将来接上同步 / 舞台 / 歌词层，删掉对应一行即可。
+ */
+@Composable
+private fun IntegrationUnavailable() {
+    val colors = FoliaTheme.colors
+    val rows = listOf(
+        "同步服务器" to "本端没有同步服务端，也没有跨设备同步协议；曲库与设置只留在本机",
+        "舞台模式（OBS / 直播）" to "没有 OBS 浏览器源与直播图层，舞台模式无处输出",
+        "Discord 状态" to "桌面应用专有的 Rich Presence，安卓端没有",
+        "歌词接口 / 系统歌词" to "本端未实现歌词渲染层，Lyricon 与 ColorOS 锁屏歌词没有数据源",
+        "背景与字体市场" to "本端没有内容商店，字体与背景随主题包分发",
+    )
+    FoliaFoldedGroup(title = "本端不适用 ${rows.size} 项") {
+        rows.forEachIndexed { index, (title, reason) ->
+            FoliaSettingRow(
+                title = title,
+                subtitle = reason,
+                enabled = false,
+                first = index == 0,
+                trailing = {
+                    Text("不适用", color = colors.textTertiary, fontSize = FoliaType.tag)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun UnavailableItem(spec: SettingSpec, first: Boolean) {
+    val colors = FoliaTheme.colors
+    FoliaSettingRow(
+        title = spec.title,
+        subtitle = spec.unavailable,
+        enabled = false,
+        first = first,
+        trailing = {
+            Text(
+                text = "不适用",
+                color = colors.textTertiary,
+                fontSize = FoliaType.tag,
+            )
+        },
+    )
+}
+
+@Composable
+private fun SpecItem(
+    spec: SettingSpec,
+    values: Map<String, String>,
+    onChange: (String, String) -> Unit,
+    first: Boolean,
+) {
+    when (spec.kind) {
+        SettingKind.TOGGLE -> ToggleItem(spec, values, onChange, first = first)
+        SettingKind.SEGMENTED -> SegmentedItem(spec, values, onChange, first = first)
+        SettingKind.SLIDER -> SliderItem(spec, values, onChange, first = first)
+        SettingKind.SELECT -> SelectItem(spec, values, onChange, first = first)
+        SettingKind.PICTURE -> PictureItem(spec, values, onChange, first = first)
+        SettingKind.COLOR -> ColorItem(spec, values, onChange, first = first)
     }
 }
 
@@ -768,15 +903,38 @@ private fun SelectItem(
     first: Boolean,
 ) {
     val current = valueOf(spec, values)
-    FoliaSettingBlock(title = spec.title, subtitle = spec.subtitle, first = first) {
-        FoliaChipRow(
-            options = spec.options,
-            selected = spec.options.firstOrNull { it.value == current } ?: spec.options.first(),
-            onSelect = { onChange(spec.id, it.value) },
-            label = { it.label },
+    FoliaSettingRow(title = spec.title, subtitle = spec.subtitle, first = first) {
+        FoliaSelect(
+            value = current,
+            options = spec.options.map { FoliaSelectOption(it.value, it.label) },
+            onSelect = { onChange(spec.id, it) },
         )
     }
 }
+
+@Composable
+private fun ColorItem(
+    spec: SettingSpec,
+    values: Map<String, String>,
+    onChange: (String, String) -> Unit,
+    first: Boolean,
+) {
+    val current = valueOf(spec, values)
+    FoliaSettingBlock(title = spec.title, subtitle = spec.subtitle, first = first) {
+        FoliaColorPicker(
+            value = current,
+            onChange = { onChange(spec.id, it) },
+            swatches = COLOR_SWATCHES,
+            areaHeight = 128.dp,
+        )
+    }
+}
+
+/** 取色器的推荐色：暗底、纯色与几个常用强调色（对应 ColorField 的 `swatches`）。 */
+private val COLOR_SWATCHES = listOf(
+    "#161419", "#000000", "#ffffff", "#ef4444", "#f59e0b", "#22c55e",
+    "#38bdf8", "#a855f7", "#e879f9", "#94a3b8",
+)
 
 @Composable
 private fun PictureItem(

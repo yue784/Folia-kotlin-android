@@ -29,16 +29,24 @@ enum class DeviceType(val storageValue: String) {
     }
 }
 
-/** 屏幕方向锁定（持久化键 `folia_android_phone_fit_orientation`，默认 portrait）。 */
+/**
+ * 屏幕方向（持久化键 `folia_android_phone_fit_orientation`，**默认跟随系统**）。
+ *
+ * [AUTO] 才尊重系统的「自动旋转」开关：开了跟随传感器、关了保持当前。早期只有
+ * 竖屏 / 横屏两档，等于强制锁定，系统自动旋转被应用压掉——这是必须修的行为缺陷，
+ * 不是风格选择。老记录里存的是 `portrait`/`landscape`，语义不变；只有空值改判 AUTO。
+ */
 enum class Orientation(val storageValue: String) {
+    AUTO("auto"),
     PORTRAIT("portrait"),
     LANDSCAPE("landscape"),
     ;
 
     companion object {
         fun fromStorage(value: String?): Orientation = when (value) {
+            PORTRAIT.storageValue -> PORTRAIT
             LANDSCAPE.storageValue -> LANDSCAPE
-            else -> PORTRAIT
+            else -> AUTO
         }
     }
 }
@@ -52,7 +60,7 @@ enum class Orientation(val storageValue: String) {
 data class DeviceProfile(
     val deviceType: DeviceType? = null,
     val uiScale: Int? = null,
-    val orientation: Orientation = Orientation.PORTRAIT,
+    val orientation: Orientation = Orientation.AUTO,
 ) {
     /** 实际生效设备类型（含自动判定）。 */
     fun resolvedType(shortSideDp: Float): DeviceType =

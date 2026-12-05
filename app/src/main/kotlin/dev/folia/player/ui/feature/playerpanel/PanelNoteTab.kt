@@ -51,6 +51,8 @@ fun PanelNoteTab(
     note: Flow<String>,
     onSave: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** 「清空当前速记」由命令面板触发：值一变就把输入框重置并撤销未落盘的编辑。 */
+    resetSignal: Int = 0,
 ) {
     val colors = FoliaTheme.colors
     val trackId = track?.id
@@ -60,8 +62,9 @@ fun PanelNoteTab(
         value = ""
         if (trackId != null) note.collect { value = it }
     }
-    var text by remember(trackId) { mutableStateOf(saved) }
-    var dirty by remember(trackId) { mutableStateOf(false) }
+    // resetSignal 变化 = 外部要求清空：连本地未落盘的草稿一起丢，不能只改存储。
+    var text by remember(trackId, resetSignal) { mutableStateOf(if (resetSignal > 0) "" else saved) }
+    var dirty by remember(trackId, resetSignal) { mutableStateOf(false) }
 
     // 存储侧变化（首次读到、或另一处改过）时同步到输入框；正在打字时不抢字。
     LaunchedEffect(saved, trackId) {

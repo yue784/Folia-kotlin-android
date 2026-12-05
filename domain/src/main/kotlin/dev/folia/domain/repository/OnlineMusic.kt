@@ -63,6 +63,14 @@ interface OnlineMusicProvider {
     val search: OnlineSearchProvider?
     val playback: OnlinePlaybackProvider?
     val lyrics: OnlineLyricsProvider?
+
+    /**
+     * 此刻能不能用（默认 true）。
+     *
+     * Navidrome 这类"要先在设置里填服务器地址"的平台，没配置时**平台还存在**（这样设置页能配置、
+     * 注册表不用反复增删），但不能出现在搜索来源里——否则用户点进去得到的是一个必然失败的来源。
+     */
+    val isReadyForUse: Boolean get() = true
 }
 
 /**

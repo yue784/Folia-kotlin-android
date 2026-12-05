@@ -1,6 +1,7 @@
 package dev.folia.player.ui.feature.playerpanel
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,31 +16,47 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Nightlight
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.folia.domain.account.RowStatus
+import dev.folia.domain.account.rowStatus
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.RepeatMode
+import dev.folia.domain.model.ThemeSource
 import dev.folia.domain.model.Track
+import dev.folia.player.ui.account.AccountViewModel
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaSegmented
 import dev.folia.player.ui.kit.FoliaSlider
 import dev.folia.player.ui.kit.FoliaTextButton
+import dev.folia.player.ui.kit.FoliaToggle
 import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.kit.sampleCoverFor
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSize
@@ -117,7 +134,13 @@ private fun PanelMetaRow(label: String, value: String) {
     }
 }
 
-/** 控制页签：音量 / 循环 / 随机 / 外观入口（契约 17 号 §2 controls）。 */
+/**
+ * 控制页签（契约 06 §9.6，装配对齐 sonnet `ControlsTab.tsx`）：
+ * 音量 → 睡眠定时 → 主题来源 → 主题名与亮暗 → HUD 投影 → 循环 → 队列 → 透明背景 → 调音台。
+ *
+ * 只装配不持状态：每个控件都是「值 + 回调」，写设置与真实生效由调用方负责。
+ * sonnet 里附带的「生成 AI 主题 / 匹配 MV / 云端同步」需要在线服务，本端按范围不画假按钮。
+ */
 @Composable
 fun PanelControlsTab(
     volume: Float,
@@ -126,6 +149,27 @@ fun PanelControlsTab(
     onRepeatMode: (RepeatMode) -> Unit,
     onShuffle: () -> Unit,
     onOpenAppearance: () -> Unit,
+    onOpenConsole: () -> Unit,
+    /** 睡眠定时：null = 未开启；值 = 到点时间戳。 */
+    sleepDeadline: Long? = null,
+    onStartSleep: (Int) -> Unit = {},
+    onCancelSleep: () -> Unit = {},
+    /** 主题来源（sonnet `ThemeSourceRow`）：默认 / AI / 自定义，AI 与无自定义主题时置灰占位。 */
+    themeSource: ThemeSource = ThemeSource.DEFAULT,
+    hasCustomTheme: Boolean = false,
+    onSelectThemeSource: (ThemeSource) -> Unit = {},
+    onOpenThemeEditor: () -> Unit = {},
+    /** 主题名与亮暗（sonnet `ThemeNameRow`，AI/MV 两键因无在线服务不画）。 */
+    themeName: String = "",
+    isDaylight: Boolean = false,
+    onSelectDaylight: (Boolean) -> Unit = {},
+    /** HUD 投影（sonnet `HdrProjectionRow`）：active 含倒计时中，remaining > 0 显示还剩几秒。 */
+    hudActive: Boolean = false,
+    hudRemaining: Int = 0,
+    onToggleHud: (Boolean) -> Unit = {},
+    /** 播放页透明背景（sonnet `AppearanceSection` 末行）。 */
+    transparentBackground: Boolean = false,
+    onToggleTransparentBackground: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
@@ -147,6 +191,125 @@ fun PanelControlsTab(
         }
 
         Spacer(Modifier.height(FoliaSpacing.md))
+        PanelSectionLabel("睡眠定时")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (sleepDeadline == null) "未开启" else "到点自动暂停",
+                color = if (sleepDeadline == null) colors.textTertiary else colors.accent,
+                fontSize = FoliaType.tag,
+                modifier = Modifier.weight(1f),
+            )
+            listOf(15, 30, 60).forEach { minutes ->
+                FoliaTextButton(
+                    text = "$minutes 分",
+                    onClick = { onStartSleep(minutes) },
+                    color = colors.textSecondary,
+                )
+            }
+            if (sleepDeadline != null) {
+                FoliaTextButton(text = "关闭", onClick = onCancelSleep, color = colors.textSecondary)
+            }
+        }
+
+        // ---- 主题来源（ThemeSourceRow）----
+        Spacer(Modifier.height(FoliaSpacing.md))
+        PanelSectionLabel("主题来源")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FoliaSegmented(
+                options = THEME_SOURCES,
+                selected = themeSource,
+                onSelect = onSelectThemeSource,
+                label = { source -> source.label },
+                // 自定义主题不存在时保留格子但置灰（sonnet：整格消失会让这一行宽度跳变）。
+                optionEnabled = { source ->
+                    when (source) {
+                        ThemeSource.DEFAULT -> true
+                        ThemeSource.CUSTOM -> hasCustomTheme
+                        ThemeSource.AI -> false
+                    }
+                },
+                leading = { source ->
+                    SourceDot(
+                        color = when (source) {
+                            ThemeSource.DEFAULT -> colors.background
+                            ThemeSource.CUSTOM -> if (hasCustomTheme) colors.accent else null
+                            ThemeSource.AI -> null
+                        },
+                    )
+                },
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(FoliaSpacing.sm))
+            FoliaIconButton(
+                icon = Icons.Filled.Palette,
+                contentDescription = "编辑当前主题",
+                onClick = onOpenThemeEditor,
+            )
+        }
+
+        // ---- 主题名 + 亮暗（ThemeNameRow）----
+        Spacer(Modifier.height(FoliaSpacing.sm))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = themeName,
+                color = colors.textSecondary,
+                fontSize = FoliaType.row,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            FoliaSegmented(
+                options = listOf(true, false),
+                selected = isDaylight,
+                onSelect = onSelectDaylight,
+                label = { daylight -> if (daylight) "日光" else "夜光" },
+                leading = { daylight ->
+                    Icon(
+                        imageVector = if (daylight) Icons.Filled.WbSunny else Icons.Filled.Nightlight,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                },
+                iconOnly = true,
+                fill = false,
+            )
+        }
+
+        // ---- HUD 投影（HdrProjectionRow）----
+        Spacer(Modifier.height(FoliaSpacing.sm))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Filled.BrightnessHigh,
+                contentDescription = null,
+                tint = if (hudActive) colors.accent else colors.textTertiary,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(FoliaSpacing.sm))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("HUD 投影", color = colors.primary, fontSize = FoliaType.row)
+                Text(
+                    text = if (hudRemaining > 0) "${hudRemaining} 秒后生效" else "横屏 · 最亮 · 镜像",
+                    color = if (hudRemaining > 0) colors.accent else colors.textTertiary,
+                    fontSize = FoliaType.tag,
+                )
+            }
+            if (hudRemaining > 0) {
+                FoliaTextButton(
+                    text = "取消",
+                    onClick = { onToggleHud(false) },
+                    color = colors.textSecondary,
+                )
+            }
+            FoliaToggle(checked = hudActive, onCheckedChange = onToggleHud)
+        }
+        Text(
+            text = "屏幕朝上放着，画面经挡风玻璃反射回来才是正的 —— 关掉即还原。",
+            color = colors.textTertiary,
+            fontSize = FoliaType.tag,
+        )
+
+        Spacer(Modifier.height(FoliaSpacing.lg))
         PanelSectionLabel("循环")
         FoliaSegmented(
             options = listOf(RepeatMode.OFF, RepeatMode.ALL, RepeatMode.ONE),
@@ -167,6 +330,72 @@ fun PanelControlsTab(
             FoliaTextButton(text = "打乱队列", onClick = onShuffle)
             FoliaTextButton(text = "外观与动画", onClick = onOpenAppearance)
         }
+
+        // ---- 播放页透明背景（AppearanceSection 末行）----
+        Spacer(Modifier.height(FoliaSpacing.md))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "播放页背景透明",
+                color = colors.primary,
+                fontSize = FoliaType.row,
+                modifier = Modifier.weight(1f),
+            )
+            FoliaToggle(
+                checked = transparentBackground,
+                onCheckedChange = onToggleTransparentBackground,
+            )
+        }
+
+        // 「音频效果」格（sonnet SoundTiles 的同一入口）：调音台是 Sheet，不是页签。
+        Spacer(Modifier.height(FoliaSpacing.md))
+        PanelSectionLabel("声音")
+        FoliaTextButton(
+            text = "音频效果 · 调音台",
+            onClick = onOpenConsole,
+            color = colors.onAccent,
+            container = colors.accent,
+            horizontalPadding = 14.dp,
+            verticalPadding = 8.dp,
+        )
+    }
+}
+
+/** 主题来源三档（顺序与 sonnet `ThemeSourceRow` 一致：默认 / AI / 自定义）。 */
+private val THEME_SOURCES = listOf(ThemeSource.DEFAULT, ThemeSource.AI, ThemeSource.CUSTOM)
+
+private val ThemeSource.label: String
+    get() = when (this) {
+        ThemeSource.DEFAULT -> "默认"
+        ThemeSource.AI -> "AI"
+        ThemeSource.CUSTOM -> "自定义"
+    }
+
+/**
+ * 来源色点（sonnet `SourceDot`）：有色 = 实心点 + 一圈内描边；无 = 虚线空心圈。
+ * 直径 8dp，与 sonnet `h-2 w-2` 同尺寸。
+ */
+@Composable
+private fun SourceDot(color: Color?) {
+    val colors = FoliaTheme.colors
+    Canvas(modifier = Modifier.size(8.dp)) {
+        val radius = size.minDimension / 2f
+        if (color != null) {
+            drawCircle(color = color, radius = radius)
+            drawCircle(
+                color = colors.outline,
+                radius = radius,
+                style = Stroke(width = 0.6.dp.toPx()),
+            )
+        } else {
+            drawCircle(
+                color = colors.textTertiary,
+                radius = radius - 0.5.dp.toPx(),
+                style = Stroke(
+                    width = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(1.6f, 1.6f), 0f),
+                ),
+            )
+        }
     }
 }
 
@@ -184,6 +413,8 @@ fun PanelQueueTab(
     onRemoveAt: (Int) -> Unit,
     onShuffle: () -> Unit,
     onClear: () -> Unit,
+    onOpenWall: () -> Unit = {},
+    onOpenScratchpad: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
@@ -223,6 +454,31 @@ fun PanelQueueTab(
             return@Column
         }
 
+        // 队列的两个出口（sonnet queue 页签的 Lattice / 速记簿入口）。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+        ) {
+            FoliaTextButton(
+                text = "队列拼贴",
+                onClick = onOpenWall,
+                color = colors.textSecondary,
+                container = colors.fill,
+                horizontalPadding = 10.dp,
+                verticalPadding = 5.dp,
+            )
+            FoliaTextButton(
+                text = "速记簿",
+                onClick = onOpenScratchpad,
+                color = colors.textSecondary,
+                container = colors.fill,
+                horizontalPadding = 10.dp,
+                verticalPadding = 5.dp,
+            )
+        }
+
         queue.forEachIndexed { index, track ->
             PanelQueueRow(
                 track = track,
@@ -256,7 +512,7 @@ private fun PanelQueueRow(
             .height(FoliaSize.queueRow)
             .clip(RoundedCornerShape(FoliaRadius.sm))
             .background(if (isCurrent) colors.fill else Color.Transparent)
-            .foliaClickable(onClick = onPlay)
+            .foliaTap(onClick = onPlay)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -324,10 +580,120 @@ private fun PanelQueueRow(
     }
 }
 
-/** 音质页签（本地形态，契约 17 号 §2 account）。 */
+/**
+ * 账户页签（对应 sonnet `panelTab/AccountTab.tsx`）。
+ *
+ * 这一页以前被偷换成了"音质 + 播放链读数"（契约 07 §4.1 的 L5）。现在按原版分成三段：
+ *   1. 账号：谁登录着 / 没人登录 / 登录失效——带登录或登出入口；
+ *   2. 默认音质：五档一行（视频平台是画质，但这一版只有音乐平台，恒为音质）；
+ *   3. 播放链：原来那四行读数**保留**（不砍已有信息），只是退到第三段。
+ */
 @Composable
-fun PanelAccountTab(snapshot: PlaybackSnapshot, modifier: Modifier = Modifier) {
+fun PanelAccountTab(
+    snapshot: PlaybackSnapshot,
+    modifier: Modifier = Modifier,
+    accountViewModel: dev.folia.player.ui.account.AccountViewModel = hiltViewModel(),
+) {
+    val colors = FoliaTheme.colors
+    val accountState by accountViewModel.state.collectAsStateWithLifecycle()
+    val active = accountState.rows.firstOrNull { it.providerId == accountState.activeProviderId }
+    val status = active?.let { rowStatus(it) }
+    val signedIn = status == RowStatus.SIGNED_IN
+    val ranOut = status == RowStatus.RAN_OUT
+
     Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(colors.fill),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = (active?.user?.nickname ?: active?.displayName.orEmpty()).take(1).uppercase(),
+                    color = colors.primary,
+                    fontSize = FoliaType.tag,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(Modifier.width(FoliaSpacing.sm))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = when {
+                        signedIn -> active?.user?.nickname ?: active?.displayName.orEmpty()
+                        ranOut -> "登录已过期"
+                        else -> "未登录"
+                    },
+                    color = colors.primary,
+                    fontSize = FoliaType.row,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = when {
+                        signedIn -> "${active?.displayName.orEmpty()} · 已登录"
+                        ranOut -> "${active?.displayName.orEmpty()} · 需要重新登录"
+                        else -> "登录后可以搜到在线曲库"
+                    },
+                    color = if (ranOut) colors.warn else colors.textTertiary,
+                    fontSize = FoliaType.tag,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (signedIn) {
+                FoliaIconButton(
+                    icon = Icons.Filled.ExitToApp,
+                    contentDescription = "登出",
+                    onClick = { accountViewModel.signOut() },
+                    size = FoliaSizeSmall,
+                    iconSize = 15.dp,
+                    tint = colors.textSecondary,
+                )
+            } else {
+                FoliaTextButton(
+                    text = if (ranOut) "重新登录" else "登录",
+                    onClick = { accountViewModel.openLogin(accountState.activeProviderId) },
+                    color = colors.onAccent,
+                    container = colors.accent,
+                    horizontalPadding = 12.dp,
+                    verticalPadding = 6.dp,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(FoliaSpacing.md))
+        Text(text = "默认音质", color = colors.textTertiary, fontSize = FoliaType.tag)
+        Spacer(Modifier.height(6.dp))
+        FoliaSegmented(
+            options = dev.folia.player.ui.account.AudioQuality.VALUES,
+            selected = accountState.quality,
+            onSelect = { accountViewModel.setQuality(it) },
+            label = { value ->
+                dev.folia.player.ui.account.AudioQuality.LEVELS.firstOrNull { it.first == value }?.second ?: value
+            },
+        )
+        if (signedIn) {
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            FoliaTextButton(
+                text = "重新检查登录",
+                onClick = { accountViewModel.recheckAccount() },
+                color = colors.textSecondary,
+                container = colors.fill,
+                horizontalPadding = 12.dp,
+                verticalPadding = 7.dp,
+            )
+        }
+
+        Spacer(Modifier.height(FoliaSpacing.md))
+        Text(text = "播放链", color = colors.textTertiary, fontSize = FoliaType.tag)
         PanelMetaRow("音源", "本地曲库")
         PanelMetaRow("输出路由", snapshot.outputRoute.name)
         PanelMetaRow("采样延迟", "${snapshot.latencyMs} ms")
@@ -335,9 +701,15 @@ fun PanelAccountTab(snapshot: PlaybackSnapshot, modifier: Modifier = Modifier) {
     }
 }
 
-/** 文件夹页签（本地曲库信息，契约 17 号 §2 local）。 */
+/**
+ * 文件夹页签（契约 06 §2.1 `local`）：本地曲库信息 + 当前曲目的来源。
+ *
+ * sonnet 没有独立的「来源」页签——来源行属于 local / navi / onlineLyrics 三个分支各自的内容骨架
+ * （`sidePanel.surface.tsx:462-509` 的 `SourceRows`）。所以这里把原来单列的 SOURCE 页签并进本地页签。
+ */
 @Composable
 fun PanelLocalTab(
+    track: Track?,
     trackCount: Int,
     scanning: Boolean,
     onRefresh: () -> Unit,
@@ -345,6 +717,22 @@ fun PanelLocalTab(
 ) {
     val colors = FoliaTheme.colors
     Column(modifier = modifier.fillMaxWidth()) {
+        if (track != null) {
+            val added = remember(track.dateAddedSeconds) {
+                if (track.dateAddedSeconds <= 0) {
+                    "未知"
+                } else {
+                    SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(track.dateAddedSeconds * 1000))
+                }
+            }
+            PanelSectionLabel("当前曲目来源")
+            PanelMetaRow("音源", "本地媒体库")
+            PanelMetaRow("位置", track.folderPath.ifBlank { "—" })
+            PanelMetaRow("艺术家", track.artist.ifBlank { "—" })
+            PanelMetaRow("时长", formatClock(track.durationMs))
+            PanelMetaRow("加入", added)
+            Spacer(Modifier.height(FoliaSpacing.sm))
+        }
         PanelMetaRow("本地曲目", "$trackCount 首")
         PanelMetaRow("扫描状态", if (scanning) "扫描中…" else "已就绪")
         Spacer(Modifier.height(FoliaSpacing.sm))
@@ -364,47 +752,49 @@ fun PanelLocalTab(
 }
 
 /**
- * 来源页签：这一版只有本地媒体库，就如实写「本地」，并把能核对的信息列出来。
+ * 在线页签（契约 06 §2.1 `navi`）：Navidrome 已登录时出现。
  *
- * 不写「多音源接口缺失」之类的文案——在线音源已整块回退，页面上不该留一个
- * 指向不存在的功能的说明。等恢复在线音源时，这里再按 [Track] 的来源字段分支。
+ * 内容与 sonnet 的 `SourceRows` 同构：来源名 / 服务器 / 账号 / 状态，加一颗「搜索在线曲库」。
+ * 没登录时这一页根本不会出现在页签栏里（[PanelTab.visible] 决定），所以这里不做"未登录"分支。
  */
 @Composable
-fun PanelSourceTab(
-    track: Track?,
+fun PanelNaviTab(
+    onSearchOnline: () -> Unit,
     modifier: Modifier = Modifier,
+    accountViewModel: AccountViewModel = hiltViewModel(),
 ) {
     val colors = FoliaTheme.colors
-    if (track == null) {
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .height(140.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(text = "未在播放", color = colors.textSecondary, fontSize = FoliaType.row)
-        }
-        return
-    }
-    val added = remember(track.dateAddedSeconds) {
-        if (track.dateAddedSeconds <= 0) {
-            "未知"
-        } else {
-            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(track.dateAddedSeconds * 1000))
-        }
-    }
+    val state by accountViewModel.state.collectAsStateWithLifecycle()
+    val navidrome = state.navidrome
+    val config = navidrome.config
     Column(modifier = modifier.fillMaxWidth()) {
-        PanelMetaRow("音源", "本地媒体库")
-        PanelMetaRow("位置", track.folderPath.ifBlank { "—" })
-        PanelMetaRow("专辑", track.album.ifBlank { "—" })
-        PanelMetaRow("艺术家", track.artist.ifBlank { "—" })
-        PanelMetaRow("时长", formatClock(track.durationMs))
-        PanelMetaRow("加入", added)
+        PanelSectionLabel("在线来源")
+        PanelMetaRow("平台", "Navidrome")
+        PanelMetaRow("服务器", config?.serverUrl?.trimEnd('/')?.ifBlank { "—" } ?: "—")
+        PanelMetaRow("账号", config?.username?.ifBlank { "—" } ?: "—")
+        PanelMetaRow(
+            "状态",
+            when {
+                navidrome.authExpired -> "登录已过期"
+                navidrome.signedIn -> "已登录"
+                else -> "未配置"
+            },
+        )
+        Spacer(Modifier.height(FoliaSpacing.sm))
+        FoliaTextButton(
+            text = "搜索在线曲库",
+            onClick = onSearchOnline,
+            color = colors.onAccent,
+            container = colors.accent,
+            horizontalPadding = 12.dp,
+            verticalPadding = 6.dp,
+        )
         Spacer(Modifier.height(FoliaSpacing.sm))
         Text(
-            text = "文件来自本机媒体库，不经过网络。",
+            text = "在线来源只提供搜索与播放（契约 07）：不列专辑 / 歌手 / 歌单，服务器没声明这些能力。",
             color = colors.textTertiary,
             fontSize = FoliaType.tag,
+            lineHeight = FoliaType.tagLineHeight,
         )
     }
 }

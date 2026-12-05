@@ -1,6 +1,7 @@
 package dev.folia.player
 
 import android.content.pm.ActivityInfo
+import android.graphics.drawable.ColorDrawable
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.WindowManager
@@ -9,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -17,16 +19,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import dagger.hilt.android.AndroidEntryPoint
@@ -34,39 +37,74 @@ import dev.folia.domain.device.AndroidLayout
 import dev.folia.domain.device.Orientation
 import dev.folia.domain.model.AppCommand
 import dev.folia.domain.model.LibrarySuiteId
+import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.PlaybackEntryView
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.ThemeMode
+import dev.folia.domain.model.Playlist
 import dev.folia.domain.model.Track
 import dev.folia.domain.model.isBravaisActive
+import dev.folia.domain.sorting.describeLocalSort
+import dev.folia.domain.navigation.CollectionNavigationSnapshot
+import dev.folia.domain.navigation.CollectionOrigin
 import dev.folia.player.service.PlaybackService
-import dev.folia.player.state.home.HomeCard
-import dev.folia.player.state.home.HomeCardType
+import dev.folia.player.state.collection.CollectionNavController
+import dev.folia.player.state.collection.CollectionNavSaver
+import dev.folia.player.state.collection.LocalCollections
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.insets.ProvidePhoneInsets
 import dev.folia.player.ui.insets.ProvideUiScale
+import dev.folia.domain.model.HudProjection
+import dev.folia.player.ui.player.HudProjectionViewModel
 import dev.folia.player.ui.player.PlayerScreen
 import dev.folia.player.ui.feature.morph.LocalMorphFlight
 import dev.folia.player.ui.feature.morph.MorphFlightController
 import dev.folia.player.ui.feature.morph.MorphFlightOverlay
-import dev.folia.player.ui.screen.home.BravaisCollectionScreen
-import dev.folia.player.ui.screen.home.CollectionScreen
+import dev.folia.player.ui.screen.home.CollectionSurfaceHost
+import dev.folia.player.ui.screen.home.DirectoryScreen
 import dev.folia.player.ui.screen.command.CommandEntry
 import dev.folia.player.ui.screen.command.CommandPalette
+import dev.folia.player.ui.screen.command.ArtistAction
+import dev.folia.player.ui.screen.command.GridAction
+import dev.folia.player.state.home.LocalSection
+import dev.folia.player.ui.screen.command.DirectoryAction
+import dev.folia.player.ui.screen.command.LocalArtistSurface
+import dev.folia.player.ui.screen.command.LocalDirectorySurface
+import dev.folia.player.ui.screen.command.LocalPanelSurface
+import dev.folia.player.ui.screen.command.LocalScratchpadSurface
+import dev.folia.player.ui.screen.command.PageSurfaceScope
+import dev.folia.player.ui.screen.command.PanelAction
+import dev.folia.player.ui.screen.command.ScratchpadAction
+import dev.folia.player.ui.screen.command.GridLookSurface
+import dev.folia.player.ui.screen.command.GridSurfaceScope
+import dev.folia.player.ui.screen.command.LocalGridSurface
+import dev.folia.player.ui.screen.command.MotionSurface
+import dev.folia.player.ui.screen.command.PosterTintSurface
+import dev.folia.player.ui.screen.command.QueueSurface
+import dev.folia.player.ui.screen.command.SearchSurface
+import dev.folia.player.ui.screen.command.SleepTimerSurface
+import dev.folia.player.ui.screen.command.SuiteSurface
+import dev.folia.player.ui.screen.command.VolumeSurface
+import dev.folia.player.ui.screen.command.WallLookSurface
+import dev.folia.player.ui.account.AccountViewModel
+import dev.folia.player.ui.account.LoginWindow
 import dev.folia.player.ui.screen.home.HomeScreen
 import dev.folia.player.ui.screen.lattice.LatticeScreen
+import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
+import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.search.SearchScreen
 import dev.folia.player.ui.settings.SettingsScreen
 import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.settings.ThemeViewModel
 import dev.folia.player.ui.state.device.DeviceProfileViewModel
 import dev.folia.player.ui.state.suite.LibrarySuiteViewModel
+import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaThemeRoot
+import dev.folia.player.ui.theme.resolveTheme
 import dev.folia.player.ui.theme.LocalPerformanceMode
 import dev.folia.player.ui.theme.LocalReducedMorph
 import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
 import dev.folia.player.ui.theme.LocalReducedMotion
-import dev.folia.player.ui.tone.ToneScreen
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -88,6 +126,9 @@ class MainActivity : ComponentActivity() {
             val dynamicAccent by themeViewModel.dynamicAccent.collectAsStateWithLifecycle()
             val deviceProfile by deviceViewModel.profile.collectAsStateWithLifecycle()
             val settings by settingsViewModel.values.collectAsStateWithLifecycle()
+            // HUD 投影是窗口级效果（横屏 / 最亮 / 镜像），状态与播放页共用同一实例。
+            val hudProjection: HudProjectionViewModel = hiltViewModel()
+            val hudActive by hudProjection.active.collectAsStateWithLifecycle()
 
             val configuration = LocalConfiguration.current
             val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -96,11 +137,55 @@ class MainActivity : ComponentActivity() {
             val roomy = AndroidLayout.isRoomy(resolvedType, landscape)
             val uiScalePercent = AndroidLayout.effectiveUiScale(deviceProfile, shortSideDp, landscape)
 
-            // 方向锁定（契约 §2.4）：默认 portrait；用户可强制横屏。
-            LaunchedEffect(deviceProfile.orientation) {
-                requestedOrientation = when (deviceProfile.orientation) {
-                    Orientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    Orientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            // 方向（契约 §2.4）：默认「跟随系统」——必须用 SCREEN_ORIENTATION_USER，
+            // 它才尊重系统「自动旋转」开关（开=跟随传感器，关=保持当前）。
+            // 用 SCREEN_ORIENTATION_UNSPECIFIED / PORTRAIT 都会把自动旋转压掉。
+            // HUD 投影期间压过用户偏好：镜头要贴着挡风玻璃，必须是横屏。
+            LaunchedEffect(deviceProfile.orientation, hudActive) {
+                requestedOrientation = when {
+                    hudActive -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    deviceProfile.orientation == Orientation.AUTO ->
+                        ActivityInfo.SCREEN_ORIENTATION_USER
+                    deviceProfile.orientation == Orientation.PORTRAIT ->
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    else -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                }
+            }
+
+            // 系统栏图标与窗口底色要跟着主题走：否则浅色主题下是白图标压在白底上（看不见），
+            // 且转场缝里会漏出 themes.xml 写死的深色。
+            // 图标只有黑白两态、没法渐变，所以**延到过渡半程再翻**，与 isDark 分支同一时机。
+            val effectiveDark = when (themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+            }
+            val resolvedTheme = resolveTheme(themeMode)
+            var barsDark by remember { mutableStateOf(effectiveDark) }
+            LaunchedEffect(effectiveDark) {
+                if (barsDark == effectiveDark) return@LaunchedEffect
+                delay(300)
+                barsDark = effectiveDark
+            }
+            LaunchedEffect(barsDark) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !barsDark
+                controller.isAppearanceLightNavigationBars = !barsDark
+            }
+            LaunchedEffect(resolvedTheme.background) {
+                window.setBackgroundDrawable(
+                    ColorDrawable(androidx.compose.ui.graphics.Color(resolvedTheme.background).toArgb()),
+                )
+            }
+
+            // HUD 投影的亮度：开启时顶满，关闭还原系统亮度（BRIGHTNESS_OVERRIDE_NONE）。
+            LaunchedEffect(hudActive) {
+                window.attributes = window.attributes.apply {
+                    screenBrightness = if (hudActive) {
+                        HudProjection.BRIGHTNESS_MAX
+                    } else {
+                        WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    }
                 }
             }
 
@@ -183,37 +268,9 @@ class MainActivity : ComponentActivity() {
 }
 
 /** 顶层目的地：页面之间只通过回调通信，互不持有对方；返回键按栈逐层退出。 */
-private enum class Screen { Home, Search, Collection, Player, Tone, Settings, Lattice }
+// 枚举顺序即 backStack 的 ordinal 编码，**只能往末尾追加**（中间插入会让已保存的栈错位）。
+private enum class Screen { Home, Search, Collection, Player, Tone, Settings, Lattice, Directory }
 
-/** 集合页参数（首页卡）跨进程重建保存：曲库内容驱动，不含可失效句柄；null 表示未打开集合页。 */
-private val CollectionSaver = Saver<HomeCard?, Map<String, Any>>(
-    save = { card ->
-        card?.let {
-            mapOf(
-                "id" to it.id,
-                "name" to it.name,
-                "type" to it.type.name,
-                "description" to it.description,
-                "coverAlbumId" to it.coverAlbumId,
-                "isVirtual" to it.isVirtual,
-                "trackIds" to ArrayList(it.trackIds),
-            )
-        }
-    },
-    restore = { saved ->
-        @Suppress("UNCHECKED_CAST")
-        HomeCard(
-            id = saved["id"] as String,
-            name = saved["name"] as String,
-            type = HomeCardType.valueOf(saved["type"] as String),
-            trackIds = saved["trackIds"] as List<String>,
-            trackCount = (saved["trackIds"] as List<String>).size,
-            description = saved["description"] as String,
-            coverAlbumId = saved["coverAlbumId"] as Long,
-            isVirtual = saved["isVirtual"] as Boolean,
-        )
-    },
-)
 
 @Composable
 private fun AppNav(
@@ -228,15 +285,31 @@ private fun AppNav(
     playbackEntryView: PlaybackEntryView?,
     suiteViewModel: LibrarySuiteViewModel = hiltViewModel(),
     settingsViewModel: SettingsViewModel = hiltViewModel(),
+    accountViewModel: AccountViewModel = hiltViewModel(),
+    /**
+     * 墙面参数的唯一持有者。B1 约束的是**渲染路径**（只有 bravais 读它），命令面板是全局入口，
+     * 但这一条命令只在生效 suite 是 bravais 时才登记、`state` 也只在那个 surface 里 collect；
+     * 切到 grid 时整条命令不存在，VM 也不会被订阅。
+     */
+    wallLookViewModel: LibraryWallLookViewModel = hiltViewModel(),
 ) {
     var backStack by rememberSaveable { mutableStateOf(intArrayOf(Screen.Home.ordinal)) }
-    // 当前打开的集合（首页卡）：栈顶是 Collection 时必有值。
-    var collection by rememberSaveable(stateSaver = CollectionSaver) { mutableStateOf<HomeCard?>(null) }
+    // 集合导航栈（契约 01 §6）：一个栈装专辑 / 歌手 / 歌单，渲染由 CollectionSurfaceHost 按 type 分派。
+    // 快照经 CollectionNavSaver 持久化，旋转屏幕与进程回收后栈不丢。
+    var collectionSnapshot by rememberSaveable(stateSaver = CollectionNavSaver.Saver) {
+        mutableStateOf<CollectionNavigationSnapshot?>(null)
+    }
+    val collectionNav = remember {
+        CollectionNavController(collectionSnapshot) { collectionSnapshot = it }
+    }
     // 首页搜索框提交的词：搜索页以它起步（PC runSearch → SearchWorkspace）。
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val current = Screen.entries[backStack.last()]
-    // 命令面板（契约 01 号 command-palette）。
+    // 命令面板（契约 01 号 command-palette）。纯触摸端：面板始终空词打开。
     var paletteOpen by remember { mutableStateOf(false) }
+    // 打开调音台的一次性请求：播放页消费后回填 false，不会在下次进播放页时重放
+    // （契约 06 §4.2 的命令面板入口）。
+    var openConsole by rememberSaveable { mutableStateOf(false) }
     // 「启动时进入播放页 / 打开播放器」：设置异步载入后只导航一次，不跟用户返回抢。
     var launchHandled by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(openPlayerOnLaunch) {
@@ -247,11 +320,75 @@ private fun AppNav(
     }
     // 生效 suite：导航只读它决定「这一屏由谁画」，永不写它（契约 13 号 B11）。
     val activeSuite by suiteViewModel.active.collectAsStateWithLifecycle()
+    // 命令表的可用性只看这两项（「播放后打开」已在某一档就不列那一条），
+    // 不订阅整张设置表：否则拖动叠色强度时命令表会跟着重建。
+    val settingsValues by settingsViewModel.values.collectAsStateWithLifecycle()
+    // 「本地曲库自动扫描」：开启时挂 MediaStore 的 ContentObserver，媒体库一变就重扫。
+    // 值还没读到时不动——否则会在启动瞬间把用户开着的监听关掉，再打开。
+    LaunchedEffect(settingsValues["local_library_auto_scan"]) {
+        val raw = settingsValues["local_library_auto_scan"]
+        if (raw != null) viewModel.setAutoScan(raw == "true")
+    }
+    // 首页本地页签的可见集（设置 `show_home_tab_*`，缺省全部可见）。
+    val homeVisibleSections = buildSet {
+        if (settingsValues["show_home_tab_folders"] != "false") add(LocalSection.FOLDERS)
+        if (settingsValues["show_home_tab_albums"] != "false") add(LocalSection.ALBUMS)
+        if (settingsValues["show_home_tab_artists"] != "false") add(LocalSection.ARTISTS)
+    }
+    val playbackEntryId = settingsValues["playback_entry_view"]
+    // 墙面当前档：只在 bravais 生效时订阅（切到 grid 时连流都不起）。
+    // 行上的「点一下轮转」要靠它算下一档，不能拿 StateFlow 的初值去猜。
+    val wallLookNow = if (isBravaisActive(activeSuite)) {
+        wallLookViewModel.state.collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
+    // 集合页发布的作用域（排序 / 信息面板 / 随机播放）。集合页在屏上时这几条命令才存在；
+    // 这里逐字段读，变化只让 AppNav 重组，不牵动集合页本身。
+    val gridSurface = remember { GridSurfaceScope() }
+    val gridAttached = gridSurface.attached
+    val gridName = gridSurface.collectionName
+    val gridTrackCount = gridSurface.trackCount
+    val gridAvailable = gridSurface.available
+    val gridSortField = gridSurface.sortField
+    val gridSortDirection = gridSurface.sortDirection
+    val gridInfoOpen = gridSurface.infoPanelOpen
+
+    // 三处页面级作用域（歌手页 / 播放页面板 / 速记簿）：与集合页同一套「页面发布、面板读取」。
+    val artistSurface = remember { PageSurfaceScope<ArtistAction>() }
+    val artistAttached = artistSurface.attached
+    val artistTitle = artistSurface.title
+    val artistDetail = artistSurface.detail
+    val artistAvailable = artistSurface.available
+    val artistInfoOpen = artistSurface.currentKey == "info"
+
+    val panelSurface = remember { PageSurfaceScope<PanelAction>() }
+    val panelAttached = panelSurface.attached
+    val panelAvailable = panelSurface.available
+    val panelTabLabel = panelSurface.detail
+
+    // 目录页的批选作用域（播放选中 / 入队 / 建歌单 / 全选 / 清空）。
+    val directorySurface = remember { PageSurfaceScope<DirectoryAction>() }
+    val directoryAttached = directorySurface.attached
+    val directoryDetail = directorySurface.detail
+    val directoryAvailable = directorySurface.available
+
+    val scratchpadSurface = remember { PageSurfaceScope<ScratchpadAction>() }
+    val scratchpadAttached = scratchpadSurface.attached
+    val scratchpadTitle = scratchpadSurface.title
+    val scratchpadDetail = scratchpadSurface.detail
+    val scratchpadAvailable = scratchpadSurface.available
     // 正在播放曲目：集合页里对应卡勾「正在播放」描边。只订阅曲目 id 的变化。
     val currentTrackFlow = remember(viewModel) {
         viewModel.snapshot.map { it.currentTrack?.id }.distinctUntilChanged()
     }
     val currentTrackId by currentTrackFlow.collectAsStateWithLifecycle(initialValue = null)
+    // 搜索结果的「加入歌单 / 存进速记簿」：两个弹窗的当前曲目，null = 关着。
+    // 与播放页的速记簿共用同一份 note 存储，搜索里写下的备注在播放页能直接看到。
+    var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
+    var searchScratchpadTrack by remember { mutableStateOf<Track?>(null) }
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
     // 在线播放的准备状态：搜索页显示「正在准备…」与失败原因（契约 01 §9）。
     val preparingOnline by viewModel.onlinePreparing.collectAsStateWithLifecycle()
     val onlineError by viewModel.onlineError.collectAsStateWithLifecycle()
@@ -274,15 +411,51 @@ private fun AppNav(
         if (backStack.size > 1) backStack = backStack.copyOf(backStack.size - 1)
     }
 
+    fun openPalette() {
+        paletteOpen = true
+    }
+
     BackHandler(enabled = backStack.size > 1) { back() }
 
     // 命令目录：只登记真的有 handler 的项（不做"敬请期待"）。
-    val commands = remember(viewModel, themeViewModel, suiteViewModel, settingsViewModel) {
+    val commands = remember(
+        viewModel,
+        themeViewModel,
+        suiteViewModel,
+        settingsViewModel,
+        activeSuite,
+        playbackEntryId,
+        wallLookNow,
+        gridAttached,
+        gridName,
+        gridTrackCount,
+        gridAvailable,
+        gridSortField,
+        gridSortDirection,
+        gridInfoOpen,
+        artistAttached,
+        artistTitle,
+        artistDetail,
+        artistAvailable,
+        artistInfoOpen,
+        panelAttached,
+        panelAvailable,
+        panelTabLabel,
+        scratchpadAttached,
+        scratchpadTitle,
+        scratchpadDetail,
+        scratchpadAvailable,
+    ) {
+        fun nextLook(current: LibraryWallLook): LibraryWallLook = when (current) {
+            LibraryWallLook.SOLID -> LibraryWallLook.PARTIAL
+            LibraryWallLook.PARTIAL -> LibraryWallLook.CLEAR
+            LibraryWallLook.CLEAR -> LibraryWallLook.SOLID
+        }
         fun toggle(key: String) {
             val on = settingsViewModel.values.value[key] == "true"
             settingsViewModel.set(key, (!on).toString())
         }
-        listOf(
+        listOfNotNull(
             CommandEntry(
                 AppCommand("play-toggle", "播放 / 暂停", "播放", "切换当前曲目的播放状态", listOf("pause", "play", "toggle")),
                 viewModel::togglePlayback,
@@ -298,20 +471,92 @@ private fun AppNav(
                 AppCommand("queue-clear", "清空队列", "播放", "停止播放并卸载当前曲目", listOf("clear", "queue")),
                 viewModel::clearQueue,
             ),
-            CommandEntry(AppCommand("go-home", "回首页", "导航", "回到资料库首页", listOf("home", "library")), { backStack = intArrayOf(Screen.Home.ordinal) }),
+            // 「播放后打开」三档（sonnet settingsCommands 的 playback-entry-view-*）：
+            // 值真的被 navigateAfterPlay 读取，所以只列没选的那两档（选了哪档，哪档就消失）。
+            if (playbackEntryId != PlaybackEntryView.PLAYER.id) CommandEntry(
+                AppCommand("playback-entry-player", "播放后打开：播放页", "播放", "点播放直接进全屏播放页", listOf("entry view", "player", "播放进入视图")),
+                { settingsViewModel.set("playback_entry_view", PlaybackEntryView.PLAYER.id) },
+            ) else null,
+            if (playbackEntryId != PlaybackEntryView.LATTICE.id) CommandEntry(
+                AppCommand("playback-entry-lattice", "播放后打开：队列拼贴", "播放", "点播放进队列海报墙", listOf("entry view", "lattice", "播放进入拼贴")),
+                { settingsViewModel.set("playback_entry_view", PlaybackEntryView.LATTICE.id) },
+            ) else null,
+            if (playbackEntryId != PlaybackEntryView.STAY.id) CommandEntry(
+                AppCommand("playback-entry-stay", "播放后留在原处", "播放", "只开始播放，不跳页", listOf("entry view", "stay", "原地播放", "不跳转")),
+                { settingsViewModel.set("playback_entry_view", PlaybackEntryView.STAY.id) },
+            ) else null,
+            CommandEntry(
+                AppCommand("go-home", "回首页", "导航", "回到资料库首页", listOf("home", "library")),
+                {
+                    collectionNav.clear()
+                    backStack = intArrayOf(Screen.Home.ordinal)
+                },
+            ),
             CommandEntry(AppCommand("open-player", "打开播放页", "导航", "全屏播放页与右侧面板", listOf("player", "now playing")), { navigate(Screen.Player) }),
             CommandEntry(AppCommand("open-lattice", "打开队列拼贴", "导航", "把当前队列铺成一面海报墙", listOf("lattice", "wall", "拼贴")), { navigate(Screen.Lattice) }),
             CommandEntry(
                 AppCommand("open-search", "搜索曲库", "导航", "按歌名 / 歌手 / 专辑搜索", listOf("search", "find")),
                 { searchQuery = ""; navigate(Screen.Search) },
             ),
+            CommandEntry(
+                AppCommand("open-directory", "打开目录", "导航", "所有专辑与歌手铺成一张地图", listOf("directory", "map", "目录", "地图", "全部专辑")),
+                { navigate(Screen.Directory) },
+            ),
             CommandEntry(AppCommand("open-settings", "打开设置", "导航", "外观、播放页、主页与动画", listOf("settings", "preferences")), { navigate(Screen.Settings) }),
-            CommandEntry(AppCommand("open-tone", "打开调音", "导航", "调音策略与预设", listOf("tone", "eq", "sound")), { navigate(Screen.Tone) }),
+            CommandEntry(
+                AppCommand(
+                    "playback-equalizer",
+                    "音频效果 · 调音台",
+                    "播放",
+                    "均衡器、压缩、混响等 8 个模块与方案",
+                    listOf("tone", "eq", "equalizer", "调音", "均衡", "音频效果"),
+                ),
+                { openConsole = true; navigate(Screen.Player) },
+            ),
             CommandEntry(AppCommand("theme-system", "主题跟随系统", "外观", "深浅色跟随系统设置", listOf("theme", "system", "auto")), { themeViewModel.setMode(ThemeMode.SYSTEM) }),
             CommandEntry(AppCommand("theme-dark", "切换为深色", "外观", "强制使用午夜墨染", listOf("theme", "dark", "midnight")), { themeViewModel.setMode(ThemeMode.DARK) }),
             CommandEntry(AppCommand("theme-light", "切换为浅色", "外观", "强制使用日光素白", listOf("theme", "light", "daylight")), { themeViewModel.setMode(ThemeMode.LIGHT) }),
             CommandEntry(AppCommand("suite-grid", "资料库切换为网格", "外观", "六边形网格墙首页", listOf("suite", "grid", "网格")), { suiteViewModel.select(LibrarySuiteId.GRID) }),
             CommandEntry(AppCommand("suite-bravais", "资料库切换为 Bravais", "外观", "砖石墙面首页", listOf("suite", "bravais", "墙面")), { suiteViewModel.select(LibrarySuiteId.BRAVAIS) }),
+            // 海报叠色（sonnet latticePosterTintSurface）：这一屏改的就是墙上卡片正在用的那几项。
+            CommandEntry(
+                AppCommand("poster-tint", "海报叠色", "外观", "叠色开关、自定义色与强度", listOf("tint", "color", "叠色", "着色", "封面")),
+                run = { toggle("lattice_poster_tint") },
+                // 选择器类命令：点行是「切一档」，面板不关，好接着在右边的预览里看效果。
+                dismissOnRun = false,
+                surface = {
+                    val values by settingsViewModel.values.collectAsStateWithLifecycle()
+                    PosterTintSurface(
+                        enabled = values["lattice_poster_tint"] != "false",
+                        customColor = values["lattice_poster_tint_custom_color"] == "true",
+                        color = values["lattice_poster_tint_color"] ?: "#161419",
+                        intensity = values["lattice_poster_tint_intensity"]?.toFloatOrNull() ?: 0.5f,
+                        onEnabled = { settingsViewModel.set("lattice_poster_tint", it.toString()) },
+                        onCustomColor = { settingsViewModel.set("lattice_poster_tint_custom_color", it.toString()) },
+                        onColor = { settingsViewModel.set("lattice_poster_tint_color", it) },
+                        onIntensity = { settingsViewModel.set("lattice_poster_tint_intensity", it.toString()) },
+                    )
+                },
+            ),
+            // Bravais 墙面（sonnet libraryWallLookCommands 的四个 picker）：只在墙面正在用时出现，
+            // 点行按「实色 → 部分透明 → 全透明」轮转，右边的预览里能接着调窗数与信息条。
+            if (wallLookNow != null) CommandEntry(
+                AppCommand("wall-look", "墙面透光", "外观", "透光档位、窗数、信息条与叠页边", listOf("bravais", "wall", "透光", "墙面", "信息条", "窗")),
+                run = { wallLookViewModel.setLook(nextLook(wallLookNow.look)) },
+                dismissOnRun = false,
+                surface = {
+                    val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
+                    WallLookSurface(
+                        state = wallLook,
+                        onLook = wallLookViewModel::setLook,
+                        onWindows = wallLookViewModel::setWindowsPerBlock,
+                        onSeamDirection = wallLookViewModel::setSeamDirection,
+                        onSeamStyle = wallLookViewModel::setSeamStyle,
+                        onSeamClear = wallLookViewModel::setSeamClear,
+                        onStackEdges = wallLookViewModel::setCollectionStackEdges,
+                    )
+                },
+            ) else null,
             CommandEntry(
                 AppCommand("static-mode", "切换静态模式", "动画", "停掉所有动画与重装饰（省电）", listOf("static", "reduce", "motion")),
                 { toggle("enable_static_mode") },
@@ -328,123 +573,614 @@ private fun AppNav(
                 AppCommand("rescan", "重新扫描曲库", "资料库", "重新读取设备上的音频文件", listOf("scan", "refresh", "rescan")),
                 viewModel::refreshLibrary,
             ),
+            // ---- 以下带 surface：选中即预览，值是真的、改了立刻生效（契约 11 §1.4）----
+            CommandEntry(
+                AppCommand("volume", "输出音量", "播放", "拖动滑块直接改音量", listOf("volume", "音量", "sound")),
+                run = { viewModel.setVolume(if (viewModel.volume.value > 0f) 0f else 1f) },
+                surface = {
+                    val volume by viewModel.volume.collectAsStateWithLifecycle()
+                    VolumeSurface(volume = volume, onChange = viewModel::setVolume)
+                },
+            ),
+            CommandEntry(
+                AppCommand("queue", "查看队列", "播放", "当前队列：点一首直接跳播", listOf("queue", "队列", "up next")),
+                run = { navigate(Screen.Player) },
+                surface = {
+                    val queue by viewModel.queue.collectAsStateWithLifecycle()
+                    val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+                    QueueSurface(
+                        tracks = queue,
+                        currentTrackId = snapshot.currentTrack?.id,
+                        onPlayAt = viewModel::playAt,
+                        onShuffle = viewModel::shuffle,
+                        onClear = viewModel::clearQueue,
+                    )
+                },
+            ),
+            CommandEntry(
+                AppCommand("sleep-timer", "睡眠定时", "播放", "到点暂停，不卸载当前曲目", listOf("sleep", "timer", "睡眠", "定时")),
+                run = { viewModel.startSleepTimer(30) },
+                surface = {
+                    val deadline by viewModel.sleepDeadline.collectAsStateWithLifecycle()
+                    SleepTimerSurface(
+                        deadline = deadline,
+                        onStart = viewModel::startSleepTimer,
+                        onCancel = viewModel::cancelSleepTimer,
+                    )
+                },
+            ),
+            CommandEntry(
+                AppCommand("grid-look", "网格外观", "外观", "全出血、方卡、最小缩放与透明度", listOf("grid", "card", "网格", "封面")),
+                run = { toggle("grid_view_full_bleed_cover") },
+                surface = {
+                    val values by settingsViewModel.values.collectAsStateWithLifecycle()
+                    GridLookSurface(
+                        minScale = values["grid_view_min_card_scale"]?.toFloatOrNull() ?: 0.45f,
+                        minOpacity = values["grid_view_min_card_opacity"]?.toFloatOrNull() ?: 0.4f,
+                        fullBleed = values["grid_view_full_bleed_cover"] == "true",
+                        squareCards = values["grid_view_square_card"] == "true",
+                        onMinScale = { settingsViewModel.set("grid_view_min_card_scale", it.toString()) },
+                        onMinOpacity = { settingsViewModel.set("grid_view_min_card_opacity", it.toString()) },
+                        onFullBleed = { settingsViewModel.set("grid_view_full_bleed_cover", it.toString()) },
+                        onSquareCards = { settingsViewModel.set("grid_view_square_card", it.toString()) },
+                    )
+                },
+            ),
+            CommandEntry(
+                AppCommand("suite-look", "资料库外观", "外观", "网格 / Bravais 与深浅色", listOf("suite", "theme", "外观", "墙面")),
+                run = { suiteViewModel.select(if (activeSuite == LibrarySuiteId.BRAVAIS) LibrarySuiteId.GRID else LibrarySuiteId.BRAVAIS) },
+                surface = {
+                    val suite by suiteViewModel.active.collectAsStateWithLifecycle()
+                    val themeMode by themeViewModel.mode.collectAsStateWithLifecycle()
+                    SuiteSurface(
+                        suite = suite,
+                        onSuite = suiteViewModel::select,
+                        options = suiteViewModel.options,
+                        themeLabel = when (themeMode) {
+                            ThemeMode.SYSTEM -> "跟随系统"
+                            ThemeMode.DARK -> "深色"
+                            ThemeMode.LIGHT -> "浅色"
+                        },
+                        onThemeSystem = { themeViewModel.setMode(ThemeMode.SYSTEM) },
+                        onThemeDark = { themeViewModel.setMode(ThemeMode.DARK) },
+                        onThemeLight = { themeViewModel.setMode(ThemeMode.LIGHT) },
+                    )
+                },
+            ),
+            CommandEntry(
+                AppCommand("motion-look", "动态效果", "动画", "静态模式与三档降动态", listOf("motion", "animation", "动画", "静态")),
+                run = { toggle("enable_static_mode") },
+                surface = {
+                    val values by settingsViewModel.values.collectAsStateWithLifecycle()
+                    MotionSurface(
+                        staticMode = values["enable_static_mode"] == "true",
+                        reduceMicro = values["reduce_motion_ui_micro_motion"] == "true",
+                        reduceLattice = values["reduce_motion_lattice"] == "true",
+                        reduceOverlay = values["reduce_motion_transition_overlay"] == "true",
+                        onSet = { key, on -> settingsViewModel.set(key, on.toString()) },
+                    )
+                },
+            ),
+            CommandEntry(
+                AppCommand("login", "登录在线服务器", "账户", "Navidrome：填服务器地址、账号密码", listOf("login", "account", "登录", "账户", "navidrome")),
+                run = { accountViewModel.openLogin(null) },
+            ),
+            // ---- 集合页作用域（sonnet gridCommands 在本端有宿主的那几条）----
+            // 网格自己发布「现在支持哪些动作」（文件夹 / 全部歌曲才排序），所以这里不重复判断类型，
+            // 只问 gridAvailable：分支规则留在页面里，面板与按钮不会各说一套。
+            if (gridAttached && GridAction.SORT_FILE_NAME in gridAvailable) CommandEntry(
+                AppCommand(
+                    "grid-sort-file-name",
+                    "按文件名排序",
+                    "集合",
+                    "「$gridName」按文件名重新排列 · ${describeLocalSort(gridSortField, gridSortDirection)}",
+                    listOf("sort", "filename", "按文件名", "排序"),
+                ),
+                { gridSurface.run(GridAction.SORT_FILE_NAME) },
+            ) else null,
+            if (gridAttached && GridAction.SORT_MODIFIED_DATE in gridAvailable) CommandEntry(
+                AppCommand(
+                    "grid-sort-modified-date",
+                    "按修改时间排序",
+                    "集合",
+                    "「$gridName」按文件最后修改时间排列 · ${describeLocalSort(gridSortField, gridSortDirection)}",
+                    listOf("sort", "date", "mtime", "按修改时间", "排序"),
+                ),
+                { gridSurface.run(GridAction.SORT_MODIFIED_DATE) },
+            ) else null,
+            if (gridAttached && GridAction.SORT_ALBUM_TRACK in gridAvailable) CommandEntry(
+                AppCommand(
+                    "grid-sort-album-track",
+                    "按音轨号排序",
+                    "集合",
+                    "「$gridName」按专辑与音轨号排列 · ${describeLocalSort(gridSortField, gridSortDirection)}",
+                    listOf("sort", "track", "按音轨号", "排序"),
+                ),
+                { gridSurface.run(GridAction.SORT_ALBUM_TRACK) },
+            ) else null,
+            if (gridAttached && GridAction.TOGGLE_SORT_DIRECTION in gridAvailable) CommandEntry(
+                AppCommand(
+                    "grid-sort-direction",
+                    "反转排序方向",
+                    "集合",
+                    "「$gridName」当前${gridSortDirection.label} → 点一次变${gridSortDirection.reversed().label}",
+                    listOf("reverse", "ascending", "descending", "倒序", "升序", "降序"),
+                ),
+                { gridSurface.run(GridAction.TOGGLE_SORT_DIRECTION) },
+            ) else null,
+            if (gridAttached && GridAction.TOGGLE_INFO_PANEL in gridAvailable) CommandEntry(
+                AppCommand(
+                    "grid-toggle-info-panel",
+                    "显示或收起集合信息",
+                    "集合",
+                    "「$gridName」左侧的信息与操作面板 · 当前${if (gridInfoOpen) "已展开" else "已收起"}",
+                    listOf("collection info", "cut in panel", "合集信息", "信息面板"),
+                ),
+                { gridSurface.run(GridAction.TOGGLE_INFO_PANEL) },
+            ) else null,
+            if (gridAttached && GridAction.SHUFFLE_PLAY in gridAvailable) CommandEntry(
+                AppCommand(
+                    "grid-shuffle-play-filtered",
+                    "随机播放这个集合",
+                    "集合",
+                    "「$gridName」共 $gridTrackCount 首，打乱顺序后从随机一首开始",
+                    listOf("shuffle", "random", "随机播放", "乱序"),
+                ),
+                { gridSurface.run(GridAction.SHUFFLE_PLAY) },
+            ) else null,
+
+            // ---- 目录页作用域（sonnet directoryCommands 在本端有宿主的那几条）----
+            if (directoryAttached && DirectoryAction.PLAY_SELECTION in directoryAvailable) CommandEntry(
+                AppCommand(
+                    "directory-play-selection",
+                    "播放选中的卡片",
+                    "目录",
+                    "按卡片顺序展开选中集合里的曲目并开始播放 · $directoryDetail",
+                    listOf("directory", "play selection", "批量播放", "目录"),
+                ),
+                { directorySurface.run(DirectoryAction.PLAY_SELECTION) },
+            ) else null,
+            if (directoryAttached && DirectoryAction.ENQUEUE_SELECTION in directoryAvailable) CommandEntry(
+                AppCommand(
+                    "directory-enqueue-selection",
+                    "选中卡片加入队列",
+                    "目录",
+                    "把选中集合里的曲目接到队列末尾 · $directoryDetail",
+                    listOf("directory", "enqueue", "批量入队", "目录"),
+                ),
+                { directorySurface.run(DirectoryAction.ENQUEUE_SELECTION) },
+            ) else null,
+            if (directoryAttached && DirectoryAction.CREATE_PLAYLIST in directoryAvailable) CommandEntry(
+                AppCommand(
+                    "directory-create-playlist",
+                    "用选中卡片建歌单",
+                    "目录",
+                    "填一个名字，把选中的曲目存成一张本地歌单 · $directoryDetail",
+                    listOf("directory", "playlist", "新建歌单", "目录"),
+                ),
+                { directorySurface.run(DirectoryAction.CREATE_PLAYLIST) },
+            ) else null,
+            if (directoryAttached && DirectoryAction.SELECT_ALL in directoryAvailable) CommandEntry(
+                AppCommand(
+                    "directory-select-all",
+                    "全选目录里的卡片",
+                    "目录",
+                    "把这张墙上的所有集合都选上 · $directoryDetail",
+                    listOf("directory", "select all", "全选", "目录"),
+                ),
+                { directorySurface.run(DirectoryAction.SELECT_ALL) },
+            ) else null,
+            if (directoryAttached && DirectoryAction.CLEAR_SELECTION in directoryAvailable) CommandEntry(
+                AppCommand(
+                    "directory-clear-selection",
+                    "清空目录选择",
+                    "目录",
+                    "取消所有选中，动作栏随之收起",
+                    listOf("directory", "clear", "取消选择", "目录"),
+                ),
+                { directorySurface.run(DirectoryAction.CLEAR_SELECTION) },
+            ) else null,
+
+            // ---- 歌手页作用域（sonnet artistCommands 在本端有宿主的那几条）----
+            if (artistAttached && ArtistAction.PLAY_TOP in artistAvailable) CommandEntry(
+                AppCommand(
+                    "artist-play-top",
+                    "播放热门歌曲",
+                    "歌手",
+                    "「$artistTitle」· $artistDetail · 从第一首顺序播放",
+                    listOf("artist", "play", "歌手", "热门"),
+                ),
+                { artistSurface.run(ArtistAction.PLAY_TOP) },
+            ) else null,
+            if (artistAttached && ArtistAction.SHUFFLE_PLAY in artistAvailable) CommandEntry(
+                AppCommand(
+                    "artist-shuffle-play",
+                    "随机播放这位歌手",
+                    "歌手",
+                    "「$artistTitle」· $artistDetail · 打乱后从随机一首开始",
+                    listOf("artist", "shuffle", "随机", "歌手"),
+                ),
+                { artistSurface.run(ArtistAction.SHUFFLE_PLAY) },
+            ) else null,
+            if (artistAttached && ArtistAction.ENQUEUE_TOP in artistAvailable) CommandEntry(
+                AppCommand(
+                    "artist-enqueue-top",
+                    "热门歌曲加入队列",
+                    "歌手",
+                    "把「$artistTitle」的热门歌曲整体接到队列末尾",
+                    listOf("artist", "queue", "入队", "歌手"),
+                ),
+                { artistSurface.run(ArtistAction.ENQUEUE_TOP) },
+            ) else null,
+            if (artistAttached && ArtistAction.OPEN_ALL_SONGS in artistAvailable) CommandEntry(
+                AppCommand(
+                    "artist-open-all-songs",
+                    "查看这位歌手的全部歌曲",
+                    "歌手",
+                    "「$artistTitle」· $artistDetail · 压入只含该歌手的集合页",
+                    listOf("artist", "all songs", "全部歌曲", "歌手"),
+                ),
+                { artistSurface.run(ArtistAction.OPEN_ALL_SONGS) },
+            ) else null,
+            if (artistAttached && ArtistAction.TOGGLE_INFO in artistAvailable) CommandEntry(
+                AppCommand(
+                    "artist-toggle-info",
+                    "显示或收起歌手信息",
+                    "歌手",
+                    "「$artistTitle」左侧的信息面板 · 当前${if (artistInfoOpen) "已展开" else "已收起"}",
+                    listOf("artist", "info", "简介", "信息"),
+                ),
+                { artistSurface.run(ArtistAction.TOGGLE_INFO) },
+            ) else null,
+
+            // ---- 播放页面板作用域（sonnet panelCommands 的子集）----
+            if (panelAttached && PanelAction.OPEN in panelAvailable) CommandEntry(
+                AppCommand(
+                    "panel-open",
+                    "打开播放页面板",
+                    "面板",
+                    "右侧玻璃面板：封面 · 文件夹 · 控制 · 播放列表 · 账户",
+                    listOf("panel", "面板", "sid", "打开"),
+                ),
+                { panelSurface.run(PanelAction.OPEN) },
+            ) else null,
+            if (panelAttached && PanelAction.CLOSE in panelAvailable) CommandEntry(
+                AppCommand("panel-close", "收起播放页面板", "面板", "当前页签：$panelTabLabel", listOf("panel", "面板", "关闭", "收起")),
+                { panelSurface.run(PanelAction.CLOSE) },
+            ) else null,
+            *panelTabEntries(panelAttached, panelAvailable, panelTabLabel, panelSurface),
+            if (panelAttached && PanelAction.OPEN_CONSOLE in panelAvailable) CommandEntry(
+                AppCommand(
+                    "panel-open-console",
+                    "打开调音台",
+                    "面板",
+                    "四段均衡 / 输出路由 / 方案条（面板内的音频效果入口）",
+                    listOf("eq", "equalizer", "调音", "均衡器"),
+                ),
+                { panelSurface.run(PanelAction.OPEN_CONSOLE) },
+            ) else null,
+            if (panelAttached && PanelAction.OPEN_SCRATCHPAD in panelAvailable) CommandEntry(
+                AppCommand(
+                    "panel-open-scratchpad",
+                    "打开速记簿",
+                    "面板",
+                    "写给当前这首曲子的草稿，停手 0.7 秒自动保存",
+                    listOf("scratchpad", "note", "速记", "便签"),
+                ),
+                { panelSurface.run(PanelAction.OPEN_SCRATCHPAD) },
+            ) else null,
+
+            // ---- 速记簿作用域（sonnet scratchpadCommands 的子集）----
+            if (scratchpadAttached && ScratchpadAction.PREV_TRACK in scratchpadAvailable) CommandEntry(
+                AppCommand(
+                    "scratchpad-prev-track",
+                    "上一篇速记",
+                    "速记簿",
+                    "「$scratchpadTitle」· $scratchpadDetail · 切到上一首写过东西的曲子",
+                    listOf("scratchpad", "prev", "上一篇", "速记"),
+                ),
+                { scratchpadSurface.run(ScratchpadAction.PREV_TRACK) },
+            ) else null,
+            if (scratchpadAttached && ScratchpadAction.NEXT_TRACK in scratchpadAvailable) CommandEntry(
+                AppCommand(
+                    "scratchpad-next-track",
+                    "下一篇速记",
+                    "速记簿",
+                    "「$scratchpadTitle」· $scratchpadDetail · 切到下一首写过东西的曲子",
+                    listOf("scratchpad", "next", "下一篇", "速记"),
+                ),
+                { scratchpadSurface.run(ScratchpadAction.NEXT_TRACK) },
+            ) else null,
+            if (scratchpadAttached && ScratchpadAction.CLEAR_CURRENT in scratchpadAvailable) CommandEntry(
+                AppCommand(
+                    "scratchpad-clear-current",
+                    "清空当前速记",
+                    "速记簿",
+                    "「$scratchpadTitle」的草稿会被清空（只影响这一首）",
+                    listOf("scratchpad", "clear", "清空", "速记"),
+                ),
+                { scratchpadSurface.run(ScratchpadAction.CLEAR_CURRENT) },
+            ) else null,
+            if (scratchpadAttached && ScratchpadAction.CLOSE in scratchpadAvailable) CommandEntry(
+                AppCommand("scratchpad-close", "关闭速记簿", "速记簿", "回到播放页", listOf("scratchpad", "close", "关闭", "速记")),
+                { scratchpadSurface.run(ScratchpadAction.CLOSE) },
+            ) else null,
+
+            CommandEntry(
+                AppCommand("search-now", "搜索…", "导航", "输入关键词后回车进搜索页", listOf("search", "find", "搜索")),
+                run = { navigate(Screen.Search) },
+                surface = {
+                    SearchSurface(
+                        onSubmit = { word ->
+                            searchQuery = word
+                            paletteOpen = false
+                            navigate(Screen.Search)
+                        },
+                    )
+                },
+            ),
         )
     }
 
-    // 设置是覆盖层而非整屏：sonnet 的 SettingsModal 是 `fixed inset-0 z-[100]`，
-    // 挂在 AppSurface 之上（SettingsModal.tsx:1145-1147），底下的主界面保持可见。
-    // 所以这里底下继续画「进入设置之前那一屏」，设置只叠在最上层。
+    // 设置与搜索都是覆盖层而非整屏（契约 12 §2.3）：
+    // - SettingsModal 是 `fixed inset-0 z-[100]`；
+    // - SearchWorkspace 是 `fixed inset-0 z-50`（有集合在场时 z-[5]），主界面**不卸载**。
+    // 所以底下继续画「进入覆盖层之前那一屏」，覆盖层只叠在上面：关掉搜索/设置时，
+    // 首页的滚动位置、集合页的相机、播放页的面板开合都还在（之前当整屏做，返回即重建）。
     val settingsOpen = current == Screen.Settings
-    val base = if (settingsOpen) {
-        backStack.dropLast(1).lastOrNull { Screen.entries[it] != Screen.Settings }
-            ?.let { Screen.entries[it] } ?: Screen.Home
-    } else {
-        current
+    // 搜索层挂载条件：栈里有 Search，且它上面只允许叠 Settings（设置是从搜索里打开的，
+    // 关掉设置要落回搜索）。一旦上面是集合/播放页，说明搜索已被盖住（sonnet 是 z-[5] 被盖住
+    // 但保持挂载；本端卸载，靠保存槽恢复）。
+    val searchIndex = backStack.indexOfLast { Screen.entries[it] == Screen.Search }
+    val searchMounted = searchIndex >= 0 && backStack.drop(searchIndex + 1).all {
+        val above = Screen.entries[it]
+        above == Screen.Settings || above == Screen.Search
     }
+    val base = backStack.reversed()
+        .firstOrNull { Screen.entries[it] != Screen.Settings && Screen.entries[it] != Screen.Search }
+        ?.let { Screen.entries[it] } ?: Screen.Home
 
     // 移形换影（D9）：覆盖层挂在导航根上，跨页面存活。
     val morph = remember { MorphFlightController() }
-    CompositionLocalProvider(LocalMorphFlight provides morph) {
-        Box(Modifier.fillMaxSize()) {
-    when (base) {
-        Screen.Home -> HomeScreen(
-            onOpenSettings = { navigate(Screen.Settings) },
-            onOpenCommands = { paletteOpen = true },
-            onOpenSearch = { query ->
-                searchQuery = query
-                navigate(Screen.Search)
-            },
-            onOpenPlayer = { navigate(Screen.Player) },
-            onOpenCollection = { card ->
-                collection = card
-                navigate(Screen.Collection)
-            },
-            reducedMotion = homeReducedMotion,
-            dynamicBackground = homeDynamicBackground,
-        )
+    // 搜索覆盖层的保存槽（关掉搜索再打开、或从搜索结果进歌手页再回来，滚动与页签都还在）。
+    val searchStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
-        Screen.Collection -> {
-            val card = collection
-            if (card == null) {
-                back()
-            } else if (isBravaisActive(activeSuite)) {
-                // 点歌单 = 在 bravais 这一套主题里翻到 collection 层（仍铺墙，−4°），不切 suite。
-                BravaisCollectionScreen(
-                    card = card,
-                    tracks = tracks,
+    // 纯触摸端：不接外接键盘，没有全局键位表。所有动作都必须有一条能点的路径
+    // （首页/播放页/设置里的按钮、命令面板里的条目），这也是「假按钮」检查的前提。
+    CompositionLocalProvider(
+        LocalMorphFlight provides morph,
+        LocalGridSurface provides gridSurface,
+        LocalArtistSurface provides artistSurface,
+        LocalPanelSurface provides panelSurface,
+        LocalScratchpadSurface provides scratchpadSurface,
+        LocalDirectorySurface provides directorySurface,
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            when (base) {
+                Screen.Home -> HomeScreen(
+                    onOpenSettings = { navigate(Screen.Settings) },
+                    onOpenLogin = { accountViewModel.openLogin(null) },
+                    onOpenCommands = { openPalette() },
+                    onOpenSearch = { query ->
+                        searchQuery = query
+                        navigate(Screen.Search)
+                    },
+                    onOpenPlayer = { navigate(Screen.Player) },
+                    onOpenCollection = { card ->
+                        collectionNav.openRoot(LocalCollections.fromHomeCard(card), CollectionOrigin.HOME)
+                        navigate(Screen.Collection)
+                    },
+                    onOpenDirectory = { navigate(Screen.Directory) },
+                    reducedMotion = homeReducedMotion,
+                    dynamicBackground = homeDynamicBackground,
+                    visibleSections = homeVisibleSections,
+                    showDirectoryEntry = settingsValues["show_home_directory_entry"] != "false",
+                )
+
+                // 目录页（GridMap）：所有专辑 + 歌手铺成一张六边形墙，点卡压栈进集合。
+                // 返回栈 = Home → Directory → Collection，故集合的 onExit 天然回到目录、目录再回首页。
+                Screen.Directory -> DirectoryScreen(
+                    descriptors = LocalCollections.allCollections(tracks),
                     loadCover = viewModel::loadCover,
                     onBack = ::back,
+                    onOpenCollection = { descriptor ->
+                        collectionNav.openRoot(descriptor, CollectionOrigin.DIRECTORY)
+                        navigate(Screen.Collection)
+                    },
+                    tracks = tracks,
+                    onPlaySelection = { list ->
+                        viewModel.playQueue(list, 0)
+                        navigateAfterPlay()
+                    },
+                    onEnqueueSelection = viewModel::enqueue,
+                    onCreatePlaylist = { name, list ->
+                        viewModel.savePlaylist(
+                            Playlist(
+                                id = "playlist-${System.currentTimeMillis()}",
+                                name = name,
+                                trackIds = list.map { it.id },
+                            ),
+                        )
+                    },
+                )
+
+                Screen.Collection -> CollectionSurfaceHost(
+                    nav = collectionNav,
+                    tracks = tracks,
+                    loadCover = viewModel::loadCover,
                     onPlay = { list, startIndex ->
                         viewModel.playQueue(list, startIndex)
                         navigateAfterPlay()
                     },
-                    onOpenPlayer = { navigate(Screen.Player) },
+                    onPlayShuffled = { list ->
+                        viewModel.playQueue(list.shuffled(), 0)
+                        navigateAfterPlay()
+                    },
+                    onEnqueue = { list -> viewModel.enqueue(list) },
+                    onExit = ::back,
                     currentTrackId = currentTrackId,
+                    // 点歌单 = 在 bravais 这一套主题里翻到 collection 层（仍铺墙，−4°），不切 suite。
+                    isBravais = isBravaisActive(activeSuite),
+                    onOpenPlayer = { navigate(Screen.Player) },
+                    // 集合页的命令入口：标题长按（触摸端的 Ctrl+K）。
+                    onOpenCommands = { openPalette() },
                     reducedMotion = homeReducedMotion,
                     dynamicBackground = homeDynamicBackground,
                     reduceTransitionOverlay = reduceTransitionOverlay,
                 )
-            } else {
-                CollectionScreen(
-                    card = card,
-                    tracks = tracks,
-                    loadCover = viewModel::loadCover,
+
+                // 搜索由下方覆盖层单独画（见 searchMounted）：它盖住主界面，但主界面不卸载。
+                Screen.Search -> Unit
+
+                Screen.Player -> PlayerScreen(
+                    onOpenCommands = { openPalette() },
+                    onOpenSettings = { navigate(Screen.Settings) },
+                    onOpenSearch = { searchQuery = ""; navigate(Screen.Search) },
                     onBack = ::back,
-                    onPlay = { list, startIndex ->
-                        viewModel.playQueue(list, startIndex)
-                        navigateAfterPlay()
+                    // 「歌曲墙」槽位：打开队列拼贴（契约 18 号 §4.6）。
+                    onOpenWall = { navigate(Screen.Lattice) },
+                    // 命令面板的调音台入口：请求置位 → Sheet 打开 → 回填消费。
+                    openConsole = openConsole,
+                    onConsoleOpened = { openConsole = false },
+                )
+
+                Screen.Lattice -> LatticeScreen(
+                    onBack = ::back,
+                    onOpenPlayer = { navigate(Screen.Player) },
+                )
+
+                // 调音页已并入播放页的调音台 Sheet（契约 06 附决策）：这个路由只保留槽位，
+                // 不删枚举是因为 backStack 存的是 ordinal，删中间项会让旧快照错位。
+                Screen.Tone -> Unit
+
+                // 设置由下方覆盖层单独画（见 settingsOpen），这里不占位。
+                Screen.Settings -> Unit
+            }
+            // 搜索覆盖层（契约 12 §2.3）：盖在主界面之上，主界面保持挂载 —— 关掉搜索时
+            // 首页 / 集合页 / 播放页都停在离开时的位置，不重新初始化。
+            // 搜索自己也有一个保存槽：从搜索结果进歌手页再返回，滚动位置与页签原样恢复
+            // （sonnet 的搜索层在集合打开时仍挂载，本端用保存槽达到同样的返回体验）。
+            // 账户状态在搜索页之前读：S7/L4 的「登录已过期」角标与重登提示要用它。
+            val accountState by accountViewModel.state.collectAsStateWithLifecycle()
+            if (searchMounted) {
+                searchStates.SaveableStateProvider("search") {
+                    SearchScreen(
+                        tracks = tracks,
+                        initialQuery = searchQuery,
+                        onBack = ::back,
+                        onPick = { track ->
+                            // 搜索结果真实播放：以当前曲库为队列、命中曲为起点
+                            val index = tracks.indexOf(track)
+                            if (index >= 0) viewModel.playAt(index)
+                            navigateAfterPlay()
+                        },
+                        onPlayOnline = { song ->
+                            viewModel.playOnline(song) { navigateAfterPlay() }
+                        },
+                        // 搜索结果点歌手名 → 打开歌手页（origin=SEARCH：返回时回到搜索，不丢关键词）。
+                        onOpenArtist = { track ->
+                            collectionNav.openRoot(LocalCollections.artistOf(track, tracks), CollectionOrigin.SEARCH)
+                            navigate(Screen.Collection)
+                        },
+                        preparingTitle = preparingOnline?.name,
+                        onlineError = onlineError,
+                        expiredProviderIds = if (accountState.navidrome.authExpired) setOf("navidrome") else emptySet(),
+                        onRelogin = { accountViewModel.openLogin(null) },
+                        onEnqueue = { viewModel.enqueue(listOf(it)) },
+                        onSaveToPlaylist = { playlistPickerTrack = it },
+                        onCollect = { searchScratchpadTrack = it },
+                    )
+                }
+            }
+
+            // 搜索结果的「加入歌单」：弹在搜索层之上，选完即写回 PlaylistRepository。
+            playlistPickerTrack?.let { track ->
+                PlaylistPickerDialog(
+                    track = track,
+                    playlists = playlists,
+                    onAdd = { playlist ->
+                        viewModel.savePlaylist(
+                            playlist.copy(trackIds = playlist.trackIds + track.id),
+                        )
+                        playlistPickerTrack = null
                     },
-                    currentTrackId = currentTrackId,
+                    onCreate = { name ->
+                        viewModel.savePlaylist(
+                            Playlist(
+                                id = "playlist-${System.currentTimeMillis()}",
+                                name = name,
+                                trackIds = listOf(track.id),
+                            ),
+                        )
+                        playlistPickerTrack = null
+                    },
+                    onDismiss = { playlistPickerTrack = null },
                 )
             }
-        }
 
-        Screen.Search -> SearchScreen(
-            tracks = tracks,
-            initialQuery = searchQuery,
-            onBack = ::back,
-            onPick = { track ->
-                // 搜索结果真实播放：以当前曲库为队列、命中曲为起点
-                val index = tracks.indexOf(track)
-                if (index >= 0) viewModel.playAt(index)
-                navigateAfterPlay()
-            },
-            onPlayOnline = { song ->
-                viewModel.playOnline(song) { navigateAfterPlay() }
-            },
-            preparingTitle = preparingOnline?.name,
-            onlineError = onlineError,
-        )
-
-        Screen.Player -> PlayerScreen(
-            onOpenCommands = { paletteOpen = true },
-            onOpenTone = { navigate(Screen.Tone) },
-            onOpenSettings = { navigate(Screen.Settings) },
-            onBack = ::back,
-            // 「歌曲墙」槽位：打开队列拼贴（契约 18 号 §4.6）。
-            onOpenWall = { navigate(Screen.Lattice) },
-        )
-
-        Screen.Lattice -> LatticeScreen(
-            onBack = ::back,
-            onOpenPlayer = { navigate(Screen.Player) },
-        )
-
-        Screen.Tone -> ToneScreen(onBack = ::back)
-
-        // 设置由下方覆盖层单独画（见 settingsOpen），这里不占位。
-        Screen.Settings -> Unit
-    }
+            // 搜索结果的「存进速记簿」：复用播放页同一个 Sheet 与存储，不另做一套输入框。
+            searchScratchpadTrack?.let { track ->
+                ScratchpadSheet(
+                    track = track,
+                    tracks = tracks,
+                    notes = scratchpadNotes,
+                    noteFlow = viewModel::noteFlow,
+                    onSave = viewModel::saveNote,
+                    onDismiss = { searchScratchpadTrack = null },
+                )
+            }
             if (settingsOpen) {
                 SettingsScreen(viewModel = themeViewModel, onBack = ::back)
             }
             if (paletteOpen) {
-                CommandPalette(entries = commands, onDismiss = { paletteOpen = false })
+                CommandPalette(
+                    entries = commands,
+                    onDismiss = { paletteOpen = false },
+                )
             }
             MorphFlightOverlay(
                 controller = morph,
                 loadCover = { albumId, size -> viewModel.loadCover(albumId, size) },
             )
+            // 登录窗口挂在导航根上（sonnet 的 LoginHost 就是这样）：换页面不卸载，正在进行的登录不中断。
+            if (accountState.login.providerId != null) {
+                LoginWindow(accountViewModel = accountViewModel)
+            }
         }
     }
 }
+
+/**
+ * 面板页签命令（六个页签各一条）。
+ *
+ * 只列 [available] 里真有的：`NAVI` 未登录时不可见，命令面板就不该出现「切换到在线页」。
+ * 返回数组是为了在命令目录里用 `*` 展开到 `listOfNotNull`，不用把六条写死六遍。
+ */
+private fun panelTabEntries(
+    attached: Boolean,
+    available: Set<PanelAction>,
+    currentLabel: String,
+    surface: PageSurfaceScope<PanelAction>,
+): Array<CommandEntry> {
+    if (!attached) return emptyArray()
+    return PANEL_TABS.mapNotNull { (action, label, aliases) ->
+        if (action !in available) {
+            null
+        } else {
+            CommandEntry(
+                AppCommand(action.id, "切换到$label", "面板", "播放页面板 · 当前$currentLabel", aliases),
+                { surface.run(action) },
+            )
+        }
+    }.toTypedArray()
+}
+
+/** 页签顺序与面板页签栏一致（封面 / 文件夹 / 在线 / 控制 / 播放列表 / 账户）。 */
+private val PANEL_TABS: List<Triple<PanelAction, String, List<String>>> = listOf(
+    Triple(PanelAction.TAB_COVER, "封面", listOf("cover", "封面")),
+    Triple(PanelAction.TAB_LOCAL, "文件夹", listOf("local", "folder", "文件夹")),
+    Triple(PanelAction.TAB_NAVI, "在线", listOf("navi", "navidrome", "在线", "服务器")),
+    Triple(PanelAction.TAB_CONTROLS, "控制", listOf("controls", "控制", "音量")),
+    Triple(PanelAction.TAB_QUEUE, "播放列表", listOf("queue", "playlist", "播放列表", "队列")),
+    Triple(PanelAction.TAB_ACCOUNT, "账户", listOf("account", "账户", "登录")),
+)

@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -97,6 +99,9 @@ class PlayerViewModel @Inject constructor(
     /** 连续自动跳过不可播放曲目的次数；播成功一首就清零，防止整库坏文件时无限跳。 */
     private var consecutiveAutoSkips = 0
 
+    /** 播放淡入的协程：换歌时从 0 升到用户音量，用户自己拖音量则立即让位。 */
+    private var fadeJob: Job? = null
+
     init {
         // `auto_skip_unplayable`：引擎报错时自动跳下一首（只读状态、不改播放核心）。
         viewModelScope.launch {
@@ -113,6 +118,43 @@ class PlayerViewModel @Inject constructor(
                     else -> Unit
                 }
             }
+        }
+    }
+
+    init {
+        // `playback_fade`：每首开始时把输出音量从 0 拉到用户音量（sonnet 的 playbackFade）。
+        // 只在**换歌**时淡入：暂停后继续不重新淡入（否则每次按播放都像换了首歌）。
+        viewModelScope.launch {
+            var pending = false
+            var lastId: String? = null
+            player.snapshot.collect { state ->
+                val id = state.currentTrack?.id
+                if (id != null && id != lastId) {
+                    lastId = id
+                    pending = true
+                }
+                if (pending && state.status == PlaybackStatus.PLAYING) {
+                    pending = false
+                    if (settingsValues.value["playback_fade"] != "false") fadeIn()
+                }
+            }
+        }
+    }
+
+    /**
+     * 200ms 线性淡入（12 步）。步数少是因为每次都要跨 JNI 设音量：
+     * 再细的分辨率人耳在这个时长内分辨不出，只是多一倍调用。
+     */
+    private fun fadeIn() {
+        fadeJob?.cancel()
+        val target = _volume.value
+        fadeJob = viewModelScope.launch {
+            val steps = FADE_STEPS
+            for (step in 1..steps) {
+                player.setVolume(target * step / steps)
+                delay(FADE_STEP_MS)
+            }
+            player.setVolume(target)
         }
     }
 
@@ -139,6 +181,12 @@ class PlayerViewModel @Inject constructor(
                 }
         }
     }
+
+    /** 最近一次曲库扫描完成时间；设置页「存储」显示「上次扫描」。 */
+    val lastScanAt: StateFlow<Long?> = catalog.lastScanAt
+
+    /** 开/关媒体库变更监听（设置 `local_library_auto_scan`）。 */
+    fun setAutoScan(enabled: Boolean) = catalog.setAutoScan(enabled)
 
     /** 读媒体库（共享目录）；成功后首次恢复上次播放位置。权限缺失时保持空列表，不崩溃。 */
     fun refreshLibrary() {
@@ -211,6 +259,7 @@ class PlayerViewModel @Inject constructor(
 
     fun setVolume(value: Float) {
         _volume.value = value.coerceIn(0f, 1f)
+        fadeJob?.cancel()
         player.setVolume(_volume.value)
     }
 
@@ -226,7 +275,52 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun setRepeatMode(mode: RepeatMode) = player.setRepeatMode(mode)
+
+    // ---- 睡眠定时（命令面板 surface）：到点暂停，不卸载曲目 ----
+
+    private val _sleepDeadline = MutableStateFlow<Long?>(null)
+
+    /** 到点时间（epoch ms）；null = 未开启。UI 自己按秒算剩余，不在这里推 tick。 */
+    val sleepDeadline: StateFlow<Long?> = _sleepDeadline.asStateFlow()
+
+    private var sleepJob: Job? = null
+
+    fun startSleepTimer(minutes: Int) {
+        sleepJob?.cancel()
+        if (minutes <= 0) {
+            _sleepDeadline.value = null
+            return
+        }
+        val deadline = System.currentTimeMillis() + minutes * 60_000L
+        _sleepDeadline.value = deadline
+        sleepJob = viewModelScope.launch {
+            delay(minutes * 60_000L)
+            player.pause()
+            _sleepDeadline.value = null
+        }
+    }
+
+    fun cancelSleepTimer() {
+        sleepJob?.cancel()
+        sleepJob = null
+        _sleepDeadline.value = null
+    }
     fun insertNext(track: Track) = queueController.insertNext(track)
+    /**
+     * 加入队列（`queue_default_behavior`）：默认接在队尾；设为「下一首」时插到当前曲目之后。
+     *
+     * 插队要保持**传入顺序**：`insertNext` 每次都插在当前曲之后，所以倒着插一遍，
+     * 结果才是 t1,t2,t3（正着插会变成 t3,t2,t1）。队列为空时插队没有锚点，退回追加。
+     */
+    fun enqueue(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val insertNext = settingsValues.value["queue_default_behavior"] == "next" && queue.value.isNotEmpty()
+        if (insertNext) {
+            tracks.asReversed().forEach { queueController.insertNext(it) }
+        } else {
+            queueController.enqueue(tracks)
+        }
+    }
     fun moveToEnd(index: Int) = queueController.moveToEnd(index)
     fun moveToNext(index: Int) = queueController.moveToNext(index)
     fun removeAt(index: Int) = queueController.removeAt(index)
@@ -291,6 +385,9 @@ class PlayerViewModel @Inject constructor(
     private fun _tracksSnapshot(): List<Track> = catalog.tracks.value
 
     private companion object {
+        /** 淡入总时长 ≈ 12 × 18ms ≈ 216ms。 */
+        const val FADE_STEPS = 12
+        const val FADE_STEP_MS = 18L
         const val RESTORE_PERSIST_DEBOUNCE_MS = 2000L
 
         /** 一次连续失败最多自动跳这么多次（4 首连坏基本可以判定是目录/解码问题，停下来更诚实）。 */
