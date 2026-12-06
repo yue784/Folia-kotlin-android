@@ -19,6 +19,9 @@ env:
   # 工具链统一钉在 JDK 17：AGP 9 / Gradle 9 的官方下限，
   # 不跟随 runner 默认 JDK 变化，避免构建行为漂移。
   JAVA_VERSION: '17'
+  # ubuntu-latest 预装 SDK 的位置；显式注入，Gradle 与 sdkmanager 都不靠猜。
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
 jobs:
   # -------------------------------------------------------------------------
@@ -104,7 +107,12 @@ jobs:
       #   engine 显式 ndkVersion    -> ndk;27.0.12077973
       - name: 安装 SDK 组件
         run: |
-          SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager")
+          SDKMANAGER=$(command -v sdkmanager || true)
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME" -type f -name sdkmanager -perm -u+x 2>/dev/null | head -1)
+          fi
+          if [ -z "$SDKMANAGER" ]; then echo "::error::sdkmanager not found"; exit 1; fi
+          echo "SDKMANAGER=$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" --install \
             "platforms;android-35" \

@@ -15,6 +15,8 @@ concurrency:
 
 env:
   JAVA_VERSION: '17'
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
 jobs:
   publish:
@@ -34,7 +36,12 @@ jobs:
       # 动作（它会执行已废弃的 `sdkmanager tools` 并直接失败）。
       - name: 安装 SDK 组件
         run: |
-          SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager")
+          SDKMANAGER=$(command -v sdkmanager || true)
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME" -type f -name sdkmanager -perm -u+x 2>/dev/null | head -1)
+          fi
+          if [ -z "$SDKMANAGER" ]; then echo "::error::sdkmanager not found"; exit 1; fi
+          echo "SDKMANAGER=$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" --install \
             "platforms;android-35" \
