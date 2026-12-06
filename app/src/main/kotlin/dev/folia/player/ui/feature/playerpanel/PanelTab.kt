@@ -1,14 +1,14 @@
 package dev.folia.player.ui.feature.playerpanel
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
@@ -34,8 +34,8 @@ enum class PanelTab(
     LOCAL("文件夹", Icons.Filled.Folder, narrow = true),
     NAVI("在线", Icons.Filled.Cloud, narrow = true),
     CONTROLS("控制", Icons.Filled.Tune),
-    QUEUE("播放列表", Icons.Filled.QueueMusic),
-    ACCOUNT("账户", Icons.Filled.VolumeUp, narrow = true),
+    QUEUE("播放列表", Icons.AutoMirrored.Filled.QueueMusic),
+    ACCOUNT("账户", Icons.AutoMirrored.Filled.VolumeUp, narrow = true),
     ONLINE_LYRICS("歌词", Icons.Filled.Subtitles, narrow = true),
     AI_DIRECTOR("AI 导演", Icons.Filled.AutoAwesome, narrow = true),
     ;

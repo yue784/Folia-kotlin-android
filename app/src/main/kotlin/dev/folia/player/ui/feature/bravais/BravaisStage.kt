@@ -540,7 +540,7 @@ fun BravaisStage(
                                 when {
                                     onPlayPill -> {
                                         expandedSlotKey = null
-                                        currentOnSelect.value(card!!)
+                                        currentOnSelect.value(card)
                                     }
                                     // 曲目卡：第一下就地展开（块内让位），再点一次播放（契约 18 号 §4.7）。
                                     card != null && card.isTrack -> {

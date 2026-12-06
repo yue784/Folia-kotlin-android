@@ -1,11 +1,12 @@
 package dev.folia.player.ui.player
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
@@ -13,7 +14,6 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.ui.graphics.vector.ImageVector
 import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.RepeatMode
@@ -44,8 +44,8 @@ fun controlSlotIcon(action: PlayerControlSlotAction, repeatMode: RepeatMode, lik
         PlayerControlSlotAction.LIKE ->
             if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder
         PlayerControlSlotAction.LYRICS_TIMELINE -> Icons.Filled.Subtitles
-        PlayerControlSlotAction.VOLUME -> Icons.Filled.VolumeUp
-        PlayerControlSlotAction.QUEUE -> Icons.Filled.QueueMusic
+        PlayerControlSlotAction.VOLUME -> Icons.AutoMirrored.Filled.VolumeUp
+        PlayerControlSlotAction.QUEUE -> Icons.AutoMirrored.Filled.QueueMusic
         PlayerControlSlotAction.SONG_WALL -> Icons.Filled.GridView
         PlayerControlSlotAction.SLEEP_TIMER -> Icons.Filled.Timer
         PlayerControlSlotAction.LOCATE -> Icons.Filled.MyLocation

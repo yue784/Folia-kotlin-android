@@ -23,7 +23,7 @@ class CapsuleTokenContractTest {
     }
 
     @Test
-    fun `面板边沿 1px 线是黑 6% 与白 9%`() {
+    fun `面板边沿 1px 线是黑六成与白九成`() {
         // `panelEdgeColor`: 亮 rgba(0,0,0,.06)、暗 rgba(255,255,255,.09)
         assertEquals(Color(0x0F000000), FoliaPanelColors.edgeLight)
         assertEquals(Color(0x17FFFFFF), FoliaPanelColors.edgeDark)

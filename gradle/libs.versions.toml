@@ -1,13 +1,13 @@
 [versions]
-agp = "8.7.3"
-kotlin = "2.0.21"
+agp = "9.0.1"
+kotlin = "2.4.0"
 kotlinxCoroutines = "1.9.0"
 composeBom = "2024.10.01"
 activityCompose = "1.9.3"
 lifecycle = "2.8.7"
-hilt = "2.52"
+hilt = "2.60.1"
 hiltNavigationCompose = "1.2.0"
-ksp = "2.0.21-1.0.26"
+ksp = "2.3.12"
 media = "1.7.0"
 oboe = "1.9.0"
 coreKtx = "1.13.1"
@@ -42,7 +42,6 @@ junit = { module = "junit:junit", version.ref = "junit" }
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }

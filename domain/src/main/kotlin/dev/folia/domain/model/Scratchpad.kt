@@ -4,15 +4,8 @@ package dev.folia.domain.model
  * 便签（scratchpad）—— 契约 01 号「弹层体系 · scratchpad」/ 23 号主页组的三项设置。
  *
  * 便签是「听歌时的草稿纸」：按曲目 id 存一段自由文本，不参与播放、不进曲库。
- * 这里只定义数据形状与文本规则（纯函数），存取由 `ScratchpadRepository` 负责。
+ * 存取由 `ScratchpadRepository` 负责（`Map<trackId, text>`），这里只定义文本规则（纯函数）。
  */
-data class ScratchpadNote(
-    val trackId: String,
-    val text: String,
-    /** 最近一次落盘时间（毫秒）；0 表示从未写过。 */
-    val updatedAtMs: Long = 0,
-)
-
 object ScratchpadText {
 
     /** 单条便签的字符上限：够写几十行，又不至于把 DataStore 撑爆。 */

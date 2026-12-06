@@ -163,11 +163,11 @@ class NavidromeClient {
      * （对应 sonnet 的 `stableUrlSaltCache`）。
      */
     fun streamUrl(config: NavidromeConfig, songId: String): String =
-        "${endpoint(config, "stream")}?${authQuery(config, stableSalt(config)).toString()}&id=${songId.urlEncoded()}"
+        "${endpoint(config, "stream")}?${authQuery(config, stableSalt(config))}&id=${songId.urlEncoded()}"
 
     /** 封面地址（600px，与 sonnet `getCoverArtUrl` 的默认值一致）。 */
     fun coverArtUrl(config: NavidromeConfig, coverId: String, size: Int = 600): String =
-        "${endpoint(config, "getCoverArt")}?${authQuery(config, stableSalt(config)).toString()}" +
+        "${endpoint(config, "getCoverArt")}?${authQuery(config, stableSalt(config))}" +
             "&id=${coverId.urlEncoded()}&size=$size"
 
     // ---- 内部 ----

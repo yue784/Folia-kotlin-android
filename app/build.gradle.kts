@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
@@ -9,6 +8,9 @@ plugins {
 android {
     namespace = "dev.folia.player"
     compileSdk = 35
+    // 必须声明：AGP 的 stripReleaseDebugSymbols 依赖本模块的 NDK 定位 strip 工具，
+    // 缺省时任务会把未裁剪的 .so 原样打进 APK（libfolia 3.05MB → 374KB 的差距）。
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "dev.folia.player"
@@ -30,14 +32,38 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
+    // 正式签名由环境变量注入（CI 从仓库 secrets 解出 keystore）；缺省时回退 debug 签名，
+    // 保证 `assembleRelease` 的产物始终可安装，而不是一个装不上的 unsigned 包。
+    val releaseKeystore = System.getenv("FOLIA_KEYSTORE_PATH")
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("FOLIA_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("FOLIA_KEY_ALIAS")
+                keyPassword = System.getenv("FOLIA_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // 开启 R8 与资源压缩：material-icons-extended 提供 1.1 万个图标类，
+            // 本应用实际只用 51 个，不混淆会把整库打进 dex。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 

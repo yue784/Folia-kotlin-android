@@ -126,14 +126,11 @@ fun projectNavigationTrail(snapshot: CollectionNavigationSnapshot?): List<Librar
 fun isSameCollectionPath(
     a: CollectionNavigationSnapshot?,
     b: CollectionNavigationSnapshot?,
-): Boolean {
-    val aEmpty = a == null || a.stack.isEmpty()
-    val bEmpty = b == null || b.stack.isEmpty()
-    if (aEmpty || bEmpty) return aEmpty && bEmpty
-    val left = a!!
-    val right = b!!
-    if (left.origin != right.origin || left.stack.size != right.stack.size) return false
-    return left.stack.indices.all { left.stack[it].collectionKey == right.stack[it].collectionKey }
+): Boolean = when {
+    a == null || a.stack.isEmpty() -> b == null || b.stack.isEmpty()
+    b == null || b.stack.isEmpty() -> false
+    a.origin != b.origin || a.stack.size != b.stack.size -> false
+    else -> a.stack.indices.all { a.stack[it].collectionKey == b.stack[it].collectionKey }
 }
 
 /**

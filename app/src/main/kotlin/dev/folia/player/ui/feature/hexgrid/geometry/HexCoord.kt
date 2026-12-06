@@ -182,6 +182,3 @@ fun resolveVisibleHexIndexes(
     found.sort()
     return found
 }
-
-/** 供单测使用：第 r 环的元素个数 = 6r（r ≥ 1），第 0 环为 1。 */
-fun hexRingCount(r: Int): Int = if (r <= 0) 1 else 6 * r

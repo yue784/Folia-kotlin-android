@@ -3,10 +3,10 @@
 [![CI](https://github.com/yue784/folia-kotlin/actions/workflows/ci.yml/badge.svg)](https://github.com/yue784/folia-kotlin/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/badge/version-0.1.10-orange)](app/build.gradle.kts)
 [![Platform](https://img.shields.io/badge/Platform-Android%208%2B-green.svg?logo=android)](https://developer.android.com/)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF.svg?logo=kotlin)](https://kotlinlang.org/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.4.0-7F52FF.svg?logo=kotlin)](https://kotlinlang.org/)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
-> **Folia 风格的安卓原生音乐播放器。** Kotlin 2.0 + Jetpack Compose 构建界面层，C++20 编写实时音频引擎，以 MediaStore 本地曲库为数据源，不依赖任何在线音源服务。
+> **Folia 风格的安卓原生音乐播放器。** Kotlin 2.4 + Jetpack Compose 构建界面层，C++20 编写实时音频引擎，以 MediaStore 本地曲库为数据源，不依赖任何在线音源服务。
 
 ---
 
@@ -54,12 +54,18 @@ app/        Compose 壳、Hilt 组装点、前台服务、MediaSession   ← 唯
 
 ## 快速开始
 
-环境要求：JDK 17、Android SDK 35、NDK 27。Oboe 通过 Maven prefab 引入，无需 vcpkg。
+环境要求：JDK 17、Android SDK（compileSdk 35）、build-tools 36.0.0（AGP 9 默认值）、NDK 27。Gradle 由 wrapper 固定为 9.1.0；Kotlin 2.4.0 由 AGP 内置 Kotlin 提供，无需单独应用 `kotlin-android` 插件。Oboe 通过 Maven prefab 引入，无需 vcpkg。
 
 ```bash
 echo "sdk.dir=/path/to/android-sdk" > local.properties
 ./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease   # 开启 R8 + 资源压缩，产物约 5MB
 ```
+
+> Release 构建依赖两项配置，改动时别关掉：`app.ndkVersion` 必须声明，否则 AGP 找不到
+> strip 工具，会把带完整调试符号的 `.so` 打进包（单 `libfolia.so` 就从 374KB 涨到 3.05MB）；
+> `isMinifyEnabled` 必须为 true，否则 `material-icons-extended` 的 1.1 万个图标类会全部进 dex
+> （本应用实际只用 51 个）。
 
 主机侧验证（不需要 NDK / Android）：
 

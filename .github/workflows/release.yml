@@ -13,38 +13,76 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  JAVA_VERSION: '17'
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
 jobs:
   publish:
     name: 构建并发布 Release
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
-      - name: 设置 JDK 17
+      - name: 设置 JDK ${{ env.JAVA_VERSION }}
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: ${{ env.JAVA_VERSION }}
 
-      - name: 设置 Android SDK
-        uses: android-actions/setup-android@v3
-
+      # ubuntu-latest 已预装 Android SDK 与 cmdline-tools，不需要 setup-android
+      # 动作（它会执行已废弃的 `sdkmanager tools` 并直接失败）。
       - name: 安装 SDK 组件
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager --install \
+          SDKMANAGER=$(command -v sdkmanager || true)
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME" -type f -name sdkmanager -perm -u+x 2>/dev/null | head -1)
+          fi
+          if [ -z "$SDKMANAGER" ]; then echo "::error::sdkmanager not found"; exit 1; fi
+          echo "SDKMANAGER=$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --install \
             "platforms;android-35" \
-            "build-tools;35.0.0" \
+            "build-tools;36.0.0" \
             "ndk;27.0.12077973" \
             "cmake;3.22.1"
+
+      # 正式签名从仓库 secrets 读取（均为可选）：
+      #   FOLIA_KEYSTORE_BASE64  keystore 的 base64（单行）
+      #   FOLIA_KEYSTORE_PASSWORD / FOLIA_KEY_ALIAS / FOLIA_KEY_PASSWORD
+      # 未配置时回退 debug 签名：产物仍可安装，但只适合自用验证。
+      - name: 准备签名材料
+        env:
+          KEYSTORE_BASE64: ${{ secrets.FOLIA_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.FOLIA_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.FOLIA_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.FOLIA_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${KEYSTORE_BASE64}" ]]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/folia-release.jks"
+            {
+              echo "FOLIA_KEYSTORE_PATH=$RUNNER_TEMP/folia-release.jks"
+              echo "FOLIA_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "FOLIA_KEY_ALIAS=$KEY_ALIAS"
+              echo "FOLIA_KEY_PASSWORD=$KEY_PASSWORD"
+              echo "SIGNING_MODE=release"
+            } >> "$GITHUB_ENV"
+            echo "已载入仓库 secrets 中的正式签名"
+          else
+            echo "SIGNING_MODE=debug" >> "$GITHUB_ENV"
+            echo "::warning::未配置 FOLIA_KEYSTORE_BASE64，本次使用 debug 签名，请勿正式分发"
+          fi
 
       - name: 缓存 Gradle 依赖
         uses: gradle/actions/setup-gradle@v4
 
       - name: 构建 Release APK
-        run: ./gradlew :app:assembleRelease --no-daemon
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
-      - name: 重命名产物
+      - name: 校验签名并重命名产物
         shell: bash
         run: |
           set -euo pipefail
@@ -52,8 +90,52 @@ jobs:
           if [[ -z "$APK" ]]; then
             echo "找不到 Release APK"; exit 1
           fi
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --verbose "$APK"
           cp "$APK" "folia-${GITHUB_REF_NAME}.apk"
           ls -lh "folia-${GITHUB_REF_NAME}.apk"
+
+      - name: 上传混淆映射（崩溃日志反混淆用）
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping-${{ github.ref_name }}
+          path: app/build/outputs/mapping/release/mapping.txt
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: 体积守门
+        shell: bash
+        run: |
+          set -euo pipefail
+          BYTES=$(stat -c%s "folia-${GITHUB_REF_NAME}.apk")
+          MB=$(( BYTES / 1048576 ))
+          echo "APK 体积：${MB} MB（${BYTES} 字节）"
+          if (( MB > 20 )); then
+            echo "::error::APK 体积 ${MB}MB 超出 20MB 预期，请检查是否引入了未裁剪的大依赖"
+            exit 1
+          fi
+
+      - name: 生成发布说明
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${SIGNING_MODE}" == "release" ]]; then
+            DESC="仓库 secrets 中的正式 keystore"
+          else
+            DESC="debug keystore（仓库未配置签名 secrets，仅供验证安装，请勿正式分发）"
+          fi
+          cat > release-notes.md <<EOF
+          ## Folia ${{ github.ref_name }}
+
+          由 CI 自动构建发布。
+
+          - 产物：\`folia-${{ github.ref_name }}.apk\`（Release 构建）
+          - 体积：$(du -h "folia-${{ github.ref_name }}.apk" | cut -f1)（R8 混淆 + 资源压缩 + native 符号裁剪）
+          - 工具链：Kotlin 2.4 / AGP 9 / Gradle 9.1 / JDK 17
+          - 签名：${DESC}
+          - ABI：arm64-v8a、armeabi-v7a
+          - 变更记录由 GitHub 根据提交自动生成
+          EOF
 
       - name: 创建 GitHub Release 并上传 APK
         uses: softprops/action-gh-release@v2
@@ -62,13 +144,6 @@ jobs:
           name: Folia ${{ github.ref_name }}
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: release-notes.md
           files: folia-${{ github.ref_name }}.apk
-          body: |
-            ## Folia ${{ github.ref_name }}
-
-            由 CI 自动构建发布。
-
-            - 构建产物：`folia-${{ github.ref_name }}.apk`（Release 构建，未签名）
-            - 变更记录由 GitHub 根据提交自动生成
-
-            > 说明：当前 APK 未配置签名，如需正式分发请先在项目中配置 signingConfig。
+          fail_on_unmatched_files: true
