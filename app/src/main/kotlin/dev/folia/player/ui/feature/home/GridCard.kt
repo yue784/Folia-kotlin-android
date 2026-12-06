@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.folia.player.state.home.HomeCard
 import dev.folia.player.ui.theme.FoliaRadius
-import dev.folia.player.ui.theme.FoliaTab
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 
@@ -140,28 +139,5 @@ fun GridCard(
                 )
             }
         }
-    }
-}
-
-/** image 样式卡：整面封面 + 焦点描边。 */
-@Composable
-fun GridImageCard(
-    card: HomeCard,
-    coverSize: Dp,
-    isFocused: Boolean,
-    loadCover: suspend (Long, Int) -> Bitmap?,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .size(coverSize)
-            .clip(RoundedCornerShape(FoliaRadius.window))
-            .border(
-                width = if (isFocused) FoliaTab.focusRing else 1.dp,
-                color = if (isFocused) Color.White.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.1f),
-                shape = RoundedCornerShape(FoliaRadius.window),
-            ),
-    ) {
-        CardCover(card = card, loadCover = loadCover, modifier = Modifier.fillMaxSize())
     }
 }

@@ -118,41 +118,6 @@ internal fun ConsolePaneFrame(
     }
 }
 
-/** 标签 + 读数 + 原生滑杆。不用自绘轨道，沿用 [FoliaSlider] 的 accent 取色。 */
-@Composable
-private fun ConsoleSlider(
-    label: String,
-    valueText: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    enabled: Boolean = true,
-    onChange: (Float) -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = label,
-                color = colors.primary.copy(alpha = if (enabled) 1f else 0.4f),
-                fontSize = FoliaType.rowEmphasis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = valueText,
-                color = colors.textSecondary.copy(alpha = if (enabled) 1f else 0.4f),
-                fontSize = FoliaType.tag,
-            )
-        }
-        Spacer(Modifier.height(2.dp))
-        FoliaSlider(
-            value = value,
-            onValueChange = onChange,
-            valueRange = range,
-            enabled = enabled,
-        )
-    }
-}
-
 /** 开关行：说明在左，原生 Switch 在右。 */
 @Composable
 private fun ConsoleSwitchRow(

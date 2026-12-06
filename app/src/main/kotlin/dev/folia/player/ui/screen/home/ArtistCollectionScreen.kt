@@ -31,10 +31,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -354,7 +354,7 @@ fun ArtistCollectionScreen(
             )
             if (onEnqueue != null) {
                 ArtistHeaderPill(
-                    icon = Icons.Filled.PlaylistAdd,
+                    icon = Icons.AutoMirrored.Filled.PlaylistAdd,
                     label = "加入热门歌曲",
                     expanded = viewportWidthDp >= 640f,
                     enabled = topSongs.isNotEmpty(),
@@ -363,7 +363,7 @@ fun ArtistCollectionScreen(
             }
             if (onOpenAllSongs != null) {
                 ArtistHeaderPill(
-                    icon = Icons.Filled.QueueMusic,
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
                     label = "全部歌曲",
                     expanded = viewportWidthDp >= 640f,
                     enabled = tracks.isNotEmpty(),

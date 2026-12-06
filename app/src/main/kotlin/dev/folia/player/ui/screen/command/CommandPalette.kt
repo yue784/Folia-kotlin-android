@@ -208,7 +208,7 @@ fun CommandPalette(
                                 SurfacePane(
                                     title = preview.command.title,
                                     modifier = Modifier.width(320.dp),
-                                ) { preview.surface!!() }
+                                ) { preview.surface() }
                             }
                         }
                     } else {
@@ -228,7 +228,7 @@ fun CommandPalette(
                                 title = preview.command.title,
                                 // 预览栏限高：面板本身不再长高，超出的部分在栏内滚。
                                 modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
-                            ) { preview.surface!!() }
+                            ) { preview.surface() }
                         }
                     }
 

@@ -15,11 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
@@ -626,7 +626,7 @@ fun PanelAccountTab(
             Column(Modifier.weight(1f)) {
                 Text(
                     text = when {
-                        signedIn -> active?.user?.nickname ?: active?.displayName.orEmpty()
+                        signedIn -> active.user?.nickname ?: active.displayName.orEmpty()
                         ranOut -> "登录已过期"
                         else -> "未登录"
                     },
@@ -638,8 +638,8 @@ fun PanelAccountTab(
                 )
                 Text(
                     text = when {
-                        signedIn -> "${active?.displayName.orEmpty()} · 已登录"
-                        ranOut -> "${active?.displayName.orEmpty()} · 需要重新登录"
+                        signedIn -> "${active.displayName.orEmpty()} · 已登录"
+                        ranOut -> "${active.displayName.orEmpty()} · 需要重新登录"
                         else -> "登录后可以搜到在线曲库"
                     },
                     color = if (ranOut) colors.warn else colors.textTertiary,
@@ -650,7 +650,7 @@ fun PanelAccountTab(
             }
             if (signedIn) {
                 FoliaIconButton(
-                    icon = Icons.Filled.ExitToApp,
+                    icon = Icons.AutoMirrored.Filled.ExitToApp,
                     contentDescription = "登出",
                     onClick = { accountViewModel.signOut() },
                     size = FoliaSizeSmall,

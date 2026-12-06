@@ -188,10 +188,10 @@ class EnginePlayer(
         commitQueue(list, adjustedIndex)
     }
 
-    override fun removeAt(indexToRemove: Int) = post {
-        if (indexToRemove !in queueList.indices) return@post
-        val wasCurrent = indexToRemove == index
-        val list = queueList.toMutableList().apply { removeAt(indexToRemove) }
+    override fun removeAt(position: Int) = post {
+        if (position !in queueList.indices) return@post
+        val wasCurrent = position == index
+        val list = queueList.toMutableList().apply { removeAt(position) }
         queueList = list
         _queue.value = list
         if (list.isEmpty()) {
@@ -204,10 +204,10 @@ class EnginePlayer(
         }
         if (wasCurrent) {
             // 删除当前曲目：播下一首（原版行为）；删的是最后一首则落到新队尾。
-            val target = indexToRemove.coerceAtMost(list.size - 1)
+            val target = position.coerceAtMost(list.size - 1)
             openIndex(target, autoPlay = true)
         } else {
-            val newIndex = if (indexToRemove < index) index - 1 else index
+            val newIndex = if (position < index) index - 1 else index
             commitQueue(list, newIndex)
         }
     }

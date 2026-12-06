@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -59,7 +58,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
-import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
 import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.domain.playerpanel.CapsuleForm
@@ -68,7 +66,6 @@ import dev.folia.domain.playerpanel.CapsuleMachinery
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaProgressBar
-import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.kit.sampleCoverFor
 import dev.folia.player.ui.player.ControlSlotUi
@@ -612,11 +609,6 @@ private fun QuickAction(icon: ImageVector, label: String, enabled: Boolean, onCl
         iconSize = 16.dp,
         tint = colors.primary.copy(alpha = 0.72f),
     )
-}
-
-private fun repeatIcon(mode: RepeatMode): ImageVector = when (mode) {
-    RepeatMode.ONE -> Icons.Filled.RepeatOne
-    else -> Icons.Filled.Repeat
 }
 
 private val REST_ROW = CapsuleGeometry.REST_HEIGHT.dp

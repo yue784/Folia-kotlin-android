@@ -29,8 +29,8 @@ interface QueueController {
     /** 把 [fromIndex] 移到当前曲目的下一首。 */
     fun moveToNext(fromIndex: Int)
 
-    /** 删除 [index]；删除的正是当前曲目时播下一首（原版行为）。 */
-    fun removeAt(index: Int)
+    /** 删除 [position]；删除的正是当前曲目时播下一首（原版行为）。 */
+    fun removeAt(position: Int)
 
     /** 清空队列并卸载当前曲目。 */
     fun clear()
