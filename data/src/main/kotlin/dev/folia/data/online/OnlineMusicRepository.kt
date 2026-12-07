@@ -80,16 +80,13 @@ class OnlineMusicRepository : OnlineMusicFacade {
 }
 
 /**
- * 把在线歌落成引擎能吃的本地文件。
+ * 把在线歌落成可被 media3 直接播放的本地文件（`file://`）。
  *
- * 为什么必须有这一层：`EnginePlayer` 的输入是 `openFd(track)`（
- * `di/AppModule.kt:152` → `contentResolver.openFileDescriptor`），它是 C++ 引擎的
- * 唯一入口，只认本地 fd。sonnet 的 Android 端用 `LocalAudioServer` 做 HTTP 代理，
- * 但那是给 WebView 的 `<audio>` 用的；folia-kotlin 的引擎没有网络输入，所以
- * 这里下载到 cache 再交给 fd —— 不改引擎，也不改 `PlayerController` 契约。
+ * 为什么仍然要落盘：平台返回的取流地址通常有时效，且不少端点不支持 Range 请求，
+ * 直接交给 ExoPlayer 会导致「拖不动进度 / 过一会儿 403」。先下载到 cache，
+ * 既得到可 seek 的稳定源，也让「同一首歌重复播放」不必重复请求。
  *
- * 缓存键用 `providerId + mediaId`：同一首歌重复播放不重复下载；URL 过期也不影响
- * 已缓存的文件。
+ * 缓存键用 `providerId + mediaId`：URL 过期不影响已缓存的文件。
  */
 class CachedOnlineTrackCache(
     private val facade: OnlineMusicFacade,

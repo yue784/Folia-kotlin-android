@@ -12,7 +12,7 @@ import kotlinx.coroutines.withContext
  * MediaStore 实现。只做一件事：把系统媒体库投影成 [Track]。
  *
  * 不返回真实路径：Android 10+ 的分区存储下路径随时会变/被拒，
- * 上层拿到的是 content:// URI，由引擎侧换成 fd。
+ * 上层拿到的是 content:// URI，media3 的 DataSource 直接按 URI 读取，不再经过 fd。
  */
 class MediaStoreMusicLibrary(private val context: Context) : MusicLibrary {
 

@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- 框架主题足够：真正的视觉在 Compose / Vulkan 舞台里，不在 XML 主题里 -->
     <style name="Theme.Folia" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#FF0B0D12</item>
         <item name="android:navigationBarColor">#FF0B0D12</item>
         <item name="android:statusBarColor">#FF0B0D12</item>
-        <!-- 契约 22 号 §5.1：刘海/挖孔区允许背景铺进去（shortEdges），控件才让位 -->
-        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <!-- 契约 22 号 §5.1：刘海/挖孔区允许背景铺进去（shortEdges），控件才让位。
+             shortEdges 自 API 27 起存在，minSdk 26 上系统会忽略该属性，用 tools:targetApi 声明。 -->
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="27">shortEdges</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
     </style>
 </resources>

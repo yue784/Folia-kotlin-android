@@ -7,7 +7,7 @@ import dev.folia.domain.model.Prescription
 /**
  * 「修复」页 → PEQ 段 的映射规则（纯函数，可单测）。
  *
- * 为什么不是新增 `Prescription.highpassHz` 字段：引擎的 proto / C++ 结构里没有这个字段，
+ * 为什么不是新增 `Prescription.highpassHz` 字段：调音链里没有这个字段的消费端，
  * 加一个没人消费的字段等于给 UI 一个假滑杆。PEQ 段本来就能表达低通/高通且真的被执行，
  * 所以这里把「修复页的两只滤波器」定义为**列表中第一只对应类型的段**：
  *

@@ -1,11 +1,17 @@
 package dev.folia.player
 
+import android.Manifest
 import android.content.pm.ActivityInfo
 import android.graphics.drawable.ColorDrawable
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -106,6 +112,7 @@ import dev.folia.player.ui.theme.LocalReducedMorph
 import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
 import dev.folia.player.ui.theme.LocalReducedMotion
 
+@OptIn(UnstableApi::class)
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
@@ -114,8 +121,21 @@ class MainActivity : ComponentActivity() {
     private val deviceViewModel: DeviceProfileViewModel by viewModels()
     private val settingsViewModel: SettingsViewModel by viewModels()
 
+    /**
+     * Android 13+ 媒体通知权限：不申请则 MediaSessionService 的前台通知不显示，
+     * 锁屏/通知栏卡片和后台保活都会失效。首次进入时申请一次即可。
+     */
+    private val requestNotificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* 拒绝也不阻塞播放 */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         // 契约 22 号 §5.1：边到边，控制系统栏透明；真正的避让交给 PhoneInsets。
         enableEdgeToEdge()
         setContent {

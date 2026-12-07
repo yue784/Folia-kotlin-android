@@ -100,8 +100,9 @@ interface OnlineMusicFacade {
 /**
  * 把在线歌变成可播放的 [Track]。
  *
- * 存在的理由：引擎只吃本地 fd（`EnginePlayer` 的 `openFd`），在线流必须先落成文件。
- * 这一层放在 domain 是因为「在线歌能不能播」属于领域语义，下载细节属于 data。
+ * 存在的理由：平台给的取流地址往往有时效、且不一定支持 Range/seek；
+ * 先落成稳定的本地文件，media3 才能可靠地拖动进度、后台续播。这一层放在 domain 是因为
+ * 「在线歌能不能播」属于领域语义，下载细节属于 data。
  */
 interface OnlineTrackCache {
     suspend fun prepare(song: OnlineSong): Track

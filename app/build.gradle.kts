@@ -8,9 +8,6 @@ plugins {
 android {
     namespace = "dev.folia.player"
     compileSdk = 35
-    // 必须声明：AGP 的 stripReleaseDebugSymbols 依赖本模块的 NDK 定位 strip 工具，
-    // 缺省时任务会把未裁剪的 .so 原样打进 APK（libfolia 3.05MB → 374KB 的差距）。
-    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "dev.folia.player"
@@ -87,7 +84,8 @@ dependencies {
     ksp(libs.hilt.compiler)
     implementation(libs.hilt.navigation.compose)
 
-    implementation(libs.androidx.media)
+    implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.media3.common)
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
 
