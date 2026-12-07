@@ -1,7 +1,8 @@
 package dev.folia.player.di
 
 import android.content.Context
-import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -27,7 +28,6 @@ import dev.folia.data.online.PersistentKugouDevice
 import dev.folia.data.navidrome.NavidromeConfigStore
 import dev.folia.data.navidrome.NavidromeProvider
 import dev.folia.data.navidrome.NavidromeRepository
-import dev.folia.domain.model.Track
 import dev.folia.domain.repository.DeviceProfileRepository
 import dev.folia.domain.repository.HudProjectionRepository
 import dev.folia.domain.repository.FavoritesRepository
@@ -47,7 +47,7 @@ import dev.folia.domain.repository.SettingsRepository
 import dev.folia.domain.repository.ThemeRepository
 import dev.folia.domain.tone.ToneController
 import dev.folia.domain.tone.ToneSession
-import dev.folia.engine.EnginePlayer
+import dev.folia.engine.Media3Player
 import dev.folia.player.integration.CoverLoader
 import dev.folia.player.integration.MediaStoreCoverLoader
 import kotlinx.coroutines.CoroutineScope
@@ -59,26 +59,27 @@ import javax.inject.Singleton
  * 组装点：整个工程里唯一知道"接口 → 具体实现"的地方。
  * 换引擎实现、换存储实现只改这里，UI 与 domain 不动。
  */
+@OptIn(UnstableApi::class)
 @Module
 @InstallIn(SingletonComponent::class)
 object AppModule {
 
     /**
-     * 引擎实例是 [PlayerController] 与 [QueueController] 的同一宿主：
-     * 队列与播控共享一条串行命令通道，天然不会并发。
+     * 播放实现是 [PlayerController] 与 [QueueController] 的同一宿主：
+     * 队列与播控共享同一个 ExoPlayer 实例与应用线程，天然不会错位。
      */
     @Provides
     @Singleton
-    fun provideEnginePlayer(@ApplicationContext context: Context): EnginePlayer =
-        EnginePlayer(openFd = { track: Track -> openTrackFd(context, track) })
+    fun provideMedia3Player(@ApplicationContext context: Context): Media3Player =
+        Media3Player(context)
 
     @Provides
     @Singleton
-    fun providePlayerController(engine: EnginePlayer): PlayerController = engine
+    fun providePlayerController(engine: Media3Player): PlayerController = engine
 
     @Provides
     @Singleton
-    fun provideQueueController(engine: EnginePlayer): QueueController = engine
+    fun provideQueueController(engine: Media3Player): QueueController = engine
 
     @Provides
     @Singleton
@@ -163,7 +164,8 @@ object AppModule {
         PersistentKugouDevice(context)
 
     /**
-     * 在线歌落本地缓存（引擎只吃 fd，见 [OnlineTrackCache] 的说明）。
+     * 在线歌落本地缓存。media3 能直接读 `file://`，这一层保留的原因是：
+     * 平台给的取流地址有时效且经常不支持 Range 请求，先落盘能得到可 seek 的稳定源。
      * cacheDir 由 Context 提供，下载失败留下的 .part 不会污染下次命中的判断。
      */
     @Provides
@@ -225,8 +227,4 @@ object AppModule {
     @ApplicationScope
     fun provideApplicationScope(): CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    private fun openTrackFd(context: Context, track: Track): Int = runCatching {
-        context.contentResolver.openFileDescriptor(Uri.parse(track.uri), "r")?.detachFd() ?: -1
-    }.getOrDefault(-1)
 }

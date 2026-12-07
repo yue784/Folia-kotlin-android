@@ -7,8 +7,8 @@ import kotlinx.coroutines.flow.StateFlow
  * 队列增删改契约（G1）。队列属于播放语义、不属于界面，所以「插队 / 移尾 / 删除 / 重排」
  * 都收在这里，UI 只发动作、只读 [queue] 镜像，不直接改列表。
  *
- * 实现方（EnginePlayer）保证：所有动作都在串行命令通道内执行，与 [PlayerController] 的
- * 播控操作共享同一上下文，不会与 native 调用并发。
+ * 实现方（Media3Player）保证：所有动作都串行执行在与播放器相同的应用线程上，
+ * 与 [PlayerController] 的播控操作共享同一上下文，不会出现「镜像已改、播放器没改」的错位。
  */
 interface QueueController {
     /** 只读队列镜像，UI 观察它渲染列表。 */

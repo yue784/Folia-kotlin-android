@@ -14,16 +14,20 @@ enum class RepeatMode { OFF, ALL, ONE }
 enum class OutputRoute { UNKNOWN, SPEAKER, WIRED, BLUETOOTH }
 
 /**
- * UI 只读这一份快照。位置来自音频时钟，不是系统时间——
- * 全局不变量：任何界面时间都必须能追溯到已播帧数。
+ * UI 只读这一份快照。
  *
- * [durationMs] 来自文件本身（解码器报告的帧数），不是播放进度，
+ * 迁移到 Media3 之后，[positionMs] / [bufferedPositionMs] 仍来自播放器的音频时钟，
+ * 不是系统时间——全局不变量不变：任何界面时间都必须能追溯到已播帧数。
+ *
+ * [durationMs] 来自媒体自身（容器/解码器报告的时长），不是播放进度，
  * 所以它和 [positionMs] 不同源：前者是"这首有多长"，后者是"已经过了多久"。
  */
 data class PlaybackSnapshot(
     val status: PlaybackStatus = PlaybackStatus.IDLE,
     val positionMs: Long = 0,
     val durationMs: Long = 0,
+    /** 已缓冲到的位置（毫秒）。本地文件通常等于时长；在线/慢盘时小于 [positionMs] 之后的点。 */
+    val bufferedPositionMs: Long = 0,
     val currentTrack: Track? = null,
     val queueIndex: Int = -1,
     val queueSize: Int = 0,
@@ -32,11 +36,19 @@ data class PlaybackSnapshot(
     val outputRoute: OutputRoute = OutputRoute.UNKNOWN,
     /** 当前循环模式（OFF/ALL/ONE）。 */
     val repeatMode: RepeatMode = RepeatMode.OFF,
+    /** 随机播放是否开启（原始顺序仍保留，关闭后恢复）。 */
+    val shuffleEnabled: Boolean = false,
+    /** 播放倍速；1 为原速。 */
+    val playbackSpeed: Float = 1f,
     /** 最近一次失败/降级的可读原因；空串表示一切正常。只为诊断，不参与播放逻辑。 */
     val message: String = "",
 ) {
-    val hasNext: Boolean get() = queueIndex >= 0 && queueIndex + 1 < queueSize
+    val hasNext: Boolean
+        get() = queueIndex >= 0 && (queueIndex + 1 < queueSize || repeatMode == RepeatMode.ALL)
+
     val hasPrevious: Boolean get() = queueIndex > 0
     val progress: Float
         get() = if (durationMs <= 0) 0f else (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+    val bufferedProgress: Float
+        get() = if (durationMs <= 0) 0f else (bufferedPositionMs.toFloat() / durationMs).coerceIn(0f, 1f)
 }

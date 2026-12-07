@@ -263,6 +263,8 @@ class ToneSessionTest {
         override fun previous() = Unit
         override fun seekTo(positionMs: Long) = Unit
         override fun setRepeatMode(mode: RepeatMode) = Unit
+        override fun setShuffleEnabled(enabled: Boolean) = Unit
+        override fun setPlaybackSpeed(speed: Float) = Unit
         override fun setVolume(volume: Float) = Unit
         override fun apply(prescription: Prescription) {
             applied += prescription

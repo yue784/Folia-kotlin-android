@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android 12+ 蓝牙设备读取/连接能力；媒体线控由系统媒体会话转发，本应用不主动连蓝牙，
+         声明它是为了让系统在蓝牙音频设备场景中正确放行会话发现。 -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
@@ -35,19 +38,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Media3 前台媒体服务：媒体通知 / 锁屏 / 蓝牙 / 耳机键都由 MediaSession 统一处理 -->
         <service
             android:name=".service.PlaybackService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
-
-        <!-- 耳机线控/蓝牙键：由系统广播转交给当前活动会话 -->
-        <receiver
-            android:name="androidx.media.session.MediaButtonReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
             <intent-filter>
-                <action android:name="android.intent.action.MEDIA_BUTTON" />
+                <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
-        </receiver>
+        </service>
 
     </application>
 

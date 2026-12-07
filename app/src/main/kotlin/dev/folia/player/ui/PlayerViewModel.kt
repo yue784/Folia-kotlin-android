@@ -142,8 +142,8 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
-     * 200ms 线性淡入（12 步）。步数少是因为每次都要跨 JNI 设音量：
-     * 再细的分辨率人耳在这个时长内分辨不出，只是多一倍调用。
+     * 200ms 线性淡入（12 步）。步数不用再细：人耳在这个时长内分辨不出更细的
+     * 音量台阶，只是多一倍主线程调度。音量由 ExoPlayer.setVolume 纯 JVM 调用。
      */
     private fun fadeIn() {
         fadeJob?.cancel()
