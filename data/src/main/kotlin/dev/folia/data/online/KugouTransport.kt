@@ -758,7 +758,7 @@ internal object KugouTransport {
                         id = id,
                         providerId = "kugou",
                         name = name,
-                        coverUrl = firstString(item, "pic", "cover", "imgurl", "img_url"),
+                        coverUrl = extractPlaylistCover(item, 240),
                         trackCount = firstInt(item, "songcount", "song_count", "count", "track_count", "total"),
                         creator = firstString(item, "nickname", "user_name", "username", "creator"),
                         isFavorite = name.contains("喜欢") || firstString(item, "specialid") == "2",
@@ -1134,11 +1134,23 @@ internal object KugouTransport {
         val audio = item.optJSONObject("audio_info") ?: item.optJSONObject("audioInfo")
         val nested = item.optJSONArray("relate_goods")?.optJSONObject(0)
         // hash 可能在顶层、`audio_info`、`relate_goods[0]` 三处；cloudlist 与 pubsongs 给的位置不同。
-        val hash = sequenceOf(
-            firstString(item, "hash", "FileHash", "filehash", "HASH", "128hash"),
-            audio?.let { firstString(it, "hash", "FileHash", "filehash") },
-            nested?.let { firstString(it, "hash", "FileHash") },
-        ).filterNotNull().map(String::lowercase).firstOrNull { HASH_PATTERN.matches(it) } ?: return null
+        // 只认 128k 的 hash 会把「只有 320 / 无损档」的歌整条丢掉（sonnet：hash128 || hash320 || hashSq）。
+        val hash128 = firstString(item, "hash", "FileHash", "filehash", "HASH", "128hash")
+            ?: audio?.let { firstString(it, "hash", "FileHash", "filehash") }
+            ?: nested?.let { firstString(it, "hash", "FileHash") }
+        val hash320 = firstString(item, "320hash", "HQFileHash", "h320hash", "hash_320")
+            ?: audio?.let { firstString(it, "hash_320", "320hash") }
+            ?: nested?.let { firstString(it, "hash_320") }
+        val hashSq = firstString(item, "sqhash", "SQFileHash", "hash_flac", "hash_sq")
+            ?: audio?.let { firstString(it, "sqhash") }
+            ?: nested?.let { firstString(it, "sqhash") }
+        val hashCandidates = listOfNotNull(hash128, hash320, hashSq)
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+        // 优先 32 位 hex，其次任意非空（不为了格式细节丢歌）。
+        val hash = hashCandidates.firstOrNull { HASH_PATTERN.matches(it) }
+            ?: hashCandidates.firstOrNull()
+            ?: return null
 
         val fileName = firstString(item, "filename", "FileName", "file_name", "name")
         var name = firstString(item, "audio_name", "songname", "SongName", "song_name")
@@ -1166,12 +1178,16 @@ internal object KugouTransport {
             ?: albumInfo?.let { firstString(it, "album_id", "albumId", "id") }
         val albumAudioId = firstString(item, "album_audio_id", "mixsongid", "MixSongID", "audio_id")
             ?: audio?.let { firstString(it, "album_audio_id", "mixsongid", "audio_id") }
+        // 封面独立于专辑名：专辑名缺了也照样建 album，否则卡片会连图一起丢。
+        val cover = extractCover(item, 400)
         return OnlineSong(
             id = hash,
             name = name.trim(),
             artists = listOf(OnlineArtist(name = artist?.trim()?.takeIf { it.isNotBlank() } ?: "未知歌手")),
-            album = albumName.takeIf { it.isNotBlank() }?.let {
-                OnlineAlbum(id = albumId, name = it, coverUrl = extractCover(item, 400))
+            album = if (albumName.isNotBlank() || cover != null) {
+                OnlineAlbum(id = albumId, name = albumName, coverUrl = cover)
+            } else {
+                null
             },
             durationMs = durationMs,
             sourceRef = PlaybackSourceRef.Online(
@@ -1190,6 +1206,23 @@ internal object KugouTransport {
      * 封面字段（`extractKGCover`）：`trans_param.union_cover` 带 `{size}` 占位，
      * `album_info` 里也有整串地址；两处都不看的话，歌单曲目永远没有封面。
      */
+    /**
+     * 歌单封面字段（对齐 sonnet `extractKGPlaylistCover`）。
+     *
+     * 云歌单列表给封面的字段名各家不一（`pic` / `flexible_cover` / `list_pic` …），
+     * 只认 `pic` 一张会把大部分歌单卡画成占位图；同时必须过 [normalizeCover]，
+     * 否则 `//imge.kugou.com/...` 这种协议相对地址会被当成非法 URL 加载失败。
+     */
+    private fun extractPlaylistCover(item: JSONObject, size: Int): String? {
+        val raw = firstString(
+            item,
+            "pic", "pic_cover", "cover", "imgurl", "img", "flexible_cover",
+            "list_pic", "list_pic_url", "pic_url", "cover_url", "heats_pic",
+            "sound", "ico", "icon", "list_cover", "collect_pic", "user_cover",
+        ) ?: return null
+        return normalizeCover(raw, size)
+    }
+
     private fun extractCover(item: JSONObject, size: Int): String? {
         val trans = item.optJSONObject("trans_param") ?: item.optJSONObject("TransParam")
         val album = item.optJSONObject("album_info") ?: item.optJSONObject("albumInfo")

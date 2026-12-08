@@ -1,6 +1,7 @@
 package dev.folia.player.di
 
 import android.content.Context
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import dagger.Module
@@ -20,7 +21,7 @@ import dev.folia.data.DataStoreScratchpadRepository
 import dev.folia.data.DataStoreSettingsRepository
 import dev.folia.data.DataStoreThemeRepository
 import dev.folia.data.MediaStoreMusicLibrary
-import dev.folia.data.online.CachedOnlineTrackCache
+import dev.folia.data.online.EncryptedAudioCache
 import dev.folia.data.online.KugouAccountStore
 import dev.folia.data.online.KugouAppAuth
 import dev.folia.data.online.KugouDeviceIdentity
@@ -45,9 +46,13 @@ import dev.folia.domain.repository.FavoritesRepository
 import dev.folia.domain.repository.LibrarySuiteRepository
 import dev.folia.domain.repository.LibraryWallLookRepository
 import dev.folia.domain.repository.MusicLibrary
+import dev.folia.domain.model.OnlineSong
+import dev.folia.domain.model.PlaybackSourceRef
+import dev.folia.domain.repository.OnlineAudioCache
+import dev.folia.domain.repository.OnlineAudioResolver
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.OnlineProviderRegistry
-import dev.folia.domain.repository.OnlineTrackCache
+import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.domain.repository.PlaybackRestoreStore
 import dev.folia.domain.repository.PlayerController
 import dev.folia.domain.repository.PlaylistRepository
@@ -64,6 +69,7 @@ import dev.folia.player.integration.MediaStoreCoverLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
 import javax.inject.Singleton
 
 /**
@@ -81,8 +87,11 @@ object AppModule {
      */
     @Provides
     @Singleton
-    fun provideMedia3Player(@ApplicationContext context: Context): Media3Player =
-        Media3Player(context)
+    fun provideMedia3Player(
+        @ApplicationContext context: Context,
+        onlineResolver: OnlineAudioResolver,
+        audioCache: EncryptedAudioCache,
+    ): Media3Player = Media3Player(context, onlineResolver, audioCache)
 
     @Provides
     @Singleton
@@ -133,6 +142,68 @@ object AppModule {
      * 注册写在 provide 里而不是 Application.onCreate：这份门面被注入时平台才存在，
      * 没被用到就不发请求，也不会在启动路径上多出任何网络初始化。
      */
+    /** 在线音频的加密缓存（AES-256-CTR + Keystore 包装密钥），全局单例。 */
+    @Provides
+    @Singleton
+    fun provideEncryptedAudioCache(@ApplicationContext context: Context): EncryptedAudioCache =
+        EncryptedAudioCache(context)
+
+    /**
+     * 缓存的读侧契约：设置页只看统计与清理，不需要知道密文与密钥的实现。
+     * 与 [provideEncryptedAudioCache] 是同一个实例，不能各建一份——
+     * 两份实例会各自持有 `inFlight` / 信号量，清理时掐不掉对方在飞的下载。
+     */
+    @Provides
+    @Singleton
+    fun provideOnlineAudioCache(cache: EncryptedAudioCache): OnlineAudioCache = cache
+
+    /**
+     * 在线曲目的懒解析口：引擎播到 `folia-online://` 占位时才回调这里。
+     *
+     * 解析顺序就是缓存策略：
+     *  1. **本地已缓存** → 返回 `file://....fca`（密文），引擎解密播放，不发任何平台请求；
+     *  2. **未缓存** → 取流拿真实地址交给播放器立即出声，同时把整首下载成密文缓存。
+     *     下一次播放（包括同一队列里再播到）就走第 1 条，秒开且不再耗流量。
+     *
+     * 只用 `sourceRef` 重建一个最小 [OnlineSong]——平台的 `getAudioSource` 全按
+     * `sourceRef`（providerId / mediaId / providerData）回查，不需要歌名歌手。
+     * [runBlocking] 是有意的：DataSource 在 IO 线程同步取数，这里阻塞它正是等待
+     * 该首的签名/地址，不会卡 UI。
+     */
+    @Provides
+    @Singleton
+    fun provideOnlineAudioResolver(
+        facade: OnlineMusicFacade,
+        cache: EncryptedAudioCache,
+    ): OnlineAudioResolver = OnlineAudioResolver { uri ->
+        val ref = OnlineTrackUri.parse(uri) ?: return@OnlineAudioResolver null
+        val fileName = cache.fileName(ref.providerId, ref.mediaId)
+
+        cache.cachedFile(fileName)?.let { file ->
+            cache.touch(fileName)
+            return@OnlineAudioResolver Uri.fromFile(file).toString()
+        }
+
+        val song = OnlineSong(
+            id = ref.mediaId,
+            name = "",
+            artists = emptyList(),
+            sourceRef = PlaybackSourceRef.Online(
+                providerId = ref.providerId,
+                mediaId = ref.mediaId,
+                providerData = ref.extra,
+            ),
+        )
+        val url = runBlocking { runCatching { facade.resolveAudioSource(song).url }.getOrNull() }
+            ?: return@OnlineAudioResolver null
+        // 不等待：起播优先。缓存另取 320k 地址（不跟播放的无损地址共用），
+        // 且只在非计费网络下才真正发起下载。
+        cache.storeAsync(fileName) {
+            runCatching { facade.resolveCacheAudioSource(song)?.url }.getOrNull()
+        }
+        url
+    }
+
     @Provides
     @Singleton
     fun provideOnlineMusicFacade(
@@ -248,18 +319,6 @@ object AppModule {
     @Provides
     @Singleton
     fun provideKugouUserApi(device: KugouDeviceIdentity): KugouUserApi = KugouUserApi(device)
-
-    /**
-     * 在线歌落本地缓存。media3 能直接读 `file://`，这一层保留的原因是：
-     * 平台给的取流地址有时效且经常不支持 Range 请求，先落盘能得到可 seek 的稳定源。
-     * cacheDir 由 Context 提供，下载失败留下的 .part 不会污染下次命中的判断。
-     */
-    @Provides
-    @Singleton
-    fun provideOnlineTrackCache(
-        facade: OnlineMusicFacade,
-        @ApplicationContext context: Context,
-    ): OnlineTrackCache = CachedOnlineTrackCache(facade, context.cacheDir)
 
     @Provides
     @Singleton

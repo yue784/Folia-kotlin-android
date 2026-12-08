@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.config.ConfigCodec
 import dev.folia.player.ui.kit.FoliaSettingRow
 import dev.folia.player.ui.kit.FoliaSettingsGroup
@@ -43,11 +46,13 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 存储页的两个真实子组（契约 11 §2.2）。
+ * 存储页的真实子组（契约 11 §2.2）。
  *
- * 1. **曲库扫描**：自动扫描开关在上面的 [SpecList]（`local_library_auto_scan`），
+ * 1. **在线缓存**：展示「缓存了多少首 / 占多大」，并提供带二次确认的清空按钮。
+ *    统计与删除都走 [dev.folia.domain.repository.OnlineAudioCache]，与播放共用同一实例。
+ * 2. **曲库扫描**：自动扫描开关在上面的 [SpecList]（`local_library_auto_scan`），
  *    这里只补「上次扫描」与「立即重扫」——状态要看得见，否则用户不知道监听有没有在工作。
- * 2. **配置码**：把本端全部设置项编成一段可复制的文本，换机时贴回来。
+ * 3. **配置码**：把本端全部设置项编成一段可复制的文本，换机时贴回来。
  *    sonnet 的 `ConfigTransferRows` 还带主题与三十组可视化参数，本端没有那套 store，
  *    所以只带真实存在的设置表；导入前先列差异，用户确认后才写。
  */
@@ -58,14 +63,85 @@ fun StorageExtras(
     lastScanAt: Long?,
     scanning: Boolean,
     onRescan: () -> Unit,
+    cacheViewModel: StorageCacheViewModel = hiltViewModel(),
 ) {
     val colors = FoliaTheme.colors
     val clipboard = LocalClipboardManager.current
+
+    val cacheStats by cacheViewModel.stats.collectAsStateWithLifecycle()
+    val clearing by cacheViewModel.clearing.collectAsStateWithLifecycle()
+    val lastCleared by cacheViewModel.lastCleared.collectAsStateWithLifecycle()
+    var confirmingClear by remember { mutableStateOf(false) }
+
+    // 每次打开存储页都重算：用户可能刚从播放页退回来，缓存数已经变了。
+    LaunchedEffect(Unit) { cacheViewModel.refresh() }
 
     var exported by remember { mutableStateOf<String?>(null) }
     var importText by rememberSaveable { mutableStateOf("") }
     var pending by remember { mutableStateOf<List<ConfigCodec.Diff>?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+
+    FoliaSettingsGroup(title = "在线缓存") {
+        FoliaSettingRow(
+            title = "已缓存歌曲",
+            subtitle = "听过的在线歌曲会在 Wi-Fi 下按 320k 加密缓存到本机，再次播放不再走网络；移动数据下不下载",
+            first = true,
+        ) {
+            val stats = cacheStats
+            Text(
+                text = when {
+                    stats == null -> "统计中…"
+                    stats.songs == 0 -> "暂无缓存"
+                    else -> "${stats.songs} 首 · ${formatBytes(stats.bytes)}"
+                },
+                color = colors.textTertiary,
+                fontSize = FoliaType.tag,
+            )
+        }
+        FoliaSettingRow(
+            title = "清除缓存",
+            subtitle = when {
+                clearing -> "正在删除…"
+                confirmingClear -> "删除后不可恢复；正在播放的这首会继续放完"
+                else -> "释放缓存占用的全部空间，下次播放重新下载"
+            },
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+            ) {
+                if (confirmingClear) {
+                    FoliaTextButton(
+                        text = "取消",
+                        color = colors.textSecondary,
+                        onClick = { confirmingClear = false },
+                    )
+                    FoliaTextButton(
+                        text = "确认",
+                        color = colors.accent,
+                        onClick = {
+                            confirmingClear = false
+                            cacheViewModel.clear()
+                        },
+                    )
+                } else {
+                    FoliaTextButton(
+                        text = if (clearing) "清除中" else "清除",
+                        enabled = !clearing && (cacheStats?.songs ?: 0) > 0,
+                        onClick = { confirmingClear = true },
+                    )
+                }
+            }
+        }
+        lastCleared?.takeIf { it.songs > 0 }?.let { cleared ->
+            Text(
+                text = "已清除 ${cleared.songs} 首，释放 ${formatBytes(cleared.bytes)}",
+                color = colors.textTertiary,
+                fontSize = FoliaType.tag,
+                modifier = Modifier.padding(horizontal = FoliaSpacing.sm, vertical = 6.dp),
+            )
+        }
+    }
 
     FoliaSettingsGroup(title = "曲库扫描") {
         FoliaSettingRow(
@@ -242,3 +318,16 @@ private fun autoScanHint(values: Map<String, String>): Boolean =
 
 private fun formatTime(millis: Long): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
+
+/**
+ * 字节数 → 人读的大小。
+ *
+ * 用二进制单位（1024）而不是磁盘厂商标称的十进制：用户在这里关心的是
+ * 「缓存占了多少」，与系统设置里显示的数值口径一致才不会对不上。
+ */
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> String.format(Locale.US, "%.2f GB", bytes / 1024.0 / 1024 / 1024)
+    bytes >= 1024L * 1024 -> String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024)
+    bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}

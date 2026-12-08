@@ -7,6 +7,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.OnlineMusicFacade
+import dev.folia.domain.repository.OnlineTrackUri
+import dev.folia.player.ui.feature.home.OnlineCoverStore
 import dev.folia.player.ui.feature.home.RemoteCoverLoader
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,7 +48,7 @@ class OnlineCollectionViewModel @Inject constructor(
     private var job: Job? = null
 
     /** 合成专辑 id → 远端封面地址：曲目封面走 `loadCover(albumId, px)` 这一条既有通道。 */
-    private val covers = HashMap<Long, String>()
+    // （映射改由 OnlineCoverStore 全局持有：播放页 / 队列 / 胶囊也用同一个 loadCover(albumId)。）
 
     /** 曲目 id → 平台侧歌曲：点卡起播时用它换回取流所需的 `hash` / `albumAudioId`。 */
     private var songsById: Map<String, OnlineSong> = emptyMap()
@@ -66,7 +68,7 @@ class OnlineCollectionViewModel @Inject constructor(
 
     /** 在线曲目的封面：先查合成 id，未命中交给调用方回落本地封面。 */
     suspend fun cover(albumId: Long, sizePx: Int): Bitmap? =
-        covers[albumId]?.let { RemoteCoverLoader.load(it, sizePx) }
+        OnlineCoverStore.urlFor(albumId)?.let { RemoteCoverLoader.load(it, sizePx) }
 
     private fun fetch(providerId: String, playlistId: String, key: String) {
         job?.cancel()
@@ -96,32 +98,27 @@ class OnlineCollectionViewModel @Inject constructor(
     /**
      * 在线歌 → 可渲染的 [Track]。
      *
-     * `uri` 留空是**故意的**：这些曲目永远不会被交给播放引擎（宿主在点卡时换回
-     * [OnlineSong] 走 `playOnline`），填一个假地址反而会让某条路径误以为自己能直接播。
+     * `uri` 用 `folia-online://` 占位地址，**不预先取流**：整张歌单一次性入队后，
+     * 引擎播到哪首才由 `OnlineAudioResolver` 解析哪首（几百首不会在入队时各打一次请求）。
+     * 只要有 `sourceRef`（providerId / mediaId / providerData），就够平台换回播放地址。
      */
     private fun OnlineSong.toTrack(providerId: String): Track {
         val cover = album?.coverUrl?.takeIf { it.isNotBlank() }
-        val albumId = cover?.let { url ->
-            val synthetic = ONLINE_ALBUM_BASE + abs(url.hashCode().toLong()) % ONLINE_ALBUM_RANGE
-            covers[synthetic] = url
-            synthetic
-        } ?: -1L
+        val albumId = cover?.let { OnlineCoverStore.albumIdFor(it) } ?: -1L
+        val ref = sourceRef
         return Track(
             id = trackId(providerId, id),
-            uri = "",
+            uri = OnlineTrackUri.build(ref.providerId, ref.mediaId, ref.providerData),
             title = name,
             artist = artistText.ifBlank { "未知歌手" },
             album = album?.name.orEmpty(),
             durationMs = durationMs,
             albumId = albumId,
+            coverUrl = cover,
         )
     }
 
     companion object {
-        /** 合成专辑 id 的起点：抬到 MediaStore 永远到不了的范围，避免与本地专辑撞号。 */
-        private const val ONLINE_ALBUM_BASE = 700_000_000_000L
-        private const val ONLINE_ALBUM_RANGE = 10_000_000L
-
         fun trackId(providerId: String, songId: String): String = "online:$providerId:$songId"
     }
 }

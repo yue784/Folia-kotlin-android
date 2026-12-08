@@ -11,8 +11,10 @@ import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.Playlist
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
+import dev.folia.player.ui.feature.home.OnlineCoverStore
+import dev.folia.player.ui.feature.home.RemoteCoverLoader
 import dev.folia.domain.repository.FavoritesRepository
-import dev.folia.domain.repository.OnlineTrackCache
+import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.domain.repository.PlaybackRestoreStore
 import dev.folia.domain.repository.PlayerController
 import dev.folia.domain.repository.PlaylistRepository
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 /**
@@ -59,7 +62,6 @@ class PlayerViewModel @Inject constructor(
     private val coverLoader: CoverLoader,
     private val scratchpad: ScratchpadRepository,
     private val settings: SettingsRepository,
-    private val onlineTrackCache: OnlineTrackCache,
 ) : ViewModel() {
 
     val snapshot: StateFlow<PlaybackSnapshot> = player.snapshot
@@ -101,6 +103,12 @@ class PlayerViewModel @Inject constructor(
 
     /** 播放淡入的协程：换歌时从 0 升到用户音量，用户自己拖音量则立即让位。 */
     private var fadeJob: Job? = null
+
+    /** 「准备中」提示的守卫协程：出声 / 失败 / 超时任一发生就收掉。 */
+    private var preparingJob: Job? = null
+
+    /** 每次起播 +1，用来判断「这条提示还是不是当前这次的」。 */
+    private var prepareToken = 0L
 
     init {
         // `auto_skip_unplayable`：引擎报错时自动跳下一首（只读状态、不改播放核心）。
@@ -203,13 +211,28 @@ class PlayerViewModel @Inject constructor(
     fun playAt(index: Int) {
         val list = _tracksSnapshot()
         if (index !in list.indices) return
+        clearOnlinePreparing()
         player.setQueue(list, index)
     }
 
     /** 播放指定队列（歌单 / 搜索结果等），从 [startIndex] 起。 */
     fun playQueue(tracks: List<Track>, startIndex: Int = 0) {
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
+        clearOnlinePreparing()
         player.setQueue(tracks, startIndex)
+    }
+
+    /**
+     * 收掉「准备中」提示。
+     *
+     * 用自增 token 而不是「直接把值置空」：切歌时旧的守卫协程被 cancel 后
+     * 还会执行 finally，如果它无条件置空，会把新一首刚设上的提示一起抹掉。
+     */
+    private fun clearOnlinePreparing() {
+        prepareToken += 1
+        preparingJob?.cancel()
+        preparingJob = null
+        _onlinePreparing.value = null
     }
 
     // ---- 在线播放（契约 01）----
@@ -227,29 +250,68 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
-     * 播一首在线歌：解析地址 → 落本地缓存 → 以单曲队列起播。
+     * 播一首在线歌：以单曲队列起播（保留给「搜索里点一首」这类单点场景）。
      *
-     * 引擎只吃本地 fd（见 [OnlineTrackCache] 的说明），所以这一步是串行的下载，
-     * 期间用 [onlinePreparing] 告诉用户「在准备」，而不是让点击看起来没反应。
+     * 不再预下载：队列里放 `folia-online://` 占位，引擎播到时才解析地址
+     * （见 [OnlineAudioResolver] 与 [playOnlineQueue]）。
      */
     fun playOnline(song: OnlineSong, onStarted: (() -> Unit)? = null) {
-        if (_onlinePreparing.value != null) return
-        viewModelScope.launch {
-            _onlinePreparing.value = song
-            _onlineError.value = null
+        playOnlineQueue(listOf(song), 0)
+        // 起播之后再交给上层决定去哪：解析要一两秒，先跳页会看到一页空白。
+        onStarted?.invoke()
+    }
+
+    /**
+     * 整张在线歌单起播：**整批**换成占位 Track 一次入队，播到 [startIndex] 那首。
+     *
+     * 这是「一次只能播一首」的修复口：曲目不再逐首下载、也不再一首一队列，
+     * 切歌 / 下一首 / 随机都由引擎在这条队列里走，每首播到时懒解析地址。
+     */
+    fun playOnlineQueue(songs: List<OnlineSong>, startIndex: Int = 0) {
+        if (songs.isEmpty()) return
+        val tracks = songs.map { it.toQueueTrack() }
+        val index = startIndex.coerceIn(0, tracks.lastIndex)
+        // 在线曲要现场取流（未命中缓存时还要等签名 / 重定向），这几百毫秒到两秒里
+        // 界面给一个「准备中」，而不是让点击看起来没反应。出声、失败、超时都会清掉。
+        val token = ++prepareToken
+        _onlinePreparing.value = songs.getOrNull(index)
+        preparingJob?.cancel()
+        preparingJob = viewModelScope.launch {
             try {
-                val track = onlineTrackCache.prepare(song)
-                player.setQueue(listOf(track), 0)
-                // 起播之后再交给上层决定去哪：下载要几秒，先跳页会看到一页空白。
-                onStarted?.invoke()
-            } catch (error: OnlineProviderError) {
-                _onlineError.value = "${song.name}：${error.message}"
-            } catch (error: Exception) {
-                _onlineError.value = "${song.name}：${error.message ?: "在线播放失败"}"
+                withTimeoutOrNull(PREPARE_TIMEOUT_MS) {
+                    snapshot.first {
+                        it.status == PlaybackStatus.PLAYING || it.status == PlaybackStatus.ERROR
+                    }
+                }
             } finally {
-                _onlinePreparing.value = null
+                // 只清自己这一次的提示：期间可能已经切到别的歌。
+                if (prepareToken == token) _onlinePreparing.value = null
             }
         }
+        player.setQueue(tracks, index)
+    }
+
+    /** 整张在线歌单入队（不抢播）：走统一的 [enqueue] 语义（队尾 / 下一首按设置）。 */
+    fun enqueueOnline(songs: List<OnlineSong>) {
+        if (songs.isEmpty()) return
+        enqueue(songs.map { it.toQueueTrack() })
+    }
+
+    /** 在线歌 → 队列里的 [Track]：uri 是占位地址，封面 / 元数据照常带。 */
+    private fun OnlineSong.toQueueTrack(): Track {
+        val ref = sourceRef
+        val cover = album?.coverUrl?.takeIf { it.isNotBlank() }
+        return Track(
+            id = "online:${ref.providerId}:${ref.mediaId}",
+            uri = OnlineTrackUri.build(ref.providerId, ref.mediaId, ref.providerData),
+            title = name,
+            artist = artistText.ifBlank { "未知歌手" },
+            album = album?.name.orEmpty(),
+            durationMs = durationMs,
+            // 合成专辑 id：播放页 / 队列 / 胶囊按它走同一个 loadCover(albumId)，拿到远端封面。
+            albumId = cover?.let { OnlineCoverStore.albumIdFor(it) } ?: -1L,
+            coverUrl = cover,
+        )
     }
 
     fun togglePlayback() = player.toggle()
@@ -343,7 +405,14 @@ class PlayerViewModel @Inject constructor(
     fun deletePlaylist(id: String) = viewModelScope.launch { playlistRepository.delete(id) }
 
     /** 封面加载（G4）：由 UI 通过 remember + produceState 调用。 */
-    suspend fun loadCover(albumId: Long, sizePx: Int): Bitmap? = coverLoader.load(albumId, sizePx)
+    suspend fun loadCover(albumId: Long, sizePx: Int): Bitmap? {
+        // 在线歌的封面：合成 albumId 命中远端映射时优先走网络；未命中再回落 MediaStore。
+        val remote = OnlineCoverStore.urlFor(albumId)
+        if (remote != null) {
+            RemoteCoverLoader.load(remote, sizePx)?.let { return it }
+        }
+        return coverLoader.load(albumId, sizePx)
+    }
 
     /**
      * 诊断：先给一行"当前状态"，再附上引擎最近日志，用户可直接复制，不必连 adb。
@@ -392,5 +461,8 @@ class PlayerViewModel @Inject constructor(
 
         /** 一次连续失败最多自动跳这么多次（4 首连坏基本可以判定是目录/解码问题，停下来更诚实）。 */
         const val MAX_AUTO_SKIPS = 3
+
+        /** 在线曲「准备中」提示最长挂多久：取流卡住也不该让界面一直转圈。 */
+        const val PREPARE_TIMEOUT_MS = 15_000L
     }
 }

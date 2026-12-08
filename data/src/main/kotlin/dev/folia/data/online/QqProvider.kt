@@ -116,5 +116,31 @@ class QqProvider(
                 providerId = id,
             )
         }
+
+        /**
+         * 缓存只取 320k：QQ 的 `high` 档对应 M800（320k MP3）。
+         * 平台只给 AAC 或拒答时返回 null，调用方回退播放地址。
+         */
+        override suspend fun getCacheAudioSource(song: OnlineSong): OnlineAudioSource? {
+            val account = session.current()
+            val data = song.sourceRef.providerData
+            val mid = data["mid"] ?: song.sourceRef.mediaId
+            val result = runCatching {
+                QqApi.playUrl(
+                    http = QqHttp(),
+                    cookie = account?.cookie.orEmpty(),
+                    mid = mid,
+                    mediaMid = data["mediaMid"].orEmpty(),
+                    requestedQuality = "high",
+                )
+            }.getOrNull() ?: return null
+            return result.url?.let { url ->
+                OnlineAudioSource(
+                    url = url,
+                    fetchedAt = System.currentTimeMillis(),
+                    quality = result.quality,
+                )
+            }
+        }
     }
 }

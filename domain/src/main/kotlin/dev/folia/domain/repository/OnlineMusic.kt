@@ -44,6 +44,15 @@ interface OnlinePlaybackProvider {
      */
     suspend fun getAudioSource(song: OnlineSong): OnlineAudioSource?
 
+    /**
+     * 缓存专用地址：**320k 这一档**，用来把无损/高解析的体积压下来。
+     *
+     * 只换缓存文件，不换正在播放的流——首次播放仍是原音质，缓存命中时才播这一份。
+     * 返回 null = 平台没有这一档或取不到，调用方回退播放地址（体积大一些，但不会失败）。
+     * 取不到时不要抛：缓存是可选优化。
+     */
+    suspend fun getCacheAudioSource(song: OnlineSong): OnlineAudioSource? = null
+
     /** 平台真实的音质档位；null = 用默认 standard/high/lossless/hires。 */
     val audioQualityLevels: List<String>?
         get() = null
@@ -53,7 +62,7 @@ interface OnlinePlaybackProvider {
  * 平台侧「我的音乐」：歌单列表与歌单曲目（契约里 `capabilities.playlists` 对应的那部分）。
  *
  * 两个方法都按 `OnlineSong` 返回而不是 `Track`：这些歌**不在本地曲库里**，
- * 播放要走 `OnlineTrackCache`（取流 → 落盘），不能当成 `trackIds` 塞进本地集合。
+ * 播放要走在线取流 + `OnlineAudioCache`（加密缓存），不能当成 `trackIds` 塞进本地集合。
  */
 interface OnlineLibraryProvider {
     /** 用户自己的歌单（含「我喜欢」与收藏）。顺序按平台给的来，界面不再重排。 */
@@ -116,6 +125,9 @@ interface OnlineMusicFacade {
     /** 解析播放地址；平台没给地址时抛 [OnlineProviderError]。 */
     suspend fun resolveAudioSource(song: OnlineSong): OnlineAudioSource
 
+    /** 解析**缓存用**的 320k 地址；没有这一档/取不到时返回 null（调用方回退播放地址）。 */
+    suspend fun resolveCacheAudioSource(song: OnlineSong): OnlineAudioSource?
+
     suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult
 
     /** 已登录平台的歌单；未登录 / 不支持时返回空表，不抛错（首页墙不该因为一个平台失败而整面空）。 */
@@ -128,17 +140,6 @@ interface OnlineMusicFacade {
         limit: Int = 300,
         offset: Int = 0,
     ): OnlinePage<OnlineSong>
-}
-
-/**
- * 把在线歌变成可播放的 [Track]。
- *
- * 存在的理由：平台给的取流地址往往有时效、且不一定支持 Range/seek；
- * 先落成稳定的本地文件，media3 才能可靠地拖动进度、后台续播。这一层放在 domain 是因为
- * 「在线歌能不能播」属于领域语义，下载细节属于 data。
- */
-interface OnlineTrackCache {
-    suspend fun prepare(song: OnlineSong): Track
 }
 
 /**

@@ -1051,6 +1051,12 @@ private fun AppNav(
                     onPlayOnline = { song ->
                         viewModel.playOnline(song) { navigateAfterPlay() }
                     },
+                    // 在线集合整单起播：把整张歌单交给播放器，切歌时引擎逐首懒解析。
+                    onPlayOnlineQueue = { songs, index ->
+                        viewModel.playOnlineQueue(songs, index)
+                        navigateAfterPlay()
+                    },
+                    onEnqueueOnline = { songs -> viewModel.enqueueOnline(songs) },
                     onEnqueue = { list -> viewModel.enqueue(list) },
                     onExit = ::back,
                     currentTrackId = currentTrackId,
