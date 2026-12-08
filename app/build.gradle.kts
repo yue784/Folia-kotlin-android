@@ -13,8 +13,8 @@ android {
         applicationId = "dev.folia.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.1.10"
+        versionCode = 19
+        versionName = "0.1.18"
     }
 
     buildFeatures {
@@ -88,6 +88,9 @@ dependencies {
     implementation(libs.androidx.media3.common)
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
+
+    // 扫码登录：把 qrUrl 编成二维码位图。
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
 }

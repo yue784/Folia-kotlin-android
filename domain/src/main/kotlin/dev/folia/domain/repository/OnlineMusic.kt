@@ -3,6 +3,7 @@ package dev.folia.domain.repository
 import dev.folia.domain.model.OnlineAudioSource
 import dev.folia.domain.model.OnlineLyricsResult
 import dev.folia.domain.model.OnlinePage
+import dev.folia.domain.model.OnlinePlaylist
 import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.OnlineErrorCode
@@ -48,6 +49,24 @@ interface OnlinePlaybackProvider {
         get() = null
 }
 
+/**
+ * 平台侧「我的音乐」：歌单列表与歌单曲目（契约里 `capabilities.playlists` 对应的那部分）。
+ *
+ * 两个方法都按 `OnlineSong` 返回而不是 `Track`：这些歌**不在本地曲库里**，
+ * 播放要走 `OnlineTrackCache`（取流 → 落盘），不能当成 `trackIds` 塞进本地集合。
+ */
+interface OnlineLibraryProvider {
+    /** 用户自己的歌单（含「我喜欢」与收藏）。顺序按平台给的来，界面不再重排。 */
+    suspend fun playlists(): List<OnlinePlaylist>
+
+    /** 一份歌单里的歌，分页。 */
+    suspend fun playlistSongs(
+        playlistId: String,
+        limit: Int = 300,
+        offset: Int = 0,
+    ): OnlinePage<OnlineSong>
+}
+
 interface OnlineLyricsProvider {
     suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult
 }
@@ -63,6 +82,9 @@ interface OnlineMusicProvider {
     val search: OnlineSearchProvider?
     val playback: OnlinePlaybackProvider?
     val lyrics: OnlineLyricsProvider?
+
+    /** 平台侧歌单；`null` = 这个平台不提供（界面的「歌单」墙就不会去问它）。 */
+    val library: OnlineLibraryProvider? get() = null
 
     /**
      * 此刻能不能用（默认 true）。
@@ -95,6 +117,17 @@ interface OnlineMusicFacade {
     suspend fun resolveAudioSource(song: OnlineSong): OnlineAudioSource
 
     suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult
+
+    /** 已登录平台的歌单；未登录 / 不支持时返回空表，不抛错（首页墙不该因为一个平台失败而整面空）。 */
+    suspend fun playlists(providerId: String): List<OnlinePlaylist>
+
+    /** 某份歌单的曲目（分页）。 */
+    suspend fun playlistSongs(
+        providerId: String,
+        playlistId: String,
+        limit: Int = 300,
+        offset: Int = 0,
+    ): OnlinePage<OnlineSong>
 }
 
 /**

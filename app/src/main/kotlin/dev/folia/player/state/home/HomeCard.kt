@@ -18,9 +18,18 @@ data class HomeCard(
     val coverAlbumId: Long = -1,
     /** 虚拟卡（PC isVirtual）：「全部歌曲」不是真实文件夹，批量操作不按它删。 */
     val isVirtual: Boolean = false,
+    /**
+     * 在线歌单归属的平台 id（`netease` / `kugou` / `qq`）；本地卡为 null。
+     *
+     * 在线歌单的曲目**不在本地曲库**里，所以这类卡不能走本地集合页（那里按 trackIds
+     * 在曲库里查），点开要去在线歌单页按平台 id 现拉。
+     */
+    val providerId: String? = null,
+    /** 在线歌单的远端封面；本地卡走 [coverAlbumId]。 */
+    val coverUrl: String? = null,
 )
 
-enum class HomeCardType { ALL_SONGS, FOLDER, ALBUM, ARTIST, PLAYLIST }
+enum class HomeCardType { ALL_SONGS, FOLDER, ALBUM, ARTIST, PLAYLIST, ONLINE_PLAYLIST }
 
 /** 首页一级页签（对齐 PC homeGroups：在线音源判定不适用，本地库保留 Folia + 本地）。 */
 enum class HomeTab(val label: String) {

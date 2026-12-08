@@ -1,0 +1,369 @@
+package dev.folia.data.online
+
+import dev.folia.domain.model.OnlineAlbum
+import dev.folia.domain.model.OnlineArtist
+import dev.folia.domain.model.OnlineAudioSource
+import dev.folia.domain.model.OnlineErrorCode
+import dev.folia.domain.model.OnlineLyricsResult
+import dev.folia.domain.model.OnlinePage
+import dev.folia.domain.model.OnlineProviderError
+import dev.folia.domain.model.OnlineSong
+import dev.folia.domain.model.PlaybackSourceRef
+import dev.folia.domain.model.OnlinePlaylist
+import dev.folia.domain.model.ProviderCapabilities
+import dev.folia.domain.repository.OnlineLyricsProvider
+import dev.folia.domain.repository.OnlineLibraryProvider
+import dev.folia.domain.repository.OnlineMusicProvider
+import dev.folia.domain.repository.OnlinePlaybackProvider
+import dev.folia.domain.repository.OnlineSearchProvider
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 网易云平台适配（对应 sonnet `netease/neteaseProvider.ts` 的窄化版）。
+ *
+ * 搜索 / 取流 / 歌词三条链路都走 weapi（见 [NeteaseWeApi]），**带上登录 Cookie**：
+ * 未登录时取流只给 96kbps 试听档，登录后才给 320k / 无损，会员曲也才有地址。
+ * 所以 [session] 不是可选项——它是「登录态接进播放」这件事的落点。
+ *
+ * 只声明真正实现的能力：歌单、红心、推荐都没有实现，开关保持 false
+ * （契约 01 §5：开关上不能撒谎）。
+ */
+class NeteaseProvider(
+    private val session: NeteaseSessionStore,
+) : OnlineMusicProvider {
+
+    override val id: String = "netease"
+    override val displayName: String = "网易云音乐"
+
+    override val capabilities: ProviderCapabilities = ProviderCapabilities(
+        search = true,
+        playback = true,
+        lyrics = true,
+    )
+
+    private fun cookie(): String = session.current()?.cookie.orEmpty()
+
+    // ---------------------------------------------------------------------
+    // 平台歌单（歌单墙）
+    // ---------------------------------------------------------------------
+
+    override val library: OnlineLibraryProvider = object : OnlineLibraryProvider {
+
+        /**
+         * `/weapi/user/playlist`：账号自己的歌单（自建 + 收藏）。
+         *
+         * `uid` 来自登录时读到的 `profile.userId`；没有它就没法查（不去猜 Cookie 里的字段）。
+         * 未登录返回空表——首页墙按「这个平台没歌单」处理，不弹错。
+         */
+        override suspend fun playlists(): List<OnlinePlaylist> {
+            val current = session.current() ?: return emptyList()
+            val uid = current.userId?.takeIf { it.isNotBlank() } ?: return emptyList()
+            val payload = JSONObject().apply {
+                put("uid", uid)
+                put("limit", 1000)
+                put("offset", 0)
+                put("includeVideo", true)
+            }
+            val json = NeteaseWeApi.post("/weapi/user/playlist", payload, current.cookie).json
+            val array = json.optJSONArray("playlist") ?: return emptyList()
+            val result = ArrayList<OnlinePlaylist>(array.length())
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val id = item.opt("id")?.toString()?.takeIf { it.isNotBlank() } ?: continue
+                val name = item.optString("name").trim().takeIf { it.isNotBlank() } ?: continue
+                result += OnlinePlaylist(
+                    id = id,
+                    providerId = this@NeteaseProvider.id,
+                    name = name,
+                    coverUrl = item.optString("coverImgUrl").takeIf { it.startsWith("http") }?.let(::httpsUrl),
+                    trackCount = item.optInt("trackCount", 0),
+                    creator = item.optJSONObject("creator")?.optString("nickname")?.takeIf { it.isNotBlank() },
+                    isFavorite = item.optBoolean("specialType", false) || name.contains("喜欢的音乐"),
+                    subscribed = item.optBoolean("subscribed", false),
+                )
+            }
+            return result
+        }
+
+        /**
+         * `/weapi/v6/playlist/detail`：一份歌单的全部曲目。
+         *
+         * 详情接口一次就把 `tracks`（含 `ar`/`al`/`dt`）带全，比 `playlist/track/all`
+         * 少一次 `song/detail`；超过 1000 首的歌单只取前 1000（足够墙与播放）。
+         */
+        override suspend fun playlistSongs(
+            playlistId: String,
+            limit: Int,
+            offset: Int,
+        ): OnlinePage<OnlineSong> {
+            val payload = JSONObject().apply {
+                put("id", playlistId)
+                put("n", 1000)
+                put("s", 8)
+            }
+            val json = NeteaseWeApi.post("/weapi/v6/playlist/detail", payload, cookie()).json
+            if (json.optInt("code", -1) != 200) {
+                throw OnlineProviderError(
+                    code = if (json.optInt("code", 0) == 301) OnlineErrorCode.AUTH_REQUIRED else OnlineErrorCode.NETWORK,
+                    message = "网易云歌单读取失败：code=${json.optInt("code", -1)}",
+                    providerId = this@NeteaseProvider.id,
+                )
+            }
+            val tracks = json.optJSONObject("playlist")?.optJSONArray("tracks") ?: JSONArray()
+            val total = json.optJSONObject("playlist")?.optInt("trackCount", tracks.length()) ?: tracks.length()
+            val songs = ArrayList<OnlineSong>(tracks.length())
+            for (index in 0 until tracks.length()) {
+                val raw = tracks.optJSONObject(index) ?: continue
+                // v6 详情里 `al.picUrl` 直接有封面，不用再补一次 song/detail。
+                normalize(raw, emptyMap())?.let { songs += it }
+            }
+            return OnlinePage(
+                items = songs,
+                total = total,
+                hasMore = false,
+                nextOffset = offset + songs.size,
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 搜索
+    // ---------------------------------------------------------------------
+
+    override val search: OnlineSearchProvider = object : OnlineSearchProvider {
+        override suspend fun searchSongs(query: String, limit: Int, offset: Int): OnlinePage<OnlineSong> {
+            if (query.isBlank()) return OnlinePage(emptyList(), 0, hasMore = false, nextOffset = offset)
+
+            val payload = JSONObject().apply {
+                put("s", query.trim())
+                put("type", 1)
+                put("limit", limit)
+                put("offset", offset)
+                put("total", true)
+            }
+            val json = NeteaseWeApi.post("/weapi/search/get", payload, cookie()).json
+            val code = json.optInt("code", -1)
+            if (code != 200) {
+                throw OnlineProviderError(
+                    code = if (code == 301) OnlineErrorCode.AUTH_REQUIRED else OnlineErrorCode.NETWORK,
+                    message = "网易云搜索失败：code=$code",
+                    providerId = id,
+                )
+            }
+
+            val result = json.optJSONObject("result")
+                ?: return OnlinePage(emptyList(), 0, hasMore = false, nextOffset = offset)
+            val rawSongs = result.optJSONArray("songs") ?: JSONArray()
+            val total = result.optInt("songCount", -1).takeIf { it >= 0 }
+            val hasMore = result.optBoolean("hasMore", false) ||
+                (total != null && offset + rawSongs.length() < total)
+
+            // 搜索接口（旧版 weapi）只给 picId，不给封面地址；补一次详情请求把封面拿回来。
+            // 详情失败不影响搜索本身：封面缺省比整页报错好。
+            val covers = fetchCovers(rawSongs)
+
+            val songs = ArrayList<OnlineSong>(rawSongs.length())
+            for (index in 0 until rawSongs.length()) {
+                val raw = rawSongs.optJSONObject(index) ?: continue
+                val song = normalize(raw, covers) ?: continue
+                songs += song
+            }
+            return OnlinePage(
+                items = songs,
+                total = total,
+                hasMore = hasMore,
+                nextOffset = offset + rawSongs.length(),
+            )
+        }
+    }
+
+    /** 批量取封面：`id → picUrl`。任何异常都吞掉，搜索不该因为补图失败而不可用。 */
+    private suspend fun fetchCovers(rawSongs: JSONArray): Map<String, String> {
+        val ids = (0 until rawSongs.length()).mapNotNull { index ->
+            rawSongs.optJSONObject(index)?.opt("id")?.toString()?.takeIf { it.isNotBlank() }
+        }
+        if (ids.isEmpty()) return emptyMap()
+        return try {
+            // `ids` 传数字而不是字符串：服务端对字符串形式会静默返回空歌曲列表。
+            val payload = JSONObject().apply {
+                put("ids", JSONArray(ids.map { it.toLongOrNull() ?: it }))
+            }
+            val json = NeteaseWeApi.post("/weapi/song/detail", payload, cookie()).json
+            val songs = json.optJSONArray("songs") ?: return emptyMap()
+            buildMap {
+                for (index in 0 until songs.length()) {
+                    val item = songs.optJSONObject(index) ?: continue
+                    val songId = item.opt("id")?.toString() ?: continue
+                    val pic = item.optJSONObject("album")?.optString("picUrl").orEmpty()
+                    if (pic.isNotBlank()) put(songId, httpsUrl(pic))
+                }
+            }
+        } catch (error: Exception) {
+            emptyMap()
+        }
+    }
+
+    /**
+     * 搜索条目映射。
+     *
+     * 旧版 `search/get` 的字段是 `artists` / `album` / `duration`；新版（`cloudsearch`）
+     * 是 `ar` / `al` / `dt`。两套都认，接口换版本时不用改这里。
+     */
+    private fun normalize(raw: JSONObject, covers: Map<String, String>): OnlineSong? {
+        val songId = raw.opt("id")?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: return null
+        val name = raw.optString("name").trim().takeIf { it.isNotBlank() } ?: return null
+
+        val artistArray = raw.optJSONArray("ar") ?: raw.optJSONArray("artists")
+        val artists = buildList {
+            if (artistArray != null) {
+                for (index in 0 until artistArray.length()) {
+                    val entry = artistArray.optJSONObject(index) ?: continue
+                    val artistName = entry.optString("name").trim()
+                    if (artistName.isNotBlank()) {
+                        add(
+                            OnlineArtist(
+                                id = entry.opt("id")?.toString()?.takeIf { it != "0" },
+                                name = artistName,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        val albumObject = raw.optJSONObject("al") ?: raw.optJSONObject("album")
+        val albumName = albumObject?.optString("name").orEmpty().trim()
+        val album = if (albumName.isNotBlank()) {
+            OnlineAlbum(
+                id = albumObject?.opt("id")?.toString()?.takeIf { it != "0" },
+                name = albumName,
+                coverUrl = covers[songId]
+                    ?: albumObject?.optString("picUrl")?.takeIf { it.isNotBlank() }?.let(::httpsUrl),
+            )
+        } else {
+            null
+        }
+
+        val durationMs = raw.optLong("dt", 0L).takeIf { it > 0 }
+            ?: raw.optLong("duration", 0L).takeIf { it > 0 }
+            ?: 0L
+
+        return OnlineSong(
+            id = songId,
+            name = name,
+            artists = artists,
+            album = album,
+            durationMs = durationMs,
+            sourceRef = PlaybackSourceRef.Online(
+                providerId = id,
+                mediaId = songId,
+            ),
+        )
+    }
+
+    // ---------------------------------------------------------------------
+    // 取流
+    // ---------------------------------------------------------------------
+
+    override val playback: OnlinePlaybackProvider = object : OnlinePlaybackProvider {
+        /**
+         * 取播放地址。
+         *
+         * 先按最高档要（`exhigh` + `flac`），拿不到再退 `standard` + `aac`：
+         * 未登录时服务端只会给 96kbps，但至少能播；登录后同一段代码直接拿到 320k / 无损。
+         * 会员曲会带 `freeTrialInfo`（试听片段），如实标成 `preview`。
+         */
+        override suspend fun getAudioSource(song: OnlineSong): OnlineAudioSource? {
+            val mediaId = song.sourceRef.mediaId
+            var lastData: JSONObject? = null
+
+            for ((level, encode) in QUALITY_ATTEMPTS) {
+                val payload = JSONObject().apply {
+                    put("ids", JSONArray().put(mediaId.toLongOrNull() ?: mediaId))
+                    put("level", level)
+                    put("encodeType", encode)
+                }
+                val json = NeteaseWeApi.post("/weapi/song/enhance/player/url/v1", payload, cookie()).json
+                val data = json.optJSONArray("data")?.optJSONObject(0) ?: continue
+                lastData = data
+                val url = data.optString("url")
+                if (url.isNotBlank()) {
+                    return OnlineAudioSource(
+                        url = httpsUrl(url),
+                        fetchedAt = System.currentTimeMillis(),
+                        quality = qualityOf(data),
+                        preview = data.has("freeTrialInfo") && !data.isNull("freeTrialInfo"),
+                    )
+                }
+            }
+
+            val fee = lastData?.optInt("fee", 0) ?: 0
+            val trial = lastData?.let { it.has("freeTrialInfo") && !it.isNull("freeTrialInfo") } == true
+            throw OnlineProviderError(
+                code = when {
+                    trial -> OnlineErrorCode.PREVIEW_ONLY
+                    fee == 1 -> OnlineErrorCode.SUBSCRIPTION_REQUIRED
+                    else -> OnlineErrorCode.NOT_PLAYABLE
+                },
+                message = when {
+                    trial -> "这首只能试听（网易云会员曲）"
+                    fee == 1 -> "这首需要网易云会员，登录后仍无权限"
+                    else -> "网易云没有返回播放地址"
+                },
+                providerId = id,
+            )
+        }
+    }
+
+    /** 服务端**实际**给的档位（`br` + `type`），不是请求的档位。 */
+    private fun qualityOf(data: JSONObject): String {
+        val br = data.optLong("br", 0)
+        val type = data.optString("type").lowercase()
+        return when {
+            type == "flac" || type == "alac" || br >= 900_000 -> "lossless"
+            br >= 320_000 -> "high"
+            br >= 192_000 -> "medium"
+            else -> "standard"
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 歌词
+    // ---------------------------------------------------------------------
+
+    override val lyrics: OnlineLyricsProvider = object : OnlineLyricsProvider {
+        override suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult {
+            val payload = JSONObject().apply {
+                put("id", song.sourceRef.mediaId.toLongOrNull() ?: song.sourceRef.mediaId)
+                put("lv", -1)
+                put("kv", -1)
+                put("tv", -1)
+            }
+            val json = NeteaseWeApi.post("/weapi/song/lyric", payload, cookie()).json
+            val text = json.optJSONObject("lrc")?.optString("lyric").orEmpty()
+            if (text.isBlank()) return OnlineLyricsResult(isPureMusic = true)
+            val lines = parseLrcLines(text)
+            return OnlineLyricsResult(lyrics = lines.takeIf { it.isNotEmpty() })
+        }
+    }
+
+    private fun httpsUrl(url: String): String {
+        var value = url.trim()
+        if (value.startsWith("//")) value = "https:$value"
+        return value.replaceFirst(Regex("^http:", RegexOption.IGNORE_CASE), "https:")
+    }
+
+    private companion object {
+        /**
+         * 取流档位尝试顺序：先要最高的，不行再降。
+         *
+         * 网易云的 `level` 与 `encodeType` 是解耦的：`exhigh` 配 `flac` 时服务端按权限
+         * 降级返回（没无损权限就给 320k mp3），所以第一档在多数账号上就能拿到最好结果。
+         */
+        val QUALITY_ATTEMPTS = listOf(
+            "exhigh" to "flac",
+            "standard" to "aac",
+        )
+    }
+}

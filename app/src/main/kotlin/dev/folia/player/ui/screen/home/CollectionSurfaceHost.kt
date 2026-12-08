@@ -1,6 +1,9 @@
 package dev.folia.player.ui.screen.home
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -9,21 +12,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.model.LibraryCollectionDescriptor
+import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.Track
 import dev.folia.domain.model.collectionKey
 import dev.folia.domain.navigation.BravaisCrumbsInput
 import dev.folia.domain.navigation.buildBravaisCrumbs
-import dev.folia.player.state.collection.CollectionNavController
-import dev.folia.player.state.collection.LocalCollections
-import dev.folia.player.state.collection.resolveTracks
-import dev.folia.player.state.collection.toHomeCard
 import dev.folia.domain.sorting.LocalSortField
 import dev.folia.domain.sorting.SortDirection
 import dev.folia.domain.sorting.sortLocalTracks
+import dev.folia.player.state.collection.CollectionNavController
+import dev.folia.player.state.collection.LocalCollections
+import dev.folia.player.state.collection.OnlineCollectionViewModel
+import dev.folia.player.state.collection.resolveTracks
+import dev.folia.player.state.collection.toHomeCard
+import dev.folia.player.ui.kit.FoliaEmptyState
+import dev.folia.player.ui.kit.FoliaLoadingState
 import dev.folia.player.ui.settings.SettingsViewModel
-import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.folia.player.ui.theme.FoliaTheme
 
 /**
  * 集合导航栈的渲染宿主：栈顶是什么，就画哪套 surface。
@@ -39,6 +48,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * - 集合页里点歌手 → `push(artist)` → 本宿主画歌手页；
  * - 歌手页里点专辑 → `push(album)` → 回到集合页形态，但栈深 +1；
  * - 返回 → `nav.back()` 逐层弹；栈空 → [onExit] 回上一屏（首页 / 搜索 / 播放页）。
+ *
+ * **在线歌单也走这里**：曲目由 [OnlineCollectionViewModel] 现拉，再交给同一套渲染。
+ * 主题只决定画面（网格 / 墙面），不决定读取方式，也不再有第三套「在线歌单列表页」。
  */
 @Composable
 fun CollectionSurfaceHost(
@@ -46,12 +58,18 @@ fun CollectionSurfaceHost(
     tracks: List<Track>,
     loadCover: suspend (Long, Int) -> Bitmap?,
     onPlay: (List<Track>, Int) -> Unit,
+    /** 在线集合里点一首：曲目不在本地曲库，要换回平台歌走取流通道。 */
+    onPlayOnline: (OnlineSong) -> Unit = {},
     /** 随机播放整个集合（信息面板的随机键）。 */
     onPlayShuffled: ((List<Track>) -> Unit)? = null,
     /** 整个集合加入队列（信息面板的入队键）。 */
     onEnqueue: ((List<Track>) -> Unit)? = null,
     onExit: () -> Unit,
     currentTrackId: String? = null,
+    /** 网格主题的账户键（登录 / 头像）；墙面主题由竖栏承担，传 null。 */
+    onOpenAccount: (() -> Unit)? = null,
+    accountAvatarUrl: String? = null,
+    accountSignedIn: Boolean = false,
     /** 当前资料库 suite 是否为 bravais：决定集合页用哪套皮（墙面 / 六边形）。 */
     isBravais: Boolean = false,
     onOpenPlayer: () -> Unit = {},
@@ -60,6 +78,7 @@ fun CollectionSurfaceHost(
     reducedMotion: Boolean = false,
     dynamicBackground: Boolean = true,
     reduceTransitionOverlay: Boolean = false,
+    onlineViewModel: OnlineCollectionViewModel = hiltViewModel(),
 ) {
     val top = nav.top
     // 每层一个保存槽（契约 10 §5.6 存储键的 Compose 侧落地）：push 进下一层时，本层的相机与
@@ -73,7 +92,37 @@ fun CollectionSurfaceHost(
         return
     }
 
-    val resolved = top.resolveTracks(tracks)
+    // ---- 在线集合：一个读取入口，两套主题共用 ----
+    val online = top as? LibraryCollectionDescriptor.Online
+    val onlineKey = online?.let { "${it.providerId}:${it.id}" }
+    LaunchedEffect(onlineKey) {
+        if (online != null) onlineViewModel.load(online.providerId, online.id)
+    }
+    val onlineState by onlineViewModel.state.collectAsStateWithLifecycle()
+    if (onlineKey != null) {
+        // 读取中就画整套 loading（两个主题同一句），不要再让用户先看到「没有歌」。
+        if (onlineState.loading || onlineState.key != onlineKey) {
+            Box(modifier = Modifier.fillMaxSize().background(FoliaTheme.colors.background)) {
+                FoliaLoadingState(label = "正在读取歌单…")
+            }
+            return
+        }
+        if (onlineState.error != null) {
+            Box(modifier = Modifier.fillMaxSize().background(FoliaTheme.colors.background)) {
+                FoliaEmptyState(
+                    message = onlineState.error ?: "歌单读取失败",
+                    actionLabel = "重试",
+                    onAction = {
+                        online?.let { onlineViewModel.reload(it.providerId, it.id) }
+                    },
+                )
+            }
+            return
+        }
+    }
+
+    val trackPool = if (online != null) onlineState.tracks else tracks
+    val resolved = if (online != null) onlineState.tracks else top.resolveTracks(tracks)
     // 本地排序跨渲染器共用（sonnet `useLocalTrackSortStore` 被 GridView 与 TUI 同时读；
     // 本端 TUI 已移除，仍保留在宿主统一排序，两套 renderer 消费同一顺序）：
     // 命令面板只在 hex 集合页发布入口。
@@ -82,14 +131,40 @@ fun CollectionSurfaceHost(
     val sortField = LocalSortField.fromId(settings["local_track_sort_field"])
     val sortDirection = SortDirection.fromId(settings["local_track_sort_direction"])
     // 只有文件夹形态（含虚拟「全部歌曲」）参与排序；专辑保留音轨序，歌单保留自定义序。
+    // 在线歌单按平台给的顺序，不参与本地排序。
     val ordered = remember(resolved, sortField, sortDirection, top.type) {
-        if (top.type == LocalCollections.TYPE_FOLDER) {
+        if (top.type == LocalCollections.TYPE_FOLDER && online == null) {
             sortLocalTracks(resolved, sortField, sortDirection)
         } else {
             resolved
         }
     }
-    val orderedCard = remember(top, ordered) { top.toHomeCard().copy(trackIds = ordered.map { it.id }) }
+    val orderedCard = remember(top, ordered, onlineState) {
+        top.toHomeCard().copy(
+            trackIds = ordered.map { it.id },
+            trackCount = if (online != null) ordered.size else top.trackCount ?: ordered.size,
+            coverUrl = (top as? LibraryCollectionDescriptor.Online)?.coverUrl,
+        )
+    }
+    // 封面通道：在线曲目按合成专辑 id 查远端图，未命中再回落到本地 MediaStore。
+    // 用 remember 固定 lambda 身份：渲染层按它做封面缓存的 key，每次重组换一个新实例会把缓存清空。
+    val coverSource: suspend (Long, Int) -> Bitmap? = remember(online, onlineViewModel, loadCover) {
+        if (online != null) {
+            { albumId, size -> onlineViewModel.cover(albumId, size) ?: loadCover(albumId, size) }
+        } else {
+            loadCover
+        }
+    }
+    // 点卡：在线集合换回平台歌（本地队列塞不进没有文件的曲目）。
+    val playAt: (List<Track>, Int) -> Unit = { list, index ->
+        if (online != null) {
+            list.getOrNull(index)?.let { track ->
+                onlineViewModel.songOf(track.id)?.let(onPlayOnline)
+            }
+        } else {
+            onPlay(list, index)
+        }
+    }
     val back: () -> Unit = {
         if (!nav.back()) onExit()
     }
@@ -141,10 +216,10 @@ fun CollectionSurfaceHost(
         else -> if (isBravais) {
             BravaisCollectionScreen(
                 card = orderedCard,
-                tracks = tracks,
-                loadCover = loadCover,
+                tracks = trackPool,
+                loadCover = coverSource,
                 onBack = back,
-                onPlay = onPlay,
+                onPlay = playAt,
                 onOpenPlayer = onOpenPlayer,
                 currentTrackId = currentTrackId,
                 reducedMotion = reducedMotion,
@@ -158,16 +233,29 @@ fun CollectionSurfaceHost(
         } else {
             CollectionScreen(
                 card = orderedCard,
-                tracks = tracks,
-                loadCover = loadCover,
+                tracks = trackPool,
+                loadCover = coverSource,
                 onBack = back,
-                onPlay = onPlay,
+                onPlay = playAt,
                 currentTrackId = currentTrackId,
-                onOpenArtist = { artist -> nav.push(artist) },
-                onOpenAlbum = { album -> nav.push(album) },
-                onPlayShuffled = onPlayShuffled,
-                onEnqueue = onEnqueue,
+                // 在线曲目没有本地歌手 / 专辑实体，不提供这两条跳转。
+                onOpenArtist = if (online != null) {
+                    null
+                } else {
+                    { artist: LibraryCollectionDescriptor -> nav.push(artist) }
+                },
+                onOpenAlbum = if (online != null) {
+                    null
+                } else {
+                    { album: LibraryCollectionDescriptor -> nav.push(album) }
+                },
+                onPlayShuffled = if (online != null) null else onPlayShuffled,
+                onEnqueue = if (online != null) null else onEnqueue,
                 onOpenCommands = onOpenCommands,
+                onOpenPlayer = onOpenPlayer,
+                onOpenAccount = onOpenAccount,
+                accountAvatarUrl = accountAvatarUrl,
+                accountSignedIn = accountSignedIn,
             )
         }
         }

@@ -21,10 +21,21 @@ import dev.folia.data.DataStoreSettingsRepository
 import dev.folia.data.DataStoreThemeRepository
 import dev.folia.data.MediaStoreMusicLibrary
 import dev.folia.data.online.CachedOnlineTrackCache
+import dev.folia.data.online.KugouAccountStore
+import dev.folia.data.online.KugouAppAuth
 import dev.folia.data.online.KugouDeviceIdentity
+import dev.folia.data.online.KugouDeviceRegistry
 import dev.folia.data.online.KugouProvider
+import dev.folia.data.online.KugouQrLogin
+import dev.folia.data.online.KugouUserApi
+import dev.folia.data.online.NeteaseProvider
+import dev.folia.data.online.NeteaseQrLogin
+import dev.folia.data.online.NeteaseSessionStore
 import dev.folia.data.online.OnlineMusicRepository
 import dev.folia.data.online.PersistentKugouDevice
+import dev.folia.data.online.QqProvider
+import dev.folia.data.online.QqQrLogin
+import dev.folia.data.online.QqSessionStore
 import dev.folia.data.navidrome.NavidromeConfigStore
 import dev.folia.data.navidrome.NavidromeProvider
 import dev.folia.data.navidrome.NavidromeRepository
@@ -127,8 +138,18 @@ object AppModule {
     fun provideOnlineMusicFacade(
         device: KugouDeviceIdentity,
         navidrome: NavidromeRepository,
+        kugouAccount: KugouAccountStore,
+        kugouRegistry: KugouDeviceRegistry,
+        kugouAuth: KugouAppAuth,
+        neteaseSession: NeteaseSessionStore,
+        qqSession: QqSessionStore,
     ): OnlineMusicFacade {
-        OnlineProviderRegistry.register(KugouProvider(device))
+        // 两个在线平台的登录态在这里接进搜索/取流：酷狗用 token 扩大搜索可见范围，
+        // 网易云用 Cookie 把取流从 96kbps 试听档提到 320k / 无损。
+        OnlineProviderRegistry.register(KugouProvider(device, kugouAccount, kugouRegistry, kugouAuth))
+        OnlineProviderRegistry.register(NeteaseProvider(neteaseSession))
+        // QQ 音乐：搜索游客可用，取流与歌单要 `qm_keyst`；未登录时歌单返回空表。
+        OnlineProviderRegistry.register(QqProvider(qqSession))
         // Navidrome 一直注册着（设置页要能配置它），没配置时 isReadyForUse 为假，
         // 不出现在搜索来源里——见 NavidromeProvider 的说明。
         OnlineProviderRegistry.register(NavidromeProvider(navidrome))
@@ -162,6 +183,71 @@ object AppModule {
     @Singleton
     fun provideKugouDevice(@ApplicationContext context: Context): KugouDeviceIdentity =
         PersistentKugouDevice(context)
+
+    /** 网易云登录态（Cookie + 昵称）：扫码成功后落盘，冷启动同步读回。 */
+    @Provides
+    @Singleton
+    fun provideNeteaseSessionStore(@ApplicationContext context: Context): NeteaseSessionStore =
+        NeteaseSessionStore(context)
+
+    /** 网易云扫码登录客户端（纯 Kotlin 直连，无状态服务单例）。 */
+    @Provides
+    @Singleton
+    fun provideNeteaseQrLogin(): NeteaseQrLogin = NeteaseQrLogin()
+
+    /** 酷狗登录态（token + userid + 昵称）：扫码成功后落盘，冷启动同步读回。 */
+    @Provides
+    @Singleton
+    fun provideKugouAccountStore(@ApplicationContext context: Context): KugouAccountStore =
+        KugouAccountStore(context)
+
+    /**
+     * 酷狗设备登记：token 与 dfid 绑定，出码前必须登记过，否则取流一律 20028。
+     * 标记跟着 dfid 一起落盘，换设备/清数据后会自动重新登记。
+     */
+    @Provides
+    @Singleton
+    fun provideKugouDeviceRegistry(
+        @ApplicationContext context: Context,
+        device: KugouDeviceIdentity,
+    ): KugouDeviceRegistry = KugouDeviceRegistry(context, device)
+
+    /** 酷狗扫码登录客户端：签名要用落盘的设备身份（mid/dfid），所以依赖 [KugouDeviceIdentity]。 */
+    @Provides
+    @Singleton
+    fun provideKugouQrLogin(
+        device: KugouDeviceIdentity,
+        registry: KugouDeviceRegistry,
+    ): KugouQrLogin = KugouQrLogin(device, registry)
+
+    /**
+     * 网页凭证 → 安卓凭证（`/v5/login_by_token`）。
+     *
+     * 取流网关不吃扫码拿到的 web token：会员曲要 app token + `vip_token` 才放行。
+     * 单例是为了让兑换结果（50 分钟内有效）在搜索页与播放器之间共用。
+     */
+    @Provides
+    @Singleton
+    fun provideKugouAppAuth(
+        device: KugouDeviceIdentity,
+        account: KugouAccountStore,
+    ): KugouAppAuth = KugouAppAuth(device, account)
+
+    /** QQ 音乐登录态（整串 Cookie）：扫码成功后落盘，冷启动同步读回。 */
+    @Provides
+    @Singleton
+    fun provideQqSessionStore(@ApplicationContext context: Context): QqSessionStore =
+        QqSessionStore(context)
+
+    /** QQ 扫码登录客户端（无状态服务单例；一轮登录的 Cookie 罐在实例内部）。 */
+    @Provides
+    @Singleton
+    fun provideQqQrLogin(): QqQrLogin = QqQrLogin()
+
+    /** 酷狗账户信息（昵称）：扫码成功后补一次 `get_my_info`。 */
+    @Provides
+    @Singleton
+    fun provideKugouUserApi(device: KugouDeviceIdentity): KugouUserApi = KugouUserApi(device)
 
     /**
      * 在线歌落本地缓存。media3 能直接读 `file://`，这一层保留的原因是：

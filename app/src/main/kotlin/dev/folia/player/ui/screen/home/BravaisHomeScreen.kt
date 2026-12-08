@@ -42,6 +42,8 @@ fun BravaisHomeScreen(
     onOpenSearch: (String) -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenCollection: (HomeCard) -> Unit,
+    /** 打开登录窗口（侧栏底部的人形图标）。 */
+    onOpenLogin: () -> Unit = {},
     nowPlayingAlbumId: Long? = null,
     reducedMotion: Boolean = dev.folia.player.ui.theme.LocalReducedMotion.current,
     dynamicBackground: Boolean = true,
@@ -67,6 +69,7 @@ fun BravaisHomeScreen(
             onOpenSearch = { onOpenSearch("") },
             onOpenSettings = onOpenSettings,
             onOpenPlayer = onOpenPlayer,
+            onOpenLogin = onOpenLogin,
             nowPlayingAlbumId = nowPlayingAlbumId,
             reducedMotion = reducedMotion,
             dynamicBackground = dynamicBackground,
@@ -120,6 +123,7 @@ private fun HomeCard.toBravaisUi(): BravaisCardUi = BravaisCardUi(
     subtitle = description.ifBlank { type.bravaisLabel() },
     tag = type.bravaisLabel(),
     coverAlbumId = coverAlbumId,
+    coverUrl = coverUrl,
     trackCount = trackCount,
 )
 
@@ -129,4 +133,5 @@ private fun HomeCardType.bravaisLabel(): String = when (this) {
     HomeCardType.ALBUM -> "专辑"
     HomeCardType.ARTIST -> "歌手"
     HomeCardType.PLAYLIST -> "歌单"
+    HomeCardType.ONLINE_PLAYLIST -> "在线"
 }

@@ -88,6 +88,7 @@ import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.LibraryWallLookState
 import dev.folia.domain.model.LibraryWallLookRules
 import dev.folia.player.ui.gesture.WallPanMotion
+import dev.folia.player.ui.feature.home.RemoteCoverLoader
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
@@ -990,8 +991,15 @@ private fun BravaisTileFace(
                     Box(modifier = Modifier.fillMaxSize().background(coverBackground)) {
                         if (!tile.seeThrough) {
                             FoliaCover(
-                                key = card.coverAlbumId,
-                                load = { if (card.coverAlbumId >= 0) loadCover(card.coverAlbumId, 512) else null },
+                                key = if (!card.coverUrl.isNullOrBlank()) card.coverUrl else card.coverAlbumId,
+                                load = {
+                                    when {
+                                        // 在线歌单只有远端地址；本地卡才有 MediaStore 专辑 id。
+                                        !card.coverUrl.isNullOrBlank() -> RemoteCoverLoader.load(card.coverUrl, 512)
+                                        card.coverAlbumId >= 0 -> loadCover(card.coverAlbumId, 512)
+                                        else -> null
+                                    }
+                                },
                                 modifier = Modifier.fillMaxSize(),
                                 contentDescription = card.name,
                                 placeholder = sampleCoverFor(card.id),

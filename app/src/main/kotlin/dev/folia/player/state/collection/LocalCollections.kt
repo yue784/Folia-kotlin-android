@@ -21,9 +21,27 @@ import dev.folia.player.state.home.HomeCardType
  */
 object LocalCollections {
 
-    /** 首页卡 → 栈描述符（`gridViewCollectionAdapters.ts:69-79`）。 */
-    fun fromHomeCard(card: HomeCard): LibraryCollectionDescriptor.Local =
-        LibraryCollectionDescriptor.Local(
+    /**
+     * 首页卡 → 栈描述符（`gridViewCollectionAdapters.ts:69-79`）。
+     *
+     * 在线歌单走 [LibraryCollectionDescriptor.Online]：它的曲目不在本地曲库里，
+     * 但**仍然走同一个导航栈与同一套渲染**（网格主题铺网格、墙面主题铺墙）。
+     * 之前把它挡在栈外、单独开一屏列表，等于给在线歌单造了第三个主题。
+     */
+    fun fromHomeCard(card: HomeCard): LibraryCollectionDescriptor {
+        val providerId = card.providerId
+        if (card.type == HomeCardType.ONLINE_PLAYLIST && !providerId.isNullOrBlank()) {
+            return LibraryCollectionDescriptor.Online(
+                id = card.id.removePrefix("online:$providerId:"),
+                name = card.name,
+                type = TYPE_PLAYLIST,
+                providerId = providerId,
+                coverUrl = card.coverUrl,
+                description = card.description,
+                trackCount = card.trackCount,
+            )
+        }
+        return LibraryCollectionDescriptor.Local(
             id = card.id,
             name = card.name,
             type = card.type.toLocalType(),
@@ -33,6 +51,7 @@ object LocalCollections {
             description = card.description,
             trackCount = card.trackCount,
         )
+    }
 
     /**
      * 某首歌所属的专辑（集合页里点「专辑名」、或歌手页里的专辑卡都走这里）。
@@ -143,6 +162,6 @@ object LocalCollections {
         HomeCardType.ALL_SONGS, HomeCardType.FOLDER -> TYPE_FOLDER
         HomeCardType.ALBUM -> TYPE_ALBUM
         HomeCardType.ARTIST -> TYPE_ARTIST
-        HomeCardType.PLAYLIST -> TYPE_PLAYLIST
+        HomeCardType.PLAYLIST, HomeCardType.ONLINE_PLAYLIST -> TYPE_PLAYLIST
     }
 }

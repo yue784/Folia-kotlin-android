@@ -104,6 +104,10 @@ data class AccountUser(
     val avatarUrl: String? = null,
     /** 会员类型：0/空 = 不是会员（面板上挂的那顶小皇冠）。 */
     val vipType: Int = 0,
+    /** 会员档位的显示名：「黑胶VIP」「超级VIP」；不是会员时为空。 */
+    val vipLabel: String? = null,
+    /** 会员到期时间（epoch 毫秒），界面按日期显示；接口没给就为空。 */
+    val vipExpireAt: Long? = null,
 )
 
 /** 一个平台此刻能不能被这个运行环境用（`ProviderAccountSummary.availability`）。 */
