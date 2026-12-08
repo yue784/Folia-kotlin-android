@@ -60,6 +60,10 @@ fun CollectionSurfaceHost(
     onPlay: (List<Track>, Int) -> Unit,
     /** 在线集合里点一首：曲目不在本地曲库，要换回平台歌走取流通道。 */
     onPlayOnline: (OnlineSong) -> Unit = {},
+    /** 整张在线歌单起播（不是单曲）：点任意一首都把整单交给播放器，切歌由引擎懒解析。 */
+    onPlayOnlineQueue: (List<OnlineSong>, Int) -> Unit = { _, _ -> },
+    /** 整张在线歌单入队（「加入队列」按钮）。 */
+    onEnqueueOnline: (List<OnlineSong>) -> Unit = {},
     /** 随机播放整个集合（信息面板的随机键）。 */
     onPlayShuffled: ((List<Track>) -> Unit)? = null,
     /** 整个集合加入队列（信息面板的入队键）。 */
@@ -155,15 +159,31 @@ fun CollectionSurfaceHost(
             loadCover
         }
     }
-    // 点卡：在线集合换回平台歌（本地队列塞不进没有文件的曲目）。
+    // 点卡：在线集合换回平台歌，并把**整单**交给播放器（此前只播点中的那一首）。
     val playAt: (List<Track>, Int) -> Unit = { list, index ->
         if (online != null) {
-            list.getOrNull(index)?.let { track ->
-                onlineViewModel.songOf(track.id)?.let(onPlayOnline)
+            val songs = list.mapNotNull { onlineViewModel.songOf(it.id) }
+            if (songs.isNotEmpty()) {
+                onPlayOnlineQueue(songs, index.coerceIn(0, songs.lastIndex))
             }
         } else {
             onPlay(list, index)
         }
+    }
+    // 「加入队列 / 随机」对在线集合同样可用：整批换回平台歌后交给同一套入队逻辑。
+    val enqueueAt: ((List<Track>) -> Unit)? = when {
+        online != null -> { list ->
+            val songs = list.mapNotNull { onlineViewModel.songOf(it.id) }
+            if (songs.isNotEmpty()) onEnqueueOnline(songs)
+        }
+        else -> onEnqueue
+    }
+    val shuffleAt: ((List<Track>) -> Unit)? = when {
+        online != null -> { list ->
+            val songs = list.mapNotNull { onlineViewModel.songOf(it.id) }.shuffled()
+            if (songs.isNotEmpty()) onPlayOnlineQueue(songs, 0)
+        }
+        else -> onPlayShuffled
     }
     val back: () -> Unit = {
         if (!nav.back()) onExit()
@@ -249,8 +269,8 @@ fun CollectionSurfaceHost(
                 } else {
                     { album: LibraryCollectionDescriptor -> nav.push(album) }
                 },
-                onPlayShuffled = if (online != null) null else onPlayShuffled,
-                onEnqueue = if (online != null) null else onEnqueue,
+                onPlayShuffled = shuffleAt,
+                onEnqueue = enqueueAt,
                 onOpenCommands = onOpenCommands,
                 onOpenPlayer = onOpenPlayer,
                 onOpenAccount = onOpenAccount,

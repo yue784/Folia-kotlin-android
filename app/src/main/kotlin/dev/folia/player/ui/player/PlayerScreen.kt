@@ -61,6 +61,7 @@ import dev.folia.domain.playerpanel.CapsuleGeometry
 import dev.folia.domain.playerpanel.PanelGeometry
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.feature.capsule.PlayerCapsule
+import dev.folia.player.ui.feature.home.RemoteCoverLoader
 import dev.folia.player.ui.feature.playerpanel.PanelAccountTab
 import dev.folia.player.ui.feature.playerpanel.PanelControlsTab
 import dev.folia.player.ui.feature.playerpanel.PanelCoverTab
@@ -658,8 +659,17 @@ private fun PanelSongHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FoliaCover(
-            key = track?.albumId,
-            load = { if (track != null) loadCover(track.albumId, 80) else null },
+            key = if (!track?.coverUrl.isNullOrBlank()) track?.coverUrl else track?.albumId,
+            load = {
+                val current = track
+                val coverUrl = current?.coverUrl
+                when {
+                    current == null -> null
+                    // 在线歌的 albumId 是合成值，MediaStore 查不到：优先走远端封面。
+                    !coverUrl.isNullOrBlank() -> RemoteCoverLoader.load(coverUrl, 80)
+                    else -> loadCover(current.albumId, 80)
+                }
+            },
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(FoliaRadius.md)),

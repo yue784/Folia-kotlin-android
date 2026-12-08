@@ -12,14 +12,20 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.folia.domain.model.OutputRoute
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.Prescription
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
+import dev.folia.domain.repository.OnlineAudioCache
+import dev.folia.domain.repository.OnlineAudioResolver
+import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.domain.repository.PlayerController
 import dev.folia.domain.repository.QueueController
 import kotlinx.coroutines.CoroutineScope
@@ -47,7 +53,23 @@ import kotlinx.coroutines.launch
  * [snapshot] / [queue] 是 StateFlow，任意线程可读。
  */
 @UnstableApi
-class Media3Player(context: Context) : PlayerController, QueueController {
+class Media3Player(
+    context: Context,
+    onlineResolver: OnlineAudioResolver? = null,
+    audioCache: OnlineAudioCache? = null,
+) : PlayerController, QueueController {
+
+    /**
+     * 在线曲目的数据源：队列里放 `folia-online://<provider>/<mediaId>` 占位 url，
+     * 播到这一首时由 [onlineResolver] 换成「本地密文」或「平台 http 地址」；
+     * 前者由 [OnlineCachingDataSourceFactory] 插一层 AES-256-CTR 解密，
+     * 后者直接流式播放（同时后台把它下载成密文缓存）。
+     */
+    private val dataSourceFactory: DataSource.Factory = run {
+        val base = DefaultDataSource.Factory(context)
+        val resolver = onlineResolver ?: return@run base
+        OnlineCachingDataSourceFactory(base, resolver, audioCache)
+    }
 
     private val dsp = FoliaDspAudioProcessor()
 
@@ -56,6 +78,7 @@ class Media3Player(context: Context) : PlayerController, QueueController {
         FoliaRenderersFactory(context, dsp),
     )
         .setLooper(Looper.getMainLooper())
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -97,16 +120,35 @@ class Media3Player(context: Context) : PlayerController, QueueController {
     /** 播放器离散状态变化：位置/缓冲之外的变化即时推给 UI。 */
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) = publish()
-        override fun onIsPlayingChanged(isPlaying: Boolean) = publish()
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            // 真的出声了才清零「连续跳过」计数：失败时的 seekToNext 不算起播。
+            if (isPlaying) onlineSkipStreak = 0
+            publish()
+        }
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = publish()
         override fun onRepeatModeChanged(repeatMode: Int) = publish()
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = publish()
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) = publish()
         override fun onPlayerError(error: PlaybackException) {
             lastError = friendly(error)
+            /*
+             * 在线占位曲解析失败（会员 / 版权 / 地址失效）不该卡死整张歌单：
+             * 自动跳到下一首继续。整队都失败时（连续跳过 = 队列长度）收手，
+             * 免得在「全都没登录」这种情形下无限转圈。
+             */
+            val scheme = exoPlayer.currentMediaItem?.localConfiguration?.uri?.scheme
+            if (scheme == OnlineTrackUri.SCHEME && tracks.size > 1 && onlineSkipStreak < tracks.size) {
+                onlineSkipStreak += 1
+                exoPlayer.seekToNext()
+                ensurePrepared()
+                exoPlayer.play()
+            }
             publish()
         }
     }
+
+    /** 在线曲连续解析失败被跳过的次数（起播成功后清零）。 */
+    private var onlineSkipStreak = 0
 
     /** 欠载计数：media3 的 AudioTrack 饿死事件，对应旧引擎的 xrun 诊断字段。 */
     private val audioListener = object : AnalyticsListener {

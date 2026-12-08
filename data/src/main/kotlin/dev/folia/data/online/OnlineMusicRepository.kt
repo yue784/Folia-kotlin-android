@@ -8,16 +8,9 @@ import dev.folia.domain.model.OnlinePlaylist
 import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.ProviderCapabilities
-import dev.folia.domain.model.Track
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.OnlineMusicProvider
 import dev.folia.domain.repository.OnlineProviderRegistry
-import dev.folia.domain.repository.OnlineTrackCache
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * 在线音乐门面实现（对应 sonnet `omni.ts`）。
@@ -65,6 +58,12 @@ class OnlineMusicRepository : OnlineMusicFacade {
         )
     }
 
+    override suspend fun resolveCacheAudioSource(song: OnlineSong): OnlineAudioSource? {
+        val playback = OnlineProviderRegistry.forSong(song)?.playback ?: return null
+        // 缓存是可选优化：平台不支持低档、或取流被拒，都不该冒泡到播放路径。
+        return runCatching { playback.getCacheAudioSource(song) }.getOrNull()
+    }
+
     override suspend fun playlists(providerId: String): List<OnlinePlaylist> {
         val provider = OnlineProviderRegistry.get(providerId) ?: return emptyList()
         val library = provider.library ?: return emptyList()
@@ -99,82 +98,5 @@ class OnlineMusicRepository : OnlineMusicFacade {
             providerId = provider.id,
         )
         return lyrics.getLyrics(song)
-    }
-}
-
-/**
- * 把在线歌落成可被 media3 直接播放的本地文件（`file://`）。
- *
- * 为什么仍然要落盘：平台返回的取流地址通常有时效，且不少端点不支持 Range 请求，
- * 直接交给 ExoPlayer 会导致「拖不动进度 / 过一会儿 403」。先下载到 cache，
- * 既得到可 seek 的稳定源，也让「同一首歌重复播放」不必重复请求。
- *
- * 缓存键用 `providerId + mediaId`：URL 过期不影响已缓存的文件。
- */
-class CachedOnlineTrackCache(
-    private val facade: OnlineMusicFacade,
-    private val cacheDir: File,
-) : OnlineTrackCache {
-
-    /**
-     * 取流地址 + 下载都在 IO 线程：调用点是 `viewModelScope`（主线程），
-     * 而这两步都是阻塞 IO —— 不切线程会抛 `NetworkOnMainThreadException`，
-     * 表现为「点歌没反应」而日志里只有一条 message 为 null 的异常。
-     */
-    override suspend fun prepare(song: OnlineSong): Track = withContext(Dispatchers.IO) {
-        val dir = File(cacheDir, "online").apply { if (!exists()) mkdirs() }
-        val safeName = "${song.sourceRef.providerId}-${song.sourceRef.mediaId}"
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-        // 先找已缓存文件：扩展名由当初下载时推断，扫一遍同名前缀即可。
-        val cached = dir.listFiles()?.firstOrNull { it.name.startsWith("$safeName.") && it.length() > 0 }
-        val file = cached ?: run {
-            val source = facade.resolveAudioSource(song)
-            val target = File(dir, "$safeName.${extensionOf(source.url)}")
-            download(source.url, target)
-            target
-        }
-        Track(
-            id = "online:${song.sourceRef.providerId}:${song.sourceRef.mediaId}",
-            uri = android.net.Uri.fromFile(file).toString(),
-            title = song.name,
-            artist = song.artistText,
-            album = song.album?.name ?: "",
-            durationMs = song.durationMs,
-        )
-    }
-
-    private fun extensionOf(url: String): String {
-        val path = url.substringBefore('?')
-        val ext = path.substringAfterLast('.', "").lowercase()
-        return if (ext in setOf("mp3", "flac", "m4a", "aac", "ogg", "wav")) ext else "mp3"
-    }
-
-    private fun download(url: String, target: File) {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 20_000
-            connection.instanceFollowRedirects = true
-            connection.setRequestProperty("User-Agent", HttpJson.USER_AGENT)
-            val status = connection.responseCode
-            if (status !in 200..299) {
-                throw OnlineProviderError(
-                    code = OnlineErrorCode.NETWORK,
-                    message = "下载音频失败：HTTP $status",
-                    httpStatus = status,
-                )
-            }
-            // 先写 .part 再改名：中途失败不会留下一个「看起来已缓存」的坏文件。
-            val partial = File(target.parentFile, "${target.name}.part")
-            connection.inputStream.use { input ->
-                partial.outputStream().use { output -> input.copyTo(output, DEFAULT_BUFFER_SIZE) }
-            }
-            if (!partial.renameTo(target)) {
-                partial.copyTo(target, overwrite = true)
-                partial.delete()
-            }
-        } finally {
-            connection.disconnect()
-        }
     }
 }

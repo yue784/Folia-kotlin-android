@@ -102,7 +102,13 @@ class NeteaseProvider(
                 put("n", 1000)
                 put("s", 8)
             }
-            val json = NeteaseWeApi.post("/weapi/v6/playlist/detail", payload, cookie()).json
+            var json = NeteaseWeApi.post("/weapi/v6/playlist/detail", payload, cookie()).json
+            // v6 对部分新版 / 特殊歌单会回非 200：换 v3 再试一次（sonnet 同款兜底）。
+            if (json.optInt("code", -1) != 200) {
+                json = runCatching {
+                    NeteaseWeApi.post("/weapi/v3/playlist/detail", payload, cookie()).json
+                }.getOrDefault(json)
+            }
             if (json.optInt("code", -1) != 200) {
                 throw OnlineProviderError(
                     code = if (json.optInt("code", 0) == 301) OnlineErrorCode.AUTH_REQUIRED else OnlineErrorCode.NETWORK,
@@ -110,7 +116,16 @@ class NeteaseProvider(
                     providerId = this@NeteaseProvider.id,
                 )
             }
-            val tracks = json.optJSONObject("playlist")?.optJSONArray("tracks") ?: JSONArray()
+            var tracks = json.optJSONObject("playlist")?.optJSONArray("tracks") ?: JSONArray()
+            // v6 回了 200 但曲目为空时，也补一次 v3（有的歌单 v6 详情不给 tracks）。
+            if (tracks.length() == 0) {
+                val v3 = runCatching {
+                    NeteaseWeApi.post("/weapi/v3/playlist/detail", payload, cookie()).json
+                }.getOrNull()
+                if (v3 != null && v3.optInt("code", -1) == 200) {
+                    tracks = v3.optJSONObject("playlist")?.optJSONArray("tracks") ?: tracks
+                }
+            }
             val total = json.optJSONObject("playlist")?.optInt("trackCount", tracks.length()) ?: tracks.length()
             val songs = ArrayList<OnlineSong>(tracks.length())
             for (index in 0 until tracks.length()) {
@@ -234,12 +249,14 @@ class NeteaseProvider(
 
         val albumObject = raw.optJSONObject("al") ?: raw.optJSONObject("album")
         val albumName = albumObject?.optString("name").orEmpty().trim()
-        val album = if (albumName.isNotBlank()) {
+        val albumCover = covers[songId]
+            ?: albumObject?.optString("picUrl")?.takeIf { it.isNotBlank() }?.let(::httpsUrl)
+            ?: albumObject?.optString("coverUrl")?.takeIf { it.isNotBlank() }?.let(::httpsUrl)
+        val album = if (albumName.isNotBlank() || albumCover != null) {
             OnlineAlbum(
                 id = albumObject?.opt("id")?.toString()?.takeIf { it != "0" },
                 name = albumName,
-                coverUrl = covers[songId]
-                    ?: albumObject?.optString("picUrl")?.takeIf { it.isNotBlank() }?.let(::httpsUrl),
+                coverUrl = albumCover,
             )
         } else {
             null
@@ -274,11 +291,24 @@ class NeteaseProvider(
          * 未登录时服务端只会给 96kbps，但至少能播；登录后同一段代码直接拿到 320k / 无损。
          * 会员曲会带 `freeTrialInfo`（试听片段），如实标成 `preview`。
          */
-        override suspend fun getAudioSource(song: OnlineSong): OnlineAudioSource? {
+        override suspend fun getAudioSource(song: OnlineSong): OnlineAudioSource? =
+            fetchAudioSource(song, QUALITY_ATTEMPTS)
+
+        /**
+         * 缓存只取 320k（`exhigh` + `mp3`）：无损单首 30 MB 起，320k 大约 1/4。
+         * 平台不给这一档时退 `standard`，再不行返回 null 让调用方用播放地址。
+         */
+        override suspend fun getCacheAudioSource(song: OnlineSong): OnlineAudioSource? =
+            runCatching { fetchAudioSource(song, CACHE_QUALITY_ATTEMPTS) }.getOrNull()
+
+        private suspend fun fetchAudioSource(
+            song: OnlineSong,
+            attempts: List<Pair<String, String>>,
+        ): OnlineAudioSource {
             val mediaId = song.sourceRef.mediaId
             var lastData: JSONObject? = null
 
-            for ((level, encode) in QUALITY_ATTEMPTS) {
+            for ((level, encode) in attempts) {
                 val payload = JSONObject().apply {
                     put("ids", JSONArray().put(mediaId.toLongOrNull() ?: mediaId))
                     put("level", level)
@@ -363,6 +393,12 @@ class NeteaseProvider(
          */
         val QUALITY_ATTEMPTS = listOf(
             "exhigh" to "flac",
+            "standard" to "aac",
+        )
+
+        /** 缓存档：320k MP3。`exhigh` 配 `mp3` 时服务端给 320k，不会给 flac。 */
+        val CACHE_QUALITY_ATTEMPTS = listOf(
+            "exhigh" to "mp3",
             "standard" to "aac",
         )
     }

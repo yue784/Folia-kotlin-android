@@ -30,6 +30,11 @@ data class Track(
     val trackNumber: Int? = null,
     /** 文件最后修改时间（秒，MediaStore DATE_MODIFIED）。「按修改时间」排序用。 */
     val modifiedSeconds: Long = 0,
+    /**
+     * 在线曲目的远端封面地址（本地歌为空，走 [albumId] 查 MediaStore）。
+     * 播放页 / 播放条 / 通知栏按它取图：在线歌的 [albumId] 是合成值，MediaStore 里查不到。
+     */
+    val coverUrl: String? = null,
 ) {
     val displaySubtitle: String
         get() = if (artist.isBlank()) album else artist

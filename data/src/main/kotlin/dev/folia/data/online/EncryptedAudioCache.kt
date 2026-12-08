@@ -1,0 +1,318 @@
+package dev.folia.data.online
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import dev.folia.domain.crypto.CtrCipher
+import dev.folia.domain.repository.AudioCacheStats
+import dev.folia.domain.repository.AudioKey
+import dev.folia.domain.repository.OnlineAudioCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.CipherOutputStream
+
+/**
+ * 在线音频的**加密**本地缓存。
+ *
+ * 行为：
+ *  1. 首次播放某首歌时，取流地址照旧交给播放器（立即出声，不等下载）；
+ *     同时后**把整首下载下来**，用 AES-256-CTR 加密写入 `cacheDir/online-audio/`。
+ *  2. 之后每次播放、以及队列里再次播到这首，都直接读本地密文，不再请求平台 ——
+ *     省流量、秒开、可随意拖进度（CTR 支持随机访问）。
+ *  3. 缓存文件是纯密文，扩展名 `.fca`，没有正确密钥时既不能播放也无法识别格式；
+ *     密钥在 Android Keystore 里，拷走文件解不开。
+ *
+ * 容量策略：**不设总量上限**，也不自动淘汰。占多少由用户决定，
+ * 设置 → 存储里有「已缓存多少首 / 多大」和手动清理。
+ * 放在 `cacheDir` 而不是 `filesDir`，是为了让系统在存储告急时可以回收 ——
+ * 缓存丢了只是重新下载，不该占着用户空间不放。
+ */
+class EncryptedAudioCache(
+    context: Context,
+) : OnlineAudioCache {
+
+    private val appContext = context.applicationContext
+    private val baseDir = File(context.cacheDir, DIR_NAME)
+    private val keys = AudioCacheKeys(context)
+
+    /**
+     * 当前密钥代际的目录（`online-audio/<dek 指纹>`）。
+     *
+     * 懒初始化：Keystore 的首次访问有几十毫秒，不该发生在 Application 启动路径上；
+     * 真正用到缓存的是播放，那时已经在线程池里（resolver / DataSource 都在 IO 线程）。
+     */
+    private val root: File by lazy {
+        val generation = keys.fingerprint() ?: "unavailable"
+        File(baseDir, generation).apply { if (!exists()) mkdirs() }
+    }
+
+    /**
+     * 下载不挂在调用方的生命周期上：用户点歌 → 起播 → 退到后台甚至切歌，
+     * 这次下载都应该继续跑完，否则「听过的歌」永远进不了缓存。
+     */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 同一首正在下载时不要重复发起（点了两次、上一首/下一首来回切都会走到这里）。 */
+    private val inFlight = ConcurrentHashMap<String, Job>()
+
+    /** 同时最多下几首：播放时最多触发一两首，留 2 个并发足够，别把带宽抢干。 */
+    private val permits = Semaphore(2)
+
+    /**
+     * 平台 + 曲目 id → 稳定的缓存文件名（不暴露歌名，也不会出现非法字符）。
+     *
+     * 名字里带 [NAMING_VERSION]：缓存内容从「平台最高档」换成了「320k」，
+     * 旧名字的文件解出来是另一种码率，必须让它自然失效，不能被当成同一条命中。
+     */
+    fun fileName(providerId: String, mediaId: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$NAMING_VERSION\u0000$providerId\u0000$mediaId".toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        return versionPrefix() + hex.take(NAME_LENGTH) + EXTENSION
+    }
+
+    override fun cipherFor(fileName: String): AudioKey? =
+        if (isSafeName(fileName)) keys.derive(fileName) else null
+
+    override fun cachedFile(fileName: String): File? {
+        if (!isSafeName(fileName)) return null
+        // 密钥不可用时把文件当作未命中：否则播放器会去解一段它解不开的密文，
+        // 表现成「这首永远播不了」，而不是「重新下载一次」。
+        if (cipherFor(fileName) == null) return null
+        val file = File(root, fileName)
+        return file.takeIf { it.isFile && it.length() >= MIN_VALID_BYTES }
+    }
+
+    /** 命中缓存时更新访问时间，作为 LRU 淘汰的依据。 */
+    fun touch(fileName: String) {
+        if (!isSafeName(fileName)) return
+        runCatching { File(root, fileName).setLastModified(System.currentTimeMillis()) }
+    }
+
+    /**
+     * 占用统计：`online-audio` 下所有 `.fca`（含旧密钥代际）。
+     *
+     * 旧代际的密文已解不开、播放时会重新下载，但它们确实占着磁盘，
+     * 统计时不能装作不存在——用户点「清除」应当能把它们一起清掉。
+     */
+    override suspend fun stats(): AudioCacheStats = withContext(Dispatchers.IO) {
+        // 旧命名版本（换 320k 之前存的无损）永远不可能被命中，量之前先清掉，
+        // 否则设置页会把一批「看着有、其实播不了」的文件算进首数。
+        purgeForeignNames()
+        val files = allCacheFiles().filter { it.isFile && it.name.endsWith(EXTENSION) }
+        AudioCacheStats(
+            songs = files.size,
+            bytes = files.sumOf { it.length() },
+        )
+    }
+
+    /**
+     * 清空缓存：先掐掉在飞的下载，再删文件（`.fca` 与 `.part` 一并清）。
+     *
+     * 只删文件、保留目录结构：`root` 是懒初始化的，目录被整个删掉后
+     * 它的 mkdirs 不会再执行，后续 `store` 虽然会重建，但留着空目录更省事。
+     */
+    override suspend fun clear(): AudioCacheStats = withContext(Dispatchers.IO) {
+        inFlight.values.forEach { it.cancel() }
+        inFlight.clear()
+        allCacheFiles().forEach { runCatching { it.delete() } }
+        baseDir.mkdirs()
+        AudioCacheStats(songs = 0, bytes = 0L)
+    }
+
+    /** 整个 `online-audio/` 下的文件（含各密钥代际子目录与半成品）。 */
+    private fun allCacheFiles(): List<File> =
+        baseDir.listFiles()?.flatMap { node ->
+            if (node.isDirectory) node.listFiles()?.toList().orEmpty() else listOf(node)
+        }.orEmpty()
+
+    /**
+     * 当前网络是否计费（移动数据、按流量计费的热点 Wi-Fi）。
+     *
+     * 用 `NET_CAPABILITY_NOT_METERED` 而不是「只看是不是 Wi-Fi」：系统会把
+     * 按流量计费的热点也标成计费，跟着系统走才不会误判。拿不到网络信息时
+     * 保守当作计费——宁可不缓存，也不要偷跑用户的流量。
+     */
+    private fun onMeteredNetwork(): Boolean {
+        val manager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return true
+        val network = manager.activeNetwork ?: return true
+        val capabilities = manager.getNetworkCapabilities(network) ?: return true
+        return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    /**
+     * 后台把这首下载成密文缓存。已有缓存 / 已在下时立即返回。
+     *
+     * 刻意做成「不等待」：它由播放路径触发，绝不能阻塞起播。
+     *
+     * [urlProvider] 在后台协程里才执行：缓存要的是 320k 的地址，与正在播放的
+     * 无损地址不是同一条，这次取流不能挡在起播前面。
+     */
+    fun storeAsync(fileName: String, urlProvider: suspend () -> String?) {
+        if (!isSafeName(fileName)) return
+        if (cachedFile(fileName) != null) return
+        // 移动数据下不下载。播放照常流式进行，缓存留到下次连 Wi-Fi 播这首时再补。
+        if (onMeteredNetwork()) return
+        inFlight.compute(fileName) { key, running ->
+            if (running?.isActive == true) {
+                running
+            } else {
+                scope.launch {
+                    try {
+                        val url = runCatching { urlProvider() }.getOrNull()
+                        if (!url.isNullOrBlank()) permits.withPermit { store(key, url) }
+                    } finally {
+                        inFlight.remove(key)
+                    }
+                }
+            }
+        }
+    }
+
+    fun storeAsync(fileName: String, url: String) = storeAsync(fileName) { url }
+
+    /** 下载 + 加密写入。返回是否落盘成功（失败不抛，缓存失败不该影响播放）。 */
+    suspend fun store(fileName: String, url: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isSafeName(fileName)) return@withContext false
+        if (cachedFile(fileName) != null) return@withContext true
+        // 进后台排队后网络可能已经变了（用户从 Wi-Fi 走到街上），落地前再判一次。
+        if (onMeteredNetwork()) return@withContext false
+        val key = keys.derive(fileName) ?: return@withContext false
+        if (!root.exists() && !root.mkdirs()) return@withContext false
+
+        val target = File(root, fileName)
+        val partial = File(root, "$fileName.part")
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", HttpJson.USER_AGENT)
+            }
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                throw IOException("下载音频失败：HTTP $status")
+            }
+            val expected = connection.contentLengthLong
+            var written = 0L
+            val cipher = CtrCipher.encryptor(key.key, key.iv)
+            connection.inputStream.use { input ->
+                FileOutputStream(partial).use { file ->
+                    CipherOutputStream(file, cipher).use { output ->
+                        val buffer = ByteArray(BUFFER_BYTES)
+                        var lastNetworkCheck = System.currentTimeMillis()
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            // 下载途中 Wi-Fi 断开 / 切到移动数据：立刻停，已经写下的
+                            // 半成品会在 catch 里删掉，别让后台悄悄吃掉几百兆流量。
+                            val now = System.currentTimeMillis()
+                            if (now - lastNetworkCheck >= NETWORK_CHECK_MILLIS) {
+                                lastNetworkCheck = now
+                                if (onMeteredNetwork()) {
+                                    throw IOException("网络切到计费网络，停止缓存")
+                                }
+                            }
+                            output.write(buffer, 0, read)
+                            written += read
+                        }
+                    }
+                }
+            }
+            // 响应被截断（连接中途断掉）时不落盘：半个文件会让下次命中播到一半断掉。
+            if (written < MIN_VALID_BYTES || (expected > 0 && written < expected)) {
+                partial.delete()
+                return@withContext false
+            }
+            if (!partial.renameTo(target)) {
+                partial.delete()
+                return@withContext false
+            }
+            target.setLastModified(System.currentTimeMillis())
+            purgeStaleParts()
+            purgeForeignNames()
+            true
+        } catch (_: Exception) {
+            partial.delete()
+            false
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    /**
+     * 清掉上次进程被杀留下的 `.part`。
+     *
+     * 这里**不按容量淘汰**：设置页已经提供手动清理，缓存留多少由用户自己决定；
+     * 悄悄删掉「最久未播」的歌会让用户离线时发现歌没了。
+     */
+    @Synchronized
+    fun purgeStaleParts() {
+        val now = System.currentTimeMillis()
+        allCacheFiles()
+            .filter { it.name.endsWith(".part") }
+            .filter { now - it.lastModified() > STALE_PART_MILLIS }
+            .forEach { it.delete() }
+    }
+
+    /**
+     * 删掉旧命名版本的缓存（换档位前存下的最高档文件）。
+     *
+     * 它们永远不可能被 [cachedFile] 命中——名字对不上——留着只是占空间。
+     */
+    @Synchronized
+    fun purgeForeignNames() {
+        allCacheFiles()
+            .filter { it.isFile && it.name.endsWith(EXTENSION) && !isSafeName(it.name) }
+            .forEach { runCatching { it.delete() } }
+    }
+
+    /** 只允许当前命名版本产出的形状，拦住 `..` 之类的路径穿越。 */
+    private fun isSafeName(name: String): Boolean =
+        name.startsWith(versionPrefix()) &&
+            name.endsWith(EXTENSION) &&
+            name.length <= FILE_NAME_MAX &&
+            name.all { it.isLetterOrDigit() || it == '.' || it == '-' }
+
+    private fun versionPrefix(): String = "v$NAMING_VERSION-"
+
+    companion object {
+        /** 密文扩展名：一眼能看出「这不是可直接播放的音频」。 */
+        const val EXTENSION = ".fca"
+
+        private const val DIR_NAME = "online-audio"
+        private const val NAME_LENGTH = 40
+        private const val BUFFER_BYTES = 64 * 1024
+
+        /**
+         * 缓存内容的版本：1 = 平台最高档，2 = 缓存专用 320k。
+         * 改档位必须 +1，否则新旧两种码率会共用同一个文件名。
+         */
+        private const val NAMING_VERSION = 2
+        private const val FILE_NAME_MAX = 48
+
+        /** 小于 4 KB 的响应基本是错误页 / 空壳，缓存它没有意义。 */
+        private const val MIN_VALID_BYTES = 4L * 1024
+
+        /** 超过 10 分钟没动的 `.part` 认为是上次进程被杀留下的。 */
+        private const val STALE_PART_MILLIS = 10L * 60 * 1000
+
+        /** 下载途中每 2 秒看一次网络：Wi-Fi 断了要立刻停，不能继续吃流量。 */
+        private const val NETWORK_CHECK_MILLIS = 2_000L
+    }
+}

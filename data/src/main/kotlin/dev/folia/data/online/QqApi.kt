@@ -33,6 +33,9 @@ internal object QqApi {
     private const val MUSICU = "https://u.y.qq.com/cgi-bin/musicu.fcg"
     private const val REFERER = "https://y.qq.com/"
 
+    /** 歌单曲目单页上限（服务端按此截断，超出部分要翻页拿）。 */
+    private const val QQ_SONG_PAGE = 300
+
     /** 音质档位：前缀 + 扩展名，服务端按 `filename` 找文件。 */
     private data class Quality(val prefix: String, val ext: String, val level: String, val label: String)
 
@@ -318,33 +321,46 @@ internal object QqApi {
     private suspend fun dirSongs(http: QqHttp, cookie: String, dirid: String, limit: Int): List<OnlineSong> {
         val uin = QqCookie.uin(cookie)
         if (uin.isBlank()) return emptyList()
-        val payload = JSONObject().apply {
-            put("comm", comm(cookie))
-            put(
-                "req_0",
-                JSONObject().apply {
-                    put("module", "music.musicasset.PlaylistFavRead")
-                    put("method", "GetSongList")
-                    put(
-                        "param",
-                        JSONObject().apply {
-                            put("dirId", dirid.toIntOrNull() ?: return emptyList())
-                            put("uin", uin.toLongOrNull() ?: uin)
-                            put("order", 1)
-                            put("begin", 0)
-                            put("num", limit)
-                        },
-                    )
-                },
-            )
+        val dirIdNum = dirid.toIntOrNull() ?: return emptyList()
+        val out = LinkedHashMap<String, OnlineSong>()
+        var begin = 0
+        // QQ 的 GetSongList 单次上限约 300（sonnet 固定 300）：一次要 1000 会被截断，
+        // 所以按 300 翻页拿全，用户才不会看到「歌单少了一半」。
+        while (out.size < limit) {
+            val num = minOf(limit - out.size, QQ_SONG_PAGE)
+            val payload = JSONObject().apply {
+                put("comm", comm(cookie))
+                put(
+                    "req_0",
+                    JSONObject().apply {
+                        put("module", "music.musicasset.PlaylistFavRead")
+                        put("method", "GetSongList")
+                        put(
+                            "param",
+                            JSONObject().apply {
+                                put("dirId", dirIdNum)
+                                put("uin", uin.toLongOrNull() ?: uin)
+                                put("order", 1)
+                                put("begin", begin)
+                                put("num", num)
+                            },
+                        )
+                    },
+                )
+            }
+            val data = musicu(http, cookie, payload)?.optJSONObject("req_0")?.optJSONObject("data")
+                ?: break
+            val array = data.optJSONArray("songlist")
+                ?: data.optJSONArray("songList")
+                ?: data.optJSONArray("list")
+                ?: break
+            val page = songs(array)
+            page.forEach { out.putIfAbsent(it.id, it) }
+            if (array.length() < num || page.isEmpty()) break
+            begin += array.length()
+            if (begin <= 0) break
         }
-        val data = musicu(http, cookie, payload)?.optJSONObject("req_0")?.optJSONObject("data")
-            ?: return emptyList()
-        val array = data.optJSONArray("songlist")
-            ?: data.optJSONArray("songList")
-            ?: data.optJSONArray("list")
-            ?: return emptyList()
-        return songs(array)
+        return out.values.toList()
     }
 
     private suspend fun tidSongs(http: QqHttp, cookie: String, disstid: String, limit: Int): List<OnlineSong> {
@@ -677,13 +693,18 @@ internal object QqApi {
     }
 
     private fun normalize(item: JSONObject): OnlineSong? {
-        val mid = firstString(item, "mid", "songmid", "songMid") ?: return null
+        // mid 缺失时用 songid 兜底（sonnet 同款）：缺 mid 的歌在列表里先留住，
+        // 丢掉会让歌单数目对不上，用户看到的就是「少了几首」。
+        val mid = firstString(item, "mid", "songmid", "songMid")
+            ?: firstString(item, "id", "songid", "songId", "songID")
+            ?: return null
         val name = firstString(item, "name", "title", "songname", "songName") ?: return null
         val albumObj = item.optJSONObject("album")
         val albumMid = albumObj?.let { firstString(it, "mid", "pmid") }
             ?: firstString(item, "albummid", "albumMid")
         val albumName = albumObj?.let { firstString(it, "name", "title") }
-            ?: firstString(item, "albumname", "albumName", "album")
+            ?: (item.opt("album") as? String)?.trim()?.takeIf { it.isNotBlank() }
+            ?: firstString(item, "albumname", "albumName")
         val artists = parseArtists(item)
         val mediaMid = item.optJSONObject("file")?.optString("media_mid")?.takeIf { it.isNotBlank() }
             ?: firstString(item, "strMediaMid", "media_mid", "mediaMid")
@@ -691,13 +712,19 @@ internal object QqApi {
         val interval = firstInt(item, "interval", "songInterval", "duration")
         // QQ 的 `interval` 是秒；个别接口直接给毫秒。
         val durationMs = if (interval > 1000) interval.toLong() else interval.toLong() * 1000L
-        val albumCover = if (albumMid.isNullOrBlank()) null else albumCover(albumMid)
+        val albumCover = albumMid?.takeIf { it.isNotBlank() }?.let { albumCover(it) }
+            ?: coverUrl(firstString(item, "albumimg", "albumImg", "albumpic", "albumPic", "pic") ?: "")
+            ?: albumObj?.let {
+                coverUrl(firstString(it, "pic", "picurl", "picUrl", "cover", "coverUrl") ?: "")
+            }
         return OnlineSong(
             id = mid,
             name = name,
             artists = artists.ifEmpty { listOf(OnlineArtist(name = "未知歌手")) },
-            album = albumName?.takeIf { it.isNotBlank() }?.let {
-                OnlineAlbum(id = albumMid, name = it, coverUrl = albumCover)
+            album = if (!albumName.isNullOrBlank() || albumCover != null) {
+                OnlineAlbum(id = albumMid, name = albumName.orEmpty(), coverUrl = albumCover)
+            } else {
+                null
             },
             durationMs = durationMs,
             sourceRef = PlaybackSourceRef.Online(
