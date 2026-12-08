@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -101,6 +102,12 @@ fun CollectionScreen(
      * 没有这条入口，那些命令就只能是"登记过但点不到"，所以入口必须真实存在。
      */
     onOpenCommands: (() -> Unit)? = null,
+    /** 打开播放页：底部播放条整条可点（与首页、墙面主题同一个组件）。 */
+    onOpenPlayer: () -> Unit = {},
+    /** 打开登录 / 账户窗口：网格主题固定在右下角的那枚头像键。 */
+    onOpenAccount: (() -> Unit)? = null,
+    accountAvatarUrl: String? = null,
+    accountSignedIn: Boolean = false,
     settingsViewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
@@ -282,6 +289,18 @@ fun CollectionScreen(
                     modifier = Modifier.width(panelWidth),
                 )
             }
+
+            // 底部播放条：与首页 / 墙面主题同一个组件（设计稿那条「时间 · 细线 · 白圆键」）。
+            HomePlayerBar(
+                onOpenPlayer = onOpenPlayer,
+                onOpenAccount = onOpenAccount,
+                accountAvatarUrl = accountAvatarUrl,
+                accountSignedIn = accountSignedIn,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
+            )
         }
     }
 }
@@ -367,4 +386,5 @@ private fun sectionLabel(card: HomeCard): String = when (card.type) {
     HomeCardType.ALBUM -> "专辑"
     HomeCardType.ARTIST -> "歌手"
     HomeCardType.PLAYLIST -> "歌单"
+    HomeCardType.ONLINE_PLAYLIST -> "在线歌单"
 }

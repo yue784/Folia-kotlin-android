@@ -18,16 +18,30 @@ import dev.folia.player.state.home.HomeCardType
  * [LibraryCollectionDescriptor] 仍是导航栈的唯一载荷（判等、面包屑都用它）；
  * [HomeCard] 只是这一层「渲染入参」的临时投影，不参与任何导航判定（契约 04 §7 尾注）。
  */
-fun LibraryCollectionDescriptor.toHomeCard(): HomeCard = HomeCard(
-    id = id,
-    name = name,
-    type = type.toHomeCardType(isVirtual = isVirtualOf()),
-    trackIds = songIdsOf(),
-    trackCount = trackCount ?: songIdsOf().size,
-    description = description.orEmpty(),
-    coverAlbumId = localCoverAlbumId(),
-    isVirtual = isVirtualOf(),
-)
+fun LibraryCollectionDescriptor.toHomeCard(): HomeCard = when (this) {
+    is LibraryCollectionDescriptor.Online -> HomeCard(
+        id = id,
+        name = name,
+        type = HomeCardType.ONLINE_PLAYLIST,
+        // 在线曲目由 `OnlineCollectionViewModel` 现拉后在宿主里回填，描述符本身不存 id 表。
+        trackIds = emptyList(),
+        trackCount = trackCount ?: 0,
+        description = description.orEmpty(),
+        providerId = providerId,
+        coverUrl = coverUrl,
+    )
+
+    else -> HomeCard(
+        id = id,
+        name = name,
+        type = type.toHomeCardType(isVirtual = isVirtualOf()),
+        trackIds = songIdsOf(),
+        trackCount = trackCount ?: songIdsOf().size,
+        description = description.orEmpty(),
+        coverAlbumId = localCoverAlbumId(),
+        isVirtual = isVirtualOf(),
+    )
+}
 
 /** 这一层要渲染的曲目（按描述符里的顺序解析；解析不到的曲目跳过，不占位）。 */
 fun LibraryCollectionDescriptor.resolveTracks(all: List<Track>): List<Track> {

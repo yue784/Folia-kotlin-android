@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -111,6 +112,8 @@ class BravaisSeamActions(
     val onShuffle: () -> Unit = {},
     val onSearch: () -> Unit = {},
     val onSettings: () -> Unit = {},
+    /** 登录 / 账户：底部工具列最上面那颗人形图标按钮。 */
+    val onAccount: () -> Unit = {},
     val onQueue: () -> Unit = {},
     val onMore: () -> Unit = {},
     val onOpenPlayer: () -> Unit = {},
@@ -363,11 +366,21 @@ private fun HomeSeam(
         }
         }
 
-        // 底部工具列（自然高度，不参与滚动）：搜索 / 设置 / 播放页 / 更多。
+        // 底部工具列（自然高度，不参与滚动）：账户 / 搜索 / 设置 / 播放页 / 更多。
         Column(
             verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            // 账户：与下面几颗工具图标同一套写法（同样的尺寸、同色、同样的点击反馈），
+            // 落在页签列与搜索之间，位置就是截图圈出来的那一格。
+            FoliaIconButton(
+                icon = Icons.Filled.Person,
+                contentDescription = "登录 / 账户",
+                onClick = actions.onAccount,
+                size = iconButton,
+                iconSize = glyph,
+                tint = colors.primary.copy(alpha = 0.66f),
+            )
             FoliaIconButton(
                 icon = Icons.Filled.Search,
                 contentDescription = "搜索",

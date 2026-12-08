@@ -13,6 +13,8 @@ ksp = "2.3.12"
 media3 = "1.5.1"
 coreKtx = "1.13.1"
 datastore = "1.1.1"
+# 二维码编码：把网易云扫码登录的 qrUrl 编成位图（纯 Java，无 Android 依赖）。
+zxing = "3.5.3"
 junit = "4.13.2"
 
 [libraries]
@@ -38,6 +40,8 @@ androidx-media3-session = { module = "androidx.media3:media3-session", version.r
 androidx-media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
 androidx-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
+
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 junit = { module = "junit:junit", version.ref = "junit" }
 

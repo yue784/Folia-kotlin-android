@@ -1,5 +1,6 @@
 package dev.folia.player.ui.account
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -26,11 +27,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,6 +61,7 @@ import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
+import dev.folia.player.ui.util.QrBitmap
 import kotlinx.coroutines.delay
 
 /**
@@ -64,8 +71,8 @@ import kotlinx.coroutines.delay
  * 右边是选中那一行的内容。窗口只有一种关法：右上角关闭 / 点遮罩 / 返回键，关的时候
  * 正在进行的登录会停掉（[AccountViewModel.closeLogin]）。
  *
- * 这一版能真正走通的登录只有 Navidrome 的账号密码表单；扫码与浏览器两幅按平台声明的
- * 登录方式渲染，平台没声明就如实说"未提供"，不画一个假的二维码。
+ * 能真正走通的登录：Navidrome 的账号密码表单，以及网易云 / 酷狗的扫码登录（二维码由
+ * [AccountViewModel] 取来、本地编码，扫码状态由轮询推进）；平台没声明登录方式就不画入口。
  */
 @Composable
 fun LoginWindow(accountViewModel: AccountViewModel) {
@@ -183,6 +190,11 @@ fun LoginWindow(accountViewModel: AccountViewModel) {
 
                                 LoginScene.ACCOUNT -> AccountPane(
                                     account = active,
+                                    canRefresh = active?.providerId != AccountViewModel.NAVI_PROVIDER_ID,
+                                    refreshing = state.refreshingProfile,
+                                    onRefresh = {
+                                        active?.let { accountViewModel.refreshProfile(it.providerId) }
+                                    },
                                     onSignOut = {
                                         active?.let { accountViewModel.signOut(it.providerId) }
                                     },
@@ -195,8 +207,12 @@ fun LoginWindow(accountViewModel: AccountViewModel) {
                                 LoginScene.METHODS -> HintPane(text = "这个平台提供多种登录方式，选择一种开始。")
                                 LoginScene.BROWSER_READY -> HintPane(text = "在浏览器里打开登录页，确认后回到这里。")
                                 LoginScene.PREPARING -> HintPane(text = "正在准备登录…")
-                                LoginScene.CODE -> HintPane(
-                                    text = "这个平台还没有接入扫码登录协议，暂时不能在这里登录。",
+                                LoginScene.CODE -> QrPane(
+                                    qrUrl = state.login.qrUrl,
+                                    qrImage = state.login.qrImage,
+                                    hint = state.login.qrHint ?: "打开手机 App，扫码登录",
+                                    expired = state.login.qrExpired,
+                                    onRefresh = { accountViewModel.refreshQr() },
                                 )
 
                                 LoginScene.BROWSER -> HintPane(text = "等浏览器里确认…")
@@ -227,6 +243,84 @@ fun LoginWindow(accountViewModel: AccountViewModel) {
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 扫码登录的二维码面板（[LoginScene.CODE]）。
+ *
+ * 二维码内容由 ViewModel 给出（`https://music.163.com/login?codekey=…`），这里只负责编码成位图并画出来。
+ * 位图用 [remember] 按 qrUrl 缓存：轮询只改 phase，不会每帧重编码。
+ */
+@Composable
+private fun QrPane(
+    qrUrl: String?,
+    qrImage: ByteArray?,
+    hint: String,
+    expired: Boolean,
+    onRefresh: () -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    // QQ 的二维码是服务端给的 PNG，直接解码；网易云/酷狗给的是文本，本地编码。
+    val bitmap = remember(qrUrl, qrImage) {
+        when {
+            qrImage != null -> runCatching {
+                android.graphics.BitmapFactory.decodeByteArray(qrImage, 0, qrImage.size)?.asImageBitmap()
+            }.getOrNull()
+            qrUrl != null -> runCatching { QrBitmap.encode(qrUrl, 512).asImageBitmap() }.getOrNull()
+            else -> null
+        }
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(220.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.White),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                expired -> Text(
+                    text = "二维码已过期",
+                    color = Color(0xFF888888),
+                    fontSize = 13.sp,
+                )
+                bitmap != null -> Image(
+                    bitmap = bitmap,
+                    contentDescription = "登录二维码",
+                    // QQ 给的是 111px 的二值 PNG，放大时不能让系统做双线性插值：
+                    // 糊掉的二维码手机扫不出来（网易云自己编码的 512px 位图没这个问题）。
+                    filterQuality = if (qrImage != null) FilterQuality.None else FilterQuality.Low,
+                    modifier = Modifier.size(200.dp),
+                )
+                else -> Text(
+                    text = "正在生成二维码…",
+                    color = Color(0xFF888888),
+                    fontSize = 13.sp,
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = hint,
+            color = colors.primary.copy(alpha = 0.8f),
+            fontSize = FoliaType.row,
+            textAlign = TextAlign.Center,
+        )
+        if (expired) {
+            Spacer(Modifier.height(14.dp))
+            FoliaTextButton(
+                text = "刷新二维码",
+                onClick = onRefresh,
+                color = colors.primary,
+                container = colors.fill,
+                horizontalPadding = 16.dp,
+                verticalPadding = 8.dp,
+            )
         }
     }
 }
@@ -290,8 +384,11 @@ private fun PlatformColumn(
                         color = if (status == RowStatus.RAN_OUT) colors.warn else colors.textTertiary,
                         fontSize = FoliaType.tag,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                val vipType = row.user?.vipType ?: 0
+                if (vipType > 0) VipBadge(row.user?.vipLabel ?: "VIP")
             }
         }
     }
@@ -394,10 +491,19 @@ private fun LoginForm(
 @Composable
 private fun AccountPane(
     account: ProviderAccount?,
+    canRefresh: Boolean,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val colors = FoliaTheme.colors
     val user = account?.user
+    val vipExpire = remember(user?.vipExpireAt) {
+        user?.vipExpireAt?.takeIf { it > 0 }?.let { millis ->
+            java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
+                .format(java.util.Date(millis))
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(FoliaSpacing.md)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(
@@ -415,28 +521,72 @@ private fun AccountPane(
                 )
             }
             Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = user?.nickname ?: account?.displayName.orEmpty(),
+                        color = colors.primary,
+                        fontSize = FoliaType.rowEmphasis,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    val vipType = user?.vipType ?: 0
+                    if (vipType > 0) VipBadge(user?.vipLabel ?: "VIP")
+                }
                 Text(
-                    text = user?.nickname ?: account?.displayName.orEmpty(),
-                    color = colors.primary,
-                    fontSize = FoliaType.rowEmphasis,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "${account?.displayName.orEmpty()} · 已登录",
+                    text = buildString {
+                        append(account?.displayName.orEmpty())
+                        append(" · 已登录")
+                        if (vipExpire != null) append(" · 会员至 $vipExpire")
+                    },
                     color = colors.textSecondary,
                     fontSize = FoliaType.hint,
                 )
             }
         }
-        FoliaTextButton(
-            text = "登出",
-            onClick = onSignOut,
-            color = colors.error,
-            container = colors.fill,
-            horizontalPadding = 16.dp,
-            verticalPadding = 9.dp,
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm)) {
+            if (canRefresh) {
+                FoliaTextButton(
+                    text = if (refreshing) "刷新中…" else "刷新会员状态",
+                    onClick = onRefresh,
+                    enabled = !refreshing,
+                    color = colors.primary,
+                    container = colors.fill,
+                    horizontalPadding = 16.dp,
+                    verticalPadding = 9.dp,
+                )
+            }
+            FoliaTextButton(
+                text = "登出",
+                onClick = onSignOut,
+                color = colors.error,
+                container = colors.fill,
+                horizontalPadding = 16.dp,
+                verticalPadding = 9.dp,
+            )
+        }
     }
+}
+
+/** 会员标签：金棕色小胶囊，和主题色区分开（「是不是会员」不该靠文字读）。 */
+@Composable
+private fun VipBadge(label: String) {
+    val colors = FoliaTheme.colors
+    Text(
+        text = label,
+        color = colors.warn,
+        fontSize = FoliaType.tag,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(colors.warn.copy(alpha = 0.14f))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+    )
 }
 
 @Composable

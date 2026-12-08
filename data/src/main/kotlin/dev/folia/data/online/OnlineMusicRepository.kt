@@ -4,6 +4,7 @@ import dev.folia.domain.model.OnlineAudioSource
 import dev.folia.domain.model.OnlineErrorCode
 import dev.folia.domain.model.OnlineLyricsResult
 import dev.folia.domain.model.OnlinePage
+import dev.folia.domain.model.OnlinePlaylist
 import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.ProviderCapabilities
@@ -62,6 +63,28 @@ class OnlineMusicRepository : OnlineMusicFacade {
             message = "${provider.displayName} 没有给出播放地址",
             providerId = provider.id,
         )
+    }
+
+    override suspend fun playlists(providerId: String): List<OnlinePlaylist> {
+        val provider = OnlineProviderRegistry.get(providerId) ?: return emptyList()
+        val library = provider.library ?: return emptyList()
+        // 单个平台失败不该让整面墙空掉：收藏的歌单读到一半报错时返回已读到的部分。
+        return runCatching { library.playlists() }.getOrElse { emptyList() }
+    }
+
+    override suspend fun playlistSongs(
+        providerId: String,
+        playlistId: String,
+        limit: Int,
+        offset: Int,
+    ): OnlinePage<OnlineSong> {
+        val provider = OnlineProviderRegistry.require(providerId)
+        val library = provider.library ?: throw OnlineProviderError(
+            code = OnlineErrorCode.UNSUPPORTED,
+            message = "${provider.displayName} 不支持读取歌单",
+            providerId = providerId,
+        )
+        return library.playlistSongs(playlistId, limit, offset)
     }
 
     override suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult {

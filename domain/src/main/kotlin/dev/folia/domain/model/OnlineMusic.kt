@@ -54,6 +54,25 @@ data class OnlineSong(
         get() = artists.joinToString(" / ") { it.name }
 }
 
+/**
+ * 平台侧的一份歌单（用户自建 / 收藏 / 「我喜欢」）。
+ *
+ * 只带展示需要的字段：曲目另行分页拉（`OnlineLibraryProvider.playlistSongs`），
+ * 因为有的平台歌单动辄上千首，一次全拖回来会让首页等待十几秒。
+ */
+data class OnlinePlaylist(
+    val id: String,
+    val providerId: String,
+    val name: String,
+    val coverUrl: String? = null,
+    val trackCount: Int = 0,
+    val creator: String? = null,
+    /** 「我喜欢」这类系统歌单：界面会给它一个固定的红心图标位。 */
+    val isFavorite: Boolean = false,
+    /** true = 收藏的别人的歌单。 */
+    val subscribed: Boolean = false,
+)
+
 /** 分页（`types:143-148`）：`hasMore` 与 `nextOffset` 一起决定还能不能往下翻。 */
 data class OnlinePage<T>(
     val items: List<T>,

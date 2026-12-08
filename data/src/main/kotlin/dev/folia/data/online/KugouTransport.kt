@@ -1,5 +1,16 @@
 package dev.folia.data.online
 
+import dev.folia.domain.model.OnlineAlbum
+import dev.folia.domain.model.OnlineArtist
+import dev.folia.domain.model.OnlineErrorCode
+import dev.folia.domain.model.OnlinePage
+import dev.folia.domain.model.OnlineProviderError
+import dev.folia.domain.model.OnlinePlaylist
+import dev.folia.domain.model.OnlineSong
+import dev.folia.domain.model.PlaybackSourceRef
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONObject
 import java.util.Base64
 
@@ -20,11 +31,58 @@ internal object KugouTransport {
 
     private const val SEARCH_ENDPOINT = "http://complexsearch.kugou.com/v2/search/song"
     private const val LEGACY_PLAY_INFO = "https://m.kugou.com/app/i/getSongInfo.php"
+    private const val V5_URL = "https://gateway.kugou.com/v5/url"
+    private const val V5_URL_TRACKER = "https://gateway.kugou.com/tracker/v5/url"
+    private const val PLAY_GETDATA = "https://wwwapi.kugou.com/yy/index.php"
     private const val LYRIC_SEARCH = "https://krcs.kugou.com/search"
+
+    /** 老式 tracker 取流：`trackercdn.kugou.com/i/v2/`（`kugou.js:171` `KG_TRACKER_HOSTS`）。 */
+    private const val TRACKER_PATH = "/i/v2/"
+    private val TRACKER_HOSTS = listOf(
+        "https://trackercdn.kugou.com",
+        "https://trackercdnbj.kugou.com",
+    )
     private const val LYRIC_DOWNLOAD = "https://lyrics.kugou.com/download"
 
     /** 官方 Android 客户端 appid（`kugou.js:28-30` `KG_ANDROID_APPID`）。 */
     private const val ANDROID_APPID = "3116"
+
+    /** 网关取流的 clientver（`KG_TRACKER_CLIENTVER = 11430`）。与账号接口的 20489 不是一套。 */
+    private const val TRACKER_CLIENTVER = "11430"
+
+    /** cloudlist 网关用的版本号：与安卓客户端一致（`KG_ANDROID_CLIENTVER = 11440`）。 */
+    private const val CLOUDLIST_CLIENTVER = "11440"
+
+    /** cloudlist 的两个入口：网关根路径与自带 `/cloudlist.service` 前缀那条。 */
+    private val CLOUDLIST_BASES = listOf(
+        "https://gateway.kugou.com",
+        "https://gateway.kugou.com/cloudlist.service",
+    )
+
+    private const val KG_GATEWAY = "https://gateway.kugou.com"
+
+    /** 曲目接口的两代路径：旧账号只在 `/v2` 上给数据。 */
+    private val CLOUDLIST_TRACK_PATHS = listOf("/v4/get_list_all_file", "/v2/get_list_all_file")
+
+    /** cloudlist 单页上限（平台硬上限 300）。 */
+    private const val CLOUD_PAGE_SIZE = 300
+
+    /** 公开收藏接口单页上限。 */
+    private const val PUBLIC_PAGE_SIZE = 100
+
+    /** 单次读取最多翻几页：够 1000 首以内的歌单，再多也只是白等。 */
+    private const val MAX_PAGES = 6
+
+    /** 一次读歌单最多补几张封面。 */
+    private const val MAX_COVER_LOOKUPS = 8
+
+    /** web `play/getdata` 的 clientver（`KG_ANDROID_CLIENTVER = 11440`）。 */
+    private const val ANDROID_CLIENTVER = "11440"
+
+    /** 取流时的固定分页参数（`kugou.js` 的 KG_SONG_* 常量，官方客户端原值）。 */
+    private const val SONG_PAGE_ID = "967177915"
+    private const val SONG_PPID = "356753938,823673182,967485191"
+    private const val SONG_PID = "411"
 
     /** Android 客户端 UA（`kugou.js:27` `KG_ANDROID_UA`）。 */
     private const val ANDROID_UA = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"
@@ -40,7 +98,15 @@ internal object KugouTransport {
      * `clienttime` 用秒、`mid` 用同一毫秒时间戳的 md5 —— 两者必须来自同一次取时，
      * 否则服务端会判签名过期。
      */
-    suspend fun search(keyword: String, page: Int, pageSize: Int, device: KugouDevice): JSONObject {
+    suspend fun search(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+        device: KugouDevice,
+        /** 登录态；游客时传空串，`userid` 会回落成 `0`。两者都参与签名。 */
+        token: String = "",
+        userId: String = "",
+    ): JSONObject {
         val clientTimeMs = System.currentTimeMillis()
         val clientTimeSec = clientTimeMs / 1000
 
@@ -49,9 +115,9 @@ internal object KugouTransport {
             "keyword" to keyword,
             "pagesize" to pageSize.toString(),
             "page" to page.toString(),
-            "userid" to "0",
+            "userid" to (userId.takeIf { it.isNotBlank() && it != "0" } ?: "0"),
             "appid" to ANDROID_APPID,
-            "token" to "",
+            "token" to token,
             "clienttime" to clientTimeSec.toString(),
             "iscorrection" to "1",
             "uuid" to "-",
@@ -89,15 +155,485 @@ internal object KugouTransport {
      */
     data class PlayInfo(
         val url: String?,
-        val reason: String?,
-        val payType: Int,
+        val reason: String? = null,
+        val payType: Int = 0,
+        val quality: String = "standard",
+        /** 命中的通道，排查「为什么这首没声」时看它。 */
+        val channel: String = "playInfo",
+        /** 被风控要求二次验证（`status=2`）：换档位/换签名都没用，只能换通道。 */
+        val blocked: Boolean = false,
     )
 
-    /** 游客取流（免费曲的兜底通道）。 */
+    /**
+     * 取播放地址：登录态优先走带权限的通道，最后才退回游客。
+     *
+     * 顺序按「本端登录方式」排，而不是照搬上游：
+     * 1. **web `play/getdata`**：本端扫码拿到的是 web token，这个接口认的就是 web cookie，
+     *    且不验签名——失败率最低，所以排第一。
+     * 2. **`/v5/url`**：Android tracker 网关。会员曲与高音质的主力通道，需要 tracker `key`
+     *    与独立盐的 `signature`；被拦时服务端只回 `status=2`（二次验证），此时不再重试。
+     * 3. **游客 `playInfo`**：免费曲兜底。付费曲在这里只会回试听或不给地址。
+     *
+     * [login] 为空就是游客，直接走第 3 条。
+     */
+    suspend fun songUrl(
+        hash: String,
+        albumId: String?,
+        albumAudioId: String?,
+        device: KugouDevice,
+        login: KugouAccount?,
+    ): PlayInfo {
+        if (!HASH_PATTERN.matches(hash)) return PlayInfo(null, "hash 不合法")
+        val token = login?.token?.takeIf { it.isNotBlank() }
+        val userId = login?.userId?.takeIf { it.isNotBlank() && it != "0" }
+
+        if (token != null && userId != null) {
+            // 登录通道的失败原因比游客通道的「需要付费」有用得多，先留着。
+            var authFailure: PlayInfo? = null
+            fun remember(failure: PlayInfo?) {
+                if (failure != null && authFailure == null) authFailure = failure
+            }
+
+            val appToken = login.appToken?.takeIf { it.isNotBlank() }
+
+            // ① 安卓网关 `/v5/url` + app token：会员曲的主力通道。
+            //    换不到 app token 时这条路必回 status=2，跳过省一次往返。
+            if (appToken != null) {
+                v5WithProfile(
+                    hash = hash,
+                    albumId = albumId,
+                    albumAudioId = albumAudioId,
+                    device = device,
+                    token = appToken,
+                    userId = userId,
+                    vipToken = login.vipToken,
+                    profile = ANDROID_PROFILE,
+                ).let { hit ->
+                    if (hit?.url != null) return hit.copy(channel = "v5-${ANDROID_PROFILE.appId}")
+                    remember(hit)
+                }
+            }
+
+            // ② web `play/getdata`：只认 Cookie 里的 userid/token，会员票在 `vip_token`。
+            val web = playGetData(
+                hash = hash,
+                albumId = albumId,
+                albumAudioId = albumAudioId,
+                device = device,
+                token = token,
+                userId = userId,
+                vipType = login.vipType,
+                vipToken = login.vipToken,
+            )
+            if (web?.url != null) return web
+            remember(web)
+
+            // ③ `trackercdn /i/v2/`：appid 1005，只靠 `vip_token` + `key`，
+            //    连签名都不验——换证失败但拿到了会员票时，这条是最后的会员曲通道。
+            trackerUrl(
+                hash = hash,
+                albumId = albumId,
+                albumAudioId = albumAudioId,
+                device = device,
+                token = token,
+                userId = userId,
+                vipToken = login.vipToken,
+                vipType = login.vipType,
+            ).let { hit ->
+                if (hit?.url != null) return hit
+                remember(hit)
+            }
+
+            // ④ 用扫码凭证直接打 1005 那套 v5：免费曲通常能过，会员曲会回 status=2。
+            if (appToken != null) {
+                v5WithProfile(
+                    hash = hash,
+                    albumId = albumId,
+                    albumAudioId = albumAudioId,
+                    device = device,
+                    token = token,
+                    userId = userId,
+                    vipToken = login.vipToken,
+                    profile = CONCEPT_PROFILE,
+                ).let { hit ->
+                    if (hit?.url != null) return hit.copy(channel = "v5-${CONCEPT_PROFILE.appId}")
+                    remember(hit)
+                }
+            }
+
+            val guest = playInfo(hash, albumAudioId, device, login)
+            if (guest.url != null) return guest
+            return authFailure ?: guest
+        }
+
+        return playInfo(hash, albumAudioId, device, login)
+    }
+
+    /** 一次 `/v5/url`（含 320k → 128k 两档）；成功就带地址回来，失败返回最后一次的说明。 */
+    private suspend fun v5WithProfile(
+        hash: String,
+        albumId: String?,
+        albumAudioId: String?,
+        device: KugouDevice,
+        token: String,
+        userId: String,
+        vipToken: String?,
+        profile: V5Profile,
+    ): PlayInfo? {
+        var last: PlayInfo? = null
+        for ((quality, label) in QUALITY_ATTEMPTS) {
+            val hit = v5Url(
+                hash = hash,
+                albumId = albumId,
+                albumAudioId = albumAudioId,
+                device = device,
+                token = token,
+                userId = userId,
+                quality = quality,
+                loginVipToken = vipToken,
+                profile = profile,
+            )
+            if (hit?.url != null) return hit.copy(quality = label)
+            last = hit ?: last
+            // status=2 是「本次请求需要二次验证」：同一套 appid 换档位也一样被拦，不必再试。
+            if (hit == null || hit.blocked) break
+        }
+        return last
+    }
+
+    /**
+     * `/v5/url` 的两套身份体系。
+     *
+     * 酷狗按 **appid** 校验 token 的签发方：用别的 appid 打，签名再对也只会回 20028。
+     * 换到安卓凭证（`login_by_token`，appid 3116）之后就用官方客户端那套（3116 / 11430，
+     * tracker 盐）；只有换证失败时才退回扫码本身的 1005 / 20489（账号盐）。
+     * 这两套的**顺序随凭证变化**，见 [profilesFor]。
+     */
+    private data class V5Profile(val appId: String, val clientVer: String, val salt: String)
+
+    private val ANDROID_PROFILE = V5Profile(ANDROID_APPID, TRACKER_CLIENTVER, KugouSign.TRACKER_SALT)
+    private val CONCEPT_PROFILE = V5Profile("1005", "20489", KugouSign.ACCOUNT_SALT)
+
+    /**
+     * `trackercdn /i/v2/`：酷狗最老的一条取流线路，**不验签名**，只验 `key` 与 Cookie。
+     *
+     * 它和网关那条是两套东西：`appid=1005`、`version=9108`，会员档位由 `vipType` 显式传，
+     * 会员票放 `vip_token`。优点是只要手里有会员票就能过，不需要安卓 token；
+     * 缺点是档位猜错只回空，所以要按 [vipType] 逐个试（`kugou.js:2275` 的候选表）。
+     */
+    private suspend fun trackerUrl(
+        hash: String,
+        albumId: String?,
+        albumAudioId: String?,
+        device: KugouDevice,
+        token: String,
+        userId: String,
+        vipToken: String?,
+        vipType: Int,
+    ): PlayInfo? {
+        val mid = device.mid
+        val dfid = device.dfid.ifBlank { "-" }
+        // 有会员票就多试两档：服务端按 `vipType` 决定给哪一档地址，猜错只回空不给错。
+        val vipTypes = linkedSetOf(vipTypeCode(vipType), "6", "33").take(3)
+        var lastStatus = 0
+        for (host in TRACKER_HOSTS) {
+            for (vip in vipTypes) {
+                val params = linkedMapOf(
+                    "cmd" to "26",
+                    "key" to KugouSign.trackerKey(hash, CONCEPT_PROFILE.appId, mid, userId),
+                    "hash" to hash.lowercase(),
+                    "behavior" to "play",
+                    "mid" to mid,
+                    "dfid" to dfid,
+                    "appid" to CONCEPT_PROFILE.appId,
+                    "userid" to userId,
+                    "version" to "9108",
+                    "vipType" to vip,
+                    "token" to token,
+                    "album_id" to (albumId?.toLongOrNull() ?: 0L).toString(),
+                    "album_audio_id" to (albumAudioId?.toLongOrNull() ?: 0L).toString(),
+                    "area_code" to "1",
+                    "pid" to "2",
+                    "pidversion" to "3001",
+                    "with_res_tag" to "1",
+                )
+                if (!vipToken.isNullOrBlank()) params["vip_token"] = vipToken
+                val query = params.entries.joinToString("&") { (key, value) ->
+                    "${key.urlEncoded()}=${value.urlEncoded()}"
+                }
+                val body = runCatching {
+                    HttpJson.getJson(
+                        "$host$TRACKER_PATH?$query",
+                        headers = mapOf(
+                            "User-Agent" to ANDROID_UA,
+                            "Referer" to "https://www.kugou.com/",
+                            "Cookie" to leanCookie(userId, token, dfid, vipToken),
+                            "Authorization" to "KugooToken $token",
+                        ),
+                    )
+                }.getOrNull() ?: continue
+                val status = body.optInt("status", 0)
+                val url = firstUrl(body.opt("url"))
+                    ?: firstUrl(body.optJSONObject("data")?.opt("url"))
+                    ?: firstUrl(body.opt("backup_url"))
+                if (!url.isNullOrBlank()) return PlayInfo(url, channel = "tracker")
+                if (status > 0) lastStatus = status
+            }
+        }
+        // 只有「被要求验证」值得当成失败原因带回去；其余空响应让上层保留更具体的说明。
+        return if (lastStatus == 2) {
+            PlayInfo(null, "酷狗要求二次验证（tracker）", channel = "tracker", blocked = true)
+        } else {
+            null
+        }
+    }
+
+    /**
+     * 拼 `/v5/url` 的完整 query。
+     *
+     * 参数集合、`key`、`signature` 三样必须同时正确，服务端才会给地址；任一项不对只会回
+     * `20028`（本次请求需要验证），看不出是哪一项。抽成纯函数是为了能脱离网络逐字节核对。
+     */
+    internal fun buildV5Query(
+        hash: String,
+        albumId: String?,
+        albumAudioId: String?,
+        mid: String,
+        dfid: String,
+        token: String,
+        userId: String,
+        clientTime: Long,
+        quality: Int,
+        appId: String = ANDROID_APPID,
+        clientVer: String = TRACKER_CLIENTVER,
+        salt: String = KugouSign.TRACKER_SALT,
+    ): String {
+        val params = linkedMapOf(
+            "album_id" to (albumId?.toLongOrNull() ?: 0L).toString(),
+            "area_code" to "1",
+            "hash" to hash.lowercase(),
+            "ssa_flag" to "is_fromtrack",
+            "version" to clientVer,
+            "page_id" to SONG_PAGE_ID,
+            "quality" to quality.toString(),
+            "album_audio_id" to (albumAudioId?.toLongOrNull() ?: 0L).toString(),
+            "behavior" to "play",
+            "pid" to SONG_PID,
+            "cmd" to "26",
+            "pidversion" to "3001",
+            "IsFreePart" to "0",
+            "ppage_id" to SONG_PPID,
+            "cdnBackup" to "1",
+            "module" to "",
+            "clientver" to clientVer,
+            "dfid" to dfid,
+            "mid" to mid,
+            "uuid" to "-",
+            "appid" to appId,
+            "clienttime" to clientTime.toString(),
+            "token" to token,
+            "userid" to userId,
+            "key" to KugouSign.trackerKey(hash, appId, mid, userId),
+        )
+        val signature = KugouSign.androidSignature(params, "", salt)
+        return params.entries.joinToString("&") { (key, value) ->
+            "${key.urlEncoded()}=${value.urlEncoded()}"
+        } + "&signature=" + signature.urlEncoded()
+    }
+
+    /**
+     * `/v5/url`：Android tracker 网关取流。
+     *
+     * 失败也返回一个 [PlayInfo]（`url=null`），把 `status=2` 与普通「没给地址」分开——
+     * 前者换档位重试没有意义，调用方据此直接换通道。
+     */
+    private suspend fun v5Url(
+        hash: String,
+        albumId: String?,
+        albumAudioId: String?,
+        device: KugouDevice,
+        token: String,
+        userId: String,
+        quality: Int,
+        loginVipToken: String?,
+        profile: V5Profile,
+    ): PlayInfo? {
+        val clientTime = System.currentTimeMillis() / 1000
+        val dfid = device.dfid.ifBlank { "-" }
+        val vipToken = loginVipToken
+        val query = buildV5Query(
+            hash = hash,
+            albumId = albumId,
+            albumAudioId = albumAudioId,
+            mid = device.mid,
+            dfid = dfid,
+            token = token,
+            userId = userId,
+            clientTime = clientTime,
+            quality = quality,
+            appId = profile.appId,
+            clientVer = profile.clientVer,
+            salt = profile.salt,
+        )
+
+        val headers = mapOf(
+            "User-Agent" to ANDROID_UA,
+            "Referer" to "https://www.kugou.com/",
+            "x-router" to "trackercdn.kugou.com",
+            "dfid" to dfid,
+            "mid" to device.mid,
+            "clienttime" to clientTime.toString(),
+            "Cookie" to leanCookie(userId, token, dfid, vipToken),
+            "Authorization" to "KugooToken $token",
+            "kg-rc" to "1",
+            "kg-thash" to "5d816a0",
+            "kg-rec" to "1",
+            "kg-rf" to "B9EDA08A64250DEFFBCADDEE00F8F25F",
+        )
+
+        for (endpoint in listOf(V5_URL, V5_URL_TRACKER)) {
+            val body = runCatching { HttpJson.getJson("$endpoint?$query", headers) }.getOrNull() ?: continue
+            val status = body.optInt("status", -1)
+            val url = firstUrl(body.opt("url"))
+                ?: firstUrl(body.optJSONObject("data")?.opt("url"))
+                ?: firstUrl(body.opt("backupUrl"))
+                ?: firstUrl(body.opt("backup_url"))
+            if (!url.isNullOrBlank()) return PlayInfo(url, quality = "standard")
+            // `status=2` 与 `errcode=20028` 是同一件事的两种写法（token 没通过设备/会员校验），
+            // 换档位重试没有意义，必须让调用方去重换凭证。
+            val errcode = body.optInt("errcode", 0)
+            if (status == 2 || errcode == 20028) {
+                return PlayInfo(
+                    url = null,
+                    reason = "酷狗要求二次验证（${if (errcode == 20028) "20028" else "status=2"}）",
+                    channel = "v5-${profile.appId}",
+                    blocked = true,
+                )
+            }
+            body.optString("error").takeIf { it.isNotBlank() }?.let {
+                return PlayInfo(null, it, errcode, channel = "v5-${profile.appId}")
+            }
+        }
+        return null
+    }
+
+    /**
+     * web 端 `play/getdata`：不验签名，只认 cookie 里的 `userid` / `token`。
+     *
+     * 它是 `/v5/url` 的备胎，也是「登录了但还是没声」时最好查的一条——返回里
+     * `err_code=30020` 就是没认到登录态，而不是没有会员。
+     */
+    private suspend fun playGetData(
+        hash: String,
+        albumId: String?,
+        albumAudioId: String?,
+        device: KugouDevice,
+        token: String,
+        userId: String,
+        vipType: Int,
+        vipToken: String?,
+    ): PlayInfo? {
+        val dfid = device.dfid.ifBlank { "-" }
+        val params = linkedMapOf(
+            "r" to "play/getdata",
+            "hash" to hash.lowercase(),
+            "album_id" to (albumId?.toLongOrNull() ?: 0L).toString(),
+            "album_audio_id" to (albumAudioId?.toLongOrNull() ?: 0L).toString(),
+            "mid" to device.mid,
+            "dfid" to dfid,
+            "platid" to "4",
+            "from" to "mkugou",
+            "appid" to ANDROID_APPID,
+            "clientver" to ANDROID_CLIENTVER,
+            "userid" to userId,
+            "token" to token,
+            "vipType" to vipTypeCode(vipType),
+        )
+        // 会员票据既要在 Cookie 里，也要在 query 上：这个接口两种读法都用，
+        // 只给 Cookie 时部分会员曲仍按游客处理（回「需要付费」）。
+        if (!vipToken.isNullOrBlank()) params["vip_token"] = vipToken
+        val query = params.entries.joinToString("&") { (key, value) ->
+            "${key.urlEncoded()}=${value.urlEncoded()}"
+        }
+        val body = runCatching {
+            HttpJson.getJson(
+                "$PLAY_GETDATA?$query",
+                headers = mapOf(
+                    "Referer" to "https://www.kugou.com/",
+                    "User-Agent" to ANDROID_UA,
+                    "Cookie" to leanCookie(userId, token, dfid, vipToken),
+                ),
+            )
+        }.getOrNull() ?: return null
+
+        val data = body.optJSONObject("data")
+        val url = firstUrl(data?.opt("play_url"))
+            ?: firstUrl(data?.opt("play_backup_url"))
+            ?: firstUrl(data?.opt("playUrl"))
+            ?: firstUrl(data?.opt("url"))
+        if (!url.isNullOrBlank()) return PlayInfo(url, channel = "getdata")
+        if (data == null) return null
+        val reason = when (val err = body.optInt("err_code", 0)) {
+            0 -> null
+            30020 -> "酷狗没认到登录态（err_code=30020）"
+            else -> "酷狗未返回播放地址（err_code=$err）"
+        }
+        return PlayInfo(null, reason, data.optInt("pay_type", 0), channel = "getdata")
+    }
+
+    /** 会员码：`6` 普通会员 / `33` 概念版（超级）。上游对任何登录用户至少报 6。 */
+    private fun vipTypeCode(type: Int): String = when (type) {
+        KugouVip.SUPER -> "33"
+        KugouVip.VIP -> "6"
+        else -> "6"
+    }
+
+    /** 精简 Cookie：网关对超长 cookie 会直接判「请求异常」。 */
+    private fun leanCookie(
+        userId: String,
+        token: String,
+        dfid: String,
+        vipToken: String? = null,
+    ): String = buildString {
+        append("userid=").append(userId)
+        append("; KugooID=").append(userId)
+        append("; token=").append(token)
+        append("; t=").append(token)
+        if (dfid != "-") append("; dfid=").append(dfid)
+        // 会员票据排在最后：酷狗的解析取「最后一个同名 cookie」。
+        if (!vipToken.isNullOrBlank()) append("; vip_token=").append(vipToken)
+    }
+
+    /**
+     * 取流档位：先 320k，不支持再退 128k。
+     *
+     * 不把 999（无损）放进来：非会员请求无损只会回空，白白多一次往返；
+     * 无损要等音质设置接进播放链路后再按用户选择加。
+     */
+    private val QUALITY_ATTEMPTS = listOf(320 to "high", 128 to "standard")
+
+    /** 取流响应里的地址可能是字符串，也可能是数组（`url: ["..."]`）。 */
+    private fun firstUrl(value: Any?): String? = when (value) {
+        is String -> firstHttpUrl(value)
+        is org.json.JSONArray -> (0 until value.length())
+            .asSequence()
+            .mapNotNull { firstHttpUrl(value.optString(it)) }
+            .firstOrNull()
+        else -> null
+    }
+
+    /**
+     * 网页播放接口（`m.kugou.com/app/i/getSongInfo.php`）。
+     *
+     * 带 [login] 时把 token 一起放进 Cookie 与 `Authorization`：这个接口是按 cookie 认人的，
+     * 游客请求对会员曲只会回 `error=需要付费`/`pay_type=3`，带上登录态才会给地址。
+     * 它是「v5 与 getdata 都被拒」之后最有希望的一条，也是最后的免费曲兜底。
+     */
     suspend fun playInfo(
         hash: String,
         albumAudioId: String?,
         device: KugouDevice,
+        login: KugouAccount? = null,
     ): PlayInfo {
         if (!HASH_PATTERN.matches(hash)) return PlayInfo(null, "hash 不合法", 0)
         val query = buildString {
@@ -106,13 +642,21 @@ internal object KugouTransport {
                 append("&album_audio_id=").append(albumAudioId.urlEncoded())
             }
         }
+        val token = login?.token?.takeIf { it.isNotBlank() }
+        val userId = login?.userId?.takeIf { it.isNotBlank() && it != "0" }
+        val cookie = if (token != null && userId != null) {
+            leanCookie(userId, token, device.dfid.ifBlank { "-" }, login.vipToken)
+        } else {
+            "dfid=${device.dfid}"
+        }
         val body = HttpJson.getJson(
             "$LEGACY_PLAY_INFO?$query",
-            headers = mapOf(
-                "User-Agent" to ANDROID_UA,
-                "Referer" to "https://m.kugou.com/",
-                "Cookie" to "dfid=${device.dfid}",
-            ),
+            headers = buildMap {
+                put("User-Agent", ANDROID_UA)
+                put("Referer", "https://m.kugou.com/")
+                put("Cookie", cookie)
+                if (token != null) put("Authorization", "KugooToken $token")
+            },
         )
         val url = firstHttpUrl(body.optString("url", ""))
             ?: firstHttpUrl(body.optString("play_url", ""))
@@ -165,6 +709,514 @@ internal object KugouTransport {
         "User-Agent" to "Mozilla/5.0",
         "Referer" to "https://www.kugou.com/",
     )
+
+    // ---------------------------------------------------------------------
+    // 平台歌单（歌单墙）
+    // ---------------------------------------------------------------------
+
+    /**
+     * `POST /v7/get_all_list`：账号自己的歌单（含「我喜欢」与收藏）。
+     *
+     * 走 cloudlist 网关，必须用**安卓 token + 安卓签名**：网页 token 打这个接口只会回
+     * 20017（`kugou.js:3417` 的注释）。拿不到安卓 token 时就退回网页 token 试一次，
+     * 失败返回空表——首页墙不该因为一个平台没登录而上报错误。
+     */
+    suspend fun userPlaylists(device: KugouDevice, login: KugouAccount): List<OnlinePlaylist> {
+        val token = login.appToken?.takeIf { it.isNotBlank() } ?: login.token
+        val seen = LinkedHashSet<String>()
+        val out = ArrayList<OnlinePlaylist>()
+        // type 2 = 全部；网关偶尔只认 0（自建）/ 1（收藏），三趟都要走一遍。
+        // 两个主机是同一个服务的不同入口（`gateway` 与带 `/cloudlist.service` 前缀那条），
+        // 一个 502 时另一个通常还在。
+        for (listType in listOf(2, 0, 1)) {
+            for (base in CLOUDLIST_BASES) {
+                val json = runCatching {
+                    cloudlistPost(
+                        base = base,
+                        path = "/v7/get_all_list",
+                        body = JSONObject().apply {
+                            put("userid", login.userId)
+                            put("token", token)
+                            put("total_ver", 979)
+                            put("type", listType)
+                            put("page", 1)
+                            put("pagesize", 100)
+                        },
+                        device = device,
+                        token = token,
+                        userId = login.userId,
+                    )
+                }.getOrNull() ?: continue
+                val items = extractCloudLists(json)
+                if (items.isEmpty()) continue
+                items.forEach { item ->
+                    val id = playlistId(item) ?: return@forEach
+                    if (!seen.add(id)) return@forEach
+                    val name = firstString(item, "name", "listname", "list_name", "specialname", "title")
+                        ?: return@forEach
+                    out += OnlinePlaylist(
+                        id = id,
+                        providerId = "kugou",
+                        name = name,
+                        coverUrl = firstString(item, "pic", "cover", "imgurl", "img_url"),
+                        trackCount = firstInt(item, "songcount", "song_count", "count", "track_count", "total"),
+                        creator = firstString(item, "nickname", "user_name", "username", "creator"),
+                        isFavorite = name.contains("喜欢") || firstString(item, "specialid") == "2",
+                        subscribed = firstInt(item, "type", "list_type") == 1,
+                    )
+                }
+                // 这一套已经给到列表就不再换主机；下一轮换 type 继续补。
+                break
+            }
+        }
+        return withPlaylistCovers(device, login, out, token)
+    }
+
+    /**
+     * 歌单卡缺封面时补一张。
+     *
+     * 云歌单列表接口对「我喜欢」等特殊歌单不给 `pic`，卡片就会一直停在唱片占位图。
+     * 平台自己的做法是取第一首歌的专辑图（`fetchKGPlaylistCoverFromTracks`）——这里照做。
+     * 按 6 个一批并发、最多补 [MAX_COVER_LOOKUPS] 张：歌单一多，逐个补会把首页拖成十几秒。
+     */
+    private suspend fun withPlaylistCovers(
+        device: KugouDevice,
+        login: KugouAccount,
+        playlists: List<OnlinePlaylist>,
+        token: String,
+    ): List<OnlinePlaylist> {
+        if (playlists.isEmpty()) return playlists
+        val missing = playlists.withIndex()
+            .filter { (_, playlist) -> playlist.coverUrl.isNullOrBlank() && playlist.trackCount > 0 }
+            // 「我喜欢」排前面：它是首页第一张卡，没有封面最显眼。
+            .sortedByDescending { (_, playlist) -> if (playlist.isFavorite) 1 else 0 }
+            .take(MAX_COVER_LOOKUPS)
+        if (missing.isEmpty()) return playlists
+
+        val covers = HashMap<String, String>()
+        for (chunk in missing.chunked(6)) {
+            coroutineScope {
+                chunk.map { (_, playlist) ->
+                    async {
+                        val cover = runCatching { firstCover(device, login, playlist.id, token) }
+                            .getOrNull()
+                        if (!cover.isNullOrBlank()) covers[playlist.id] = cover
+                    }
+                }.awaitAll()
+            }
+        }
+        if (covers.isEmpty()) return playlists
+        return playlists.map { playlist ->
+            if (!playlist.coverUrl.isNullOrBlank()) {
+                playlist
+            } else {
+                covers[playlist.id]?.let { playlist.copy(coverUrl = it) } ?: playlist
+            }
+        }
+    }
+
+    /**
+     * 一份歌单的第一张封面：先问云端曲目，再走公开收藏接口。
+     *
+     * 只问 `gateway` 一个入口、只取 4 首：这是首页加载路径上的补图，不是主内容，
+     * 为一张封面把两个主机 × 两种 type 各试一遍会把整面墙拖慢一秒以上。
+     */
+    private suspend fun firstCover(
+        device: KugouDevice,
+        login: KugouAccount,
+        listId: String,
+        token: String,
+    ): String? {
+        for (listType in listOf(0, 1)) {
+            val songs = runCatching {
+                cloudlistTracks(
+                    base = "https://gateway.kugou.com",
+                    path = "/v4/get_list_all_file",
+                    device = device,
+                    login = login,
+                    listId = listId,
+                    listType = listType,
+                    limit = 4,
+                    token = token,
+                )
+            }.getOrNull().orEmpty()
+            songs.firstNotNullOfOrNull { it.album?.coverUrl }?.let { return it }
+        }
+        val numeric = playlistNumericId(listId) ?: return null
+        val globalId = "collection_3_${login.userId}_${numeric}_0"
+        return runCatching { publicCollectionTracks(device, login, globalId, 4, token) }
+            .getOrNull()
+            ?.firstNotNullOfOrNull { it.album?.coverUrl }
+    }
+
+    /**
+     * 一份歌单的曲目。
+     *
+     * 平台把「自己的云歌单」和「别人的歌单」拆成两套接口，而且**都不是稳定契约**：
+     *  - cloudlist `/v4|/v2/get_list_all_file`：挑 `type`（0 自建 / 1 收藏），传错时回空列表
+     *    而不是错误码，所以两种都试；路径也分两代，旧账号只在 `/v2` 上有数据。
+     *  - `/pubsongs/v2/get_other_list_file_nofilt`：按 `global_collection_id` 取，自己的列表同样有效。
+     *
+     * 这里**两条都走**，取到非空即返回。只写一条时，账号一旦不被 cloudlist 认
+     * （回 20017 / 空 `data`），界面就是「这份歌单里还没有歌」——正是之前的表现。
+     */
+    suspend fun playlistSongs(
+        device: KugouDevice,
+        login: KugouAccount,
+        listId: String,
+        pageSize: Int = 300,
+    ): OnlinePage<OnlineSong> {
+        val limit = pageSize.coerceIn(1, 1000)
+        val token = login.appToken?.takeIf { it.isNotBlank() } ?: login.token
+        val codes = mutableListOf<Int>()
+
+        for (listType in listOf(0, 1)) {
+            for (path in CLOUDLIST_TRACK_PATHS) {
+                for (base in CLOUDLIST_BASES) {
+                    val songs = runCatching {
+                        cloudlistTracks(base, path, device, login, listId, listType, limit, token, codes)
+                    }.getOrNull().orEmpty()
+                    if (songs.isNotEmpty()) return pageOf(songs, limit)
+                }
+            }
+        }
+
+        val globalIds = buildList {
+            if (listId.startsWith("collection_", ignoreCase = true)) add(listId)
+            playlistNumericId(listId)?.let { add("collection_3_${login.userId}_${it}_0") }
+        }.distinct()
+        for (globalId in globalIds) {
+            val songs = runCatching {
+                publicCollectionTracks(device, login, globalId, limit, token)
+            }.getOrNull().orEmpty()
+            if (songs.isNotEmpty()) return pageOf(songs, limit)
+        }
+
+        // 两条通道都空、但网关明确回了错（20017 = token 体系不对、20018 = token 假）：
+        // 这不是「歌单是空的」，而是登录态没被认出来。报出来，别让界面显示「还没有歌」。
+        val denied = codes.firstOrNull { it != 0 && it != 200 }
+        if (denied != null) {
+            throw OnlineProviderError(
+                code = OnlineErrorCode.AUTH_REQUIRED,
+                message = "酷狗歌单鉴权失败（$denied），请在账户里重新扫码登录",
+                providerId = "kugou",
+            )
+        }
+        return OnlinePage(emptyList(), 0, hasMore = false, nextOffset = 0)
+    }
+
+    /** cloudlist 曲目分页：单页上限 300，服务端缺 `total` 时按「本页是否满」判断有没有下一页。 */
+    private suspend fun cloudlistTracks(
+        base: String,
+        path: String,
+        device: KugouDevice,
+        login: KugouAccount,
+        listId: String,
+        listType: Int,
+        limit: Int,
+        token: String,
+        /** 收集每次尝试的 `error_code`：全部落空时用它给用户一句能照做的提示。 */
+        codeSink: MutableList<Int>? = null,
+    ): List<OnlineSong> {
+        val out = LinkedHashMap<String, OnlineSong>()
+        var page = 1
+        val numericId = listId.toLongOrNull()
+        while (out.size < limit && page <= MAX_PAGES) {
+            val pageSize = minOf(limit - out.size, CLOUD_PAGE_SIZE).coerceAtLeast(1)
+            val json = cloudlistPost(
+                base = base,
+                path = path,
+                body = JSONObject().apply {
+                    put("listid", numericId ?: listId)
+                    put("userid", login.userId.toLongOrNull() ?: login.userId)
+                    put("token", token)
+                    put("area_code", 1)
+                    put("show_relate_goods", 0)
+                    put("pagesize", pageSize)
+                    put("allplatform", 1)
+                    put("show_cover", 1)
+                    put("type", listType)
+                    put("page", page)
+                },
+                device = device,
+                token = token,
+                userId = login.userId,
+            )
+            // status=0 且带非零 error_code 才是「这次请求被拒」；只回空 data 的继续下一套参数。
+            codeSink?.add(json.optInt("error_code", 0))
+            if (json.optInt("status", 0) == 0 && json.optInt("error_code", 0) != 0) break
+            val items = extractCloudLists(json)
+            if (items.isEmpty()) break
+            items.forEach { item -> mapCloudSong(item)?.let { out.putIfAbsent(it.id, it) } }
+            if (items.size < pageSize) break
+            page += 1
+        }
+        return out.values.toList()
+    }
+
+    /** 公开收藏接口（按 `collection_{type}_{uid}_{listid}_{x}` 取）：自己的歌单同样能取。 */
+    private suspend fun publicCollectionTracks(
+        device: KugouDevice,
+        login: KugouAccount,
+        globalId: String,
+        limit: Int,
+        token: String,
+    ): List<OnlineSong> {
+        val out = LinkedHashMap<String, OnlineSong>()
+        val pageSize = minOf(limit, PUBLIC_PAGE_SIZE).coerceAtLeast(1)
+        var begin = 0
+        var page = 0
+        while (out.size < limit && page < MAX_PAGES) {
+            val json = androidSignedGet(
+                path = "/pubsongs/v2/get_other_list_file_nofilt",
+                extra = linkedMapOf(
+                    "area_code" to "1",
+                    "begin_idx" to begin.toString(),
+                    "plat" to "1",
+                    "type" to "1",
+                    "mode" to "1",
+                    "personal_switch" to "1",
+                    "pagesize" to pageSize.toString(),
+                    "global_collection_id" to globalId,
+                ),
+                device = device,
+                token = token,
+                userId = login.userId,
+            )
+            val items = extractCloudLists(json)
+            if (items.isEmpty()) break
+            items.forEach { item -> mapCloudSong(item)?.let { out.putIfAbsent(it.id, it) } }
+            if (items.size < pageSize) break
+            begin += items.size
+            page += 1
+        }
+        return out.values.toList()
+    }
+
+    /** 安卓签名 GET（`kgFetchAndroidSigned`）：query 参与签名，正文为空。 */
+    private suspend fun androidSignedGet(
+        path: String,
+        extra: Map<String, String>,
+        device: KugouDevice,
+        token: String,
+        userId: String,
+    ): JSONObject {
+        val clientTime = System.currentTimeMillis() / 1000
+        val params = linkedMapOf(
+            "dfid" to device.dfid.ifBlank { "-" },
+            "mid" to device.mid,
+            "uuid" to "-",
+            "appid" to ANDROID_APPID,
+            "clientver" to CLOUDLIST_CLIENTVER,
+            "clienttime" to clientTime.toString(),
+        )
+        if (token.isNotBlank()) params["token"] = token
+        if (userId.isNotBlank()) params["userid"] = userId
+        params.putAll(extra)
+        val signature = KugouSign.androidSignature(params, "", KugouSign.TRACKER_SALT)
+        val query = (params + ("signature" to signature)).entries.joinToString("&") {
+            "${it.key.urlEncoded()}=${it.value.urlEncoded()}"
+        }
+        return HttpJson.getJson(
+            "$KG_GATEWAY$path?$query",
+            headers = signedHeaders(device, token, userId, clientTime, json = false, router = false),
+        )
+    }
+
+    private fun pageOf(songs: List<OnlineSong>, limit: Int): OnlinePage<OnlineSong> = OnlinePage(
+        items = songs.take(limit),
+        total = songs.size,
+        hasMore = songs.size >= limit,
+        nextOffset = minOf(songs.size, limit),
+    )
+
+    /** `collection_3_{uid}_{listid}_{x}` / 纯数字 id 都归一成数字 listid。 */
+    private fun playlistNumericId(raw: String): String? {
+        val text = raw.trim()
+        if (text.isEmpty()) return null
+        if (text.all { it.isDigit() }) return text
+        return Regex("collection_\\d+_\\d+_(\\d+)_\\d+", RegexOption.IGNORE_CASE)
+            .find(text)
+            ?.groupValues
+            ?.getOrNull(1)
+    }
+
+    /** cloudlist 网关的安卓签名 POST：query 与正文都参与签名。 */
+    private suspend fun cloudlistPost(
+        base: String = "https://gateway.kugou.com",
+        path: String,
+        body: JSONObject,
+        device: KugouDevice,
+        token: String,
+        userId: String,
+    ): JSONObject {
+        val clientTime = System.currentTimeMillis() / 1000
+        val params = linkedMapOf(
+            "dfid" to device.dfid.ifBlank { "-" },
+            "mid" to device.mid,
+            "uuid" to "-",
+            "appid" to ANDROID_APPID,
+            "clientver" to CLOUDLIST_CLIENTVER,
+            "clienttime" to clientTime.toString(),
+            "token" to token,
+            "userid" to userId,
+            "plat" to "1",
+        )
+        val bodyText = body.toString()
+        val signature = KugouSign.androidSignature(params, bodyText, KugouSign.TRACKER_SALT)
+        val query = (params + ("signature" to signature)).entries.joinToString("&") {
+            "${it.key.urlEncoded()}=${it.value.urlEncoded()}"
+        }
+        return HttpJson.postJson(
+            "$base$path?$query",
+            bodyText,
+            headers = signedHeaders(device, token, userId, clientTime, json = true),
+        )
+    }
+
+    /**
+     * 安卓签名请求的公共头（`kgFetchAndroidSigned` / `kgPostAndroidSigned` 的那一组）。
+     *
+     * `dfid` / `mid` / `clienttime` 三件套在 query 与 header 里各有一份，服务端会交叉核对；
+     * 少一个 header 时部分账号会回「需要验证」，看起来像 token 失效。
+     */
+    private fun signedHeaders(
+        device: KugouDevice,
+        token: String,
+        userId: String,
+        clientTime: Long,
+        json: Boolean,
+        router: Boolean = json,
+    ): Map<String, String> = buildMap {
+        put("User-Agent", ANDROID_UA)
+        if (json) put("Content-Type", "application/json")
+        put("dfid", device.dfid)
+        put("mid", device.mid)
+        put("clienttime", clientTime.toString())
+        if (token.isNotBlank()) put("Cookie", leanCookie(userId, token, device.dfid.ifBlank { "-" }))
+        if (token.isNotBlank()) put("Authorization", "KugooToken $token")
+        if (router) put("x-router", "cloudlist.service.kugou.com")
+        put("kg-rc", "1")
+        put("kg-thash", "5d816a0")
+        put("kg-rec", "1")
+        put("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F")
+    }
+
+    /** 歌单/曲目列表可能在 `data.info` / `data.list` / `data.songs` / `data`（数组）。 */
+    private fun extractCloudLists(json: JSONObject): List<JSONObject> {
+        val data = json.optJSONObject("data")
+        val array = json.optJSONArray("data")
+            ?: data?.optJSONArray("info")
+            ?: data?.optJSONArray("files")
+            ?: data?.optJSONArray("songs")
+            ?: data?.optJSONArray("list")
+            ?: data?.optJSONArray("lists")
+            ?: data?.optJSONArray("playlist")
+            ?: json.optJSONArray("info")
+            ?: json.optJSONArray("list")
+            ?: return emptyList()
+        return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+    }
+
+    /** `collection_{type}_{userid}_{listid}_{x}` 里抠 listid（`kugou.js:1195`）。 */
+    private fun playlistId(item: JSONObject): String? {
+        firstString(item, "listid", "list_id", "global_list_id", "listId")?.let { return it }
+        val global = firstString(item, "global_collection_id", "globalCollectionId", "gid")
+        return global
+            ?.substringAfter('_', "")
+            ?.split('_')
+            ?.takeIf { it.size >= 3 }
+            ?.getOrNull(2)
+    }
+
+    /** cloudlist 的曲目行 → [OnlineSong]。字段大小写混乱，两套写法都认。 */
+    private fun mapCloudSong(item: JSONObject): OnlineSong? {
+        val audio = item.optJSONObject("audio_info") ?: item.optJSONObject("audioInfo")
+        val nested = item.optJSONArray("relate_goods")?.optJSONObject(0)
+        // hash 可能在顶层、`audio_info`、`relate_goods[0]` 三处；cloudlist 与 pubsongs 给的位置不同。
+        val hash = sequenceOf(
+            firstString(item, "hash", "FileHash", "filehash", "HASH", "128hash"),
+            audio?.let { firstString(it, "hash", "FileHash", "filehash") },
+            nested?.let { firstString(it, "hash", "FileHash") },
+        ).filterNotNull().map(String::lowercase).firstOrNull { HASH_PATTERN.matches(it) } ?: return null
+
+        val fileName = firstString(item, "filename", "FileName", "file_name", "name")
+        var name = firstString(item, "audio_name", "songname", "SongName", "song_name")
+            ?: fileName?.substringBeforeLast('.')
+            ?: return null
+        var artist = firstString(
+            item, "singername", "singer_name", "singerName", "author_name", "authorName", "SingerName",
+        )
+        name = name.substringBeforeLast('.', name)
+        // cloudlist 常把「歌手 - 歌名.mp3」整串塞进 filename/name。
+        if (name.contains(" - ")) {
+            val parts = name.split(" - ", limit = 2)
+            if (artist.isNullOrBlank()) artist = parts[0].trim()
+            name = parts[1].trim()
+        }
+        val albumInfo = item.optJSONObject("album_info") ?: item.optJSONObject("albumInfo")
+        val albumName = firstString(item, "album_name", "albumname", "AlbumName")
+            ?: albumInfo?.let { firstString(it, "album_name", "albumName", "name") }
+            ?: ""
+        // `timelength` 是毫秒，`duration` 是秒；两个都可能缺。
+        val durationMs = firstInt(item, "timelength").toLong().takeIf { it > 0 }
+            ?: (firstInt(item, "duration").toLong() * 1000L).takeIf { it > 0 }
+            ?: 0L
+        val albumId = firstString(item, "album_id", "AlbumID", "albumid")
+            ?: albumInfo?.let { firstString(it, "album_id", "albumId", "id") }
+        val albumAudioId = firstString(item, "album_audio_id", "mixsongid", "MixSongID", "audio_id")
+            ?: audio?.let { firstString(it, "album_audio_id", "mixsongid", "audio_id") }
+        return OnlineSong(
+            id = hash,
+            name = name.trim(),
+            artists = listOf(OnlineArtist(name = artist?.trim()?.takeIf { it.isNotBlank() } ?: "未知歌手")),
+            album = albumName.takeIf { it.isNotBlank() }?.let {
+                OnlineAlbum(id = albumId, name = it, coverUrl = extractCover(item, 400))
+            },
+            durationMs = durationMs,
+            sourceRef = PlaybackSourceRef.Online(
+                providerId = "kugou",
+                mediaId = hash,
+                providerData = buildMap {
+                    put("hash", hash)
+                    albumId?.let { put("albumId", it) }
+                    albumAudioId?.let { put("albumAudioId", it) }
+                },
+            ),
+        )
+    }
+
+    /**
+     * 封面字段（`extractKGCover`）：`trans_param.union_cover` 带 `{size}` 占位，
+     * `album_info` 里也有整串地址；两处都不看的话，歌单曲目永远没有封面。
+     */
+    private fun extractCover(item: JSONObject, size: Int): String? {
+        val trans = item.optJSONObject("trans_param") ?: item.optJSONObject("TransParam")
+        val album = item.optJSONObject("album_info") ?: item.optJSONObject("albumInfo")
+        val raw = firstString(
+            item, "Image", "img", "album_img", "album_sizable_cover", "albumimg", "sizable_cover", "cover", "pic",
+        )
+            ?: trans?.let { firstString(it, "union_cover", "unionCover", "album_img", "imgurl") }
+            ?: album?.let { firstString(it, "sizable_cover", "cover", "album_img") }
+            ?: return null
+        return normalizeCover(raw, size)
+    }
+
+    private fun normalizeCover(raw: String, size: Int): String? {
+        var url = raw.trim().replace("{size}", size.toString(), ignoreCase = true)
+        if (url.isEmpty() || url == "0" || url.equals("null", ignoreCase = true)) return null
+        if (url.startsWith("//")) url = "https:$url"
+        if (url.startsWith("http://", ignoreCase = true)) url = "https://" + url.substring(7)
+        return url.takeIf { it.startsWith("http") }
+    }
+
+    private fun firstString(item: JSONObject, vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { key ->
+            item.opt(key)?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+        }
+
+    private fun firstInt(item: JSONObject, vararg keys: String): Int =
+        keys.firstNotNullOfOrNull { key -> item.opt(key)?.toString()?.toIntOrNull() } ?: 0
 
     // ---------------------------------------------------------------------
     // 内部

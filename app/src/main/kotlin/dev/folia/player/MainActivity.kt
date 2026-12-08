@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.map
 import dagger.hilt.android.AndroidEntryPoint
 import dev.folia.domain.device.AndroidLayout
 import dev.folia.domain.device.Orientation
+import dev.folia.domain.account.AccountStatus
 import dev.folia.domain.model.AppCommand
 import dev.folia.domain.model.LibrarySuiteId
 import dev.folia.domain.model.LibraryWallLook
@@ -406,6 +407,12 @@ private fun AppNav(
     // 搜索结果的「加入歌单 / 存进速记簿」：两个弹窗的当前曲目，null = 关着。
     // 与播放页的速记簿共用同一份 note 存储，搜索里写下的备注在播放页能直接看到。
     var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
+    // 账户状态：登录按钮（网格主题右下角的头像）与登录窗口共用这一份。
+    val accountState by accountViewModel.state.collectAsStateWithLifecycle()
+    // 已登录平台的头像 / 昵称：网格主题的账户按钮显示真人头像，未登录时显示人形图标。
+    val signedInAccount = remember(accountState.rows) {
+        accountState.rows.firstOrNull { it.status == AccountStatus.AUTHENTICATED }?.user
+    }
     var searchScratchpadTrack by remember { mutableStateOf<Track?>(null) }
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
@@ -682,7 +689,7 @@ private fun AppNav(
                 },
             ),
             CommandEntry(
-                AppCommand("login", "登录在线服务器", "账户", "Navidrome：填服务器地址、账号密码", listOf("login", "account", "登录", "账户", "navidrome")),
+                AppCommand("login", "登录在线服务器", "账户", "网易云扫码 / Navidrome 账号密码", listOf("login", "account", "登录", "账户", "netease", "网易云", "扫码", "navidrome")),
                 run = { accountViewModel.openLogin(null) },
             ),
             // ---- 集合页作用域（sonnet gridCommands 在本端有宿主的那几条）----
@@ -987,9 +994,13 @@ private fun AppNav(
                     },
                     onOpenPlayer = { navigate(Screen.Player) },
                     onOpenCollection = { card ->
+                        // 在线歌单与本地集合走**同一个栈、同一套渲染**：曲目由宿主现拉，
+                        // 网格主题铺网格、墙面主题铺墙，不再另开一屏列表。
                         collectionNav.openRoot(LocalCollections.fromHomeCard(card), CollectionOrigin.HOME)
                         navigate(Screen.Collection)
                     },
+                    accountAvatarUrl = signedInAccount?.avatarUrl,
+                    accountSignedIn = signedInAccount != null,
                     onOpenDirectory = { navigate(Screen.Directory) },
                     reducedMotion = homeReducedMotion,
                     dynamicBackground = homeDynamicBackground,
@@ -1036,12 +1047,20 @@ private fun AppNav(
                         viewModel.playQueue(list.shuffled(), 0)
                         navigateAfterPlay()
                     },
+                    // 在线集合点一首：曲目不在本地曲库，换回平台歌走取流 → 落盘 → 播。
+                    onPlayOnline = { song ->
+                        viewModel.playOnline(song) { navigateAfterPlay() }
+                    },
                     onEnqueue = { list -> viewModel.enqueue(list) },
                     onExit = ::back,
                     currentTrackId = currentTrackId,
                     // 点歌单 = 在 bravais 这一套主题里翻到 collection 层（仍铺墙，−4°），不切 suite。
                     isBravais = isBravaisActive(activeSuite),
                     onOpenPlayer = { navigate(Screen.Player) },
+                    // 网格主题右下角的账户键：与首页同一个入口，进集合页也不消失。
+                    onOpenAccount = { accountViewModel.openLogin(null) },
+                    accountAvatarUrl = signedInAccount?.avatarUrl,
+                    accountSignedIn = signedInAccount != null,
                     // 集合页的命令入口：标题长按（触摸端的 Ctrl+K）。
                     onOpenCommands = { openPalette() },
                     reducedMotion = homeReducedMotion,
@@ -1081,7 +1100,6 @@ private fun AppNav(
             // 搜索自己也有一个保存槽：从搜索结果进歌手页再返回，滚动位置与页签原样恢复
             // （sonnet 的搜索层在集合打开时仍挂载，本端用保存槽达到同样的返回体验）。
             // 账户状态在搜索页之前读：S7/L4 的「登录已过期」角标与重登提示要用它。
-            val accountState by accountViewModel.state.collectAsStateWithLifecycle()
             if (searchMounted) {
                 searchStates.SaveableStateProvider("search") {
                     SearchScreen(
@@ -1149,6 +1167,7 @@ private fun AppNav(
                     onDismiss = { searchScratchpadTrack = null },
                 )
             }
+
             if (settingsOpen) {
                 SettingsScreen(viewModel = themeViewModel, onBack = ::back)
             }

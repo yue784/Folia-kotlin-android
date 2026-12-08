@@ -59,6 +59,8 @@ data class BravaisCardUi(
     val subtitle: String,
     val tag: String,
     val coverAlbumId: Long,
+    /** 在线集合的远端封面（本地为空，走 [coverAlbumId]）。 */
+    val coverUrl: String? = null,
     val trackCount: Int,
     /** 曲目卡（集合页里的歌）：单击就地展开，再点播放；集合卡（歌单/专辑）单击进层。 */
     val isTrack: Boolean = false,
@@ -85,6 +87,8 @@ fun BravaisHomeSurface(
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPlayer: () -> Unit,
+    /** 登录 / 账户（侧栏底部工具列的人形图标）。 */
+    onOpenLogin: () -> Unit = {},
     modifier: Modifier = Modifier,
     /** 当前播放曲目所属专辑（-1 / null = 没有在播）：用来给对应磁贴勾「正在播放」描边。 */
     nowPlayingAlbumId: Long? = null,
@@ -161,6 +165,7 @@ fun BravaisHomeSurface(
                         onSearch = onOpenSearch,
                         onSettings = onOpenSettings,
                         onOpenPlayer = onOpenPlayer,
+                        onAccount = onOpenLogin,
                         onMore = onOpenSettings,
                     ),
                     compact = level == BravaisSeamLevel.SPINE,

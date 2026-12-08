@@ -123,6 +123,8 @@ fun CollectionInfoPanel(
             HomeCardType.ALBUM, HomeCardType.ARTIST -> primaryArtist
             HomeCardType.FOLDER -> "本地文件夹"
             HomeCardType.PLAYLIST -> "本地歌单"
+            // 在线歌单不走这个面板（点开是在线歌单页），这里只兜底。
+            HomeCardType.ONLINE_PLAYLIST -> ""
             HomeCardType.ALL_SONGS -> "本地资料库"
         }
         if (!creator.isNullOrBlank()) {

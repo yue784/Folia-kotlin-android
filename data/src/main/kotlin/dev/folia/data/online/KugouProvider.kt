@@ -10,7 +10,8 @@ import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSourceRef
 import dev.folia.domain.model.ProviderCapabilities
-import dev.folia.domain.model.TimedLine
+import dev.folia.domain.model.OnlinePlaylist
+import dev.folia.domain.repository.OnlineLibraryProvider
 import dev.folia.domain.repository.OnlineLyricsProvider
 import dev.folia.domain.repository.OnlineMusicProvider
 import dev.folia.domain.repository.OnlinePlaybackProvider
@@ -28,6 +29,20 @@ import org.json.JSONObject
  */
 class KugouProvider(
     private val device: KugouDeviceIdentity = InMemoryKugouDevice(),
+    /**
+     * 登录态。有 token 时搜索带上 `userid` / `token`：游客搜索拿不到登录后才可见的曲目，
+     * 而且带上身份后结果的排序更接近 App。取流仍走游客通道（见 [playback] 的说明）。
+     */
+    private val account: KugouAccountStore? = null,
+    /** 设备登记；取流被判「需要验证」时用它重登记一次再试。 */
+    private val registry: KugouDeviceRegistry? = null,
+    /**
+     * 网页凭证换安卓凭证（`/v5/login_by_token`）。
+     *
+     * 没有它，会员曲一律取不到链：扫码只给 web token，而取流网关要的是安卓 token 与
+     * `vip_token`。取流前先经它兑换一次（带 50 分钟缓存）。
+     */
+    private val auth: KugouAppAuth? = null,
 ) : OnlineMusicProvider {
 
     override val id: String = "kugou"
@@ -37,13 +52,55 @@ class KugouProvider(
         search = true,
         playback = true,
         lyrics = true,
+        userLibrary = true,
+        playlists = true,
     )
+
+    /**
+     * 平台歌单（歌单墙）。
+     *
+     * 都依赖登录态与安卓凭证；未登录时 [playlists] 返回空表（墙按「这个平台没有歌单」处理），
+     * [playlistSongs] 抛 `auth-required`（用户是点进某份歌单才失败的，需要知道原因）。
+     */
+    override val library: OnlineLibraryProvider? = object : OnlineLibraryProvider {
+        override suspend fun playlists(): List<OnlinePlaylist> {
+            val login = account?.current() ?: return emptyList()
+            return runCatching { KugouTransport.userPlaylists(device.current(), login) }
+                .getOrElse { emptyList() }
+        }
+
+        override suspend fun playlistSongs(
+            playlistId: String,
+            limit: Int,
+            offset: Int,
+        ): OnlinePage<OnlineSong> {
+            val login = account?.current() ?: throw OnlineProviderError(
+                code = OnlineErrorCode.AUTH_REQUIRED,
+                message = "请先在账户里登录酷狗音乐",
+                providerId = id,
+            )
+            return KugouTransport.playlistSongs(
+                device = device.current(),
+                login = login,
+                listId = playlistId,
+                pageSize = limit,
+            )
+        }
+    }
 
     override val search: OnlineSearchProvider = object : OnlineSearchProvider {
         override suspend fun searchSongs(query: String, limit: Int, offset: Int): OnlinePage<OnlineSong> {
             if (query.isBlank()) return OnlinePage(emptyList(), 0, hasMore = false, nextOffset = offset)
             val page = offset / limit + 1
-            val body = KugouTransport.search(query.trim(), page, limit, device.current())
+            val login = account?.current()
+            val body = KugouTransport.search(
+                keyword = query.trim(),
+                page = page,
+                pageSize = limit,
+                device = device.current(),
+                token = login?.token.orEmpty(),
+                userId = login?.userId.orEmpty(),
+            )
 
             val errorCode = body.optInt("error_code", 0)
             if (errorCode != 0 && errorCode != 200) {
@@ -78,43 +135,108 @@ class KugouProvider(
 
     override val playback: OnlinePlaybackProvider = object : OnlinePlaybackProvider {
         /**
-         * 游客取流（`getSongInfo`）：免费曲直接给地址，付费曲只会回试听或不给。
+         * 取流：登录后先走带权限的通道（`/v5/url` → web `play/getdata`），最后退回游客
+         * `playInfo`。顺序见 [KugouTransport.songUrl]。
          *
-         * 付费曲明确报 `subscription-required`，其余报 `not-playable`。硬把付费曲当
-         * 网络错误处理，用户会以为是 App 坏了，反复点同一首。
+         * 只有三条通道都没给地址时才报错，并且区分原因：
+         * 会员曲报 `subscription-required`，登录态没被认出来报 `auth-required`，
+         * 其余报 `not-playable`。一律报「网络错误」会让用户反复点同一首。
          */
         override suspend fun getAudioSource(song: OnlineSong): OnlineAudioSource? {
             val data = song.sourceRef.providerData
             val hash = data["hash"] ?: song.sourceRef.mediaId
-            val albumAudioId = data["albumAudioId"]
             val deviceInfo = device.current()
 
-            val info = KugouTransport.playInfo(hash, albumAudioId, deviceInfo)
-            info.url?.let { return source(it) }
+            // 取流前先确保手上有安卓凭证：这一步失败也继续往下走（免费曲还能靠网页凭证播），
+            // 但失败原因要留着——会员曲被拒时它就是唯一有用的信息。
+            var authState = auth?.resolve() ?: KugouAppAuth.State(account?.current())
+            var login = authState.login
 
+            var info = KugouTransport.songUrl(
+                hash = hash,
+                albumId = data["albumId"],
+                albumAudioId = data["albumAudioId"],
+                device = deviceInfo,
+                login = login,
+            )
+
+            // 被判「本次请求需要验证」时先重换一次凭证：vip_token 过期、下单后没刷新，
+            // 都会表现成这个。换完再取一次，通了就不用打扰用户。
+            if (info.url == null && info.blocked && login != null && registry != null) {
+                val refreshed = auth?.resolve(force = true) ?: authState
+                if (refreshed.login != null) {
+                    authState = refreshed
+                    login = refreshed.login
+                    info = KugouTransport.songUrl(
+                        hash = hash,
+                        albumId = data["albumId"],
+                        albumAudioId = data["albumAudioId"],
+                        device = deviceInfo,
+                        login = login,
+                    )
+                }
+            }
+            // 还不行就当作设备没登记（换机、清数据、服务端清档）重登记一次。
+            if (info.url == null && info.blocked && login != null && registry != null) {
+                if (registry.forceRegister(login.token, login.userId)) {
+                    info = KugouTransport.songUrl(
+                        hash = hash,
+                        albumId = data["albumId"],
+                        albumAudioId = data["albumAudioId"],
+                        device = deviceInfo,
+                        login = login,
+                    )
+                }
+            }
+            info.url?.let {
+                return OnlineAudioSource(
+                    // 原样返回，**不要**把 http 改写成 https：酷狗的 CDN 边缘（如
+                    // `fs.youthandroid2.kugou.com`）在 443 上挂的是别人的证书
+                    // （实测回 `*.miguvideo.com`），强行升级会让播放器在 TLS 阶段
+                    // 报 `Hostname not verified`，看起来像「取流失败」。
+                    // 清单里 `usesCleartextTraffic=true`，http 直连是允许的。
+                    url = it,
+                    fetchedAt = System.currentTimeMillis(),
+                    quality = info.quality,
+                )
+            }
+
+            val noVipToken = login != null && login.vipToken.isNullOrBlank()
             throw OnlineProviderError(
-                code = if (info.payType > 0) {
-                    OnlineErrorCode.SUBSCRIPTION_REQUIRED
-                } else {
-                    OnlineErrorCode.NOT_PLAYABLE
+                code = when {
+                    // 登录了但连凭证都换不到：重登比「开会员」更可能是解法。
+                    login != null && authState.failure != null -> OnlineErrorCode.AUTH_REQUIRED
+                    login != null && info.blocked && noVipToken -> OnlineErrorCode.AUTH_REQUIRED
+                    // 会员曲且账号明确不是会员：别再说「登录有问题」。
+                    login != null && info.blocked && login.vipType == KugouVip.NONE ->
+                        OnlineErrorCode.SUBSCRIPTION_REQUIRED
+                    login != null && info.blocked -> OnlineErrorCode.AUTH_REQUIRED
+                    login != null && info.reason?.contains("30020") == true -> OnlineErrorCode.AUTH_REQUIRED
+                    info.payType > 0 -> OnlineErrorCode.SUBSCRIPTION_REQUIRED
+                    else -> OnlineErrorCode.NOT_PLAYABLE
                 },
-                message = info.reason ?: "酷狗未返回播放地址（付费曲需会员）",
+                // 带上通道名：同样是「没给地址」，`getdata` 与 `v5` 的修法完全不同。
+                message = when {
+                    login == null -> (info.reason ?: "酷狗未返回播放地址") + "（" + info.channel + "）"
+                    authState.failure != null -> "酷狗取流凭证未拿到：${authState.failure}，请在账户里重新扫码登录"
+                    info.blocked && noVipToken ->
+                        "酷狗没有下发会员票据（vip_token），请在账户里重新扫码登录（${info.channel}）"
+                    info.blocked && login.vipType == KugouVip.NONE ->
+                        "这首是酷狗会员曲，当前账号不是会员（${info.channel}）"
+                    info.blocked ->
+                        "酷狗会员校验未通过，请确认会员未过期或重新扫码登录（${info.channel}）"
+                    else -> (info.reason ?: "酷狗未返回播放地址") + "（" + info.channel + "）"
+                },
                 providerId = id,
             )
         }
     }
 
-    private fun source(url: String): OnlineAudioSource = OnlineAudioSource(
-        url = url.replaceFirst("http:", "https:"),
-        fetchedAt = System.currentTimeMillis(),
-        quality = "standard",
-    )
-
     override val lyrics: OnlineLyricsProvider = object : OnlineLyricsProvider {
         override suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult {
             val hash = song.sourceRef.providerData["hash"] ?: song.sourceRef.mediaId
             val text = KugouTransport.lyric(hash)
-            return OnlineLyricsResult(lyrics = text?.let(::parseLrc))
+            return OnlineLyricsResult(lyrics = text?.let(::parseLrcLines))
         }
     }
 
@@ -225,29 +347,7 @@ class KugouProvider(
         return cover.replaceFirst(Regex("^http:", RegexOption.IGNORE_CASE), "https:")
     }
 
-    /** LRC → 时间轴。一行多个时间戳时展开成多行（副歌复用同一句）。 */
-    private fun parseLrc(text: String): List<TimedLine> {
-        val lines = ArrayList<TimedLine>()
-        text.lineSequence().forEach { line ->
-            val stamps = KugouTransport.TIMESTAMP.findAll(line).toList()
-            if (stamps.isEmpty()) return@forEach
-            val content = line.substring(stamps.last().range.last + 1).trim()
-            if (content.isEmpty()) return@forEach
-            stamps.forEach { match ->
-                val minutes = match.groupValues[1].toLongOrNull() ?: return@forEach
-                val seconds = match.groupValues[2].toLongOrNull() ?: return@forEach
-                val fractionRaw = match.groupValues[3]
-                val fraction = when (fractionRaw.length) {
-                    0 -> 0L
-                    1 -> fractionRaw.toLong() * 100
-                    2 -> fractionRaw.toLong() * 10
-                    else -> fractionRaw.take(3).toLong()
-                }
-                lines += TimedLine(minutes * 60_000 + seconds * 1000 + fraction, content)
-            }
-        }
-        return lines.sortedBy { it.timeMs }
-    }
+    /** LRC → 时间轴由 [parseLrcLines] 统一处理（与网易云共用）。 */
 
     private fun firstString(raw: JSONObject, vararg keys: String): String? {
         keys.forEach { key ->

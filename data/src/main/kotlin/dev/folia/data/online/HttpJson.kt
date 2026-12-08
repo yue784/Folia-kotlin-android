@@ -39,6 +39,116 @@ internal object HttpJson {
         return parse(text, url)
     }
 
+    /**
+     * POST 一段 JSON 正文。
+     *
+     * 部分平台（酷狗的 `get_my_info`）把参数放在正文里而不是 query 上，签名也要覆盖这段正文，
+     * 所以调用方传进来的 [body] 必须与它算签名时用的是**同一个字符串**，不能在这里重新序列化。
+     */
+    suspend fun postJson(
+        url: String,
+        body: String,
+        headers: Map<String, String> = emptyMap(),
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val text = postTextBlocking(url, body, headers)
+        parse(text, url)
+    }
+
+    /**
+     * POST 一段正文并拿**原始字节**。
+     *
+     * 酷狗的设备注册把响应体整个做了 AES 加密（不是 JSON），按文本读会得到一堆乱码；
+     * 只能用字节收，解密后再解析。
+     */
+    suspend fun postBytes(
+        url: String,
+        body: String,
+        headers: Map<String, String> = emptyMap(),
+        contentType: String = "application/json;charset=utf-8",
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val connection = try {
+            open(url, headers).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", contentType)
+            }
+        } catch (error: Exception) {
+            throw OnlineProviderError(
+                OnlineErrorCode.NETWORK,
+                "地址不合法 @ $url：${error.describe()}",
+                cause = error,
+            )
+        }
+        try {
+            connection.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                throw OnlineProviderError(
+                    code = if (status == 429) OnlineErrorCode.RATE_LIMITED else OnlineErrorCode.NETWORK,
+                    message = "HTTP $status @ ${url.substringBefore('?')}",
+                    httpStatus = status,
+                )
+            }
+            connection.inputStream.use { it.readBytes() }
+        } catch (error: SocketTimeoutException) {
+            throw OnlineProviderError(
+                OnlineErrorCode.TIMEOUT,
+                "请求超时 @ ${url.substringBefore('?')}",
+                cause = error,
+            )
+        } catch (error: IOException) {
+            throw OnlineProviderError(
+                OnlineErrorCode.NETWORK,
+                "网络错误 @ ${url.substringBefore('?')}：${error.describe()}",
+                cause = error,
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun postTextBlocking(url: String, body: String, headers: Map<String, String>): String {
+        val connection = try {
+            open(url, headers).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+        } catch (error: Exception) {
+            throw OnlineProviderError(
+                OnlineErrorCode.NETWORK,
+                "地址不合法 @ $url：${error.describe()}",
+                cause = error,
+            )
+        }
+        try {
+            connection.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                throw OnlineProviderError(
+                    code = if (status == 429) OnlineErrorCode.RATE_LIMITED else OnlineErrorCode.NETWORK,
+                    message = "HTTP $status @ ${url.substringBefore('?')}",
+                    httpStatus = status,
+                )
+            }
+            return connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        } catch (error: SocketTimeoutException) {
+            throw OnlineProviderError(
+                OnlineErrorCode.TIMEOUT,
+                "请求超时 @ ${url.substringBefore('?')}",
+                cause = error,
+            )
+        } catch (error: IOException) {
+            throw OnlineProviderError(
+                OnlineErrorCode.NETWORK,
+                "网络错误 @ ${url.substringBefore('?')}：${error.describe()}",
+                cause = error,
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     /** 同一台设备上多条请求共用一套头；[headers] 里同名的会覆盖默认值。 */
     private fun getTextBlocking(url: String, headers: Map<String, String>): String {
         val connection = try {

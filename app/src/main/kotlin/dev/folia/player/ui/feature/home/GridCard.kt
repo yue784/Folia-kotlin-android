@@ -53,8 +53,17 @@ private fun CardCover(
     loadCover: suspend (Long, Int) -> Bitmap?,
     modifier: Modifier = Modifier,
 ) {
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = card.coverAlbumId) {
-        value = if (card.coverAlbumId >= 0) loadCover(card.coverAlbumId, 256) else null
+    val bitmap by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = card.coverUrl,
+        key2 = card.coverAlbumId,
+    ) {
+        value = when {
+            // 在线歌单没有本地专辑：封面只有远端地址。
+            !card.coverUrl.isNullOrBlank() -> RemoteCoverLoader.load(card.coverUrl, 256)
+            card.coverAlbumId >= 0 -> loadCover(card.coverAlbumId, 256)
+            else -> null
+        }
     }
     Box(modifier = modifier) {
         val bmp = bitmap

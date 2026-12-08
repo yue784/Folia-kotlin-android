@@ -89,6 +89,10 @@ fun HomeScreen(
     visibleSections: Set<LocalSection> = LocalSection.entries.toSet(),
     /** 「地图」入口（设置 `show_home_directory_entry`）。 */
     showDirectoryEntry: Boolean = true,
+    /** 已登录账号的头像（网格主题右下角账户钮）；空 = 人形图标。 */
+    accountAvatarUrl: String? = null,
+    /** 有没有已登录的平台：账户钮据此换描边。 */
+    accountSignedIn: Boolean = false,
 ) {
     val content by homeViewModel.content.collectAsStateWithLifecycle()
     val scanning by homeViewModel.scanning.collectAsStateWithLifecycle()
@@ -123,6 +127,7 @@ fun HomeScreen(
             onOpenSearch = onOpenSearch,
             onOpenPlayer = onOpenPlayer,
             onOpenCollection = onOpenCollection,
+            onOpenLogin = onOpenLogin,
             nowPlayingAlbumId = nowPlayingAlbumId,
             reducedMotion = reducedMotion,
             dynamicBackground = dynamicBackground,
@@ -141,6 +146,8 @@ fun HomeScreen(
             onOpenLogin = onOpenLogin,
             visibleSections = visibleSections,
             showDirectoryEntry = showDirectoryEntry,
+            accountAvatarUrl = accountAvatarUrl,
+            accountSignedIn = accountSignedIn,
         )
     }
 }
@@ -162,6 +169,8 @@ private fun GridHome(
     nowPlayingAlbumId: Long? = null,
     visibleSections: Set<LocalSection> = LocalSection.entries.toSet(),
     showDirectoryEntry: Boolean = true,
+    accountAvatarUrl: String? = null,
+    accountSignedIn: Boolean = false,
 ) {
     var activeTab by rememberSaveable { mutableStateOf(HomeTab.LOCAL) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -207,6 +216,10 @@ private fun GridHome(
 
             HomePlayerBar(
                 onOpenPlayer = onOpenPlayer,
+                // 网格主题的登录入口：设计稿右下角那枚圆形头像键。
+                onOpenAccount = onOpenLogin,
+                accountAvatarUrl = accountAvatarUrl,
+                accountSignedIn = accountSignedIn,
                 modifier = Modifier
                     .navigationBarsPadding()
                     .padding(FoliaSpacing.sm),
