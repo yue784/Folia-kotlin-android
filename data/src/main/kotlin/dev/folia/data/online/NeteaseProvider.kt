@@ -11,6 +11,7 @@ import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSourceRef
 import dev.folia.domain.model.OnlinePlaylist
 import dev.folia.domain.model.ProviderCapabilities
+import dev.folia.domain.repository.OnlineCoverProvider
 import dev.folia.domain.repository.OnlineLyricsProvider
 import dev.folia.domain.repository.OnlineLibraryProvider
 import dev.folia.domain.repository.OnlineMusicProvider
@@ -146,6 +147,24 @@ class NeteaseProvider(
     // 搜索
     // ---------------------------------------------------------------------
 
+    /**
+     * 封面兜底：`v6` 歌单详情一般自带 `al.picUrl`，但个别老歌单 / 特殊歌单会缺。
+     * 缺的批量走一次 `song/detail` 补齐（网易云这个接口支持 ids 数组，一次问完）。
+     */
+    override val covers: OnlineCoverProvider = object : OnlineCoverProvider {
+        override suspend fun fillMissingCovers(songs: List<OnlineSong>): List<OnlineSong> {
+            val missing = songs.filter { it.album?.coverUrl.isNullOrBlank() }
+            if (missing.isEmpty()) return songs
+            val found = fetchCoversByIds(missing.map { it.id })
+            if (found.isEmpty()) return songs
+            return songs.map { song ->
+                if (!song.album?.coverUrl.isNullOrBlank()) return@map song
+                val cover = found[song.id] ?: return@map song
+                song.copy(album = song.album?.copy(coverUrl = cover) ?: OnlineAlbum(name = "", coverUrl = cover))
+            }
+        }
+    }
+
     override val search: OnlineSearchProvider = object : OnlineSearchProvider {
         override suspend fun searchSongs(query: String, limit: Int, offset: Int): OnlinePage<OnlineSong> {
             if (query.isBlank()) return OnlinePage(emptyList(), 0, hasMore = false, nextOffset = offset)
@@ -194,10 +213,15 @@ class NeteaseProvider(
     }
 
     /** 批量取封面：`id → picUrl`。任何异常都吞掉，搜索不该因为补图失败而不可用。 */
-    private suspend fun fetchCovers(rawSongs: JSONArray): Map<String, String> {
-        val ids = (0 until rawSongs.length()).mapNotNull { index ->
-            rawSongs.optJSONObject(index)?.opt("id")?.toString()?.takeIf { it.isNotBlank() }
-        }
+    private suspend fun fetchCovers(rawSongs: JSONArray): Map<String, String> =
+        fetchCoversByIds(
+            (0 until rawSongs.length()).mapNotNull { index ->
+                rawSongs.optJSONObject(index)?.opt("id")?.toString()?.takeIf { it.isNotBlank() }
+            },
+        )
+
+    /** 同上，按 id 列表取；`song/detail` 支持批量 ids，一次问完。 */
+    private suspend fun fetchCoversByIds(ids: List<String>): Map<String, String> {
         if (ids.isEmpty()) return emptyMap()
         return try {
             // `ids` 传数字而不是字符串：服务端对字符串形式会静默返回空歌曲列表。

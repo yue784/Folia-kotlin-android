@@ -1,16 +1,16 @@
-package dev.folia.player.ui.feature.home
+package dev.folia.player.integration
 
 import kotlin.math.abs
 
 /**
- * 在线封面 → 合成专辑 id 的全局映射。
+ * 在线封面 → 合成专辑 id 的全局映射（全工程**唯一**一份）。
  *
- * 为什么需要：播放页 / 队列 / 胶囊 / 播放条这些组件只收 `loadCover(albumId, px)`，
+ * 为什么需要：播放页 / 队列 / 胶囊 / 播放条 / 网格卡这些组件只收 `loadCover(albumId, px)`，
  * 拿不到 `Track.coverUrl`。而在线歌没有 MediaStore 专辑 id，于是用一个「抬到
  * MediaStore 够不到的范围」的合成 id 作桥：曲目入集合时登记 `albumId -> url`，
- * `PlayerViewModel.loadCover` 命中合成 id 就改走远端封面。
+ * [AppCoverLoader] 命中合成 id 就改走远端封面。
  *
- * 合成 id 只由 URL 决定（同图同 id），两处登记（集合页 / 播放队列）不会打架。
+ * 合成 id 只由 URL 决定（同图同 id），多处登记不会打架。
  */
 object OnlineCoverStore {
 
@@ -31,4 +31,7 @@ object OnlineCoverStore {
     /** 合成 id 对应的远端封面地址；不是合成 id 返回 null。 */
     @Synchronized
     fun urlFor(albumId: Long): String? = urls[albumId]
+
+    /** 是否是本存储分配出的合成 id（而非 MediaStore 专辑 id）。 */
+    fun isSynthetic(albumId: Long): Boolean = albumId >= BASE
 }

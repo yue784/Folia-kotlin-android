@@ -11,6 +11,7 @@ import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSourceRef
 import dev.folia.domain.model.ProviderCapabilities
 import dev.folia.domain.model.OnlinePlaylist
+import dev.folia.domain.repository.OnlineCoverProvider
 import dev.folia.domain.repository.OnlineLibraryProvider
 import dev.folia.domain.repository.OnlineLyricsProvider
 import dev.folia.domain.repository.OnlineMusicProvider
@@ -88,8 +89,31 @@ class KugouProvider(
         }
     }
 
-    override val search: OnlineSearchProvider = object : OnlineSearchProvider {
-        override suspend fun searchSongs(query: String, limit: Int, offset: Int): OnlinePage<OnlineSong> {
+    /**
+     * 封面兜底：云歌单 / 收藏歌单的条目常把专辑与封面裁掉，
+     * 这里按 hash 逐首问一次公开的 `getSongInfo` 补齐（并发 / 缓存由 [OnlineCoverFiller] 统一处理）。
+     */
+    override val covers: OnlineCoverProvider = object : OnlineCoverProvider {
+        override suspend fun fillMissingCovers(songs: List<OnlineSong>): List<OnlineSong> {
+            val deviceInfo = device.current()
+            val login = account?.current()
+            return OnlineCoverFiller.fill(
+                songs = songs,
+                cacheKey = { song -> song.sourceRef.providerData["hash"] ?: song.sourceRef.mediaId },
+                fetch = { song ->
+                    val data = song.sourceRef.providerData
+                    KugouTransport.coverOfHash(
+                        hash = data["hash"] ?: song.sourceRef.mediaId,
+                        albumAudioId = data["albumAudioId"],
+                        device = deviceInfo,
+                        login = login,
+                    )
+                },
+            )
+        }
+    }
+
+    override val search: OnlineSearchProvider = object : OnlineSearchProvider {        override suspend fun searchSongs(query: String, limit: Int, offset: Int): OnlinePage<OnlineSong> {
             if (query.isBlank()) return OnlinePage(emptyList(), 0, hasMore = false, nextOffset = offset)
             val page = offset / limit + 1
             val login = account?.current()
@@ -270,12 +294,16 @@ class KugouProvider(
             else -> durationRaw
         }
 
+        val cover = coverOf(raw)
         return OnlineSong(
             id = hash,
             name = title,
             artists = finalArtists,
-            album = albumName.takeIf { it.isNotBlank() }?.let {
-                OnlineAlbum(id = albumId, name = it, coverUrl = coverOf(raw))
+            // 专辑名缺了也要建 album：否则即便拿到了封面，也会因为「没有专辑对象」被整条丢掉。
+            album = if (albumName.isNotBlank() || cover != null) {
+                OnlineAlbum(id = albumId, name = albumName, coverUrl = cover)
+            } else {
+                null
             },
             durationMs = durationMs,
             sourceRef = PlaybackSourceRef.Online(
@@ -333,18 +361,28 @@ class KugouProvider(
         return match.groupValues[2].trim() to artistNames.map { OnlineArtist(name = it) }
     }
 
-    /** 封面优先级与 `coverOf` 一致；`{size}` 换成 1024。 */
+    /** 封面优先级与 sonnet `coverOf` 对齐（含 `audio_info.trans_param` 这一层）。 */
     private fun coverOf(raw: JSONObject): String? {
+        val audio = raw.optJSONObject("audio_info") ?: raw.optJSONObject("audioInfo")
+        val audioTrans = audio?.optJSONObject("trans_param") ?: audio?.optJSONObject("transParam")
         val value = raw.optJSONObject("album_info")?.let { firstString(it, "sizable_cover", "cover") }
-            ?: raw.optJSONObject("trans_param")?.let { firstString(it, "union_cover") }
-            ?: firstString(raw, "sizable_cover", "Image", "image", "img", "pic", "cover", "coverUrl")
+            ?: raw.optJSONObject("albumInfo")?.let { firstString(it, "sizable_cover", "cover") }
+            ?: raw.optJSONObject("trans_param")?.let { firstString(it, "union_cover", "unionCover") }
+            ?: audioTrans?.let { firstString(it, "union_cover", "unionCover", "album_img") }
+            ?: firstString(raw, "sizable_cover", "Image", "image", "img", "pic", "picUrl", "cover", "coverUrl")
             ?: return null
         var cover = value.trim().replace("{size}", "1024")
         if (Regex("^\\d{8,}\\.(?:jpe?g|png|webp)$", RegexOption.IGNORE_CASE).matches(cover)) {
             return "https://c1.kgimg.com/stdmusic/1024/${cover.take(8)}/$cover"
         }
         if (cover.startsWith("//")) cover = "https:$cover"
-        return cover.replaceFirst(Regex("^http:", RegexOption.IGNORE_CASE), "https:")
+        if (cover.startsWith("http", ignoreCase = true)) {
+            return cover.replaceFirst(Regex("^http:", RegexOption.IGNORE_CASE), "https:")
+        }
+        // 相对地址（酷狗常见的 `{size}/…` 形式）：补 imge 的 stdmusic 目录。
+        // 与 KugouTransport.normalizeCover 同一套补全规则。
+        cover = cover.trimStart('/')
+        return cover.takeIf { it.isNotEmpty() }?.let { "https://imge.kugou.com/stdmusic/$it" }
     }
 
     /** LRC → 时间轴由 [parseLrcLines] 统一处理（与网易云共用）。 */

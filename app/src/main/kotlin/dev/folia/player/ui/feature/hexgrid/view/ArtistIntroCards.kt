@@ -69,6 +69,7 @@ internal fun ArtistAvatarCard(
     ) {
         HexCardCover(
             albumId = item.coverAlbumId,
+            coverUrl = item.coverUrl,
             cache = cache,
             fallbackColor = colors.surfaceVariant,
             contentDescription = item.name,

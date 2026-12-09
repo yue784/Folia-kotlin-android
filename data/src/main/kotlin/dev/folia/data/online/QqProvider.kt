@@ -7,6 +7,7 @@ import dev.folia.domain.model.OnlinePlaylist
 import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.ProviderCapabilities
+import dev.folia.domain.repository.OnlineCoverProvider
 import dev.folia.domain.repository.OnlineLibraryProvider
 import dev.folia.domain.repository.OnlineMusicProvider
 import dev.folia.domain.repository.OnlinePlaybackProvider
@@ -59,6 +60,14 @@ class QqProvider(
                 providerId = id,
             )
             return QqApi.playlistSongs(QqHttp(), account.cookie, playlistId, limit)
+        }
+    }
+
+    /** 封面兜底：自建歌单的 `GetSongList` 常不带专辑封面，按 mid 补一次详情。 */
+    override val covers: OnlineCoverProvider = object : OnlineCoverProvider {
+        override suspend fun fillMissingCovers(songs: List<OnlineSong>): List<OnlineSong> {
+            val cookie = session.current()?.cookie.orEmpty()
+            return QqApi.fillCovers(QqHttp(), cookie, songs)
         }
     }
 

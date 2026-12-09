@@ -318,6 +318,22 @@ internal object QqApi {
         )
     }
 
+    /**
+     * 封面兜底：`GetSongList` 这类歌单接口只回 mid / 歌名 / 歌手，`album` 与封面会被裁掉。
+     * 缺封面的逐首用 `get_song_detail_yqq` 补一次（并发 / 缓存由 [OnlineCoverFiller] 统一处理）。
+     */
+    suspend fun fillCovers(
+        http: QqHttp,
+        cookie: String,
+        songs: List<OnlineSong>,
+    ): List<OnlineSong> = OnlineCoverFiller.fill(
+        songs = songs,
+        cacheKey = { song -> song.sourceRef.mediaId },
+        fetch = { song ->
+            runCatching { detail(http, cookie, song.sourceRef.mediaId)?.album?.coverUrl }.getOrNull()
+        },
+    )
+
     private suspend fun dirSongs(http: QqHttp, cookie: String, dirid: String, limit: Int): List<OnlineSong> {
         val uin = QqCookie.uin(cookie)
         if (uin.isBlank()) return emptyList()

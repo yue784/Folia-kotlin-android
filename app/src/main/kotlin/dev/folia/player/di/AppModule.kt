@@ -64,8 +64,8 @@ import dev.folia.domain.repository.ThemeRepository
 import dev.folia.domain.tone.ToneController
 import dev.folia.domain.tone.ToneSession
 import dev.folia.engine.Media3Player
+import dev.folia.player.integration.AppCoverLoader
 import dev.folia.player.integration.CoverLoader
-import dev.folia.player.integration.MediaStoreCoverLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -104,7 +104,7 @@ object AppModule {
     @Provides
     @Singleton
     fun provideCoverLoader(@ApplicationContext context: Context): CoverLoader =
-        MediaStoreCoverLoader(context)
+        AppCoverLoader(context)
 
     @Provides
     @Singleton

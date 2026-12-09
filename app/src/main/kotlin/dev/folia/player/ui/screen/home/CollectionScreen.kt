@@ -114,8 +114,8 @@ fun CollectionScreen(
     // 网格视觉参数（契约 21 号 §3 / 23 号主页组）：全出血封面、方形卡、最小缩放与透明度。
     val fullBleed = settings["grid_view_full_bleed_cover"] == "true"
     val squareCards = settings["grid_view_square_card"] == "true"
-    val minCardScale = settings["grid_view_min_card_scale"]?.toFloatOrNull() ?: 0.45f
-    val minCardOpacity = settings["grid_view_min_card_opacity"]?.toFloatOrNull() ?: 0.4f
+    val minCardScale = settings["grid_view_min_card_scale"]?.toFloatOrNull() ?: 0.62f
+    val minCardOpacity = settings["grid_view_min_card_opacity"]?.toFloatOrNull() ?: 0.7f
     val layoutMode = if (fullBleed) PolaroidLayout.FULL_BLEED else PolaroidLayout.POLAROID
     // 排序规则只有一份：宿主（CollectionSurfaceHost）按设置排好再传 card.trackIds 进来，
     // 这里只读设置用于「发布给命令面板的当前值」，不再排第二遍。supportsSort 决定发布哪些排序命令，
@@ -199,6 +199,8 @@ fun CollectionScreen(
                         detail = track.album,
                         durationText = formatTime(track.durationMs),
                         coverAlbumId = track.albumId,
+                        // 在线歌的远端封面直传：合成 id 失效时仍能出图。
+                        coverUrl = track.coverUrl,
                         isTrack = true,
                     )
                 }
