@@ -968,7 +968,7 @@ private fun PictureItem(
 }
 
 private fun swatchFor(value: String): Color = when (value) {
-    "image", "card", "player", "lattice", "poster", "radio" -> Color(0xFF3F3F46)
+    "image", "card", "player", "lattice", "poster", "radio", "stay" -> Color(0xFF3F3F46)
     else -> Color(0xFF52525B)
 }
 

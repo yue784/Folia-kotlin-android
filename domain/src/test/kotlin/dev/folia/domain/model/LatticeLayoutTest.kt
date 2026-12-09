@@ -79,6 +79,8 @@ class LatticeLayoutTest {
         assertEquals(PlaybackEntryView.PLAYER, PlaybackEntryView.fromId("nope"))
         assertEquals(PlaybackEntryView.PLAYER, PlaybackEntryView.fromId(null))
         assertEquals(LatticeWallForm.RADIO, LatticeWallForm.fromId("radio"))
-        assertEquals(LatticeWallForm.POSTER, LatticeWallForm.fromId("nope"))
+        assertEquals(LatticeWallForm.POSTER, LatticeWallForm.fromId("poster"))
+        assertEquals(LatticeWallForm.WALL, LatticeWallForm.fromId("nope"))
+        assertEquals(LatticeWallForm.WALL, LatticeWallForm.fromId(null))
     }
 }

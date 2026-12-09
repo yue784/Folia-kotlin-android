@@ -119,9 +119,16 @@ object SettingsSchema {
         specs = listOf(
             picture(
                 "playback_entry_view", "播放页进入视图", "player",
-                opts("player" to "播放页", "lattice" to "队列拼贴", "stay" to "停留"),
+                opts(
+                    "player" to "播放页",
+                    "lattice" to "队列拼贴",
+                    "stay" to "停留",
+                ),
             ),
-            seg("lattice_wall_form", "队列拼贴形态", "poster", opts("poster" to "海报", "radio" to "电台")),
+            seg(
+                "lattice_wall_form", "队列拼贴形态", "wall",
+                opts("wall" to "歌词墙", "poster" to "浮卡", "radio" to "电台"),
+            ),
             toggle("lattice_vignette", "拼贴暗角", true),
             toggle("lattice_poster_tint", "海报叠色", true),
             toggle(
