@@ -21,6 +21,30 @@ interface CoverLoader {
 }
 
 /**
+ * 统一封面入口：全工程**唯一**的 [CoverLoader] 实现（由 DI 绑定）。
+ *
+ * - 合成专辑 id（在线歌）→ [OnlineCoverStore] 查远端 URL → [RemoteCoverLoader]；
+ * - 其余（本地歌的 MediaStore 专辑 id）→ [MediaStoreCoverLoader]。
+ *
+ * 播放页 / 首页 / 网格 / 墙面都只依赖 `CoverLoader` 接口，不再各自拼装
+ * "在线优先 + 本地回落"的分支——这正是此前每个主题各写一套的原因。
+ */
+class AppCoverLoader(context: Context) : CoverLoader {
+
+    private val local = MediaStoreCoverLoader(context)
+
+    override suspend fun load(albumId: Long, sizePx: Int): Bitmap? {
+        if (OnlineCoverStore.isSynthetic(albumId)) {
+            // 合成 id 只在远端正有效；未命中就返回 null，**不要**再丢给 MediaStore
+            // （那个 id 在 MediaStore 里根本不存在，查也是白查）。
+            val url = OnlineCoverStore.urlFor(albumId) ?: return null
+            return RemoteCoverLoader.load(url, sizePx)
+        }
+        return local.load(albumId, sizePx)
+    }
+}
+
+/**
  * MediaStore 封面实现：API 29+ 优先用 albums 集合的 loadThumbnail（albumart 老通道在新系统上
  * 经常抛 FileNotFoundException），失败回退 albumart 流；26–28 只走 albumart。
  * 内存 LruCache 兜底，避免大列表反复取图。

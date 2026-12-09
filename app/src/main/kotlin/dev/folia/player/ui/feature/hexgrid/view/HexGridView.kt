@@ -17,6 +17,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -34,6 +35,7 @@ import dev.folia.player.ui.feature.hexgrid.geometry.DragBounds
 import dev.folia.player.ui.feature.hexgrid.geometry.GridCardBox
 import dev.folia.player.ui.feature.hexgrid.geometry.HexFrameOptions
 import dev.folia.player.ui.feature.hexgrid.geometry.HexGridCoord
+import dev.folia.player.ui.feature.hexgrid.geometry.HexHull
 import dev.folia.player.ui.feature.hexgrid.geometry.buildHexCoordKeyIndex
 import dev.folia.player.ui.feature.hexgrid.geometry.computeDragBounds
 import dev.folia.player.ui.feature.hexgrid.geometry.deriveHexWallLayout
@@ -166,10 +168,19 @@ fun HexGridView(
         val bounds = remember(coords, containerWidthPx, containerHeightPx, boxPx) {
             computeDragBounds(coords, containerWidthPx, containerHeightPx, boxPx)
         }
+        // 六边形约束：矩形包围盒的四角在六边形外是空的，相机落上去只剩背景。
+        // 再收进外接六边形（最大环 − 0.5），保证任何可达位置周围都有卡。
+        val hull = remember(coords, boxPx) { HexHull.of(coords, boxPx.spacingX, boxPx.spacingY) }
+        val clampBuf = remember { FloatArray(2) }
         // ---- §4.2 帧计算入参（Token 组装；§4.1 默认值全部来自 FoliaHexGrid）----
         val frameOptions = remember(layout, containerWidthPx, containerHeightPx) {
             HexFrameOptions(
-                maxDistance = boxPx.maxDistance,
+                // 衰减距离至少覆盖"视口边缘的卡"。
+                // 断点表给的 420dp 比手机视口半径（约 487dp）还小，导致视口内
+                // 每一张卡都被压到最小缩放 0.45 / 最低透明度 0.4，在深色背景上
+                // 几乎看不见——这正是"只有中间一块、其余像背景"的观感来源。
+                // 取视口半径 + 半卡宽后，视口内的卡 progress < 1，衰减是渐进的。
+                maxDistance = maxOf(boxPx.maxDistance, layout.viewportRadius + boxPx.cardWidth / 2f),
                 clipRadius = layout.clipRadius,
                 viewportHalfWidth = containerWidthPx / 2f,
                 viewportHalfHeight = containerHeightPx / 2f,
@@ -224,11 +235,24 @@ fun HexGridView(
         }
 
         // ---- §13.2 D5 封面预加载：按可见下标批量预载（替代逐卡 produceState）----
-        val cache = remember(loadCover) { HexCoverCache(loadCover) }
-        LaunchedEffect(cache) { cache.attach(this) }
-        LaunchedEffect(visibleIndexes) {
+        // loadCover 若是方法引用 / lambda，每次重组都是新对象；把它当 remember key 会让
+        // 缓存实例反复重建、位图反复清空。这里固定缓存实例，内部转发到最新的 loadCover。
+        val latestLoadCover = rememberUpdatedState(loadCover)
+        val cache = remember { HexCoverCache { albumId, sizePx -> latestLoadCover.value(albumId, sizePx) } }
+        // attach 与 preload 必须在**同一个** effect 里：分开时若预载 effect 先跑，
+        // scope 还是空，封面会一直不加载。
+        LaunchedEffect(cache, visibleIndexes) {
+            cache.attach(this)
+            val visibleItems = visibleIndexes.map { items[it] }
+            // 有远端 URL 的走 URL 直取通道；其余（本地专辑卡）走专辑 id 通道。
+            // 两条通道互斥，避免同一张封面被请求两次。
             cache.preload(
-                visibleIndexes.map { items[it].coverAlbumId }.filter { it >= 0 },
+                visibleItems.filter { it.coverUrl.isNullOrBlank() }
+                    .map { it.coverAlbumId }.filter { it >= 0 },
+                FoliaHexGrid.coverRequestPx,
+            )
+            cache.preloadUrls(
+                visibleItems.mapNotNull { it.coverUrl?.takeIf(String::isNotBlank) },
                 FoliaHexGrid.coverRequestPx,
             )
         }
@@ -241,7 +265,7 @@ fun HexGridView(
                 appliedInitialFocus = true
                 if (!camera.restored) {
                     centerOnIndex(
-                        jobs, scope, camera, bounds, coords,
+                        jobs, scope, camera, bounds, hull, coords,
                         initialFocusIndex.coerceIn(0, coords.lastIndex),
                         animated = false,
                     )
@@ -297,10 +321,13 @@ fun HexGridView(
                         val delta = change.positionChange()
                         if (delta != Offset.Zero) {
                             // 内容跟手：dragX += delta（§5.1 世界坐标 = −drag）。
-                            camera.setDrag(
+                            // 先矩形 clamp（保证 X/Y 各自可达），再收进六边形（消除空角）。
+                            hull.clampDragInto(
                                 bounds.clampX(camera.dragX + delta.x),
                                 bounds.clampY(camera.dragY + delta.y),
+                                clampBuf,
                             )
+                            camera.setDrag(clampBuf[0], clampBuf[1])
                             val nowMs = change.uptimeMillis
                             val elapsed = nowMs - sampleTimeMs
                             if (elapsed >= FoliaHexGrid.velocitySampleWindowMs) {
@@ -326,7 +353,7 @@ fun HexGridView(
                         }
                         if (abs(velocityX) >= FoliaHexGrid.flingStopVelocityPx || abs(velocityY) >= FoliaHexGrid.flingStopVelocityPx) {
                             jobs.fling = scope.launch {
-                                runFling(camera, bounds, velocityX, velocityY)
+                                runFling(camera, bounds, hull, velocityX, velocityY)
                             }
                         }
                         // §5.5：拖拽结束 50ms 后解除拖拽态并 schedule(140)。
@@ -355,7 +382,7 @@ fun HexGridView(
                         containerCenterY = containerHeightPx / 2f,
                         isFocused = index == camera.focusedIndex,
                         layoutMode = layoutMode,
-                        onCenter = { centerOnIndex(jobs, scope, camera, bounds, coords, index, animated = true) },
+                        onCenter = { centerOnIndex(jobs, scope, camera, bounds, hull, coords, index, animated = true) },
                         onSelect = { onSelect(index) },
                         onOpenArtist = onOpenArtist?.let { open -> { open(items[index].id) } },
                         onOpenAlbum = onOpenAlbum?.let { open -> { open(items[index].id) } },
@@ -380,6 +407,7 @@ private fun centerOnIndex(
     scope: kotlinx.coroutines.CoroutineScope,
     camera: HexGridCameraState,
     bounds: DragBounds,
+    hull: HexHull,
     coords: List<HexGridCoord>,
     index: Int,
     animated: Boolean,
@@ -388,8 +416,12 @@ private fun centerOnIndex(
     jobs.fling?.cancel()
     jobs.commit?.cancel()
     val coord = coords[index]
-    val targetX = bounds.clampX(-coord.baseX)
-    val targetY = bounds.clampY(-coord.baseY)
+    // 先矩形 clamp，再收进六边形：最外圈卡可能被内缩 0.5 环，
+    // 但仍落在视口内且可选（不会像空角那样整屏空白）。
+    val (targetX, targetY) = hull.clampDrag(
+        bounds.clampX(-coord.baseX),
+        bounds.clampY(-coord.baseY),
+    )
     if (!animated) {
         camera.setDrag(targetX, targetY)
         camera.commitFocusedIndex(index)
@@ -417,6 +449,7 @@ private fun centerOnIndex(
 private suspend fun runFling(
     camera: HexGridCameraState,
     bounds: DragBounds,
+    hull: HexHull,
     velocityX: Float,
     velocityY: Float,
 ) {
@@ -426,6 +459,7 @@ private suspend fun runFling(
     var lastNanos = withFrameNanos { it }
     var prevX = camera.dragX
     var prevY = camera.dragY
+    val buf = FloatArray(2)
     while (abs(vx) >= FoliaHexGrid.flingStopVelocityPx || abs(vy) >= FoliaHexGrid.flingStopVelocityPx) {
         withFrameNanos { now ->
             val dt = (now - lastNanos) / 1_000_000_000f
@@ -433,8 +467,13 @@ private suspend fun runFling(
             val decay = exp(-dt / timeConstantSeconds)
             vx *= decay
             vy *= decay
-            val nextX = bounds.clampX(camera.dragX + vx * dt)
-            val nextY = bounds.clampY(camera.dragY + vy * dt)
+            hull.clampDragInto(
+                bounds.clampX(camera.dragX + vx * dt),
+                bounds.clampY(camera.dragY + vy * dt),
+                buf,
+            )
+            val nextX = buf[0]
+            val nextY = buf[1]
             camera.setDrag(nextX, nextY)
             // 双轴同时被边界吃掉：停止，避免死循环。
             if (nextX == prevX && nextY == prevY) {

@@ -1,6 +1,5 @@
 package dev.folia.player.state.collection
 
-import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -8,8 +7,7 @@ import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.OnlineTrackUri
-import dev.folia.player.ui.feature.home.OnlineCoverStore
-import dev.folia.player.ui.feature.home.RemoteCoverLoader
+import dev.folia.player.integration.OnlineCoverStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -65,10 +63,6 @@ class OnlineCollectionViewModel @Inject constructor(
     }
 
     fun songOf(trackId: String): OnlineSong? = songsById[trackId]
-
-    /** 在线曲目的封面：先查合成 id，未命中交给调用方回落本地封面。 */
-    suspend fun cover(albumId: Long, sizePx: Int): Bitmap? =
-        OnlineCoverStore.urlFor(albumId)?.let { RemoteCoverLoader.load(it, sizePx) }
 
     private fun fetch(providerId: String, playlistId: String, key: String) {
         job?.cancel()

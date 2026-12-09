@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.player.ui.PlayerViewModel
-import dev.folia.player.ui.feature.home.RemoteCoverLoader
+import dev.folia.player.integration.RemoteCoverLoader
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.player.FloatingPlayerControls
 import dev.folia.player.ui.theme.FoliaPanelColors

@@ -88,7 +88,7 @@ import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.LibraryWallLookState
 import dev.folia.domain.model.LibraryWallLookRules
 import dev.folia.player.ui.gesture.WallPanMotion
-import dev.folia.player.ui.feature.home.RemoteCoverLoader
+import dev.folia.player.integration.RemoteCoverLoader
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap

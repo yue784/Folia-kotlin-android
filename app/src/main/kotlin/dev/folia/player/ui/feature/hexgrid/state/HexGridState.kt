@@ -11,6 +11,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
+import dev.folia.player.integration.RemoteCoverLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -91,19 +92,29 @@ fun rememberHexGridCamera(collectionKey: String): HexGridCameraState =
  * hex 墙封面缓存（契约 §13.2 D5 的处置）：
  * **按 renderedIndexes 预加载**，替代旧 GridCard 逐卡 produceState 的模式。
  *
- * - [bitmaps] 是快照状态 Map：写入时只让等待该封面的卡片重组；
+ * 两条通道并存，都是同一份快照状态：
+ * - [bitmaps]：按专辑 id（本地 MediaStore 或在线合成 id），走统一的 [load]；
+ * - [urlBitmaps]：按远端 URL 直取（在线歌 `Track.coverUrl` 直传，绕开合成 id）。
+ *
  * - 失败集合也进快照状态，失败后用固定占位色，不再无限重试；
- * - in-flight 去重保证同一 albumId 只有一个加载协程。
+ * - in-flight 去重保证同一 albumId / URL 只有一个加载协程。
  */
 class HexCoverCache(private val load: suspend (Long, Int) -> Bitmap?) {
     private var scope: CoroutineScope? = null
     private val inflight = mutableSetOf<Long>()
+    private val inflightUrls = mutableSetOf<String>()
 
     /** 已就绪的封面（albumId → Bitmap），快照状态。 */
     val bitmaps: SnapshotStateMap<Long, Bitmap> = mutableStateMapOf()
 
+    /** 已就绪的远端封面（url → Bitmap），快照状态。 */
+    val urlBitmaps: SnapshotStateMap<String, Bitmap> = mutableStateMapOf()
+
     /** 已尝试且失败的 albumId（用固定占位色）。SnapshotStateMap 兼作可观察 Set。 */
     val failed: SnapshotStateMap<Long, Unit> = mutableStateMapOf()
+
+    /** 已尝试且失败的远端 URL。 */
+    val urlFailed: SnapshotStateMap<String, Unit> = mutableStateMapOf()
 
     /** 挂到组合生命周期作用域（HexGridView 的 LaunchedEffect）。 */
     fun attach(scope: CoroutineScope) {
@@ -124,6 +135,24 @@ class HexCoverCache(private val load: suspend (Long, Int) -> Bitmap?) {
                     failed[id] = Unit
                 }
                 inflight.remove(id)
+            }
+        }
+    }
+
+    /** 按远端 URL 批量预加载（在线歌直传封面地址的兜底通道）。 */
+    fun preloadUrls(urls: Collection<String>, sizePx: Int) {
+        val target = scope ?: return
+        for (url in urls) {
+            if (url.isBlank() || urlBitmaps.containsKey(url) || inflightUrls.contains(url) || urlFailed.containsKey(url)) continue
+            inflightUrls.add(url)
+            target.launch {
+                val bitmap = runCatching { RemoteCoverLoader.load(url, sizePx) }.getOrNull()
+                if (bitmap != null) {
+                    urlBitmaps[url] = bitmap
+                } else {
+                    urlFailed[url] = Unit
+                }
+                inflightUrls.remove(url)
             }
         }
     }

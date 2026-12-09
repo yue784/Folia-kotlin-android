@@ -661,8 +661,65 @@ internal object KugouTransport {
         val url = firstHttpUrl(body.optString("url", ""))
             ?: firstHttpUrl(body.optString("play_url", ""))
             ?: firstHttpUrl(body.optString("backup_url", ""))
+        // 顺手记下封面：同一首在歌单里补图时直接命中缓存，不必再问一次。
+        coverFromSongInfo(body)?.let { OnlineCoverFiller.remember(hash, it) }
         val reason = body.optString("error", "").trim().ifEmpty { null }
         return PlayInfo(url = url, reason = reason, payType = body.optInt("pay_type", 0))
+    }
+
+    /**
+     * 按 hash 取封面（公开的 `getSongInfo.php`，游客即可用）。
+     *
+     * 云歌单 / 收藏歌单的列表条目在多数账号上**不带专辑与封面**（`Image` / `album_img`
+     * 全空，`relate_goods` 也不回），这正是「歌名歌手对、封面全灰」的根因。
+     * 同一首按 hash 问一次 `getSongInfo` 就能拿到 `album_img`
+     * （实测：`http://imge.kugou.com/stdmusic/{size}/20250125/xxx.jpg`），
+     * 用它给每首缺封面的歌兜底。
+     *
+     * 注意 `imgUrl` 是**歌手头像**，不能当封面；只认 `album_img` / `album_sizable_cover`
+     * / `trans_param.union_cover` 这些专辑图字段。
+     */
+    suspend fun coverOfHash(
+        hash: String,
+        albumAudioId: String?,
+        device: KugouDevice,
+        login: KugouAccount? = null,
+    ): String? {
+        if (!HASH_PATTERN.matches(hash)) return null
+        return runCatching {
+            val query = buildString {
+                append("cmd=playInfo&hash=").append(hash.urlEncoded())
+                if (!albumAudioId.isNullOrBlank()) {
+                    append("&album_audio_id=").append(albumAudioId.urlEncoded())
+                }
+            }
+            val token = login?.token?.takeIf { it.isNotBlank() }
+            val userId = login?.userId?.takeIf { it.isNotBlank() && it != "0" }
+            val cookie = if (token != null && userId != null) {
+                leanCookie(userId, token, device.dfid.ifBlank { "-" }, login.vipToken)
+            } else {
+                "dfid=${device.dfid}"
+            }
+            val body = HttpJson.getJson(
+                "$LEGACY_PLAY_INFO?$query",
+                headers = buildMap {
+                    put("User-Agent", ANDROID_UA)
+                    put("Referer", "https://m.kugou.com/")
+                    put("Cookie", cookie)
+                    if (token != null) put("Authorization", "KugooToken $token")
+                },
+            )
+            coverFromSongInfo(body)
+        }.getOrNull()
+    }
+
+    /** 从 `getSongInfo` 响应取专辑封面；`imgUrl`（歌手头像）不在候选里。 */
+    private fun coverFromSongInfo(body: JSONObject): String? {
+        val trans = body.optJSONObject("trans_param") ?: body.optJSONObject("TransParam")
+        val raw = firstString(
+            body, "album_img", "album_sizable_cover", "albumimg", "sizable_cover", "Image", "img",
+        ) ?: trans?.let { firstString(it, "union_cover", "unionCover", "album_img", "imgurl") }
+        return raw?.let { normalizeCover(it, 400) }
     }
 
     // ---------------------------------------------------------------------
@@ -931,7 +988,10 @@ internal object KugouTransport {
                     put("userid", login.userId.toLongOrNull() ?: login.userId)
                     put("token", token)
                     put("area_code", 1)
-                    put("show_relate_goods", 0)
+                    // 必须为 1：album_info / trans_param / relate_goods 里的专辑名与封面
+                    // 都随它一起返回。设 0 时服务端只给 filename / 歌名 / 歌手，专辑名与
+                    // 封面整条链路都是空的——正是"歌名歌手对、封面全灰"的表现。
+                    put("show_relate_goods", 1)
                     put("pagesize", pageSize)
                     put("allplatform", 1)
                     put("show_cover", 1)
@@ -1105,6 +1165,7 @@ internal object KugouTransport {
     /** 歌单/曲目列表可能在 `data.info` / `data.list` / `data.songs` / `data`（数组）。 */
     private fun extractCloudLists(json: JSONObject): List<JSONObject> {
         val data = json.optJSONObject("data")
+        val nestedData = data?.optJSONObject("data")
         val array = json.optJSONArray("data")
             ?: data?.optJSONArray("info")
             ?: data?.optJSONArray("files")
@@ -1112,8 +1173,19 @@ internal object KugouTransport {
             ?: data?.optJSONArray("list")
             ?: data?.optJSONArray("lists")
             ?: data?.optJSONArray("playlist")
+            ?: data?.optJSONArray("playlists")
+            ?: data?.optJSONArray("list_info")
+            ?: data?.optJSONArray("listInfo")
+            ?: data?.optJSONArray("info_list")
+            ?: data?.optJSONArray("collection_list")
+            ?: data?.optJSONArray("collections")
+            ?: nestedData?.optJSONArray("info")
+            ?: nestedData?.optJSONArray("list")
+            ?: nestedData?.optJSONArray("files")
             ?: json.optJSONArray("info")
             ?: json.optJSONArray("list")
+            ?: json.optJSONArray("lists")
+            ?: json.optJSONArray("files")
             ?: return emptyList()
         return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
     }
@@ -1169,6 +1241,8 @@ internal object KugouTransport {
         val albumInfo = item.optJSONObject("album_info") ?: item.optJSONObject("albumInfo")
         val albumName = firstString(item, "album_name", "albumname", "AlbumName")
             ?: albumInfo?.let { firstString(it, "album_name", "albumName", "name") }
+            // 开了 show_relate_goods 后，专辑名也可能只出现在 relate_goods[0]。
+            ?: nested?.let { firstString(it, "album_name", "albumName", "name", "album") }
             ?: ""
         // `timelength` 是毫秒，`duration` 是秒；两个都可能缺。
         val durationMs = firstInt(item, "timelength").toLong().takeIf { it > 0 }
@@ -1176,6 +1250,7 @@ internal object KugouTransport {
             ?: 0L
         val albumId = firstString(item, "album_id", "AlbumID", "albumid")
             ?: albumInfo?.let { firstString(it, "album_id", "albumId", "id") }
+            ?: nested?.let { firstString(it, "album_id", "albumId", "id") }
         val albumAudioId = firstString(item, "album_audio_id", "mixsongid", "MixSongID", "audio_id")
             ?: audio?.let { firstString(it, "album_audio_id", "mixsongid", "audio_id") }
         // 封面独立于专辑名：专辑名缺了也照样建 album，否则卡片会连图一起丢。
@@ -1226,11 +1301,24 @@ internal object KugouTransport {
     private fun extractCover(item: JSONObject, size: Int): String? {
         val trans = item.optJSONObject("trans_param") ?: item.optJSONObject("TransParam")
         val album = item.optJSONObject("album_info") ?: item.optJSONObject("albumInfo")
+        // cloudlist 把音频信息塞在 audio_info、把封面塞在 relate_goods[0] 的也见过，一并兜住。
+        val audio = item.optJSONObject("audio_info") ?: item.optJSONObject("audioInfo")
+        // 酷狗有时把 trans_param 嵌在 audio_info 里（sonnet `coverOf` 的 `audio_info.trans_param.union_cover`）。
+        val audioTrans = audio?.optJSONObject("trans_param") ?: audio?.optJSONObject("transParam")
+        val nested = item.optJSONArray("relate_goods")?.optJSONObject(0)
         val raw = firstString(
-            item, "Image", "img", "album_img", "album_sizable_cover", "albumimg", "sizable_cover", "cover", "pic",
+            item, "Image", "img", "album_img", "album_sizable_cover", "albumimg", "sizable_cover",
+            "cover", "pic", "picUrl", "coverUrl", "sizable_avatar",
         )
-            ?: trans?.let { firstString(it, "union_cover", "unionCover", "album_img", "imgurl") }
-            ?: album?.let { firstString(it, "sizable_cover", "cover", "album_img") }
+            ?: trans?.let { firstString(it, "union_cover", "unionCover", "album_img", "imgurl", "img", "sizable_cover") }
+            ?: audioTrans?.let { firstString(it, "union_cover", "unionCover", "album_img", "imgurl") }
+            ?: album?.let {
+                firstString(it, "sizable_cover", "album_sizable_cover", "cover", "album_img", "img", "sizable_img", "pic", "picUrl")
+            }
+            ?: audio?.let { firstString(it, "cover", "img", "album_img", "sizable_cover", "pic") }
+            ?: nested?.let {
+                firstString(it, "cover", "img", "album_img", "sizable_cover", "album_sizable_cover", "union_cover", "pic", "image")
+            }
             ?: return null
         return normalizeCover(raw, size)
     }
@@ -1238,9 +1326,21 @@ internal object KugouTransport {
     private fun normalizeCover(raw: String, size: Int): String? {
         var url = raw.trim().replace("{size}", size.toString(), ignoreCase = true)
         if (url.isEmpty() || url == "0" || url.equals("null", ignoreCase = true)) return null
+        // 完整协议地址：统一升到 https。
         if (url.startsWith("//")) url = "https:$url"
         if (url.startsWith("http://", ignoreCase = true)) url = "https://" + url.substring(7)
-        return url.takeIf { it.startsWith("http") }
+        if (url.startsWith("http", ignoreCase = true)) return url
+        // 至此是**相对地址**：酷狗歌单的 `union_cover` 常见 `{size}/2023…/x.jpg`、
+        // `sizable_cover` 常见纯文件名 `20231201123456.jpg`。此前这里直接丢弃，
+        // 导致歌单曲目永远拿不到封面（albumId=-1 → 占位唱片）。按酷狗图片 CDN 补全：
+        if (Regex("^\\d{8,}\\.(?:jpe?g|png|webp)$", RegexOption.IGNORE_CASE).matches(url)) {
+            // 纯文件名：前 8 位是日期目录（与 KugouProvider.coverOf 同一规则）。
+            return "https://c1.kgimg.com/stdmusic/$size/${url.take(8)}/$url"
+        }
+        url = url.trimStart('/')
+        if (url.isEmpty()) return null
+        // 相对路径（含已替换的 {size} 目录）：拼 imge 的 stdmusic 目录。
+        return "https://imge.kugou.com/stdmusic/$url"
     }
 
     private fun firstString(item: JSONObject, vararg keys: String): String? =

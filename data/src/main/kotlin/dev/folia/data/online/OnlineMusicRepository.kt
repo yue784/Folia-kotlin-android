@@ -37,7 +37,8 @@ class OnlineMusicRepository : OnlineMusicFacade {
             message = "${provider.displayName} 不支持搜索",
             providerId = providerId,
         )
-        return search.searchSongs(query, limit, offset)
+        val page = search.searchSongs(query, limit, offset)
+        return page.withFilledCovers(provider)
     }
 
     override suspend fun resolveAudioSource(song: OnlineSong): OnlineAudioSource {
@@ -83,7 +84,24 @@ class OnlineMusicRepository : OnlineMusicFacade {
             message = "${provider.displayName} 不支持读取歌单",
             providerId = providerId,
         )
-        return library.playlistSongs(playlistId, limit, offset)
+        val page = library.playlistSongs(playlistId, limit, offset)
+        return page.withFilledCovers(provider)
+    }
+
+    /**
+     * 封面兜底：列表接口裁掉封面时（cloudlist / GetSongList 等），在这里**统一**补一次。
+     *
+     * 放在门面而不是各 provider 的 `library` 里，是为了让「补封面」只有一处调用：
+     * 搜索、歌单、以后新增的任何列表接口都走同一套，不会出现某个入口忘了补。
+     * 补图是增强项，失败就原样返回，绝不影响列表本身。
+     */
+    private suspend fun OnlinePage<OnlineSong>.withFilledCovers(
+        provider: OnlineMusicProvider,
+    ): OnlinePage<OnlineSong> {
+        val covers = provider.covers ?: return this
+        if (items.isEmpty() || items.all { !it.album?.coverUrl.isNullOrBlank() }) return this
+        val filled = runCatching { covers.fillMissingCovers(items) }.getOrNull() ?: return this
+        return copy(items = filled)
     }
 
     override suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult {

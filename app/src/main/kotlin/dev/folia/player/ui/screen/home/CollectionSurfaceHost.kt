@@ -150,15 +150,9 @@ fun CollectionSurfaceHost(
             coverUrl = (top as? LibraryCollectionDescriptor.Online)?.coverUrl,
         )
     }
-    // 封面通道：在线曲目按合成专辑 id 查远端图，未命中再回落到本地 MediaStore。
-    // 用 remember 固定 lambda 身份：渲染层按它做封面缓存的 key，每次重组换一个新实例会把缓存清空。
-    val coverSource: suspend (Long, Int) -> Bitmap? = remember(online, onlineViewModel, loadCover) {
-        if (online != null) {
-            { albumId, size -> onlineViewModel.cover(albumId, size) ?: loadCover(albumId, size) }
-        } else {
-            loadCover
-        }
-    }
+    // 封面通道：**全工程只此一条**。传入的 `loadCover` 就是统一 CoverLoader
+    // （在线合成 id → 远端，本地专辑 id → MediaStore），主题层不再各自拼装。
+    // 之前这里按 online 再包一层 `onlineViewModel.cover(...)`，正是"每个主题一套"的来源。
     // 点卡：在线集合换回平台歌，并把**整单**交给播放器（此前只播点中的那一首）。
     val playAt: (List<Track>, Int) -> Unit = { list, index ->
         if (online != null) {
@@ -237,7 +231,7 @@ fun CollectionSurfaceHost(
             BravaisCollectionScreen(
                 card = orderedCard,
                 tracks = trackPool,
-                loadCover = coverSource,
+                loadCover = loadCover,
                 onBack = back,
                 onPlay = playAt,
                 onOpenPlayer = onOpenPlayer,
@@ -254,7 +248,7 @@ fun CollectionSurfaceHost(
             CollectionScreen(
                 card = orderedCard,
                 tracks = trackPool,
-                loadCover = coverSource,
+                loadCover = loadCover,
                 onBack = back,
                 onPlay = playAt,
                 currentTrackId = currentTrackId,

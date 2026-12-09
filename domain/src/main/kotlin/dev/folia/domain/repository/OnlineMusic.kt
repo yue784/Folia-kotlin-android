@@ -80,6 +80,21 @@ interface OnlineLyricsProvider {
     suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult
 }
 
+/**
+ * 封面兜底（**全平台唯一**的一套契约）。
+ *
+ * 列表类接口（云歌单 / 收藏歌单 / 歌单详情）经常只回歌名、歌手、hash，把专辑与封面裁掉：
+ * 酷狗的 cloudlist、QQ 的 GetSongList 都属于这类。各平台的「补一张图」接口不同，
+ * 但**调用方只认这一个接口**——所有主题（网格 / 墙面 / 播放页）拿到的都是同一份补全后的结果，
+ * 不会出现「这个主题有封面、那个主题没有」。
+ *
+ * 实现方负责：只补缺封面的、控制并发、失败静默、结果缓存（见 `OnlineCoverFiller`）。
+ */
+interface OnlineCoverProvider {
+    /** 为列表里缺封面的歌补全 `album.coverUrl`，返回与输入同序的列表。 */
+    suspend fun fillMissingCovers(songs: List<OnlineSong>): List<OnlineSong>
+}
+
 interface OnlineMusicProvider {
     /** 平台 id，同时是 sonnet 里该平台目录名（netease / qq / kugou / …）。 */
     val id: String
@@ -94,6 +109,12 @@ interface OnlineMusicProvider {
 
     /** 平台侧歌单；`null` = 这个平台不提供（界面的「歌单」墙就不会去问它）。 */
     val library: OnlineLibraryProvider? get() = null
+
+    /**
+     * 封面兜底；`null` = 列表接口本来就带封面、不需要补（如 Navidrome 的 coverArt）。
+     * 由 [OnlineMusicFacade] 在列表出口统一调用，页面无需各自处理。
+     */
+    val covers: OnlineCoverProvider? get() = null
 
     /**
      * 此刻能不能用（默认 true）。

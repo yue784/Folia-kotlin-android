@@ -11,8 +11,7 @@ import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.Playlist
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
-import dev.folia.player.ui.feature.home.OnlineCoverStore
-import dev.folia.player.ui.feature.home.RemoteCoverLoader
+import dev.folia.player.integration.OnlineCoverStore
 import dev.folia.domain.repository.FavoritesRepository
 import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.domain.repository.PlaybackRestoreStore
@@ -404,15 +403,8 @@ class PlayerViewModel @Inject constructor(
 
     fun deletePlaylist(id: String) = viewModelScope.launch { playlistRepository.delete(id) }
 
-    /** 封面加载（G4）：由 UI 通过 remember + produceState 调用。 */
-    suspend fun loadCover(albumId: Long, sizePx: Int): Bitmap? {
-        // 在线歌的封面：合成 albumId 命中远端映射时优先走网络；未命中再回落 MediaStore。
-        val remote = OnlineCoverStore.urlFor(albumId)
-        if (remote != null) {
-            RemoteCoverLoader.load(remote, sizePx)?.let { return it }
-        }
-        return coverLoader.load(albumId, sizePx)
-    }
+    /** 封面加载（G4）：统一走 [CoverLoader]（在线合成 id / 本地专辑 id 都由它分流）。 */
+    suspend fun loadCover(albumId: Long, sizePx: Int): Bitmap? = coverLoader.load(albumId, sizePx)
 
     /**
      * 诊断：先给一行"当前状态"，再附上引擎最近日志，用户可直接复制，不必连 adb。

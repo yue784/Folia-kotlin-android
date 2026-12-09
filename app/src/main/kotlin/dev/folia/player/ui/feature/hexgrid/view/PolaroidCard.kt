@@ -69,6 +69,11 @@ data class HexGridItemUi(
     val durationText: String? = null,
     /** 封面来源专辑（-1 = 无封面，显示占位唱片）。 */
     val coverAlbumId: Long = -1,
+    /**
+     * 在线曲目的远端封面地址（本地歌为空）。**优先于 [coverAlbumId]**：
+     * 合成专辑 id 只在 URL 登记后才有意义，直传 URL 不会被"合成 id 未命中"拖累。
+     */
+    val coverUrl: String? = null,
     /** tracks 模式：有播放钮、双击封面选择。 */
     val isTrack: Boolean = false,
     /** 卡型：普通相纸卡 / 歌手页头像 / 歌手页简介。后两者不是相纸，画法完全不同。 */
@@ -219,6 +224,7 @@ private fun FullBleedContent(
     Box(Modifier.fillMaxSize()) {
         HexCardCover(
             albumId = item.coverAlbumId,
+            coverUrl = item.coverUrl,
             cache = cache,
             fallbackColor = sampleCoverFor(item.id),
             contentDescription = item.name,
@@ -318,6 +324,7 @@ private fun PolaroidContent(
     ) {
         HexCardCover(
             albumId = item.coverAlbumId,
+            coverUrl = item.coverUrl,
             cache = cache,
             fallbackColor = sampleCoverFor(item.id),
             contentDescription = item.name,
@@ -367,14 +374,17 @@ private fun PolaroidContent(
 @Composable
 internal fun HexCardCover(
     albumId: Long,
+    coverUrl: String?,
     cache: HexCoverCache,
     fallbackColor: Color,
     contentDescription: String?,
     modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
-    val bitmap = cache.bitmaps[albumId]
-    val failed = cache.failed.containsKey(albumId)
+    // URL 优先：在线歌的合成 albumId 只有登记后才有效，直传 URL 更可靠。
+    val useUrl = !coverUrl.isNullOrBlank()
+    val bitmap = if (useUrl) cache.urlBitmaps[coverUrl] else cache.bitmaps[albumId]
+    val failed = if (useUrl) cache.urlFailed.containsKey(coverUrl) else cache.failed.containsKey(albumId)
     Box(modifier.background(if (bitmap == null && failed) fallbackColor else colors.coverPlaceholder)) {
         val bmp: Bitmap? = bitmap
         if (bmp != null) {

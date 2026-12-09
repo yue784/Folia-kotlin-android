@@ -61,7 +61,7 @@ import dev.folia.domain.playerpanel.CapsuleGeometry
 import dev.folia.domain.playerpanel.PanelGeometry
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.feature.capsule.PlayerCapsule
-import dev.folia.player.ui.feature.home.RemoteCoverLoader
+import dev.folia.player.integration.RemoteCoverLoader
 import dev.folia.player.ui.feature.playerpanel.PanelAccountTab
 import dev.folia.player.ui.feature.playerpanel.PanelControlsTab
 import dev.folia.player.ui.feature.playerpanel.PanelCoverTab

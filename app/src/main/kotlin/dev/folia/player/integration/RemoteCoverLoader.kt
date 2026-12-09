@@ -1,4 +1,4 @@
-package dev.folia.player.ui.feature.home
+package dev.folia.player.integration
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -9,11 +9,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 在线歌单封面（远端 URL）的加载器。
+ * 在线封面（远端 URL）的统一加载器 —— 全工程**唯一**一套远端取图实现。
  *
- * 本工程没有引入图片库：本地封面走 `CoverLoader`（MediaStore），而歌单墙上的在线歌单
- * 只有一串远端地址。这里用最小的 `HttpURLConnection` + 内存 LRU 兜住——
- * 同一张封面在滚动中会反复请求，没有缓存会明显卡顿。
+ * 所有主题（网格 / 墙面 / 播放页 / 播放条 / 头像）都共用这一份内存 LRU，
+ * 不允许各自再 new 一套下载逻辑。本地封面走 [MediaStoreCoverLoader]，
+ * 二者由 [AppCoverLoader] 按 albumId / URL 统一分流。
  *
  * 失败一律返回 null（界面落回唱片占位图），不弹错：封面不是内容本身。
  */
