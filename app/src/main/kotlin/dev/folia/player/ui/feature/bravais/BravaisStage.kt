@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -136,6 +138,25 @@ fun BravaisStage(
     performanceMode: Boolean = dev.folia.player.ui.theme.LocalPerformanceMode.current,
     /** 首页动态背景（倾斜）：`disable_home_dynamic_background` 关掉时整层不转。 */
     dynamicBackground: Boolean = true,
+    /**
+     * 展开的曲目卡上叠一层自定义内容（队列拼贴用它画歌词）。只在「曲目卡 + 已展开 + id 命中」
+     * 时绘制。传 null（默认，首页 / 集合页）时完全不影响原样。
+     * [worldScale] 是墙的缩放：字号按屏幕 dp 给、除以它还原到世界单位。
+     */
+    expandedOverlay: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
+    /**
+     * 自动展开的曲目卡 id（队列拼贴用）：变化时把显示它的槽位就地展开成播放卡。
+     * null（默认，首页 / 集合页）不自动展开；用户点卡仍可自由展开 / 收起。
+     */
+    autoExpandCardId: String? = null,
+    /**
+     * 基准缩放档覆盖：队列拼贴（歌词墙）用 Lattice 的档位（0.52 / 0.64 / 0.76），
+     * 与 sonnet 的 PosterWall 同一组数，卡片比 bravais 集合页稍大。null（默认）走 BravaisMetrics。
+     */
+    baseScaleOverride: Float? = null,
+    /** 展开卡底部的播放控件（队列拼贴传 Lattice 的 transport + 进度条）。位置按 sonnet 的
+     *  `.lattice-poster-controls`（左 32 / 右 24 / 底 28，世界 dp）摆放。 */
+    expandedChrome: (@Composable (cardId: String) -> Unit)? = null,
     seam: @Composable BoxScope.() -> Unit = {},
 ) {
     val colors = FoliaTheme.colors
@@ -146,7 +167,9 @@ fun BravaisStage(
         val widthDp = constraints.maxWidth / density
         val heightDp = constraints.maxHeight / density
         // 基准档（getBravaisScale）；用户捏合产生的是「相对基准档的倍率」，夹在 0.45~2.6（契约 22 号 §4.2）。
-        val baseScale = remember(widthDp) { BravaisMetrics.scaleFor(widthDp) }
+        val baseScale = remember(widthDp, baseScaleOverride) {
+            baseScaleOverride ?: BravaisMetrics.scaleFor(widthDp)
+        }
         var zoom by rememberSaveable(surface) { mutableStateOf(1f) }
         val scale = baseScale * zoom
         val reserved = remember(look.look, look.windowsPerBlock) {
@@ -264,6 +287,19 @@ fun BravaisStage(
             )
         }
 
+        // 队列拼贴（autoExpandCardId）：当前曲目变化时把显示它的槽位就地展开成播放卡，
+        // 于展开卡上叠出歌词。只在 id 真正变化时触发一次；用户仍可自由点卡展开 / 收起。
+        var lastAutoExpand by remember(surface) { mutableStateOf<String?>(null) }
+        LaunchedEffect(autoExpandCardId) {
+            val id = autoExpandCardId
+            if (id == null || id == lastAutoExpand) return@LaunchedEffect
+            val slot = (plan.left + plan.right).firstOrNull { it.card?.id == id }?.slot?.key
+            if (slot != null) {
+                expandedSlotKey = slot
+                lastAutoExpand = id
+            }
+        }
+
         // 契约 18 号 §4.1：换页签 / suite / 透光档 / 窗数 / 搜索进出 → 整墙翻牌波次。
         // 只由这几项驱动；滚动换内容不翻牌（否则每次滑动整墙都在闪）。
         val flipKey = FlipKey(surface, look.look, look.windowsPerBlock)
@@ -349,6 +385,8 @@ fun BravaisStage(
                 currentCardId = currentCardId,
                 performanceMode = performanceMode,
                 isDark = isDark,
+                expandedOverlay = expandedOverlay,
+                expandedChrome = expandedChrome,
             )
             WallLayer(
                 tiles = plan.right,
@@ -364,6 +402,8 @@ fun BravaisStage(
                 performanceMode = performanceMode,
                 isDark = isDark,
                 staggerBase = plan.left.size,
+                expandedOverlay = expandedOverlay,
+                expandedChrome = expandedChrome,
             )
         }
 
@@ -824,6 +864,8 @@ private fun WallLayer(
     performanceMode: Boolean,
     isDark: Boolean,
     staggerBase: Int = 0,
+    expandedOverlay: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
+    expandedChrome: (@Composable (cardId: String) -> Unit)? = null,
 ) {
     val density = LocalDensity.current.density
     val colors = FoliaTheme.colors
@@ -884,6 +926,8 @@ private fun WallLayer(
                             isDark = isDark,
                             expanded = tile.isExpanded,
                             worldScale = scale,
+                            expandedOverlay = expandedOverlay,
+                            expandedChrome = expandedChrome,
                         )
                     }
                 }
@@ -925,6 +969,8 @@ private fun BravaisTileFace(
     isDark: Boolean,
     expanded: Boolean,
     worldScale: Float,
+    expandedOverlay: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
+    expandedChrome: (@Composable (cardId: String) -> Unit)? = null,
 ) {
     val colors = FoliaTheme.colors
     val density = LocalDensity.current.density
@@ -988,6 +1034,23 @@ private fun BravaisTileFace(
             else -> {
                 val card = shownCard
                 if (card != null) {
+                    // 卡面字号对齐 sonnet：CSS 的 clamp(22px, 2vw, 36px) 是上限，WallTitle 再按
+                    // 海报列宽收小 —— 这里用「22 封顶、按卡宽收」的等价写法，小卡不挤。
+                    val cardW = tile.slot.width
+                    val typeTitle = minOf(22f, cardW * 0.11f)
+                    val typeSub = minOf(13f, cardW * 0.075f)
+                    // 展开卡标题（sonnet `.is-expanded .lattice-poster-copy strong`）：
+                    // 手机档媒体查询写死 44px；宽屏是 clamp(48px, 6vw, 82px)。
+                    val screenW = LocalConfiguration.current.screenWidthDp
+                    val compactScreen = screenW < 640
+                    val expandedTitle = if (compactScreen) {
+                        44f
+                    } else {
+                        (screenW * 0.06f).coerceIn(48f, 82f)
+                    }
+                    // 展开的当前卡把整块标题让给歌词（sonnet: `expanded && isCurrent` 时
+                    // 用 LatticeLyrics 替换 lattice-poster-copy）。
+                    val lyricsInsteadOfCopy = expanded && expandedOverlay != null && card.id == currentCardId
                     Box(modifier = Modifier.fillMaxSize().background(coverBackground)) {
                         if (!tile.seeThrough) {
                             FoliaCover(
@@ -1005,18 +1068,20 @@ private fun BravaisTileFace(
                                 placeholder = sampleCoverFor(card.id),
                             )
                         }
-                        // 底部压暗（wall.css .lattice-poster-shade 的 5% / 24% / 92%）；
-                        // 展开卡加强到 86%→62%→26%→0 两段（契约 18 号 §4.7）。
+                        // 压暗层（sonnet `wall.css` + `Lattice.css`）：
+                        // 普通卡 5%(34%) / 24%(56%) / 92%(100%)；
+                        // 展开卡 底段 86%→62%(14%)→26%(30%)→0(46%)，再叠一道水平 88%→50%(52%)→8%。
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(
                                     if (expanded) {
                                         Brush.verticalGradient(
-                                            0.30f to Color.Black.copy(alpha = 0.02f),
-                                            0.55f to Color.Black.copy(alpha = 0.26f),
-                                            0.78f to Color.Black.copy(alpha = 0.62f),
-                                            1f to Color.Black.copy(alpha = 0.86f),
+                                            0f to Color.Black.copy(alpha = 0.86f),
+                                            0.14f to Color.Black.copy(alpha = 0.62f),
+                                            0.30f to Color.Black.copy(alpha = 0.26f),
+                                            0.46f to Color.Transparent,
+                                            1f to Color.Transparent,
                                         )
                                     } else {
                                         Brush.verticalGradient(
@@ -1027,6 +1092,19 @@ private fun BravaisTileFace(
                                     },
                                 ),
                         )
+                        if (expanded) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            0f to Color.Black.copy(alpha = 0.88f),
+                                            0.52f to Color.Black.copy(alpha = 0.50f),
+                                            1f to Color.Black.copy(alpha = 0.08f),
+                                        ),
+                                    ),
+                            )
+                        }
 
                         // 熄灯（`.is-lights-out`）：非当前卡压到 opacity .82，当前卡豁免。
                         if (currentCardId != null && card.id != currentCardId) {
@@ -1040,75 +1118,128 @@ private fun BravaisTileFace(
                             )
                         }
 
-                        // 左上角类型标签（.lattice-poster-badge）。
-                        // 类型标签（`.lattice-poster-badge`）：展开卡按屏幕尺寸给（与标题同一套还原）。
-                        val badgeScale = if (expanded) (if (worldScale > 0f) worldScale else 1f) else 1f
+                        // 左上角序号（`.lattice-poster-badge`：top/left 14、padding 5×8、11px/800、0.12em、底 62%）；
+                        // 正在播放的那张把字借给强调色、底压到 78%（`.is-current`）。
+                        val badgeCurrent = card.id == currentCardId
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .padding(start = (14f / badgeScale).dp, top = (14f / badgeScale).dp)
-                                .background(Color.Black.copy(alpha = 0.62f))
-                                .padding(
-                                    horizontal = (8f / badgeScale).dp,
-                                    vertical = (5f / badgeScale).dp,
-                                ),
+                                .padding(start = 14.dp, top = 14.dp)
+                                .background(Color.Black.copy(alpha = if (badgeCurrent) 0.78f else 0.62f))
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
                         ) {
                             Text(
                                 text = card.tag,
-                                color = Color.White,
-                                fontSize = (11f / badgeScale).sp,
+                                color = if (badgeCurrent) colors.accent else Color.White,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (0.12f * 11f / badgeScale).sp,
+                                letterSpacing = 1.32.sp,
                             )
                         }
 
-                        // 左下角标题与副标题（.lattice-poster-copy）。
-                        // 展开卡的字号 / 内边距按**屏幕**尺寸给（契约 18 号 §4.7），再除以墙的缩放
-                        // 还原成世界单位——否则会被整层 scale 一起缩小。
-                        val s = if (worldScale > 0f) worldScale else 1f
-                        val pad = if (expanded) (26f / s).dp else 17.dp
-                        Column(
-                            modifier = Modifier
+                        // 标题 / 歌手（`wall.css .lattice-poster-copy`）：
+                        //  · 普通卡 left/right/bottom 17、gap 5、clamp(22,2vw,36)·0.96/-0.045em、3 行，歌手 13/78%；
+                        //  · 当前卡（带歌词）换成 `LatticeLyrics.css` 的 `.lattice-lyric-metadata`
+                        //    —— 手机 top 112 / right 32（左沿用 17）、22px·1.2 单行 + 13px 歌手 + 2 间距；
+                        //  · 其它展开卡 left/right 32、bottom 220（手机）/ 152（宽屏）、
+                        //    44px（手机）/ clamp(48,6vw,82)·0.95 · 宽 76% · 2 行、歌手 17。
+                        val copyModifier = when {
+                            lyricsInsteadOfCopy -> Modifier
+                                .align(Alignment.TopStart)
+                                .padding(
+                                    start = 17.dp,
+                                    end = if (compactScreen) 32.dp else 100.dp,
+                                    top = if (compactScreen) 112.dp else 74.dp,
+                                )
+
+                            expanded -> Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(start = pad, end = pad, bottom = pad)
-                                .fillMaxWidth(if (expanded) 0.72f else 1f),
+                                .padding(
+                                    start = 32.dp,
+                                    end = 32.dp,
+                                    bottom = if (compactScreen) 220.dp else 152.dp,
+                                )
+                                .fillMaxWidth(0.76f)
+
+                            else -> Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 17.dp, end = 17.dp, bottom = 17.dp)
+                        }
+                        val titleSize = when {
+                            lyricsInsteadOfCopy -> 22f
+                            expanded -> expandedTitle
+                            else -> typeTitle
+                        }
+                        Column(
+                            modifier = copyModifier,
+                            verticalArrangement = Arrangement.spacedBy(
+                                when {
+                                    lyricsInsteadOfCopy -> 2.dp
+                                    expanded -> 7.dp
+                                    else -> 5.dp
+                                },
+                            ),
                         ) {
                             Text(
                                 text = card.name,
                                 color = Color.White,
-                                fontSize = if (expanded) (48f / s).sp else 22.sp,
-                                lineHeight = (if (expanded) (48f / s) * 0.96f else 22f * 0.96f).sp,
-                                letterSpacing = (-0.045f * (if (expanded) 48f / s else 22f)).sp,
+                                fontSize = titleSize.sp,
+                                lineHeight = (titleSize * when {
+                                    lyricsInsteadOfCopy -> 1.2f
+                                    expanded -> 0.95f
+                                    else -> 0.96f
+                                }).sp,
+                                letterSpacing = (-0.045f * titleSize).sp,
                                 fontWeight = FontWeight.Bold,
-                                maxLines = if (expanded) 2 else 3,
+                                maxLines = when {
+                                    lyricsInsteadOfCopy -> 1
+                                    expanded -> 2
+                                    else -> 3
+                                },
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(if (expanded) 8.dp else 5.dp))
                             Text(
                                 text = card.subtitle,
                                 color = Color.White.copy(alpha = 0.78f),
-                                fontSize = if (expanded) (17f / s).sp else 13.sp,
+                                fontSize = when {
+                                    lyricsInsteadOfCopy -> 13f
+                                    expanded -> 17f
+                                    else -> typeSub
+                                }.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
 
-                        // 展开卡的播放按钮（44dp 高、圆角 12、白 16% 底，契约 18 号 §5.2）。
-                        if (expanded) {
+                        // 展开卡底部控件（`.lattice-poster-controls`：left 32 / right 24 / bottom 28）。
+                        // 队列拼贴从这里接上真正的 transport + 进度条；首页 / 集合页没有这个 lambda，
+                        // 仍用原来那颗「播放」按钮。
+                        if (expanded && expandedChrome != null) {
                             Box(
                                 modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = (24f / s).dp, bottom = (24f / s).dp)
-                                    .height((44f / s).dp)
-                                    .clip(RoundedCornerShape((12f / s).dp))
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .padding(start = 32.dp, end = 24.dp, bottom = 28.dp),
+                            ) {
+                                expandedChrome(card.id)
+                            }
+                        } else if (expanded) {
+                            // 集合卡上唯一的那颗动作（`LatticeChrome.css .lattice-open-collection`）：
+                            // 手机档 86 高、内边距 0 28 0 22、图标 30、字 22/650、圆角 20。
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = 32.dp, bottom = 28.dp)
+                                    .height(86.dp)
+                                    .clip(RoundedCornerShape(20.dp))
                                     .background(Color.White.copy(alpha = 0.16f))
                                     .border(
-                                        width = (1f / s).dp,
+                                        width = 1.dp,
                                         color = Color.White.copy(alpha = 0.22f),
-                                        shape = RoundedCornerShape((12f / s).dp),
+                                        shape = RoundedCornerShape(20.dp),
                                     )
-                                    .padding(horizontal = (18f / s).dp),
+                                    .padding(start = 22.dp, end = 28.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1116,16 +1247,34 @@ private fun BravaisTileFace(
                                         imageVector = Icons.Filled.PlayArrow,
                                         contentDescription = null,
                                         tint = Color.White,
-                                        modifier = Modifier.size((18f / s).dp),
+                                        modifier = Modifier.size(30.dp),
                                     )
-                                    Spacer(Modifier.width((6f / s).dp))
+                                    Spacer(Modifier.width(8.dp))
                                     Text(
                                         text = "播放",
                                         color = Color.White,
-                                        fontSize = (14f / s).sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 22.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
                                 }
+                            }
+                        }
+
+                        // 歌词（`LatticeLyrics.css .lattice-lyrics`）：手机 `inset: 160px 24px 164px`，
+                        // 宽屏 `128px 24px 110px`。歌词由调用方画，位置严格按这两组数给。
+                        if (expanded && expandedOverlay != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(
+                                        start = 24.dp,
+                                        end = 24.dp,
+                                        top = if (compactScreen) 160.dp else 128.dp,
+                                        bottom = if (compactScreen) 164.dp else 110.dp,
+                                    ),
+                                contentAlignment = Alignment.BottomStart,
+                            ) {
+                                expandedOverlay(card.id, worldScale)
                             }
                         }
 

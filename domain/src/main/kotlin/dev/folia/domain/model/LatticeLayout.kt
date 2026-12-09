@@ -6,9 +6,10 @@ import kotlin.math.min
 /**
  * 队列拼贴（Lattice）布局 —— 契约 18 号 §4.6 / 20 号 §4.3，纯计算。
  *
- * 两种形态（设置项 `lattice_wall_form`）：
- *  - [LatticeWallForm.POSTER]：海报墙。双列（宽屏多列）错落网格，列与列之间垂直错开一段，
- *    看上去像把一叠海报随手贴满整面墙；队列顺序 = 阅读顺序。
+ * 三种形态（设置项 `lattice_wall_form`）：
+ *  - [LatticeWallForm.WALL]：海报墙 / 歌词墙（默认）。12 列密排的拼贴块（几何见 [LatticeWall]），
+ *    点开的卡原地长成 6×6、同块邻卡重新让位，墙本身不离开 —— 与 sonnet 的队列拼贴一致。
+ *  - [LatticeWallForm.POSTER]：浮卡拼贴。双列（宽屏多列）错落网格，点当前卡在墙中央浮起一张大卡。
  *  - [LatticeWallForm.RADIO]：电台。当前卡居中，左右各露一张，其余藏到屏外；
  *    对应 sonnet `radio/RadioWall` 的"环形卡"在触屏上的降级（一次只正视一张）。
  *
@@ -16,11 +17,12 @@ import kotlin.math.min
  */
 enum class LatticeWallForm(val id: String) {
     POSTER("poster"),
+    WALL("wall"),
     RADIO("radio"),
     ;
 
     companion object {
-        fun fromId(id: String?): LatticeWallForm = entries.firstOrNull { it.id == id } ?: POSTER
+        fun fromId(id: String?): LatticeWallForm = entries.firstOrNull { it.id == id } ?: WALL
     }
 }
 
@@ -29,7 +31,7 @@ enum class PlaybackEntryView(val id: String) {
     /** 播放页（默认）。 */
     PLAYER("player"),
 
-    /** 队列拼贴。 */
+    /** 队列拼贴（歌词墙：卡片在墙里原地展开）。 */
     LATTICE("lattice"),
 
     /** 停在原地，只出声。 */
