@@ -8,6 +8,7 @@ import dev.folia.data.navidrome.NavidromePing
 import dev.folia.data.navidrome.NavidromeRepository
 import dev.folia.data.navidrome.NavidromeState
 import dev.folia.data.online.FeiniuApi
+import dev.folia.player.integration.RunLog
 import dev.folia.data.online.FeiniuSession
 import dev.folia.data.online.FeiniuSessionStore
 import dev.folia.data.online.FeiniuUrls
@@ -357,6 +358,7 @@ class AccountViewModel @Inject constructor(
     /** 打开某个平台的登录（[providerId] 为 null 时只开窗口、选当前平台）。 */
     fun openLogin(providerId: String?) {
         val target = providerId ?: _state.value.activeProviderId
+        RunLog.i("Login", "打开登录窗口：provider=$target")
         val row = _state.value.rows.firstOrNull { it.providerId == target }
         _state.value = _state.value.copy(activeProviderId = target)
         val lead = row?.let { rowLeadsTo(rowStatus(it)) }
@@ -390,6 +392,7 @@ class AccountViewModel @Inject constructor(
      */
     fun startQrLogin(providerId: String) {
         val flow = qrFlow(providerId) ?: return
+        RunLog.i("Login", "开始扫码登录：$providerId")
         qrJob?.cancel()
         _state.value = _state.value.copy(
             login = LoginUi(providerId = providerId, phase = LoginPhase.LOADING, qrHint = "正在获取二维码…"),
@@ -397,6 +400,7 @@ class AccountViewModel @Inject constructor(
         qrJob = viewModelScope.launch {
             try {
                 val ticket = flow.start()
+                RunLog.i("Login", "二维码就绪：$providerId")
                 _state.value = _state.value.copy(
                     login = _state.value.login.copy(
                         phase = LoginPhase.WAITING,
@@ -410,13 +414,17 @@ class AccountViewModel @Inject constructor(
                     delay(2_000)
                     when (val poll = flow.poll()) {
                         QrPoll.Waiting -> Unit
-                        QrPoll.Scanned -> _state.value = _state.value.copy(
-                            login = _state.value.login.copy(
-                                phase = LoginPhase.SCANNED,
-                                qrHint = "已扫码，请在手机上确认",
-                            ),
-                        )
+                        QrPoll.Scanned -> {
+                            RunLog.i("Login", "已扫码，等待确认：$providerId")
+                            _state.value = _state.value.copy(
+                                login = _state.value.login.copy(
+                                    phase = LoginPhase.SCANNED,
+                                    qrHint = "已扫码，请在手机上确认",
+                                ),
+                            )
+                        }
                         is QrPoll.Done -> {
+                            RunLog.i("Login", "登录成功：$providerId nickname=${poll.nickname ?: "-"}")
                             _state.value = _state.value.copy(
                                 login = _state.value.login.copy(
                                     phase = LoginPhase.CONFIRMED,
@@ -430,6 +438,7 @@ class AccountViewModel @Inject constructor(
                             return@launch
                         }
                         QrPoll.Expired -> {
+                            RunLog.w("Login", "二维码过期：$providerId")
                             _state.value = _state.value.copy(
                                 login = _state.value.login.copy(
                                     qrExpired = true,
@@ -439,6 +448,7 @@ class AccountViewModel @Inject constructor(
                             return@launch
                         }
                         is QrPoll.Failed -> {
+                            RunLog.w("Login", "扫码失败：$providerId ${poll.message ?: ""}")
                             _state.value = _state.value.copy(
                                 login = _state.value.login.copy(
                                     qrExpired = true,
@@ -453,6 +463,7 @@ class AccountViewModel @Inject constructor(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                RunLog.e("Login", "获取二维码失败：$providerId", error)
                 _state.value = _state.value.copy(
                     login = _state.value.login.copy(
                         phase = LoginPhase.WAITING,

@@ -1,6 +1,7 @@
 package dev.folia.player
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.drawable.ColorDrawable
 import android.content.res.Configuration
@@ -58,6 +59,9 @@ import dev.folia.domain.model.isBravaisActive
 import dev.folia.domain.sorting.describeLocalSort
 import dev.folia.domain.navigation.CollectionNavigationSnapshot
 import dev.folia.domain.navigation.CollectionOrigin
+import dev.folia.player.integration.LaunchTrace
+import dev.folia.player.integration.RunLog
+import dev.folia.player.platform.RomCompat
 import dev.folia.player.service.PlaybackService
 import dev.folia.player.state.collection.CollectionNavController
 import dev.folia.player.state.collection.CollectionNavSaver
@@ -127,6 +131,9 @@ class MainActivity : ComponentActivity() {
     private val deviceViewModel: DeviceProfileViewModel by viewModels()
     private val settingsViewModel: SettingsViewModel by viewModels()
 
+    /** 上一次 onStop 的时刻。用来算「退到后台多久就被拉回来了」。 */
+    private var stoppedAt = 0L
+
     /**
      * Android 13+ 媒体通知权限：不申请则 MediaSessionService 的前台通知不显示，
      * 锁屏/通知栏卡片和后台保活都会失效。首次进入时申请一次即可。
@@ -134,8 +141,52 @@ class MainActivity : ComponentActivity() {
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* 拒绝也不阻塞播放 */ }
 
+    /**
+     * 溯源：每次回到前台都把「是谁把这次启动递进来的」记一行。
+     *
+     * 查「切到后台又自己弹回来」时，光看 onPause/onResume 分不出是谁干的。
+     * `referrer` 能直接指认调用方（系统媒体卡片通常是 `android-app://com.android.systemui`
+     * 或 `com.miui.*`），`flags` 里带 `NEW_TASK` 说明是从通知 / 服务侧拉起。
+     */
+    override fun onStart() {
+        super.onStart()
+        val gap = if (stoppedAt == 0L) -1L else System.currentTimeMillis() - stoppedAt
+        val source = describeLaunch()
+        // 留在内存里一条，设置页直接可读：查「被系统拉回前台」不用开日志。
+        LaunchTrace.record(source, gap)
+        RunLog.i("Life", "onStart ← $source｜距上次退到后台 ${gap}ms")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        RunLog.i("Life", "onNewIntent ← ${describeLaunch()}")
+    }
+
+    override fun onStop() {
+        stoppedAt = System.currentTimeMillis()
+        super.onStop()
+    }
+
+    private fun describeLaunch(): String {
+        val current = intent
+        val flags = current?.flags ?: 0
+        return buildString {
+            append("action=").append(current?.action ?: "-")
+            append(" flags=0x").append(Integer.toHexString(flags))
+            // referrer 是系统告诉我们「这次是谁发起的」的唯一线索。
+            referrer?.let { append(" referrer=").append(it) }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 排查「后台被拉回前台」时，先把机型与 ROM 判定钉在日志开头。
+        RunLog.i(
+            "Device",
+            "厂商=${Build.MANUFACTURER} 品牌=${Build.BRAND} 机型=${Build.MODEL} " +
+                "SDK=${Build.VERSION.SDK_INT} 抑制会话跳转=${RomCompat.suppressMediaSessionActivity}",
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -156,6 +207,34 @@ class MainActivity : ComponentActivity() {
             val hudProjection: HudProjectionViewModel = hiltViewModel()
             val hudActive by hudProjection.active.collectAsStateWithLifecycle()
 
+            // 窗口级副作用（系统栏 / 方向 / 亮度 / 底色）只在 RESUMED 时应用：
+            // 部分 ROM（HyperOS 等）会把「后台应用修改窗口」当成显示请求，顺手把
+            // Activity 提回前台。回到前台时 resumed 翻真，效果会再补一次。
+            val lifecycleOwner = LocalLifecycleOwner.current
+            var resumed by remember { mutableStateOf(false) }
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        // 只记"回到前台 / 退到后台"这两个：日志是用来查"切后台被弹回来"的，
+                        // onStart/onCreate/onPause 每切一次屏就刷好几行，翻起来反而看不见关键的那条。
+                        Lifecycle.Event.ON_RESUME -> {
+                            resumed = true
+                            RunLog.i("Life", "回到前台")
+                        }
+                        Lifecycle.Event.ON_PAUSE -> resumed = false
+                        // 进后台时把播放现场写一次：位置本来每 5 秒落一次盘，这里补的是
+                        // 「刚拖完进度条就划走」——不然最后那几秒会丢。
+                        Lifecycle.Event.ON_STOP -> {
+                            viewModel.flushPlaybackState()
+                            RunLog.i("Life", "退到后台")
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
             val configuration = LocalConfiguration.current
             val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             val shortSideDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
@@ -167,7 +246,8 @@ class MainActivity : ComponentActivity() {
             // 它才尊重系统「自动旋转」开关（开=跟随传感器，关=保持当前）。
             // 用 SCREEN_ORIENTATION_UNSPECIFIED / PORTRAIT 都会把自动旋转压掉。
             // HUD 投影期间压过用户偏好：镜头要贴着挡风玻璃，必须是横屏。
-            LaunchedEffect(deviceProfile.orientation, hudActive) {
+            LaunchedEffect(deviceProfile.orientation, hudActive, resumed) {
+                if (!resumed) return@LaunchedEffect
                 requestedOrientation = when {
                     hudActive -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     deviceProfile.orientation == Orientation.AUTO ->
@@ -193,19 +273,22 @@ class MainActivity : ComponentActivity() {
                 delay(300)
                 barsDark = effectiveDark
             }
-            LaunchedEffect(barsDark) {
+            LaunchedEffect(barsDark, resumed) {
+                if (!resumed) return@LaunchedEffect
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !barsDark
                 controller.isAppearanceLightNavigationBars = !barsDark
             }
-            LaunchedEffect(resolvedTheme.background) {
+            LaunchedEffect(resolvedTheme.background, resumed) {
+                if (!resumed) return@LaunchedEffect
                 window.setBackgroundDrawable(
                     ColorDrawable(androidx.compose.ui.graphics.Color(resolvedTheme.background).toArgb()),
                 )
             }
 
             // HUD 投影的亮度：开启时顶满，关闭还原系统亮度（BRIGHTNESS_OVERRIDE_NONE）。
-            LaunchedEffect(hudActive) {
+            LaunchedEffect(hudActive, resumed) {
+                if (!resumed) return@LaunchedEffect
                 window.attributes = window.attributes.apply {
                     screenBrightness = if (hudActive) {
                         HudProjection.BRIGHTNESS_MAX
@@ -216,7 +299,8 @@ class MainActivity : ComponentActivity() {
             }
 
             // roomy（平板 / 手机横屏）时系统栏常驻收起（契约 §2.5）。
-            LaunchedEffect(roomy) {
+            LaunchedEffect(roomy, resumed) {
+                if (!resumed) return@LaunchedEffect
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 if (roomy) {
                     controller.systemBarsBehavior =
@@ -227,15 +311,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 进后台时把播放现场写一次：位置本来每 5 秒落一次盘，这里补的是
-            // 「刚拖完进度条就划走」——不然最后那几秒会丢。
-            val lifecycleOwner = LocalLifecycleOwner.current
-            DisposableEffect(lifecycleOwner) {
-                val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_STOP) viewModel.flushPlaybackState()
-                }
-                lifecycleOwner.lifecycle.addObserver(observer)
-                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            // 进后台写现场的逻辑已经并入上面的 lifecycle observer。
+
+            // 运行日志：默认关闭；关闭时 RunLog 不分配缓冲，不占运行内存。
+            LaunchedEffect(settings["enable_run_log"]) {
+                RunLog.setEnabled(settings["enable_run_log"] == "true")
             }
 
             // `local_library_auto_scan`：启动后自动扫一次媒体库（没有权限时 refresh 会安静返回）。
@@ -245,7 +325,8 @@ class MainActivity : ComponentActivity() {
 
             // 「保持屏幕常亮」设置（契约 23 号 general）：真实作用到窗口。
             val keepAwake = settings["keep_screen_awake"] == "true"
-            LaunchedEffect(keepAwake) {
+            LaunchedEffect(keepAwake, resumed) {
+                if (!resumed) return@LaunchedEffect
                 if (keepAwake) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
@@ -259,7 +340,12 @@ class MainActivity : ComponentActivity() {
             // 这期间切走应用的话，服务还没起、进程没有前台身份，系统可以把播放掐掉。
             // PREPARING 时 playWhenReady 已为真、列表也不为空，MediaSessionService 的
             // isPlaybackOngoing() 同样成立，会正常进前台，不会被 5 秒规则判为「没调 startForeground」。
-            LaunchedEffect(snapshot.status) {
+            LaunchedEffect(snapshot.status, resumed) {
+                // 只在状态真的翻页时写一行，别把每帧都记下来（那会把真正有用的那几条挤掉）。
+                RunLog.i("Playback", "${snapshot.status} · ${snapshot.currentTrack?.title ?: "-"}")
+                // 只在界面可见时拉起：Android 12+ 不允许后台启动前台服务，后台再叫一次
+                // 只会拿到 ForegroundServiceStartNotAllowedException（崩溃记录的另一种来源）。
+                if (!resumed) return@LaunchedEffect
                 if (snapshot.status == PlaybackStatus.PLAYING || snapshot.status == PlaybackStatus.PREPARING) {
                     PlaybackService.start(this@MainActivity)
                 }
@@ -348,7 +434,8 @@ private fun AppNav(
     }
     // 首页搜索框提交的词：搜索页以它起步（PC runSearch → SearchWorkspace）。
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    val current = Screen.entries[backStack.last()]
+    // 保存快照里的 ordinal 可能来自旧版本（删过路由项），下标越界会当场崩在启动第一帧。
+    val current = Screen.entries.getOrNull(backStack.last()) ?: Screen.Home
     // 命令面板（契约 01 号 command-palette）。纯触摸端：面板始终空词打开。
     var paletteOpen by remember { mutableStateOf(false) }
     // 打开调音台的一次性请求：播放页消费后回填 false，不会在下次进播放页时重放
@@ -458,7 +545,9 @@ private fun AppNav(
     }
 
     fun back() {
-        if (backStack.size > 1) backStack = backStack.copyOf(backStack.size - 1)
+        if (backStack.size > 1) {
+            backStack = backStack.copyOf(backStack.size - 1)
+        }
     }
 
     fun openPalette() {

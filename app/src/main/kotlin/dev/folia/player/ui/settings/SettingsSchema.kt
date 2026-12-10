@@ -390,8 +390,8 @@ object SettingsSchema {
         specs = listOf(
             toggle("perf_diagnostics", "性能诊断", false,
             unavailable = "帧率 / 内存浮层尚未接入（诊断导出与崩溃日志已有）"),
-            toggle("console_log_capture", "控制台日志捕获", false,
-            unavailable = "日志走系统 logcat，未接应用内捕获"),
+            toggle("enable_run_log", "运行日志", false,
+            subtitle = "只记启动、服务、登录、播放换曲和异常这几类关键事件。默认关闭，关闭时不占运行内存；开启后最多保留 800 条，可在下方导出成 txt。"),
         ),
     )
 

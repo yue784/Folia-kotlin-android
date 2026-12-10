@@ -4,6 +4,7 @@ import android.app.Application
 import dagger.hilt.android.HiltAndroidApp
 import dev.folia.domain.tone.ToneController
 import dev.folia.player.integration.CrashLog
+import dev.folia.player.integration.RunLog
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -21,5 +22,6 @@ class FoliaApplication : Application() {
         // 先装崩溃记录再碰引擎：调音页这类"一进就崩"的问题，靠这份文件定位。
         CrashLog.install(this)
         toneController.warmUp()
+        RunLog.i("App", "进程启动")
     }
 }

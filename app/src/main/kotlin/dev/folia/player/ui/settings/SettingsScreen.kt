@@ -1,6 +1,8 @@
 package dev.folia.player.ui.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -66,6 +68,8 @@ import dev.folia.domain.device.DeviceType
 import dev.folia.domain.device.Orientation
 import dev.folia.domain.model.ThemeMode
 import dev.folia.player.integration.CrashLog
+import dev.folia.player.integration.LaunchTrace
+import dev.folia.player.integration.RunLog
 import dev.folia.player.ui.kit.FoliaColorPicker
 import dev.folia.player.ui.kit.FoliaFoldedGroup
 import dev.folia.player.ui.kit.FoliaPictureChoice
@@ -91,6 +95,9 @@ import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import kotlinx.coroutines.launch
 import dev.folia.player.ui.icons.FoliaIcons
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 设置页（复刻 sonnet `SettingsModal.tsx` 的紧凑档）。
@@ -246,6 +253,7 @@ fun SettingsScreen(
                                 "developer" -> {
                                     SpecList(page, values, settingsViewModel::set, firstGroup = true)
                                     CrashLogSection()
+                                    RunLogSection()
                                 }
 
                                 "storage" -> {
@@ -991,13 +999,50 @@ private fun themeModeLabel(mode: ThemeMode): String = when (mode) {
 private fun CrashLogSection() {
     val context = LocalContext.current
     var text by remember { mutableStateOf(CrashLog.read(context)) }
+    var feedback by remember { mutableStateOf<String?>(null) }
     val colors = FoliaTheme.colors
+
+    // 完整堆栈往往超过一屏，截图会漏掉最下面那几帧；导出成文件发回来最省事。
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        feedback = runCatching {
+            val body = CrashLog.read(context) ?: error("没有崩溃记录")
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(body.toByteArray(Charsets.UTF_8))
+            } ?: error("无法打开目标文件")
+            "已导出（${body.length} 字符）"
+        }.getOrElse { "导出失败：${it.message ?: "未知错误"}" }
+    }
 
     FoliaSettingsGroup(title = "诊断") {
         FoliaSettingBlock(
-            title = "上次崩溃",
-            subtitle = "记录最近一次未捕获异常的堆栈；遇到闪退请把这里的内容截图。",
+            title = "最近一次回到前台",
+            subtitle = "排查「切到后台又自己弹回来」：这里记录那次启动是谁递进来的（action / flags / referrer）。",
             first = true,
+        ) {
+            Text(
+                text = LaunchTrace.last,
+                color = colors.textSecondary,
+                fontSize = FoliaType.tag,
+                lineHeight = FoliaType.tagLineHeight,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (LaunchTrace.lastGapMs < 0) {
+                    "进程首次启动"
+                } else {
+                    "距上次退到后台 ${LaunchTrace.lastGapMs} 毫秒"
+                },
+                color = colors.textTertiary,
+                fontSize = FoliaType.hint,
+            )
+        }
+
+        FoliaSettingBlock(
+            title = "上次崩溃",
+            subtitle = "记录最近一次未捕获异常的堆栈（含崩溃前最后几步）；遇到闪退请导出这个文件。",
         ) {
             val current = text
             if (current == null) {
@@ -1014,14 +1059,98 @@ private fun CrashLogSection() {
                     lineHeight = FoliaType.tagLineHeight,
                 )
                 Spacer(Modifier.height(FoliaSpacing.xs))
+                Row(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm)) {
+                    FoliaTextButton(
+                        text = "导出为文件",
+                        onClick = {
+                            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                            exportLauncher.launch("folia-crash-$stamp.txt")
+                        },
+                        color = colors.onAccent,
+                        container = colors.accent,
+                    )
+                    FoliaTextButton(
+                        text = "清除记录",
+                        onClick = {
+                            CrashLog.clear(context)
+                            text = null
+                            feedback = null
+                        },
+                        color = colors.textSecondary,
+                    )
+                }
+                feedback?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, color = colors.textTertiary, fontSize = FoliaType.tag)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 运行日志（诊断）。
+ *
+ * 开关本身是 [SettingsSchema] 里的 `enable_run_log`，切换时由 [SettingsViewModel]
+ * 立即同步给 [RunLog]；这里只负责导出：用系统文件选择器把内存里的日志写成 txt，
+ * 用户存到下载目录后发回来即可，不需要 adb，也不需要把日志常驻在磁盘上。
+ */
+@Composable
+private fun RunLogSection() {
+    val context = LocalContext.current
+    val colors = FoliaTheme.colors
+    var feedback by remember { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        feedback = runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(RunLog.dump(context).toByteArray(Charsets.UTF_8))
+            } ?: error("无法打开目标文件")
+            "已导出（${RunLog.count()} 条）"
+        }.getOrElse { "导出失败：${it.message ?: "未知错误"}" }
+    }
+
+    FoliaSettingsGroup(title = "运行日志") {
+        FoliaSettingBlock(
+            title = "导出为文件",
+            subtitle = "先打开上方「运行日志」开关，复现问题后回到这里导出；文件是纯文本 txt，可直接发回。",
+            first = true,
+        ) {
+            Text(
+                text = if (RunLog.isEnabled) {
+                    "当前已开启，内存中 ${RunLog.count()} 条（上限 800 条）。"
+                } else {
+                    "当前未开启，不占运行内存。"
+                },
+                color = colors.textSecondary,
+                fontSize = FoliaType.hint,
+                lineHeight = FoliaType.hintLineHeight,
+            )
+            Spacer(Modifier.height(FoliaSpacing.xs))
+            Row(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm)) {
                 FoliaTextButton(
-                    text = "清除记录",
+                    text = "导出为文件",
                     onClick = {
-                        CrashLog.clear(context)
-                        text = null
+                        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                        exportLauncher.launch("folia-run-log-$stamp.txt")
+                    },
+                    color = colors.onAccent,
+                    container = colors.accent,
+                )
+                FoliaTextButton(
+                    text = "清空日志",
+                    onClick = {
+                        RunLog.clear()
+                        feedback = "已清空"
                     },
                     color = colors.textSecondary,
                 )
+            }
+            feedback?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, color = colors.textTertiary, fontSize = FoliaType.tag)
             }
         }
     }

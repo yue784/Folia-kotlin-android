@@ -51,11 +51,17 @@ class AppCoverLoader(context: Context) : CoverLoader {
  */
 class MediaStoreCoverLoader(private val context: Context) : CoverLoader {
 
-    private val cache = LruCache<Long, Bitmap>(CACHE_ENTRIES)
+    // 按**字节**算容量，不按张数：一张 512px 封面就是 1MB，128 张能吃掉上百兆，
+    // 滑一会儿墙就 OOM（表现为"开着开着突然闪退"，堆栈尾巴全是 Bitmap）。
+    // 键里带尺寸：同一个专辑的小图缓存不该顶掉大图。
+    private val cache = object : LruCache<String, Bitmap>(cacheBudgetBytes()) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
 
     override suspend fun load(albumId: Long, sizePx: Int): Bitmap? = withContext(Dispatchers.IO) {
         if (albumId < 0) return@withContext null
-        cache.get(albumId)?.let { return@withContext it }
+        val key = "$albumId@$sizePx"
+        cache.get(key)?.let { return@withContext it }
         val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val size = Size(sizePx, sizePx)
             runCatching {
@@ -75,7 +81,7 @@ class MediaStoreCoverLoader(private val context: Context) : CoverLoader {
                 }
             }.getOrNull()
         }
-        bitmap?.let { cache.put(albumId, it) }
+        bitmap?.let { cache.put(key, it) }
         bitmap
     }
 
@@ -87,7 +93,12 @@ class MediaStoreCoverLoader(private val context: Context) : CoverLoader {
 
     private companion object {
         val ALBUM_ART_URI: Uri = Uri.parse("content://media/external/audio/albumart")
-        const val CACHE_ENTRIES = 128
+
+        /** 取堆的 1/8，夹在 8~40MB 之间：小内存机不撑爆，大内存机也不至于只留几张。 */
+        fun cacheBudgetBytes(): Int {
+            val eighth = Runtime.getRuntime().maxMemory() / 8
+            return eighth.coerceIn(8L * 1024 * 1024, 40L * 1024 * 1024).toInt()
+        }
 
         fun Uri.append(albumId: Long): Uri = ContentUris.withAppendedId(this, albumId)
     }

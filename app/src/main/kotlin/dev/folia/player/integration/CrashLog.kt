@@ -42,6 +42,8 @@ object CrashLog {
     }
 
     private fun write(context: Context, thread: Thread, error: Throwable) {
+        // 运行日志开着时，把崩溃也记一笔，导出时能和崩溃前后的事件对上时间线。
+        RunLog.e("Crash", "线程 ${thread.name} 未捕获异常", error)
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         // Compose 的异常栈以框架帧开头，截图前 1800 字符根本看不到自己的代码。
         // 所以把 dev.folia 的帧单独提到最前面，截图第一屏就能定位到文件与行号。
@@ -58,6 +60,13 @@ object CrashLog {
                 appendLine()
                 appendLine("业务帧：")
                 appFrames.forEach { appendLine("  at $it") }
+            }
+            // 崩溃前最后几步：只有堆栈时，"开着开着突然没了"根本看不出崩在切歌、退后台还是刷列表。
+            val timeline = RunLog.tailLines(30)
+            if (timeline.isNotEmpty()) {
+                appendLine()
+                appendLine("崩溃前最后 ${timeline.size} 步：")
+                timeline.forEach { appendLine("  $it") }
             }
             appendLine()
             appendLine("完整堆栈：")

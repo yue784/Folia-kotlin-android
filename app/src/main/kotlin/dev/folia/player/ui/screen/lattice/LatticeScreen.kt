@@ -241,7 +241,13 @@ fun LatticeScreen(
                             if (selected.id == currentTrack?.id) {
                                 viewModel.togglePlayback()
                             } else {
-                                val index = queue.indexOfFirst { it.id == selected.id }
+                                // 用 tag（队列位置，`%02d`）定位，而不是拿 id 反查：
+                                // 队列里同一首歌可以出现两次（重复入队），indexOfFirst 永远
+                                // 命中前面那份，点后面那个副本就会「跳到别处播」。
+                                val index = selected.tag.toIntOrNull()
+                                    ?.minus(1)
+                                    ?.takeIf { it in queue.indices && queue[it].id == selected.id }
+                                    ?: queue.indexOfFirst { it.id == selected.id }
                                 if (index >= 0) viewModel.playQueue(queue, index)
                             }
                         },
