@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: 设置 JDK ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
@@ -43,11 +43,11 @@ jobs:
           if [ -z "$SDKMANAGER" ]; then echo "::error::sdkmanager not found"; exit 1; fi
           echo "SDKMANAGER=$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          # 工程已无 native 代码，只需要 compileSdk 与 build-tools。
           "$SDKMANAGER" --install \
             "platforms;android-35" \
             "build-tools;36.0.0" \
-            "ndk;27.0.12077973" \
-            "cmake;3.22.1"
+            "platform-tools"
 
       # 正式签名从仓库 secrets 读取（均为可选）：
       #   FOLIA_KEYSTORE_BASE64  keystore 的 base64（单行）
@@ -130,10 +130,10 @@ jobs:
           由 CI 自动构建发布。
 
           - 产物：\`folia-${{ github.ref_name }}.apk\`（Release 构建）
-          - 体积：$(du -h "folia-${{ github.ref_name }}.apk" | cut -f1)（R8 混淆 + 资源压缩 + native 符号裁剪）
+          - 体积：$(du -h "folia-${{ github.ref_name }}.apk" | cut -f1)（R8 混淆 + 资源压缩）
           - 工具链：Kotlin 2.4 / AGP 9 / Gradle 9.1 / JDK 17
           - 签名：${DESC}
-          - ABI：arm64-v8a、armeabi-v7a
+          - 架构：纯 Kotlin / Compose + Media3，无 native 库
           - 变更记录由 GitHub 根据提交自动生成
           EOF
 

@@ -7,7 +7,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# 同一分支上连续 push 时，取消还在跑的旧任务，不浪费额度
+# 同一分支上连续 push 时取消旧任务，不浪费额度
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -16,43 +16,15 @@ permissions:
   contents: read
 
 env:
-  # 工具链统一钉在 JDK 17：AGP 9 / Gradle 9 的官方下限，
-  # 不跟随 runner 默认 JDK 变化，避免构建行为漂移。
+  # AGP 9 / Gradle 9 的官方下限；不跟随 runner 默认 JDK 漂移。
   JAVA_VERSION: '17'
-  # ubuntu-latest 预装 SDK 的位置；显式注入，Gradle 与 sdkmanager 都不靠猜。
+  # ubuntu-latest 预装 SDK 的位置；Gradle 与 sdkmanager 都不靠猜。
   ANDROID_HOME: /usr/local/lib/android/sdk
   ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
 jobs:
   # -------------------------------------------------------------------------
-  # 主机单测：不需要 Android SDK / NDK，几秒内验证解码、环形缓冲、DSP、状态机
-  # -------------------------------------------------------------------------
-  host-tests:
-    name: 主机单测 (C++20)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 安装构建依赖
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            cmake ninja-build pkg-config \
-            ffmpeg \
-            libavformat-dev libavcodec-dev libswresample-dev libavutil-dev
-
-      - name: 配置
-        run: cmake -S engine -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release -DFOLIA_BUILD_TESTS=ON
-
-      - name: 编译
-        run: cmake --build build-host --parallel 2
-
-      - name: 运行单测
-        run: ctest --test-dir build-host --output-on-failure
-
-  # -------------------------------------------------------------------------
-  # Kotlin/JVM 单测：domain 是纯 Kotlin 模块，不需要 Android SDK，反馈最快
+  # 纯 JVM：domain 不依赖 Android，几秒内给出契约层反馈。
   # -------------------------------------------------------------------------
   kotlin-unit-tests:
     name: Kotlin/JVM 单测 (domain)
@@ -62,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: 设置 JDK ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
@@ -83,28 +55,27 @@ jobs:
           if-no-files-found: ignore
 
   # -------------------------------------------------------------------------
-  # Android 构建：守住 AGP 9 + Kotlin 2.4 + KSP + NDK 的完整链路。
-  # 工具链升级后最容易悄悄坏掉的就是这一环（KSP/Hilt 代码生成、native 双 ABI）。
+  # Android：编译 Debug / Release + 跑全部单测。
+  #
+  # 注意：本仓库已经没有 C++/CMake/Oboe，engine 是 Media3 ExoPlayer + Kotlin
+  # AudioProcessor。旧工作流里 `cmake -S engine` 指向一个从来不存在的
+  # CMakeLists.txt，所有 PR（含 main 自身）必红，已移除。
+  #
+  # SDK 只装 compileSdk 35 与对应 build-tools；NDK / CMake 不再需要。
   # -------------------------------------------------------------------------
   android-build:
-    name: Android 构建 (AGP 9 / Kotlin 2.4)
+    name: Android 构建与单测 (AGP 9 / Kotlin 2.4)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
       - name: 设置 JDK ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      # ubuntu-latest 已预装 Android SDK 与 cmdline-tools，不需要 setup-android
-      # 动作（它会执行已废弃的 `sdkmanager tools` 并直接失败）。
-      # 版本必须与模块构建脚本一致：
-      #   compileSdk 35            -> platforms;android-35
-      #   AGP 9 默认 build-tools    -> build-tools;36.0.0
-      #   engine 显式 ndkVersion    -> ndk;27.0.12077973
       - name: 安装 SDK 组件
         run: |
           SDKMANAGER=$(command -v sdkmanager || true)
@@ -117,17 +88,20 @@ jobs:
           "$SDKMANAGER" --install \
             "platforms;android-35" \
             "build-tools;36.0.0" \
-            "ndk;27.0.12077973" \
-            "cmake;3.22.1"
+            "platform-tools"
 
       - name: 缓存 Gradle 依赖
         uses: gradle/actions/setup-gradle@v4
 
-      - name: 编译 Debug APK 并跑 engine / app 单测
-        # 一次 Gradle 调用完成编译与单测：no-daemon 模式下每次调用都要重新配置一遍，
-        # 合并执行能省掉一次完整的配置阶段。
+      # 一次 Gradle 调用完成编译与单测：no-daemon 下每次调用都要重新配置。
+      # :app 的测试依赖 prepareRobolectricSdk（见 app/build.gradle.kts），
+      # 两份 android-all jar 由 Gradle 从仓库解析后放到本地目录，Robolectric
+      # 不再自己去 repo1.maven.org 拉包——那是上一次 CI 429 的根因。
+      - name: 编译 Debug / Release 并跑 data / engine / app 单测
         run: |
           ./gradlew :app:assembleDebug \
+            :app:assembleRelease \
+            :data:testDebugUnitTest \
             :engine:testDebugUnitTest \
             :app:testDebugUnitTest \
             --no-daemon --stacktrace
@@ -138,6 +112,7 @@ jobs:
         with:
           name: android-test-results
           path: |
+            data/build/test-results
             engine/build/test-results
             app/build/test-results
           retention-days: 14

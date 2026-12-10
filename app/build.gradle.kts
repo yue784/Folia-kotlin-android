@@ -108,3 +108,28 @@ dependencies {
     testImplementation(libs.androidx.test.core)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
+
+// Robolectric 跑测试时会自己拿 HttpURLConnection 去 repo1.maven.org 下 android-all jar：
+// 没有重试、共用 runner IP 时很容易吃 429，CI 上 23 个界面/DataStore 测试会一起红
+// （见 PR #30）。改由 Gradle 解析这两份 jar（有仓库镜像、缓存与重试），再交给
+// Robolectric 从本地目录读。升级 Robolectric 或 @Config(sdk) 时同步这里。
+// 两个版本必须各放一个 configuration：同一个 configuration 里 Gradle 会按坐标
+// 做冲突解析，只留版本较高的那份，SDK 34 的测试就找不到 jar 了。
+val robolectricSdk34 by configurations.creating
+val robolectricSdk35 by configurations.creating
+dependencies {
+    add("robolectricSdk34", "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") // @Config(sdk = 34)
+    add("robolectricSdk35", "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7") // @Config(sdk = 35)
+}
+val prepareRobolectricSdk by tasks.registering(org.gradle.api.tasks.Sync::class) {
+    from(configurations.named("robolectricSdk34"))
+    from(configurations.named("robolectricSdk35"))
+    into(layout.buildDirectory.dir("robolectric-sdk"))
+}
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    dependsOn(prepareRobolectricSdk)
+    systemProperty(
+        "robolectric.dependency.dir",
+        layout.buildDirectory.dir("robolectric-sdk").get().asFile.absolutePath,
+    )
+}
