@@ -19,8 +19,13 @@ import java.net.URL
  */
 object RemoteCoverLoader {
 
-    /** 按 URL 缓存解码后的位图；64 张约 10~20MB，退出页面即随进程释放。 */
-    private val cache = LruCache<String, Bitmap>(64)
+    /**
+     * 按 URL 缓存解码后的位图。容量按**字节**算（24MB 上限）：
+     * 按张数算的话，一张 1000px 的封面就是 4MB，64 张直接把堆吃光。
+     */
+    private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
 
     suspend fun load(url: String, sizePx: Int): Bitmap? {
         if (url.isBlank()) return null

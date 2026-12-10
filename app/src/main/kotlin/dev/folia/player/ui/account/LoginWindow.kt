@@ -3,6 +3,9 @@ package dev.folia.player.ui.account
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -109,147 +113,274 @@ fun LoginWindow(accountViewModel: AccountViewModel) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.background.copy(alpha = 0.6f))
+                .background(colors.background.copy(alpha = 0.72f))
                 .foliaTap { accountViewModel.closeLogin() },
             contentAlignment = Alignment.Center,
         ) {
-            BoxWithConstraints(Modifier.padding(24.dp)) {
-                val width = minOf(maxWidth, 760.dp)
-                Row(
-                    modifier = Modifier
-                        .width(width)
-                        .heightIn(max = 560.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(colors.card)
-                        .border(1.dp, colors.line, RoundedCornerShape(20.dp))
-                        // 点卡片本身不该关窗：把点击消费掉。
-                        .foliaTap { },
-                ) {
-                    PlatformColumn(
-                        rows = rows,
-                        activeProviderId = state.activeProviderId,
-                        chosenId = state.login.providerId,
-                        onChoose = { accountViewModel.openLogin(it) },
-                        modifier = Modifier
-                            .width(232.dp)
-                            .fillMaxHeight()
-                            .background(colors.side),
-                    )
-                    Box(Modifier.weight(1f)) {
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 560.dp)
-                                .padding(horizontal = 24.dp, vertical = 20.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = sceneTitle(scene, active),
-                                    color = colors.primary,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                FoliaIconButton(
-                                    icon = FoliaIcons.Close,
-                                    contentDescription = "关闭登录窗口",
-                                    onClick = { accountViewModel.closeLogin() },
-                                    tint = colors.textTertiary,
-                                )
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            if (state.login.done) {
-                                Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.Center) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        LoginDoneMark()
-                                        Spacer(Modifier.height(12.dp))
-                                        Text(
-                                            text = "登录成功",
-                                            color = colors.primary,
-                                            fontSize = FoliaType.rowEmphasis,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                }
-                                return@Column
-                            }
-                            when (scene) {
-                                LoginScene.FORM -> LoginForm(
-                                    providerId = state.login.providerId,
-                                    draft = draft,
-                                    submitting = state.login.submitting,
-                                    failure = state.login.failure,
-                                    detail = state.login.detail,
-                                    onUrl = { value -> accountViewModel.updateDraft { it.copy(url = value) } },
-                                    onUser = { value -> accountViewModel.updateDraft { it.copy(username = value) } },
-                                    onPassword = { value -> accountViewModel.updateDraft { it.copy(password = value) } },
-                                    onSubmit = {
-                                        accountViewModel.submitLogin(draft.url, draft.username, draft.password)
-                                    },
-                                )
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 28.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                // 窗口版面照 sonnet 的 `window/LoginWindow`：宽版面 772 宽、左栏固定 212；
+                // 窗口比它窄时（手机全都是）左栏整列不画，平台改成顶上横着滚的一排小胶囊，
+                // 正文拿整张卡片的宽度。之前给手机的左栏留了 232dp，二维码被挤成一条缝，
+                // 平台名反倒占了小半个窗 —— 比例就是这么反过来的。
+                val wide = maxWidth >= 800.dp
+                val cardWidth = if (wide) minOf(maxWidth, 772.dp) else maxWidth
+                val shape = RoundedCornerShape(20.dp)
+                val card = Modifier
+                    .width(cardWidth)
+                    .heightIn(max = minOf(maxHeight, if (wide) 560.dp else 620.dp))
+                    .clip(shape)
+                    .background(colors.card)
+                    .border(1.dp, colors.line, shape)
+                    // 点卡片本身不该关窗：把点击消费掉。
+                    .foliaTap { }
 
-                                LoginScene.ACCOUNT -> AccountPane(
-                                    account = active,
-                                    // 只有扫码平台有「重新问一次昵称 / 会员」的接口：
-                                    // Navidrome 与飞牛是自建服务，资料就是你填的那两栏。
-                                    canRefresh = active?.providerId in setOf(
-                                        AccountViewModel.NETEASE_PROVIDER_ID,
-                                        AccountViewModel.KUGOU_PROVIDER_ID,
-                                        AccountViewModel.QQ_PROVIDER_ID,
-                                    ),
-                                    refreshing = state.refreshingProfile,
-                                    onRefresh = {
-                                        active?.let { accountViewModel.refreshProfile(it.providerId) }
-                                    },
-                                    onSignOut = {
-                                        active?.let { accountViewModel.signOut(it.providerId) }
-                                    },
-                                )
-
-                                LoginScene.ACCOUNTLESS -> HintPane(
-                                    text = "这个平台不需要登录：打开就能搜、能播。",
-                                )
-
-                                LoginScene.METHODS -> HintPane(text = "这个平台提供多种登录方式，选择一种开始。")
-                                LoginScene.BROWSER_READY -> HintPane(text = "在浏览器里打开登录页，确认后回到这里。")
-                                LoginScene.PREPARING -> HintPane(text = "正在准备登录…")
-                                LoginScene.CODE -> QrPane(
-                                    qrUrl = state.login.qrUrl,
-                                    qrImage = state.login.qrImage,
-                                    hint = state.login.qrHint ?: "打开手机 App，扫码登录",
-                                    expired = state.login.qrExpired,
-                                    onRefresh = { accountViewModel.refreshQr() },
-                                )
-
-                                LoginScene.BROWSER -> HintPane(text = "等浏览器里确认…")
-                                LoginScene.SCANNED -> HintPane(text = "已扫码，请在手机上确认。")
-                                LoginScene.READING -> HintPane(text = "已确认，正在读取账号…")
-                                LoginScene.CHECKING -> HintPane(text = "账号读到了，正在做登录后检查…")
-                                LoginScene.SETUP -> HintPane(text = "这个平台的配置清单还没做。")
-                                LoginScene.FAILED -> Column {
-                                    HintPane(
-                                        text = state.login.failure?.hint() ?: "登录没有成功",
-                                        tone = colors.error,
-                                        detail = state.login.detail,
-                                    )
-                                    Spacer(Modifier.height(16.dp))
-                                    FoliaTextButton(
-                                        text = "重新填写",
-                                        onClick = { accountViewModel.clearFailure() },
-                                        color = colors.primary,
-                                        container = colors.fill,
-                                        horizontalPadding = 16.dp,
-                                        verticalPadding = 8.dp,
-                                    )
-                                }
-
-                                LoginScene.NONE -> HintPane(text = "左边选一个平台。")
-                            }
-                        }
+                if (wide) {
+                    Row(card) {
+                        PlatformColumn(
+                            rows = rows,
+                            activeProviderId = state.activeProviderId,
+                            chosenId = state.login.providerId,
+                            onChoose = { accountViewModel.openLogin(it) },
+                            modifier = Modifier
+                                .width(212.dp)
+                                .fillMaxHeight()
+                                .background(colors.side),
+                        )
+                        LoginPane(
+                            accountViewModel = accountViewModel,
+                            state = state,
+                            draft = draft,
+                            scene = scene,
+                            active = active,
+                            compact = false,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 20.dp),
+                        )
                     }
+                } else {
+                    LoginPane(
+                        accountViewModel = accountViewModel,
+                        state = state,
+                        draft = draft,
+                        scene = scene,
+                        active = active,
+                        compact = true,
+                        modifier = card.padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 窗口右半边（窄版面时就是整张卡片）：标题、平台那一排、以及当前这一步的内容。
+ *
+ * [compact] 是手机竖屏的版面：平台从左边一列挪到顶上横着滚的一排（sonnet 的 `lie='row'`），
+ * 正文因此能拿到接近整窗的宽度，二维码才有地方放大。
+ */
+@Composable
+private fun LoginPane(
+    accountViewModel: AccountViewModel,
+    state: AccountUiState,
+    draft: NavidromeDraft,
+    scene: LoginScene,
+    active: ProviderAccount?,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FoliaTheme.colors
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = sceneTitle(scene, active),
+                color = colors.primary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            FoliaIconButton(
+                icon = FoliaIcons.Close,
+                contentDescription = "关闭登录窗口",
+                onClick = { accountViewModel.closeLogin() },
+                tint = colors.textTertiary,
+            )
+        }
+
+        if (compact) {
+            Spacer(Modifier.height(8.dp))
+            PlatformStrip(
+                rows = orderRows(state.rows, state.activeProviderId),
+                chosenId = state.login.providerId,
+                onChoose = { accountViewModel.openLogin(it) },
+            )
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
+            Spacer(Modifier.height(14.dp))
+        } else {
+            Spacer(Modifier.height(12.dp))
+        }
+
+        if (state.login.done) {
+            Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    LoginDoneMark()
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "登录成功",
+                        color = colors.primary,
+                        fontSize = FoliaType.rowEmphasis,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            return@Column
+        }
+
+        when (scene) {
+            LoginScene.FORM -> LoginForm(
+                providerId = state.login.providerId,
+                draft = draft,
+                submitting = state.login.submitting,
+                failure = state.login.failure,
+                detail = state.login.detail,
+                onUrl = { value -> accountViewModel.updateDraft { it.copy(url = value) } },
+                onUser = { value -> accountViewModel.updateDraft { it.copy(username = value) } },
+                onPassword = { value -> accountViewModel.updateDraft { it.copy(password = value) } },
+                onSubmit = {
+                    accountViewModel.submitLogin(draft.url, draft.username, draft.password)
+                },
+            )
+
+            LoginScene.ACCOUNT -> AccountPane(
+                account = active,
+                // 只有扫码平台有「重新问一次昵称 / 会员」的接口：
+                // Navidrome 与飞牛是自建服务，资料就是你填的那两栏。
+                canRefresh = active?.providerId in setOf(
+                    AccountViewModel.NETEASE_PROVIDER_ID,
+                    AccountViewModel.KUGOU_PROVIDER_ID,
+                    AccountViewModel.QQ_PROVIDER_ID,
+                ),
+                refreshing = state.refreshingProfile,
+                onRefresh = {
+                    active?.let { accountViewModel.refreshProfile(it.providerId) }
+                },
+                onSignOut = {
+                    active?.let { accountViewModel.signOut(it.providerId) }
+                },
+            )
+
+            LoginScene.ACCOUNTLESS -> HintPane(
+                text = "这个平台不需要登录：打开就能搜、能播。",
+            )
+
+            LoginScene.METHODS -> HintPane(text = "这个平台提供多种登录方式，选择一种开始。")
+            LoginScene.BROWSER_READY -> HintPane(text = "在浏览器里打开登录页，确认后回到这里。")
+            LoginScene.PREPARING -> HintPane(text = "正在准备登录…")
+            LoginScene.CODE -> QrPane(
+                qrUrl = state.login.qrUrl,
+                qrImage = state.login.qrImage,
+                hint = state.login.qrHint ?: "打开手机 App，扫码登录",
+                expired = state.login.qrExpired,
+                // 窄版面把二维码放到 240dp：这一块就是整个窗口的主角，缩手缩脚反而扫不出来。
+                maxSide = if (compact) 240.dp else 220.dp,
+                onRefresh = { accountViewModel.refreshQr() },
+            )
+
+            LoginScene.BROWSER -> HintPane(text = "等浏览器里确认…")
+            LoginScene.SCANNED -> HintPane(text = "已扫码，请在手机上确认。")
+            LoginScene.READING -> HintPane(text = "已确认，正在读取账号…")
+            LoginScene.CHECKING -> HintPane(text = "账号读到了，正在做登录后检查…")
+            LoginScene.SETUP -> HintPane(text = "这个平台的配置清单还没做。")
+            LoginScene.FAILED -> Column {
+                HintPane(
+                    text = state.login.failure?.hint() ?: "登录没有成功",
+                    tone = colors.error,
+                    detail = state.login.detail,
+                )
+                Spacer(Modifier.height(16.dp))
+                FoliaTextButton(
+                    text = "重新填写",
+                    onClick = { accountViewModel.clearFailure() },
+                    color = colors.primary,
+                    container = colors.fill,
+                    horizontalPadding = 16.dp,
+                    verticalPadding = 8.dp,
+                )
+            }
+
+            LoginScene.NONE -> HintPane(text = "选一个平台开始。")
+        }
+    }
+}
+
+/**
+ * 窄版面的平台排（sonnet `PlatformColumn` 的 `lie='row'`）：一行小胶囊，横着滚。
+ *
+ * 每个胶囊只有一个记号 + 名字（36dp 高），选中的填实强调色。比左边一整列省下三分之二宽度，
+ * 省下的都给了二维码。
+ */
+@Composable
+private fun PlatformStrip(
+    rows: List<ProviderAccount>,
+    chosenId: String?,
+    onChoose: (String) -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        rows.forEach { row ->
+            val status = rowStatus(row)
+            val chosen = row.providerId == chosenId
+            val clickable = rowLeadsTo(status) != null
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(if (chosen) colors.fill2 else colors.fill)
+                    .foliaTap(enabled = clickable) { onChoose(row.providerId) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(colors.raise),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = row.displayName.take(1).uppercase(),
+                        color = colors.primary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = row.displayName,
+                    color = when {
+                        chosen -> colors.primary
+                        clickable -> colors.textSecondary
+                        else -> colors.textTertiary
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -268,6 +399,7 @@ private fun QrPane(
     hint: String,
     expired: Boolean,
     onRefresh: () -> Unit,
+    maxSide: Dp = 220.dp,
 ) {
     val colors = FoliaTheme.colors
     // QQ 的二维码是服务端给的 PNG，直接解码；网易云/酷狗给的是文本，本地编码。
@@ -284,32 +416,39 @@ private fun QrPane(
         modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(220.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color.White),
+        // 二维码跟着可用宽度走，但不超过 maxSide：手机上这一块就是窗口的主角，桌面版维持 220dp。
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            when {
-                expired -> Text(
-                    text = "二维码已过期",
-                    color = Color(0xFF888888),
-                    fontSize = 13.sp,
-                )
-                bitmap != null -> Image(
-                    bitmap = bitmap,
-                    contentDescription = "登录二维码",
-                    // QQ 给的是 111px 的二值 PNG，放大时不能让系统做双线性插值：
-                    // 糊掉的二维码手机扫不出来（网易云自己编码的 512px 位图没这个问题）。
-                    filterQuality = if (qrImage != null) FilterQuality.None else FilterQuality.Low,
-                    modifier = Modifier.size(200.dp),
-                )
-                else -> Text(
-                    text = "正在生成二维码…",
-                    color = Color(0xFF888888),
-                    fontSize = 13.sp,
-                )
+            val qrSide = minOf(maxSide, maxWidth)
+            Box(
+                modifier = Modifier
+                    .size(qrSide)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    expired -> Text(
+                        text = "二维码已过期",
+                        color = Color(0xFF888888),
+                        fontSize = 13.sp,
+                    )
+                    bitmap != null -> Image(
+                        bitmap = bitmap,
+                        contentDescription = "登录二维码",
+                        // QQ 给的是 111px 的二值 PNG，放大时不能让系统做双线性插值：
+                        // 糊掉的二维码手机扫不出来（网易云自己编码的 512px 位图没这个问题）。
+                        filterQuality = if (qrImage != null) FilterQuality.None else FilterQuality.Low,
+                        modifier = Modifier.size(qrSide - 20.dp),
+                    )
+                    else -> Text(
+                        text = "正在生成二维码…",
+                        color = Color(0xFF888888),
+                        fontSize = 13.sp,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -340,6 +479,7 @@ private fun PlatformColumn(
     chosenId: String?,
     onChoose: (String) -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val colors = FoliaTheme.colors
     Column(modifier = modifier.padding(vertical = 16.dp)) {
@@ -347,7 +487,7 @@ private fun PlatformColumn(
             text = "平台",
             color = colors.textTertiary,
             fontSize = FoliaType.tag,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 6.dp),
         )
         rows.forEach { row ->
             val status = rowStatus(row)
@@ -356,17 +496,20 @@ private fun PlatformColumn(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = 2.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (chosen) colors.fill else colors.side)
                     .foliaTap(enabled = clickable) { onChoose(row.providerId) }
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                    .padding(
+                        horizontal = if (compact) 6.dp else 8.dp,
+                        vertical = if (compact) 8.dp else 10.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(if (compact) 24.dp else 28.dp)
                         .clip(CircleShape)
                         .background(colors.raise),
                     contentAlignment = Alignment.Center,
@@ -374,7 +517,7 @@ private fun PlatformColumn(
                     Text(
                         text = row.displayName.take(1).uppercase(),
                         color = colors.primary,
-                        fontSize = 13.sp,
+                        fontSize = if (compact) 12.sp else 13.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }

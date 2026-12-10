@@ -100,8 +100,10 @@ import dev.folia.player.ui.kit.sampleCoverFor
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaTheme
 import kotlinx.coroutines.delay
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import dev.folia.player.ui.icons.FoliaIcons
 
 /**
@@ -489,6 +491,7 @@ fun BravaisStage(
         // 卡身没有 pointerInput，点它仍会落到这一层，拖动 / 选卡不受影响。
         val currentPlan = rememberUpdatedState(plan)
         val currentFrame = rememberUpdatedState(frame)
+        val currentTilt = rememberUpdatedState(tilt)
         val currentOnSelect = rememberUpdatedState(onSelectItem)
         // 松手惯性（契约 22 号 §4.1，真源 wallPanMotion.ts）：指数衰减，时间常数 280ms。
         val inertiaScope = rememberCoroutineScope()
@@ -502,6 +505,12 @@ fun BravaisStage(
                         inertiaJob?.cancel()
                         inertiaJob = null
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        // 命中用的几何必须在**按下那一刻**定格：相机补间 / 松手惯性 / 捏合回弹
+                        // 都会在手指按住期间继续移动墙。用抬起时的 rect 去配按下的点，
+                        // 就是「点这里、展开的是隔壁那张」——墙在动的时候尤其明显。
+                        val pressedPlan = currentPlan.value
+                        val pressedFrame = currentFrame.value
+                        val pressedTilt = currentTilt.value
                         // 指针表 + 按下顺序：捏合取「最早按下的两根」，第三根不换锚点（契约 §4.3）。
                         val pointerOrder = mutableListOf(down.id)
                         val positions = mutableMapOf(down.id to down.position)
@@ -641,12 +650,21 @@ fun BravaisStage(
 
                         // 非拖非捏才算点击：命中磁贴（点在缝上不算）。
                         if (!dragging && !pinching) {
-                            val x = down.position.x / density
-                            val y = down.position.y / density
-                            val f = currentFrame.value
+                            // 墙层整体绕「缝右缘 + 视口半高」转了 pressedTilt 度（graphicsLayer），
+                            // 而手势层不在那个旋转里。不把点反向旋回去，倾斜越狠、离轴越远偏得越多
+                            // （艺人墙 -10° 在屏幕边缘能差出小半张卡）。
+                            val tap = unrotateForHit(
+                                point = Offset(down.position.x / density, down.position.y / density),
+                                tiltDeg = pressedTilt,
+                                pivotX = pressedFrame.tiltPivotX,
+                                pivotY = pressedFrame.tiltPivotY,
+                            )
+                            val x = tap.x
+                            val y = tap.y
+                            val f = pressedFrame
                             val inSeam = f.seamVisible && x >= f.seamLeft && x <= f.seamLeft + f.seamWidth
                             if (!inSeam) {
-                                val tiles = currentPlan.value.left + currentPlan.value.right
+                                val tiles = pressedPlan.left + pressedPlan.right
                                 val hit = tiles.lastOrNull { it.card != null && it.rect.contains(Offset(x, y)) }
                                 val card = hit?.card
                                 // 展开卡右下角的「播放」按钮（手势层盖在墙之上，命中在这里判）。
@@ -844,6 +862,26 @@ private const val EXPANDED_PILL_HEIGHT = 44f
 private const val EXPANDED_PILL_WIDTH = 92f
 private const val EXPANDED_PILL_RIGHT = 24f
 private const val EXPANDED_PILL_BOTTOM = 24f
+
+/**
+ * 屏幕 dp → 墙自己的坐标 dp：把整层的 `rotationZ` 反向转回去。
+ *
+ * 绘制时两层墙一起被转了 [tiltDeg]（origin 在 `tiltPivot`），但手势层不在那个旋转里，
+ * 它拿到的是原始屏幕坐标。tile 的 `rect` 是「旋转前」的坐标，所以命中前必须先反旋转，
+ * 否则倾斜的墙（集合 -4°、艺人 -10°）越靠边点得越偏。
+ */
+private fun unrotateForHit(point: Offset, tiltDeg: Float, pivotX: Float, pivotY: Float): Offset {
+    if (tiltDeg == 0f) return point
+    val rad = Math.toRadians(-tiltDeg.toDouble())
+    val c = cos(rad).toFloat()
+    val s = sin(rad).toFloat()
+    val dx = point.x - pivotX
+    val dy = point.y - pivotY
+    return Offset(
+        x = pivotX + dx * c - dy * s,
+        y = pivotY + dx * s + dy * c,
+    )
+}
 
 /**
  * 世界场的裁剪：只排视口里的块（外加 overscan），块内 12 个 slot 按模板落位、按锚点分左右。

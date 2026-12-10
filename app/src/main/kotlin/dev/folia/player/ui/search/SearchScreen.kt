@@ -2,6 +2,7 @@ package dev.folia.player.ui.search
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -41,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -109,128 +112,161 @@ fun SearchScreen(
 
     val q = query.text.trim()
 
-    Column(modifier = modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Spacer(Modifier.height(FoliaSpacing.md))
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            IconButton(onClick = onBack) {
-                Icon(FoliaIcons.ArrowBack, "返回", tint = colors.primary)
-            }
-            Spacer(Modifier.width(8.dp))
-            TextField(
-                value = query,
-                onValueChange = {
-                    query = it
-                    viewModel.onQueryChange(it.text, tracks)
-                },
-                placeholder = {
-                    Text(
-                        if (state.sourceId == SearchWorkspaceViewModel.SOURCE_LOCAL) "搜索本地曲库" else "搜索单曲、歌手、专辑",
-                        fontSize = 13.sp,
-                        color = colors.textTertiary,
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        FoliaIcons.Search,
-                        "搜索",
-                        tint = colors.textTertiary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                trailingIcon = {
-                    if (query.text.isNotEmpty()) {
-                        IconButton(onClick = {
-                            query = TextFieldValue("")
-                            viewModel.onQueryChange("", tracks)
-                        }) {
-                            Icon(
-                                FoliaIcons.Close,
-                                "清空",
-                                tint = colors.textTertiary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(50),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = colors.fill,
-                    unfocusedContainerColor = colors.fill,
-                    focusedTextColor = colors.primary,
-                    unfocusedTextColor = colors.primary,
-                    cursorColor = colors.primary,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            // 纸面：搜索层是整块压在主界面上的（契约 12 §2.3 的覆盖层）。原来是纯透明，
+            // 底下歌单墙的封面直接透上来，字全压在图上；而且透明的根节点不参与命中测试，
+            // 手指落在两行之间的空白处，动的还是下面的墙 —— 这就是"两层互相打架"。
+            .background(colors.background)
+            // 顶部一道很淡的强调色：纸面有厚度，不至于是一块死板的纯色。
+            .background(
+                Brush.verticalGradient(
+                    0f to colors.accent.copy(alpha = 0.12f),
+                    0.45f to Color.Transparent,
                 ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(
-                    onSearch = { viewModel.submit(query.text, tracks) },
-                ),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
             )
-        }
-
-        // L4：在线账号失效时，先在最上面说清楚，别让用户以为只是「搜不到」。
-        if (expiredProviderIds.isNotEmpty()) {
-            Spacer(Modifier.height(FoliaSpacing.sm))
-            ExpiredBanner(onRelogin = onRelogin)
-        }
-
-        Spacer(Modifier.height(FoliaSpacing.sm))
-        // 来源排（searchSources.ts）：横向可滚，全部 → 平台 → 本地。
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs)) {
-            items(sources, key = { it.id }) { source ->
-                SourcePill(
-                    label = source.label,
-                    selected = state.sourceId == source.id,
-                    onClick = { viewModel.setSource(source.id) },
+            // 空白处吃掉点击与拖动，别漏给底下的墙。
+            .foliaTap { },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(horizontal = 20.dp),
+        ) {
+            Spacer(Modifier.height(FoliaSpacing.md))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                IconButton(onClick = onBack) {
+                    Icon(FoliaIcons.ArrowBack, "返回", tint = colors.primary)
+                }
+                Spacer(Modifier.width(8.dp))
+                TextField(
+                    value = query,
+                    onValueChange = {
+                        query = it
+                        viewModel.onQueryChange(it.text, tracks)
+                    },
+                    placeholder = {
+                        Text(
+                            if (state.sourceId == SearchWorkspaceViewModel.SOURCE_LOCAL) "搜索本地曲库" else "搜索单曲、歌手、专辑",
+                            fontSize = 13.sp,
+                            color = colors.textTertiary,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            FoliaIcons.Search,
+                            "搜索",
+                            tint = colors.textTertiary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    trailingIcon = {
+                        if (query.text.isNotEmpty()) {
+                            IconButton(onClick = {
+                                query = TextFieldValue("")
+                                viewModel.onQueryChange("", tracks)
+                            }) {
+                                Icon(
+                                    FoliaIcons.Close,
+                                    "清空",
+                                    tint = colors.textTertiary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(50),
+                    colors = TextFieldDefaults.colors(
+                        // 纸面已经是不透明的深底，输入框再用 7% 的白会糊成一片；
+                        // 提到 12%，它才看得出是个"可以按进去"的框。
+                        focusedContainerColor = colors.fill2,
+                        unfocusedContainerColor = colors.fill2,
+                        focusedTextColor = colors.primary,
+                        unfocusedTextColor = colors.primary,
+                        cursorColor = colors.primary,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = { viewModel.submit(query.text, tracks) },
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
                 )
             }
-        }
 
-        // 种类排：只有多于一种时才出现（sonnet 的规则；当前平台只声明单曲）。
-        val kinds = viewModel.kindsOf(state.sourceId)
-        if (kinds.size > 1) {
-            Spacer(Modifier.height(FoliaSpacing.xs))
+            // L4：在线账号失效时，先在最上面说清楚，别让用户以为只是「搜不到」。
+            if (expiredProviderIds.isNotEmpty()) {
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                ExpiredBanner(onRelogin = onRelogin)
+            }
+
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            // 来源排（searchSources.ts）：横向可滚，全部 → 平台 → 本地。
             LazyRow(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs)) {
-                items(kinds, key = { it.id }) { kind ->
+                items(sources, key = { it.id }) { source ->
                     SourcePill(
-                        label = kind.label,
-                        selected = state.kind == kind,
-                        onClick = { viewModel.setKind(kind) },
+                        label = source.label,
+                        selected = state.sourceId == source.id,
+                        onClick = { viewModel.setSource(source.id) },
                     )
                 }
             }
-        }
 
-        Spacer(Modifier.height(FoliaSpacing.sm))
-        if (q.isEmpty()) {
-            HistorySection(
-                history = history,
-                onPick = { word ->
-                    query = TextFieldValue(word)
-                    viewModel.submit(word, tracks)
-                },
-                onRemove = viewModel::removeHistory,
-                onClear = viewModel::clearHistory,
+            // 种类排：只有多于一种时才出现（sonnet 的规则；当前平台只声明单曲）。
+            val kinds = viewModel.kindsOf(state.sourceId)
+            if (kinds.size > 1) {
+                Spacer(Modifier.height(FoliaSpacing.xs))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs)) {
+                    items(kinds, key = { it.id }) { kind ->
+                        SourcePill(
+                            label = kind.label,
+                            selected = state.kind == kind,
+                            onClick = { viewModel.setKind(kind) },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            // 页头与结果之间一条发丝线：没有它，纸面和列表糊成一片，滚动时看不出边界。
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(colors.line),
             )
-            return@Column
-        }
+            Spacer(Modifier.height(FoliaSpacing.xs))
+            if (q.isEmpty()) {
+                HistorySection(
+                    history = history,
+                    onPick = { word ->
+                        query = TextFieldValue(word)
+                        viewModel.submit(word, tracks)
+                    },
+                    onRemove = viewModel::removeHistory,
+                    onClear = viewModel::clearHistory,
+                )
+                return@Column
+            }
 
-        Results(
-            state = state,
-            preparingTitle = preparingTitle,
-            playbackError = onlineError,
-            onPick = onPick,
-            onOpenArtist = onOpenArtist,
-            onPlayOnline = onPlayOnline,
-            onLoadMore = viewModel::loadMore,
-            expiredProviderIds = expiredProviderIds,
-            onEnqueue = onEnqueue,
-            onSaveToPlaylist = onSaveToPlaylist,
-            onCollect = onCollect,
-        )
+            Results(
+                state = state,
+                preparingTitle = preparingTitle,
+                playbackError = onlineError,
+                onPick = onPick,
+                onOpenArtist = onOpenArtist,
+                onPlayOnline = onPlayOnline,
+                onLoadMore = viewModel::loadMore,
+                expiredProviderIds = expiredProviderIds,
+                onEnqueue = onEnqueue,
+                onSaveToPlaylist = onSaveToPlaylist,
+                onCollect = onCollect,
+            )
+        }
     }
 }
 
@@ -285,7 +321,7 @@ private fun HistorySection(
         )
     }
     LazyColumn {
-        itemsIndexed(history, key = { _, word -> word }) { _, word ->
+        itemsIndexed(history, key = { index, word -> "$index:$word" }) { _, word ->
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -389,7 +425,7 @@ private fun Results(
         if (state.sourceId == SearchWorkspaceViewModel.SOURCE_ALL) {
             // 混排：本地 / 在线交替，角标标明来源（本地先出，在线到达后插进来）。
             val rows = interleaveRows(state.local, state.online)
-            itemsIndexed(rows, key = { _, row -> row.key }) { _, row ->
+            itemsIndexed(rows, key = { index, row -> "$index:${row.key}" }) { _, row ->
                 when (row) {
                     is SearchRow.Local -> LocalRow(
                         track = row.track,
@@ -412,7 +448,7 @@ private fun Results(
             if (state.local.isEmpty()) {
                 item { EmptyHint("本地曲库里没有匹配") }
             }
-            items(state.local, key = { it.id }) { track ->
+            itemsIndexed(state.local, key = { index, track -> "$index:${track.id}" }) { _, track ->
                 LocalRow(
                     track = track,
                     onPick = onPick,
@@ -427,7 +463,7 @@ private fun Results(
             if (state.online.isEmpty()) {
                 item { EmptyHint(if (state.loading) "搜索中…" else "没有匹配的单曲") }
             }
-            items(state.online, key = { "${it.sourceRef.providerId}:${it.id}" }) { song ->
+            itemsIndexed(state.online, key = { index, song -> "$index:${song.sourceRef.providerId}:${song.id}" }) { _, song ->
                 OnlineRow(
                     song = song,
                     onPlay = onPlayOnline,

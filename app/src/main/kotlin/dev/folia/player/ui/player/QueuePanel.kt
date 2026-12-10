@@ -117,7 +117,9 @@ fun QueuePanel(
         }
 
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            itemsIndexed(queue, key = { _, track -> track.id }) { index, track ->
+            // 同一首可以入队两次：key 必须带位置，只用 track.id 会让 LazyColumn 抛
+            // "Key was already used" —— 那是当场闪退，不是画错。
+            itemsIndexed(queue, key = { index, track -> "$index:${track.id}" }) { index, track ->
                 QueueRow(
                     track = track,
                     isCurrent = index == currentIndex,

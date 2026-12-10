@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.folia.domain.repository.SettingsRepository
+import dev.folia.player.integration.RunLog
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -25,8 +26,20 @@ class SettingsViewModel @Inject constructor(
         emptyMap(),
     )
 
-    fun set(key: String, value: String) = viewModelScope.launch { repo.set(key, value) }
+    fun set(key: String, value: String) {
+        // 运行日志是「开关即生效」的：不等 DataStore 回写，先切换内存缓冲，
+        // 否则用户打开开关后马上复现问题，头几秒的事件会漏掉。
+        if (key == ENABLE_RUN_LOG) RunLog.setEnabled(value == "true")
+        viewModelScope.launch { repo.set(key, value) }
+    }
 
     /** 批量写（配置码导入）：一次落盘，避免逐条写触发多次重组。 */
-    fun setAll(entries: Map<String, String>) = viewModelScope.launch { repo.setAll(entries) }
+    fun setAll(entries: Map<String, String>) {
+        entries[ENABLE_RUN_LOG]?.let { RunLog.setEnabled(it == "true") }
+        viewModelScope.launch { repo.setAll(entries) }
+    }
+
+    private companion object {
+        const val ENABLE_RUN_LOG = "enable_run_log"
+    }
 }
