@@ -81,6 +81,51 @@ interface OnlineLyricsProvider {
 }
 
 /**
+ * 平台的「推荐」：每日推荐、私人 FM、推荐歌单（`capabilities.recommendations` 对应的部分）。
+ *
+ * 对应 sonnet `OnlineRecommendationProvider`（`types:1300-1330`）里触屏端用得到的三项；
+ * 日推历史、不喜欢、偏好这些先不做——没有对应界面，做了也是死接口。
+ *
+ * 三个方法都约定：**失败抛 [OnlineProviderError]，没内容返回空表**。调用方据此决定
+ * 「显示原因」还是「这次没有推荐」，不会把一次网络失败伪装成「平台没有推荐」。
+ */
+interface OnlineRecommendationProvider {
+    /** 每日推荐（网易云 / QQ 是 30 首，酷狗给多少算多少）。未登录时会抛 `auth-required`。 */
+    suspend fun dailySongs(): List<OnlineSong>
+
+    /**
+     * 私人 FM 的一批（十几到几十首）。[exclude] 是队列里已有的歌（`providerId:mediaId`），
+     * 结果会尽量去重——FM 是持续补歌的，同一首在队列里出现两次没有意义。
+     */
+    suspend fun personalFm(exclude: Set<String> = emptySet()): List<OnlineSong>
+
+    /** 推荐歌单（电台页的「推荐歌单」一排）。 */
+    suspend fun recommendedPlaylists(limit: Int = 12): List<OnlinePlaylist>
+}
+
+/**
+ * 平台侧的「红心」（`capabilities.likes`）。
+ *
+ * 与本地收藏是两件事：本地收藏只在本机有效，红心是把喜好写回平台。
+ * 所以只有真的能写的平台才实现它（目前是飞牛），没实现的平台界面上那颗心是压暗的，
+ * 而不是点了亮一下、重启就灭。
+ *
+ * 约定：**幂等**。重复收藏 / 重复取消都不该报错——用户连点两下不该看到一句失败。
+ */
+interface OnlineLikeProvider {
+    /** 收藏 / 取消收藏一首。[mediaId] 是平台侧 id（飞牛就是曲目 GUID）。 */
+    suspend fun setLiked(mediaId: String, liked: Boolean)
+
+    /**
+     * 已收藏的曲目 id（一页，够点亮界面上那些心就行）。
+     *
+     * 不做全量：几万首的曲库翻完要好几十个请求，而红心只需要「现在这首收藏过没有」。
+     * 翻页由调用方按需再来，这里只给第一批。
+     */
+    suspend fun likedIds(limit: Int = 300): Set<String>
+}
+
+/**
  * 封面兜底（**全平台唯一**的一套契约）。
  *
  * 列表类接口（云歌单 / 收藏歌单 / 歌单详情）经常只回歌名、歌手、hash，把专辑与封面裁掉：
@@ -109,6 +154,12 @@ interface OnlineMusicProvider {
 
     /** 平台侧歌单；`null` = 这个平台不提供（界面的「歌单」墙就不会去问它）。 */
     val library: OnlineLibraryProvider? get() = null
+
+    /** 推荐（每日 / 私人 FM / 推荐歌单）；`null` = 这个平台没有推荐，推荐页签不会给它卡。 */
+    val recommendations: OnlineRecommendationProvider? get() = null
+
+    /** 红心；`null` = 这个平台不能写收藏（界面上那颗心压暗，不假装能点）。 */
+    val likes: OnlineLikeProvider? get() = null
 
     /**
      * 封面兜底；`null` = 列表接口本来就带封面、不需要补（如 Navidrome 的 coverArt）。
@@ -161,6 +212,21 @@ interface OnlineMusicFacade {
         limit: Int = 300,
         offset: Int = 0,
     ): OnlinePage<OnlineSong>
+
+    /** 每日推荐；平台不支持或未登录时返回空表（推荐页签不该因为一个平台失败而整面空）。 */
+    suspend fun dailySongs(providerId: String): List<OnlineSong>
+
+    /** 私人 FM 的一批；[exclude] 是队列里已有的 `providerId:mediaId`。 */
+    suspend fun personalFm(providerId: String, exclude: Set<String> = emptySet()): List<OnlineSong>
+
+    /** 推荐歌单；平台不支持时返回空表。 */
+    suspend fun recommendedPlaylists(providerId: String, limit: Int = 12): List<OnlinePlaylist>
+
+    /** 写红心；平台不支持时抛 `unsupported`（界面本来就不该给它入口）。 */
+    suspend fun setLiked(providerId: String, mediaId: String, liked: Boolean)
+
+    /** 平台侧已收藏的曲目 id；不支持 / 未登录时返回空表（界面只是少点亮几颗心）。 */
+    suspend fun likedIds(providerId: String, limit: Int = 300): Set<String>
 }
 
 /**

@@ -90,6 +90,7 @@ import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import kotlinx.coroutines.launch
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 设置页（复刻 sonnet `SettingsModal.tsx` 的紧凑档）。
@@ -260,6 +261,8 @@ fun SettingsScreen(
                                     )
                                 }
 
+                                "lx-sources" -> LxSourceSettings()
+
                                 "help" -> dev.folia.player.ui.settings.help.HelpPage()
 
                                 else -> SpecList(
@@ -320,13 +323,13 @@ private fun SettingsTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
     ) {
-        SettingsBarButton(icon = Icons.Filled.Menu, description = "设置分类", onClick = onMenu)
+        SettingsBarButton(icon = FoliaIcons.Menu, description = "设置分类", onClick = onMenu)
         SettingsSearchField(
             query = query,
             onQueryChange = onQueryChange,
             modifier = Modifier.weight(1f),
         )
-        SettingsBarButton(icon = Icons.Filled.Close, description = "关闭设置", onClick = onClose)
+        SettingsBarButton(icon = FoliaIcons.Close, description = "关闭设置", onClick = onClose)
     }
 }
 
@@ -372,7 +375,7 @@ private fun SettingsSearchField(
         horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
     ) {
         Icon(
-            imageVector = Icons.Filled.Search,
+            imageVector = FoliaIcons.Search,
             contentDescription = null,
             tint = colors.textTertiary,
             modifier = Modifier.size(FoliaControl.searchIcon),
@@ -403,7 +406,7 @@ private fun SettingsSearchField(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Close,
+                    imageVector = FoliaIcons.Close,
                     contentDescription = "清除搜索",
                     tint = colors.textTertiary,
                     modifier = Modifier.size(FoliaControl.searchIcon),

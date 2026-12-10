@@ -36,6 +36,7 @@ import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.util.formatTime
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 底部播放条（对应设计稿第一张图）。
@@ -133,7 +134,7 @@ fun FloatingPlayerControls(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                imageVector = if (playing) FoliaIcons.Pause else FoliaIcons.PlayArrow,
                 contentDescription = if (playing) "暂停" else "播放",
                 tint = playTint,
                 modifier = Modifier.size(28.dp),

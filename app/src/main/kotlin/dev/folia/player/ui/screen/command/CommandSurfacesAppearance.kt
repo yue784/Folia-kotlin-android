@@ -34,6 +34,7 @@ import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 外观类 surface：海报叠色与 Bravais 墙面。
@@ -239,7 +240,7 @@ private fun PickerRow(
         }
         if (selected) {
             Icon(
-                imageVector = Icons.Filled.Check,
+                imageVector = FoliaIcons.Check,
                 contentDescription = null,
                 tint = colors.accent,
                 modifier = Modifier.size(16.dp),

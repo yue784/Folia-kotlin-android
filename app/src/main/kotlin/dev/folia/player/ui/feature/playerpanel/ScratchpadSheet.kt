@@ -48,6 +48,7 @@ import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import kotlinx.coroutines.flow.Flow
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 速记簿（契约 06 附决策 3 / 契约 01 scratchpad）。
@@ -160,7 +161,7 @@ fun ScratchpadSheet(
                         )
                     }
                     FoliaIconButton(
-                        icon = Icons.Filled.Close,
+                        icon = FoliaIcons.Close,
                         contentDescription = "关闭速记簿",
                         onClick = onDismiss,
                         size = 28.dp,

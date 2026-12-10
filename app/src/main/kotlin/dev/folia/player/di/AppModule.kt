@@ -22,11 +22,18 @@ import dev.folia.data.DataStoreSettingsRepository
 import dev.folia.data.DataStoreThemeRepository
 import dev.folia.data.MediaStoreMusicLibrary
 import dev.folia.data.online.EncryptedAudioCache
+import dev.folia.data.online.FeiniuApi
+import dev.folia.data.online.FeiniuProvider
+import dev.folia.data.online.FeiniuSessionStore
 import dev.folia.data.online.KugouAccountStore
 import dev.folia.data.online.KugouAppAuth
 import dev.folia.data.online.KugouDeviceIdentity
 import dev.folia.data.online.KugouDeviceRegistry
 import dev.folia.data.online.KugouProvider
+import dev.folia.data.online.LxMusicProvider
+import dev.folia.data.online.lx.LxScriptRuntime
+import dev.folia.data.online.lx.LxSourceManager
+import dev.folia.data.online.lx.LxSourceStore
 import dev.folia.data.online.KugouQrLogin
 import dev.folia.data.online.KugouUserApi
 import dev.folia.data.online.NeteaseProvider
@@ -53,6 +60,7 @@ import dev.folia.domain.repository.OnlineAudioResolver
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.OnlineProviderRegistry
 import dev.folia.domain.repository.OnlineTrackUri
+import dev.folia.domain.repository.ResolvedAudio
 import dev.folia.domain.repository.PlaybackRestoreStore
 import dev.folia.domain.repository.PlayerController
 import dev.folia.domain.repository.PlaylistRepository
@@ -69,6 +77,7 @@ import dev.folia.player.integration.CoverLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import javax.inject.Singleton
 
@@ -91,7 +100,26 @@ object AppModule {
         @ApplicationContext context: Context,
         onlineResolver: OnlineAudioResolver,
         audioCache: EncryptedAudioCache,
-    ): Media3Player = Media3Player(context, onlineResolver, audioCache)
+        settings: SettingsRepository,
+        @ApplicationScope scope: CoroutineScope,
+    ): Media3Player {
+        val player = Media3Player(context, onlineResolver, audioCache)
+        /*
+         * 两条「跟着设置走」的开关在这里落地，而不是放在 Activity / 设置页：
+         *  - 缓存开关必须对后台下载也成立（用户拨完就切走，在飞的下载要立刻停）；
+         *  - 焦点策略要在第一次出声之前就位，不能等谁打开过设置页。
+         *
+         * 缺省都是开，与 SettingsSchema 的 default 一致：没写过的安装就是开缓存、
+         * 不抢焦点（sonnet 的 v2 key 与 mixWithOtherAudio 也是这个默认）。
+         */
+        scope.launch {
+            settings.values.collect { values ->
+                audioCache.setEnabled(values["enable_media_cache"] != "false")
+                player.setMixWithOtherAudio(values["mix_with_other_audio"] != "false")
+            }
+        }
+        return player
+    }
 
     @Provides
     @Singleton
@@ -181,7 +209,7 @@ object AppModule {
 
         cache.cachedFile(fileName)?.let { file ->
             cache.touch(fileName)
-            return@OnlineAudioResolver Uri.fromFile(file).toString()
+            return@OnlineAudioResolver ResolvedAudio(Uri.fromFile(file).toString())
         }
 
         val song = OnlineSong(
@@ -194,15 +222,36 @@ object AppModule {
                 providerData = ref.extra,
             ),
         )
-        val url = runBlocking { runCatching { facade.resolveAudioSource(song).url }.getOrNull() }
+        val source = runBlocking { runCatching { facade.resolveAudioSource(song) }.getOrNull() }
             ?: return@OnlineAudioResolver null
         // 不等待：起播优先。缓存另取 320k 地址（不跟播放的无损地址共用），
-        // 且只在非计费网络下才真正发起下载。
-        cache.storeAsync(fileName) {
-            runCatching { facade.resolveCacheAudioSource(song)?.url }.getOrNull()
-        }
-        url
+        // 且只在非计费网络下才真正发起下载。头的来源与播放一致：自建服务（飞牛）
+        // 的串流要靠 Cookie 才认，缓存不带同一份头会一直拿 401。
+        cache.storeAsync(
+            fileName,
+            { runCatching { facade.resolveCacheAudioSource(song)?.url }.getOrNull() },
+            source.headers,
+        )
+        ResolvedAudio(source.url, source.headers)
     }
+
+    /** 自定义音源（洛雪 JS）：脚本落盘。 */
+    @Provides
+    @Singleton
+    fun provideLxSourceStore(@ApplicationContext context: Context): LxSourceStore = LxSourceStore(context)
+
+    /** 音源运行环境（WebView 当 JS 引擎）：一个进程一个，脚本只加载当前在用的那一份。 */
+    @Provides
+    @Singleton
+    fun provideLxScriptRuntime(@ApplicationContext context: Context): LxScriptRuntime = LxScriptRuntime(context)
+
+    @Provides
+    @Singleton
+    fun provideLxSourceManager(
+        store: LxSourceStore,
+        runtime: LxScriptRuntime,
+        @ApplicationScope scope: CoroutineScope,
+    ): LxSourceManager = LxSourceManager(store, runtime, scope)
 
     @Provides
     @Singleton
@@ -214,6 +263,9 @@ object AppModule {
         kugouAuth: KugouAppAuth,
         neteaseSession: NeteaseSessionStore,
         qqSession: QqSessionStore,
+        feiniuSessions: FeiniuSessionStore,
+        feiniuApi: FeiniuApi,
+        lxSources: LxSourceManager,
     ): OnlineMusicFacade {
         // 两个在线平台的登录态在这里接进搜索/取流：酷狗用 token 扩大搜索可见范围，
         // 网易云用 Cookie 把取流从 96kbps 试听档提到 320k / 无损。
@@ -224,6 +276,10 @@ object AppModule {
         // Navidrome 一直注册着（设置页要能配置它），没配置时 isReadyForUse 为假，
         // 不出现在搜索来源里——见 NavidromeProvider 的说明。
         OnlineProviderRegistry.register(NavidromeProvider(navidrome))
+        // 飞牛：自建 NAS，登录之后才「可用」（未登录不会出现在搜索来源里，但账户行还在）。
+        OnlineProviderRegistry.register(FeiniuProvider(feiniuSessions, feiniuApi))
+        // 洛雪音源：免登录，读各家网页端的公开接口（当前接的是酷我）。
+        OnlineProviderRegistry.register(LxMusicProvider(lxSources))
         return OnlineMusicRepository()
     }
 
@@ -303,6 +359,16 @@ object AppModule {
         device: KugouDeviceIdentity,
         account: KugouAccountStore,
     ): KugouAppAuth = KugouAppAuth(device, account)
+
+    /** 飞牛登录态（地址 + music-token）：密码登录成功后落盘，冷启动同步读回。 */
+    @Provides
+    @Singleton
+    fun provideFeiniuSessionStore(@ApplicationContext context: Context): FeiniuSessionStore =
+        FeiniuSessionStore(context)
+
+    @Provides
+    @Singleton
+    fun provideFeiniuApi(sessions: FeiniuSessionStore): FeiniuApi = FeiniuApi(sessions)
 
     /** QQ 音乐登录态（整串 Cookie）：扫码成功后落盘，冷启动同步读回。 */
     @Provides

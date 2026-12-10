@@ -36,6 +36,7 @@ import dev.folia.player.state.home.HomeCard
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 首页网格卡片（Grid3DSlider.tsx:836-885 逐条对应）。
@@ -78,7 +79,7 @@ private fun CardCover(
         } else {
             Box(Modifier.fillMaxSize().background(FoliaTheme.colors.coverPlaceholder), contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = Icons.Filled.Album,
+                    imageVector = FoliaIcons.Album,
                     contentDescription = null,
                     tint = FoliaTheme.colors.primary.copy(alpha = 0.2f),
                     modifier = Modifier.size(64.dp),

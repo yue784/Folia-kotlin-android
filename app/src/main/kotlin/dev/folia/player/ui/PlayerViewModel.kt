@@ -17,8 +17,10 @@ import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.domain.repository.PlaybackRestoreStore
 import dev.folia.domain.repository.PlayerController
 import dev.folia.domain.repository.PlaylistRepository
+import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.QueueController
 import dev.folia.domain.repository.RestoreState
+import dev.folia.domain.repository.RestoreTrack
 import dev.folia.domain.repository.SettingsRepository
 import dev.folia.domain.repository.ScratchpadRepository
 import dev.folia.player.integration.CoverLoader
@@ -30,8 +32,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -61,12 +66,34 @@ class PlayerViewModel @Inject constructor(
     private val coverLoader: CoverLoader,
     private val scratchpad: ScratchpadRepository,
     private val settings: SettingsRepository,
+    /** 私人 FM 要按平台现要歌（推荐接口在数据层，由门面统一补封面 / 吞单平台失败）。 */
+    private val online: OnlineMusicFacade,
 ) : ViewModel() {
 
     val snapshot: StateFlow<PlaybackSnapshot> = player.snapshot
 
     /** 只读队列镜像（来自 QueueController）。 */
     val queue: StateFlow<List<Track>> = queueController.queue
+
+    /**
+     * 私人 FM 会话：非 null 表示「现在这条队列是电台」。
+     *
+     * 电台不是普通歌单——队列播到快见底时要向平台再要一批（[watchFmRefill]），
+     * 而点开任何一张歌单 / 搜索结果都会结束它（见 [leaveFm]）。
+     */
+    data class FmState(
+        val providerId: String,
+        val label: String,
+        val loading: Boolean = false,
+        val error: String? = null,
+    )
+
+    private val _fm = MutableStateFlow<FmState?>(null)
+    val fm: StateFlow<FmState?> = _fm.asStateFlow()
+
+    /** FM 的续歌协程与「正在要歌」闸门：同一时刻只发一次请求。 */
+    private var fmJob: Job? = null
+    private var fmRefilling = false
 
     /** 曲库快照：来自共享的 [LibraryCatalog]，首页 / 搜索 / 播放读同一份。 */
     val tracks: StateFlow<List<Track>> = catalog.tracks
@@ -77,11 +104,26 @@ class PlayerViewModel @Inject constructor(
     private val _volume = MutableStateFlow(1.0f)
     val volume: StateFlow<Float> = _volume.asStateFlow()
 
-    private var restoredOnce = false
+    /** 上次现场是否已经处理过：在这之前不写盘，免得空队列先把存档抹掉。 */
+    private var restoreDone = false
 
-    val favoriteIds: StateFlow<Set<String>> = favorites.favoriteIds.stateIn(
-        viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet(),
-    )
+    /**
+     * 平台侧红心的本地投影：值同样是队列里的 track id（`online:<平台>:<mediaId>`）。
+     *
+     * 为什么不在本地收藏表里存：那是「本机喜欢」，与「NAS 上真的收藏了」是两件事。
+     * 分开存，取消收藏时不会留下一条指向本机不存在的曲目的幽灵记录。
+     *
+     * 声明在 [favoriteIds] 之前：后者在初始化时就要读到它（Kotlin 的属性按书写顺序赋值）。
+     */
+    private val onlineLikedIds = MutableStateFlow<Set<String>>(emptySet())
+
+    /** 哪些平台的红心已经拉过一次；[likesLoading] 防止连续切歌时并发重复拉。 */
+    private val likesLoadedProviders = mutableSetOf<String>()
+    private var likesLoading = false
+
+    val favoriteIds: StateFlow<Set<String>> =
+        combine(favorites.favoriteIds, onlineLikedIds) { local, remote -> local + remote }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     /** 全部便签（曲目 id → 文本）：列表页打「有便签」标记、播放页判断有没有内容。 */
     val scratchpadNotes: StateFlow<Map<String, String>> = scratchpad.notes.stateIn(
@@ -166,26 +208,21 @@ class PlayerViewModel @Inject constructor(
     }
 
     init {
-        // 进程重启后回到上次位置：监听状态与队列，节流落盘（G8）。
+        // 进程重启后先把上次的现场摆回去，再开始记录新的现场。
+        // 顺序不能反：先开记录的话，启动瞬间那条「空队列」会立刻把存档抹掉。
         viewModelScope.launch {
-            combine(player.snapshot, queueController.queue) { s, q -> s to q }
-                .debounce(RESTORE_PERSIST_DEBOUNCE_MS)
-                .collect { (s, q) ->
-                    when (s.status) {
-                        PlaybackStatus.PLAYING, PlaybackStatus.PAUSED -> {
-                            if (q.isEmpty()) restore.clear()
-                            else restore.save(
-                                RestoreState(
-                                    trackIds = q.map { it.id },
-                                    index = s.queueIndex.coerceIn(0, q.size - 1),
-                                    positionMs = s.positionMs,
-                                    repeatMode = s.repeatMode,
-                                ),
-                            )
-                        }
-                        else -> Unit
-                    }
-                }
+            restoreLastSession()
+            persistPlayback()
+        }
+    }
+
+    init {
+        // 第一次播到某个平台的在线歌时，把那边的收藏拉一遍，把心点亮。
+        // 放在「当前曲」上而不是启动时：没登录 / 没播过在线歌的用户不该为此多付一次请求。
+        viewModelScope.launch {
+            snapshot.map { it.currentTrack }.distinctUntilChanged().collect { track ->
+                loadLikesIfNeeded(track)
+            }
         }
     }
 
@@ -195,21 +232,16 @@ class PlayerViewModel @Inject constructor(
     /** 开/关媒体库变更监听（设置 `local_library_auto_scan`）。 */
     fun setAutoScan(enabled: Boolean) = catalog.setAutoScan(enabled)
 
-    /** 读媒体库（共享目录）；成功后首次恢复上次播放位置。权限缺失时保持空列表，不崩溃。 */
+    /** 读媒体库（共享目录）。恢复上次现场不再挂在这里：它跟「扫没扫描到本地歌」无关。 */
     fun refreshLibrary() {
         if (catalog.scanning.value) return
-        viewModelScope.launch {
-            catalog.refresh()
-            if (!restoredOnce) {
-                restoredOnce = true
-                restoreIfNeeded()
-            }
-        }
+        viewModelScope.launch { catalog.refresh() }
     }
 
     fun playAt(index: Int) {
         val list = _tracksSnapshot()
         if (index !in list.indices) return
+        leaveFm()
         clearOnlinePreparing()
         player.setQueue(list, index)
     }
@@ -217,6 +249,7 @@ class PlayerViewModel @Inject constructor(
     /** 播放指定队列（歌单 / 搜索结果等），从 [startIndex] 起。 */
     fun playQueue(tracks: List<Track>, startIndex: Int = 0) {
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
+        leaveFm()
         clearOnlinePreparing()
         player.setQueue(tracks, startIndex)
     }
@@ -268,6 +301,7 @@ class PlayerViewModel @Inject constructor(
      */
     fun playOnlineQueue(songs: List<OnlineSong>, startIndex: Int = 0) {
         if (songs.isEmpty()) return
+        leaveFm()
         val tracks = songs.map { it.toQueueTrack() }
         val index = startIndex.coerceIn(0, tracks.lastIndex)
         // 在线曲要现场取流（未命中缓存时还要等签名 / 重定向），这几百毫秒到两秒里
@@ -311,6 +345,91 @@ class PlayerViewModel @Inject constructor(
             albumId = cover?.let { OnlineCoverStore.albumIdFor(it) } ?: -1L,
             coverUrl = cover,
         )
+    }
+
+    // ---- 私人 FM ----
+
+    /**
+     * 起播某平台的私人 FM：先要一批（十几到几十首），整批入队，播完前自动续。
+     *
+     * 失败如实报在 [FmState.error] 里（未登录 / 会员 / 网络），界面据它显示一句原因，
+     * 而不是「点了没反应」。
+     */
+    fun startPersonalFm(providerId: String) {
+        val label = online.providers().firstOrNull { it.id == providerId }?.displayName ?: providerId
+        if (_fm.value?.providerId == providerId && _fm.value?.loading == true) return
+        _fm.value = FmState(providerId, label, loading = true)
+        viewModelScope.launch {
+            runCatching { online.personalFm(providerId) }
+                .onSuccess { songs ->
+                    if (songs.isEmpty()) {
+                        _fm.value = FmState(providerId, label, error = "$label 这次没有给出推荐")
+                        return@onSuccess
+                    }
+                    // 先起播再记状态：playOnlineQueue 会 leaveFm()，顺序反过来会把刚设的状态清掉。
+                    playOnlineQueue(songs, 0)
+                    _fm.value = FmState(providerId, label)
+                    watchFmRefill(providerId)
+                }
+                .onFailure { error ->
+                    _fm.value = FmState(
+                        providerId = providerId,
+                        label = label,
+                        error = error.message ?: "$label 私人 FM 打不开",
+                    )
+                }
+        }
+    }
+
+    /** 退出电台（点开别的歌单、按返回时调用）。 */
+    fun stopPersonalFm() {
+        leaveFm()
+        _fm.value = null
+    }
+
+    /** 收起一句失败说明（错误只可能出现在起播前，此时没有在播的电台）。 */
+    fun clearFmError() {
+        if (_fm.value?.error != null) _fm.value = null
+    }
+
+    private fun leaveFm() {
+        fmJob?.cancel()
+        fmJob = null
+        fmRefilling = false
+        if (_fm.value != null && _fm.value?.loading != true) _fm.value = null
+    }
+
+    /**
+     * 续歌：队列里剩下的歌少于 3 首时向平台再要一批。
+     *
+     * 用「当前曲在队列里的位置」算剩余，而不是队列长度：电台不会把已播的删掉，
+     * 只看长度会在队列很长时永远不续、很短时反复续。
+     */
+    private fun watchFmRefill(providerId: String) {
+        fmJob?.cancel()
+        fmJob = viewModelScope.launch {
+            combine(queue, snapshot.map { it.currentTrack?.id }.distinctUntilChanged()) { list, id -> list to id }
+                .collect { (list, currentId) ->
+                    val index = list.indexOfFirst { it.id == currentId }
+                    val remaining = if (index < 0) list.size else list.size - index - 1
+                    if (remaining <= 2) refillFm(providerId)
+                }
+        }
+    }
+
+    private fun refillFm(providerId: String) {
+        if (fmRefilling) return
+        fmRefilling = true
+        viewModelScope.launch {
+            // 队列里是 `online:provider:mediaId`，推荐接口要的是 `provider:mediaId`。
+            val existing = queue.value.mapNotNull { track ->
+                track.id.takeIf { it.startsWith("online:") }?.removePrefix("online:")
+            }.toSet()
+            runCatching { online.personalFm(providerId, existing) }
+                .onSuccess { songs -> if (songs.isNotEmpty()) enqueueOnline(songs) }
+                .onFailure { /* 续歌失败不打断播放：下一首播完还会再试 */ }
+            fmRefilling = false
+        }
     }
 
     fun togglePlayback() = player.toggle()
@@ -391,7 +510,60 @@ class PlayerViewModel @Inject constructor(
 
     // ---- 收藏 / 歌单（G6/G7）----
 
-    fun toggleFavorite(trackId: String) = viewModelScope.launch { favorites.toggleFavorite(trackId) }
+    /**
+     * 红心。
+     *
+     * 本地曲目写本地收藏表；能写收藏的在线平台（目前是飞牛）写回平台，
+     * 其余在线平台没有这套写接口，那颗心在界面上是压暗的（见 [canLike]）。
+     *
+     * 先在本地翻面、失败再翻回去：收藏是一次点击就该有反馈的操作，
+     * 等一个 NAS 往返（中继上可能几百毫秒）才亮，手感会很迟钝。
+     */
+    fun toggleFavorite(trackId: String) {
+        val track = queue.value.firstOrNull { it.id == trackId }
+            ?: snapshot.value.currentTrack?.takeIf { it.id == trackId }
+        val ref = track?.uri?.let(OnlineTrackUri::parse)
+        if (ref != null && likesSupported(ref.providerId)) {
+            val liked = trackId !in favoriteIds.value
+            onlineLikedIds.update { if (liked) it + trackId else it - trackId }
+            viewModelScope.launch {
+                runCatching { online.setLiked(ref.providerId, ref.mediaId, liked) }
+                    .onFailure {
+                        // 没写成就把心放回原样：宁可显示「没收藏」，也不要显示一个假的已收藏。
+                        onlineLikedIds.update { set -> if (liked) set - trackId else set + trackId }
+                    }
+            }
+            return
+        }
+        viewModelScope.launch { favorites.toggleFavorite(trackId) }
+    }
+
+    /** 这首歌的红心能不能真的写回去（本地曲目恒为 true；在线歌看平台能力）。 */
+    fun canLike(track: Track?): Boolean {
+        if (track == null) return false
+        val ref = OnlineTrackUri.parse(track.uri) ?: return true
+        return likesSupported(ref.providerId)
+    }
+
+    private fun likesSupported(providerId: String): Boolean =
+        online.capabilitiesOf(providerId)?.likes == true
+
+    /** 首次播到这个平台的歌时拉一遍已收藏的曲目；失败就当作都没收藏，不打扰用户。 */
+    private fun loadLikesIfNeeded(track: Track?) {
+        val ref = track?.uri?.let(OnlineTrackUri::parse) ?: return
+        if (!likesSupported(ref.providerId)) return
+        if (ref.providerId in likesLoadedProviders || likesLoading) return
+        likesLoading = true
+        viewModelScope.launch {
+            val ids = runCatching { online.likedIds(ref.providerId) }.getOrDefault(emptySet())
+            if (ids.isNotEmpty()) {
+                val prefix = "online:${ref.providerId}:"
+                onlineLikedIds.update { it + ids.map { id -> prefix + id } }
+            }
+            likesLoadedProviders += ref.providerId
+            likesLoading = false
+        }
+    }
 
     // ---- 便签（scratchpad）----
 
@@ -420,22 +592,133 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private suspend fun restoreIfNeeded() {
-        val tracks = _tracksSnapshot()
-        if (tracks.isEmpty()) return
-        val state = restore.restore.first() ?: return
-        val byId = tracks.associateBy { it.id }
-        val restored = state.trackIds.mapNotNull { byId[it] }
-        if (restored.isEmpty()) {
-            restore.clear()
-            return
+    // ---- 播放现场（队列 + 位置 + 模式 + 电台）----
+
+    /**
+     * 把上次的现场摆回去。
+     *
+     * 三件事以前都是错的，合起来就是「每次打开队列和进度都没了」：
+     *  1. 恢复只挂在 `refreshLibrary()` 里 —— 没开自动扫描、没给媒体库权限就永远不恢复；
+     *  2. 队列只存了曲目 id，靠曲库反查 —— 在线歌（`folia-online://`）根本查不到，
+     *     整条队列被当成「都失效了」直接清掉；
+     *  3. 位置存在同一份节流写入里 —— 结构没变就不写，切走时最后几秒全丢。
+     * 现在存的是完整曲目快照，恢复在 VM 起来时就做，与曲库扫描无关。
+     */
+    private suspend fun restoreLastSession() {
+        val state = runCatching { restore.load() }.getOrNull()
+        // 已经有人起播（深链 / 通知栏点进来）就别抢：现场只在「还没有队列」时摆回去。
+        if (state != null && queue.value.isEmpty() && state.tracks.isNotEmpty()) {
+            val tracks = state.tracks.map { it.toTrack() }
+            // `auto_play_on_launch`（契约 23 号通用组）：断点续播后是否直接出声。
+            val autoPlay = settingsValues.value["auto_play_on_launch"] == "true"
+            player.setQueue(
+                tracks,
+                state.index.coerceIn(0, tracks.lastIndex),
+                autoPlay = autoPlay,
+                startPositionMs = state.positionMs,
+            )
+            player.setRepeatMode(state.repeatMode)
+            if (state.shuffleEnabled) player.setShuffleEnabled(true)
+            // 上次是私人 FM：接着续歌，否则重启后它退化成一条播完就停的普通队列。
+            state.fmProviderId?.takeIf { it.isNotBlank() }?.let { providerId ->
+                val label = online.providers().firstOrNull { it.id == providerId }?.displayName ?: providerId
+                _fm.value = FmState(providerId, label)
+                watchFmRefill(providerId)
+            }
         }
-        // `auto_play_on_launch`（契约 23 号通用组）：断点续播后是否直接出声。
-        val autoPlay = settingsValues.value["auto_play_on_launch"] == "true"
-        player.setQueue(restored, state.index.coerceIn(0, restored.size - 1), autoPlay = autoPlay)
-        player.setRepeatMode(state.repeatMode)
-        if (state.positionMs > 0) player.seekTo(state.positionMs)
-        // 不在这里 clear：恢复后的位置由 init 的节流收集持续落盘，作为下次启动的起点。
+        // 处理完才开闸：这之前写盘会先用「空队列」把存档抹掉。
+        restoreDone = true
+    }
+
+    /**
+     * 记录现场。
+     *
+     * 分两条路写（见 [PlaybackRestoreStore]）：队列结构变了写整份，位置每几秒写一个小数字。
+     * 暂停那一刻立刻写一次 —— 按了暂停就切走 / 划掉后台是最常见的用法，不能等 5 秒的节拍。
+     */
+    private suspend fun persistPlayback() {
+        // 先把 id 列表单独去重：queue 只在真的变化时发新列表，用引用相等判断「变没变」，
+        // 避免每 500ms 把整条队列拼成一个字符串比较（几百首就是几十 KB 的无谓分配）。
+        val ids = queueController.queue.map { q -> q.map { it.id } }.distinctUntilChanged()
+        var lastIds: List<String>? = null
+        var lastIndex = -1
+        var lastRepeat: RepeatMode? = null
+        var lastShuffle = false
+        var lastFm: String? = null
+        var lastStatus: PlaybackStatus? = null
+        var lastSaveAt = 0L
+
+        combine(ids, player.snapshot) { i, s -> i to s }.collect { (trackIds, snapshot) ->
+            if (!restoreDone) return@collect
+            if (trackIds.isEmpty()) {
+                if (lastIds?.isNotEmpty() == true) restore.clear()
+                lastIds = trackIds
+                lastStatus = snapshot.status
+                return@collect
+            }
+            val queueNow = queueController.queue.value
+            if (queueNow.isEmpty()) return@collect
+            val index = snapshot.queueIndex.coerceIn(0, queueNow.lastIndex)
+            val fmId = _fm.value?.providerId
+            val now = System.currentTimeMillis()
+            val structureChanged = trackIds !== lastIds || index != lastIndex ||
+                snapshot.repeatMode != lastRepeat || snapshot.shuffleEnabled != lastShuffle ||
+                fmId != lastFm
+            if (structureChanged) {
+                lastIds = trackIds
+                lastIndex = index
+                lastRepeat = snapshot.repeatMode
+                lastShuffle = snapshot.shuffleEnabled
+                lastFm = fmId
+                restore.saveQueue(
+                    RestoreState(
+                        tracks = queueNow.map { RestoreTrack.of(it) },
+                        index = index,
+                        positionMs = snapshot.positionMs,
+                        repeatMode = snapshot.repeatMode,
+                        shuffleEnabled = snapshot.shuffleEnabled,
+                        fmProviderId = fmId,
+                    ),
+                )
+                lastSaveAt = now
+            } else {
+                val justPaused = snapshot.status == PlaybackStatus.PAUSED &&
+                    lastStatus != PlaybackStatus.PAUSED
+                val due = now - lastSaveAt >= POSITION_SAVE_INTERVAL_MS &&
+                    snapshot.status in POSITION_SAVE_STATUSES
+                if (justPaused || due) {
+                    restore.savePosition(index, snapshot.positionMs)
+                    lastSaveAt = now
+                }
+            }
+            lastStatus = snapshot.status
+        }
+    }
+
+    /**
+     * 立刻把现场写一次（Activity 进后台时调）。
+     *
+     * 播放位置本来就每几秒落一次盘，这里补的是「用户刚拖完进度条就划走」那一下：
+     * 只写队列文件的头部与位置，不等下一次节拍。
+     */
+    fun flushPlaybackState() {
+        if (!restoreDone) return
+        val queueNow = queue.value
+        if (queueNow.isEmpty()) return
+        val snapshot = snapshot.value
+        val index = snapshot.queueIndex.coerceIn(0, queueNow.lastIndex)
+        viewModelScope.launch {
+            restore.saveQueue(
+                RestoreState(
+                    tracks = queueNow.map { RestoreTrack.of(it) },
+                    index = index,
+                    positionMs = snapshot.positionMs,
+                    repeatMode = snapshot.repeatMode,
+                    shuffleEnabled = snapshot.shuffleEnabled,
+                    fmProviderId = _fm.value?.providerId,
+                ),
+            )
+        }
     }
 
     override fun onCleared() {
@@ -446,10 +729,19 @@ class PlayerViewModel @Inject constructor(
     private fun _tracksSnapshot(): List<Track> = catalog.tracks.value
 
     private companion object {
+
+        /** 播放中「播到哪儿」的落盘间隔：5 秒足够细，也不会把闪存当草稿纸。 */
+        const val POSITION_SAVE_INTERVAL_MS = 5_000L
+
+        /** 只有这几种状态下位置才有意义（IDLE / ENDED 存下去会变成「从 0 开始」）。 */
+        val POSITION_SAVE_STATUSES = setOf(
+            PlaybackStatus.PLAYING,
+            PlaybackStatus.PAUSED,
+            PlaybackStatus.PREPARING,
+        )
         /** 淡入总时长 ≈ 12 × 18ms ≈ 216ms。 */
         const val FADE_STEPS = 12
         const val FADE_STEP_MS = 18L
-        const val RESTORE_PERSIST_DEBOUNCE_MS = 2000L
 
         /** 一次连续失败最多自动跳这么多次（4 首连坏基本可以判定是目录/解码问题，停下来更诚实）。 */
         const val MAX_AUTO_SKIPS = 3

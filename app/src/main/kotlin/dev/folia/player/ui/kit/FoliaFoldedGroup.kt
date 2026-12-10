@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import dev.folia.player.ui.theme.FoliaControl
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 折叠组（对应 sonnet `settings/kit/FoldedGroup.tsx`）。
@@ -101,7 +102,7 @@ fun FoliaFoldedGroup(
                     )
                 }
                 Icon(
-                    imageVector = Icons.Filled.ChevronRight,
+                    imageVector = FoliaIcons.ChevronRight,
                     contentDescription = null,
                     tint = colors.textSecondary,
                     modifier = Modifier

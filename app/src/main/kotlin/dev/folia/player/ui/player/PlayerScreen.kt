@@ -25,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -91,6 +93,7 @@ import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.resolveTheme
 import kotlinx.coroutines.delay
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 全屏播放页（契约 17 号 §0 骨架）：`Box { 视觉层; Chrome; 面板; 胶囊 }`。
@@ -123,6 +126,7 @@ fun PlayerScreen(
     val volume by viewModel.volume.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
+    val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
     val sleepDeadline by viewModel.sleepDeadline.collectAsStateWithLifecycle()
     val scanning by viewModel.scanning.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
@@ -212,17 +216,28 @@ fun PlayerScreen(
             PlayerControlSlotAction.VOLUME -> Triple(true, false, { openTab(PanelTab.CONTROLS) })
             PlayerControlSlotAction.QUEUE -> Triple(true, false, { openTab(PanelTab.QUEUE) })
             PlayerControlSlotAction.SONG_WALL -> Triple(true, false, onOpenWall)
-            // 以下动作的底层能力（喜爱 / 歌词时间轴 / 定时关闭 / 定位当前曲）本期未接：
-            // 仍可被选进槽位，但按钮压暗、点了不动作，等对应功能落地后接 handler。
-            PlayerControlSlotAction.LIKE,
-            PlayerControlSlotAction.LYRICS_TIMELINE,
-            PlayerControlSlotAction.SLEEP_TIMER,
-            PlayerControlSlotAction.LOCATE,
-            -> Triple(false, false, {})
+            // 喜爱：本地曲目写本地收藏，能写收藏的平台（飞牛）写回 NAS；
+            // 其余在线平台没有写接口，这里压暗——点了亮一下、重启就灭才是更糟的体验。
+            PlayerControlSlotAction.LIKE -> Triple(
+                viewModel.canLike(snapshot.currentTrack),
+                snapshot.currentTrack?.id?.let { favoriteIds.contains(it) } == true,
+                {
+                    val id = snapshot.currentTrack?.id
+                    if (id != null) viewModel.toggleFavorite(id)
+                },
+            )
+            // 睡眠定时：打开「控制」页签的睡眠行（15 / 30 / 60 分与关闭），不在胶囊里直接起表。
+            PlayerControlSlotAction.SLEEP_TIMER -> Triple(true, false, { openTab(PanelTab.CONTROLS) })
+            // 定位当前曲：打开「播放列表」页签，队列里会高亮当前曲。
+            PlayerControlSlotAction.LOCATE -> Triple(true, false, { openTab(PanelTab.QUEUE) })
+            // 歌词时间轴：歌词层按范围后置，仍无底层能力——保持压暗，等歌词层落地再接。
+            PlayerControlSlotAction.LYRICS_TIMELINE -> Triple(false, false, {})
         }
+        val liked = action == PlayerControlSlotAction.LIKE &&
+            snapshot.currentTrack?.id?.let { favoriteIds.contains(it) } == true
         return ControlSlotUi(
             action = action,
-            icon = controlSlotIcon(action, snapshot.repeatMode, liked = false),
+            icon = controlSlotIcon(action, snapshot.repeatMode, liked = liked),
             active = active,
             enabled = enabled,
             onClick = onClick,
@@ -295,6 +310,10 @@ fun PlayerScreen(
     // AI 来源需要在线服务，按范围不做，同样置灰占位而不是隐藏（宽度不跳变）。
     val themeSource = if (settings["theme_preset"] == "custom") ThemeSource.CUSTOM else ThemeSource.DEFAULT
     val transparentBackground = settings["transparent_player_background"] == "true"
+
+    // 控制页静音：静音前记住原音量，取消静音时还原（sonnet `toggleMute` 同语义）。
+    var preMuteVolume by rememberSaveable { mutableStateOf(0.6f) }
+    val muted = volume <= 0.001f
 
     val reducedMotion = settings["reduce_motion_ui_micro_motion"].asBool() ||
         settings["reduce_motion_follow_system"].asBool()
@@ -370,7 +389,7 @@ fun PlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FoliaIconButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        icon = FoliaIcons.ArrowBack,
                         contentDescription = "返回",
                         onClick = onBack,
                     )
@@ -398,6 +417,8 @@ fun PlayerScreen(
                         onOpenConsole = { consoleOpen = true },
                         showClose = showPanelClose,
                         onClose = { panelOpen = false },
+                        liked = track?.id?.let { favoriteIds.contains(it) } == true,
+                        onToggleLike = { track?.id?.let(viewModel::toggleFavorite) },
                     )
                 },
                 content = { tab ->
@@ -410,6 +431,15 @@ fun PlayerScreen(
                         PanelTab.CONTROLS -> PanelControlsTab(
                             volume = volume,
                             onVolume = viewModel::setVolume,
+                            muted = muted,
+                            onToggleMute = {
+                                if (volume <= 0.001f) {
+                                    viewModel.setVolume(preMuteVolume.coerceAtLeast(0.05f))
+                                } else {
+                                    preMuteVolume = volume
+                                    viewModel.setVolume(0f)
+                                }
+                            },
                             repeatMode = snapshot.repeatMode,
                             onRepeatMode = viewModel::setRepeatMode,
                             onShuffle = viewModel::shuffle,
@@ -623,7 +653,7 @@ private fun PlayerChrome(onBack: () -> Unit, onOpenCommands: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FoliaIconButton(
-            icon = Icons.AutoMirrored.Filled.ArrowBack,
+            icon = FoliaIcons.ArrowBack,
             contentDescription = "返回",
             onClick = onBack,
         )
@@ -637,7 +667,7 @@ private fun PlayerChrome(onBack: () -> Unit, onOpenCommands: () -> Unit) {
                 .padding(horizontal = FoliaSpacing.sm),
         )
         FoliaIconButton(
-            icon = Icons.Filled.Bolt,
+            icon = FoliaIcons.Bolt,
             contentDescription = "命令面板",
             onClick = onOpenCommands,
         )
@@ -652,6 +682,9 @@ private fun PanelSongHeader(
     onOpenConsole: () -> Unit,
     showClose: Boolean,
     onClose: () -> Unit,
+    /** 当前曲是否已收藏（sonnet `SongActions` 的心形键）。 */
+    liked: Boolean = false,
+    onToggleLike: () -> Unit = {},
 ) {
     val colors = FoliaTheme.colors
     Row(
@@ -694,10 +727,19 @@ private fun PanelSongHeader(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        // 收藏（sonnet `SongActions` 的心形键）：PlayerViewModel 有真实收藏存储，不再是假按钮。
+        FoliaIconButton(
+            icon = if (liked) FoliaIcons.Favorite else FoliaIcons.FavoriteBorder,
+            contentDescription = if (liked) "取消收藏" else "收藏",
+            onClick = onToggleLike,
+            size = 28.dp,
+            iconSize = 16.dp,
+            tint = if (liked) colors.accent else colors.textSecondary,
+        )
         // 调音的唯一常驻入口放在面板头部：播放页右上角那枚已按需求撤掉，
         // 但调音不是"面板里的一个页签"，它是整页，所以入口要独立于页签存在。
         FoliaIconButton(
-            icon = Icons.Filled.Tune,
+            icon = FoliaIcons.Tune,
             contentDescription = "调音",
             onClick = onOpenConsole,
             size = 28.dp,
@@ -706,7 +748,7 @@ private fun PanelSongHeader(
         )
         if (showClose) {
             FoliaIconButton(
-                icon = Icons.Filled.Close,
+                icon = FoliaIcons.Close,
                 contentDescription = "关闭面板",
                 onClick = onClose,
                 size = 28.dp,
@@ -749,7 +791,7 @@ private fun PlayerPanelToggle(
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = Icons.Filled.Tune,
+            imageVector = FoliaIcons.Tune,
             contentDescription = if (open) "收起面板" else "打开面板（长按命令）",
             tint = if (open) colors.onAccent else colors.textSecondary,
             modifier = Modifier.size(18.dp),

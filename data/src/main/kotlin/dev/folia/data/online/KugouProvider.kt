@@ -16,6 +16,7 @@ import dev.folia.domain.repository.OnlineLibraryProvider
 import dev.folia.domain.repository.OnlineLyricsProvider
 import dev.folia.domain.repository.OnlineMusicProvider
 import dev.folia.domain.repository.OnlinePlaybackProvider
+import dev.folia.domain.repository.OnlineRecommendationProvider
 import dev.folia.domain.repository.OnlineSearchProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,8 +26,8 @@ import org.json.JSONObject
  *
  * 游客可用且本机验证过的能力：搜索、取流、歌词。付费曲走游客 `playInfo`
  * 只会回试听或不给地址，届时明确报 `subscription-required`。
- * 账户歌单/红心/推荐等能力开关保持 false —— 没实现就不能在开关上撒谎，
- * 否则界面会给出必然失败的入口（契约 01 §5）。
+ * 账户歌单、每日推荐与私人 FM 已实现；红心与「推荐歌单」没有稳定接口，开关保持 false
+ * ——没实现就不能在开关上撒谎，否则界面会给出必然失败的入口（契约 01 §5）。
  */
 class KugouProvider(
     private val device: KugouDeviceIdentity = InMemoryKugouDevice(),
@@ -55,6 +56,9 @@ class KugouProvider(
         lyrics = true,
         userLibrary = true,
         playlists = true,
+        recommendations = true,
+        dailySongs = true,
+        personalFm = true,
     )
 
     /**
@@ -254,6 +258,50 @@ class KugouProvider(
                 providerId = id,
             )
         }
+    }
+
+    /**
+     * 推荐：每日推荐 / 私人 FM。
+     *
+     * 酷狗的推荐歌单只在客户端首页有固定栏目，没有一条稳定的「给我推荐歌单」接口，
+     * 所以 [OnlineRecommendationProvider.recommendedPlaylists] 回空表，能力开关也不宣告。
+     */
+    override val recommendations: OnlineRecommendationProvider = object : OnlineRecommendationProvider {
+
+        /** 每日推荐：登录后按画像排，游客退回通用曲库（所以不强制登录）。 */
+        override suspend fun dailySongs(): List<OnlineSong> {
+            val login = loginForRecommendations(requireLogin = false) ?: ANONYMOUS
+            return KugouTransport.everydayRecommend(device.current(), login)
+        }
+
+        /** 私人 FM：必须登录（服务端按账号画像给歌，游客只会回空）。 */
+        override suspend fun personalFm(exclude: Set<String>): List<OnlineSong> {
+            val login = loginForRecommendations(requireLogin = true)!!
+            return KugouTransport.personalFm(device.current(), login)
+                .filterNot { "${it.sourceRef.providerId}:${it.sourceRef.mediaId}" in exclude }
+        }
+
+        override suspend fun recommendedPlaylists(limit: Int): List<OnlinePlaylist> = emptyList()
+
+        /**
+         * 推荐接口走安卓网关，`token` 必须换成安卓凭证才被认（和取流同一条链路）；
+         * 换不到时退回网页 token 试一次，端上认可就省一次扫码。
+         */
+        private suspend fun loginForRecommendations(requireLogin: Boolean): KugouAccount? {
+            val state = auth?.resolve()
+            val login = state?.login ?: account?.current()
+            if (login == null) {
+                if (!requireLogin) return null
+                throw OnlineProviderError(
+                    code = OnlineErrorCode.AUTH_REQUIRED,
+                    message = "请先在账户里登录酷狗音乐",
+                    providerId = id,
+                )
+            }
+            return login
+        }
+
+        private val ANONYMOUS = KugouAccount(token = "", userId = "")
     }
 
     override val lyrics: OnlineLyricsProvider = object : OnlineLyricsProvider {

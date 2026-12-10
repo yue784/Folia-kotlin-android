@@ -13,8 +13,8 @@ android {
         applicationId = "dev.folia.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "0.1.22"
+        versionCode = 30
+        versionName = "0.1.29"
     }
 
     buildFeatures {
@@ -58,6 +58,13 @@ android {
     }
 }
 
+android {
+    testOptions {
+        // Robolectric 要读 res / theme，单测里才能渲染 Compose。
+        unitTests.isIncludeAndroidResources = true
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -75,6 +82,8 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
+    // 图标风格对齐 sonnet：原版用 lucide（线性、stroke 2），这里引同一套路径数据。
+    implementation(libs.lucide.icons)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -93,4 +102,9 @@ dependencies {
     implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
+    // 界面出图：Robolectric 原生图形 + Compose 测试规则，把关键屏渲染成 PNG 做视觉校对。
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.core)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

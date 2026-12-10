@@ -56,6 +56,7 @@ import dev.folia.player.ui.state.suite.LibrarySuiteViewModel
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 首页外壳：**按生效的 suite 分流**，两套 surface 并列。
@@ -81,6 +82,8 @@ fun HomeScreen(
     onOpenDirectory: () -> Unit = {},
     /** 打开登录窗口（首页空态里的登录引导）。 */
     onOpenLogin: () -> Unit = {},
+    /** 打开播放队列（bravais 缝工具格的"队列"）。 */
+    onOpenQueue: () -> Unit = {},
     /** 「降低拼贴动态」：只影响 bravais 墙，不影响控件微动效。 */
     reducedMotion: Boolean = false,
     /** 「禁用首页动态背景」：关掉墙的倾斜。 */
@@ -128,6 +131,8 @@ fun HomeScreen(
             onOpenPlayer = onOpenPlayer,
             onOpenCollection = onOpenCollection,
             onOpenLogin = onOpenLogin,
+            onOpenCommands = onOpenCommands,
+            onOpenQueue = onOpenQueue,
             nowPlayingAlbumId = nowPlayingAlbumId,
             reducedMotion = reducedMotion,
             dynamicBackground = dynamicBackground,
@@ -143,7 +148,9 @@ fun HomeScreen(
             onOpenPlayer = onOpenPlayer,
             onOpenCollection = onOpenCollection,
             onOpenDirectory = onOpenDirectory,
+            onOpenCommands = onOpenCommands,
             onOpenLogin = onOpenLogin,
+            onOpenQueue = onOpenQueue,
             visibleSections = visibleSections,
             showDirectoryEntry = showDirectoryEntry,
             accountAvatarUrl = accountAvatarUrl,
@@ -166,6 +173,8 @@ private fun GridHome(
     onOpenCollection: (HomeCard) -> Unit,
     onOpenDirectory: () -> Unit = {},
     onOpenLogin: () -> Unit = {},
+    /** 播放队列（队列拼贴）入口：sonnet 一级页签右侧那颗队列图标。 */
+    onOpenQueue: (() -> Unit)? = null,
     nowPlayingAlbumId: Long? = null,
     visibleSections: Set<LocalSection> = LocalSection.entries.toSet(),
     showDirectoryEntry: Boolean = true,
@@ -190,6 +199,8 @@ private fun GridHome(
                 onSearchSubmit = { onOpenSearch(searchQuery.trim()) },
                 onOpenSettings = onOpenSettings,
                 onOpenCommands = onOpenCommands,
+                onOpenSearchEntry = { onOpenSearch("") },
+                onOpenQueue = onOpenQueue,
                 scanning = scanning,
             )
 
@@ -363,7 +374,7 @@ private fun EmptyLibrary(
         verticalArrangement = Arrangement.spacedBy(FoliaSpacing.lg, Alignment.CenterVertically),
     ) {
         Icon(
-            imageVector = Icons.Filled.LibraryMusic,
+            imageVector = FoliaIcons.LibraryMusic,
             contentDescription = null,
             tint = FoliaTheme.colors.primary.copy(alpha = 0.6f),
             modifier = Modifier.size(64.dp),

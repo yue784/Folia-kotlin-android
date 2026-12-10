@@ -278,6 +278,10 @@ object SettingsSchema {
             seg("replay_gain_mode", "响度归一", "auto", opts("off" to "关", "auto" to "自动", "track" to "单曲", "album" to "专辑"),
             unavailable = "曲目没有 ReplayGain 扫描数据，响度归一无法计算"),
             toggle("playback_fade", "播放淡入淡出", true),
+            toggle(
+                "mix_with_other_audio", "与其他音源同时播放", true,
+                subtitle = "别的应用出声（导航、短视频、游戏）时不停音乐；关闭则按系统默认，对方一出声就暂停",
+            ),
             // 胶囊右侧两个可定制槽位（契约 20 号 §4.1）：和长按槽位打开的浮层读写同一组键。
             select(
                 PlayerControlSlotAction.KEY_PRIMARY, "胶囊主槽位",
@@ -345,8 +349,10 @@ object SettingsSchema {
     private val storage = SettingsPage(
         id = "storage", group = "应用", title = "存储与备份",
         specs = listOf(
-            toggle("enable_media_cache", "启用媒体缓存", true,
-            unavailable = "本地曲目直接读文件，没有需要缓存的在线流"),
+            toggle(
+                "enable_media_cache", "缓存在线歌曲", true,
+                subtitle = "播过的在线歌曲存一份到本地，下次直接读缓存、不再走流量；关掉只是不再新增，已有的仍能播",
+            ),
             toggle("prebuild_tracks", "预构建曲目", true,
             unavailable = "曲库在启动时整表扫描，没有可预构建的二级索引"),
             toggle("local_library_auto_scan", "本地曲库自动扫描", false),
@@ -358,6 +364,14 @@ object SettingsSchema {
     // 由 SettingsScreen 的 "integration" 分支画（对应 sonnet 的 NavidromeRows）。
     private val integration = SettingsPage(
         id = "integration", group = "连接", title = "在线服务器",
+        specs = emptyList(),
+    )
+
+    // ---- 连接 / 洛雪音源 ----
+    // 同样不是设置项：音源是一张可增删的列表（导入 / 启用 / 重试 / 删除），
+    // 由 SettingsScreen 的 "lx-sources" 分支画（见 LxSourceSettings）。
+    private val lxSources = SettingsPage(
+        id = "lx-sources", group = "连接", title = "洛雪音源",
         specs = emptyList(),
     )
 
@@ -392,7 +406,7 @@ object SettingsSchema {
     val groups: List<String> = listOf("界面", "音乐", "连接", "应用", "高级", "帮助")
 
     val pages: List<SettingsPage> = listOf(
-        appearance, player, home, graphics, playback, lyrics, integration, general, interaction, storage, mods, developer, help,
+        appearance, player, home, graphics, playback, lyrics, integration, lxSources, general, interaction, storage, mods, developer, help,
     )
 
     fun pagesOf(group: String): List<SettingsPage> = pages.filter { it.group == group }

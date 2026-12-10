@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -67,6 +69,7 @@ import dev.folia.player.ui.util.formatClock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import dev.folia.player.ui.icons.FoliaIcons
 
 /** 封面页签：大封面 + 歌曲信息 + 主题来源（契约 17 号 §2 cover）。 */
 @Composable
@@ -145,6 +148,9 @@ private fun PanelMetaRow(label: String, value: String) {
 fun PanelControlsTab(
     volume: Float,
     onVolume: (Float) -> Unit,
+    /** 静音（sonnet 音量行左侧的喇叭键）：true 时音量为 0，原值由调用方记住。 */
+    muted: Boolean = false,
+    onToggleMute: () -> Unit = {},
     repeatMode: RepeatMode,
     onRepeatMode: (RepeatMode) -> Unit,
     onShuffle: () -> Unit,
@@ -176,6 +182,16 @@ fun PanelControlsTab(
     Column(modifier = modifier.fillMaxWidth()) {
         PanelSectionLabel("音量")
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // 静音键：sonnet 音量行左侧的喇叭（VolumeRow 的 toggleMute）。
+            FoliaIconButton(
+                icon = if (muted) FoliaIcons.VolumeOff else FoliaIcons.VolumeUp,
+                contentDescription = if (muted) "取消静音" else "静音",
+                onClick = onToggleMute,
+                size = 28.dp,
+                iconSize = 16.dp,
+                tint = if (muted) colors.accent else colors.textSecondary,
+            )
+            Spacer(Modifier.width(FoliaSpacing.xs))
             FoliaSlider(
                 value = volume,
                 onValueChange = onVolume,
@@ -241,7 +257,7 @@ fun PanelControlsTab(
             )
             Spacer(Modifier.width(FoliaSpacing.sm))
             FoliaIconButton(
-                icon = Icons.Filled.Palette,
+                icon = FoliaIcons.Palette,
                 contentDescription = "编辑当前主题",
                 onClick = onOpenThemeEditor,
             )
@@ -265,7 +281,7 @@ fun PanelControlsTab(
                 label = { daylight -> if (daylight) "日光" else "夜光" },
                 leading = { daylight ->
                     Icon(
-                        imageVector = if (daylight) Icons.Filled.WbSunny else Icons.Filled.Nightlight,
+                        imageVector = if (daylight) FoliaIcons.WbSunny else FoliaIcons.Nightlight,
                         contentDescription = null,
                         tint = colors.textSecondary,
                         modifier = Modifier.size(15.dp),
@@ -280,7 +296,7 @@ fun PanelControlsTab(
         Spacer(Modifier.height(FoliaSpacing.sm))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                imageVector = Icons.Filled.BrightnessHigh,
+                imageVector = FoliaIcons.BrightnessHigh,
                 contentDescription = null,
                 tint = if (hudActive) colors.accent else colors.textTertiary,
                 modifier = Modifier.size(16.dp),
@@ -423,7 +439,7 @@ fun PanelQueueTab(
             PanelSectionLabel("${queue.size} 首")
             Spacer(Modifier.weight(1f))
             FoliaIconButton(
-                icon = Icons.Filled.Shuffle,
+                icon = FoliaIcons.Shuffle,
                 contentDescription = "打乱队列",
                 onClick = onShuffle,
                 enabled = queue.size > 2,
@@ -432,7 +448,7 @@ fun PanelQueueTab(
                 tint = colors.textSecondary,
             )
             FoliaIconButton(
-                icon = Icons.Filled.Close,
+                icon = FoliaIcons.Close,
                 contentDescription = "清空队列",
                 onClick = onClear,
                 enabled = queue.isNotEmpty(),
@@ -546,7 +562,7 @@ private fun PanelQueueRow(
         }
         if (hasNote) {
             Icon(
-                imageVector = Icons.Filled.EditNote,
+                imageVector = FoliaIcons.EditNote,
                 contentDescription = "有便签",
                 tint = colors.accent.copy(alpha = 0.66f),
                 modifier = Modifier.size(16.dp),
@@ -554,7 +570,7 @@ private fun PanelQueueRow(
             Spacer(Modifier.width(2.dp))
         }
         FoliaIconButton(
-            icon = Icons.Filled.SkipNext,
+            icon = FoliaIcons.SkipNext,
             contentDescription = "下一首播放",
             onClick = onMoveToNext,
             size = FoliaSizeSmall,
@@ -562,7 +578,7 @@ private fun PanelQueueRow(
             tint = colors.textSecondary,
         )
         FoliaIconButton(
-            icon = Icons.Filled.ArrowDownward,
+            icon = FoliaIcons.ArrowDownward,
             contentDescription = "移到队尾",
             onClick = onMoveToEnd,
             size = FoliaSizeSmall,
@@ -570,7 +586,7 @@ private fun PanelQueueRow(
             tint = colors.textSecondary,
         )
         FoliaIconButton(
-            icon = Icons.Filled.Close,
+            icon = FoliaIcons.Close,
             contentDescription = "移除",
             onClick = onRemove,
             size = FoliaSizeSmall,
@@ -650,7 +666,7 @@ fun PanelAccountTab(
             }
             if (signedIn) {
                 FoliaIconButton(
-                    icon = Icons.AutoMirrored.Filled.ExitToApp,
+                    icon = FoliaIcons.ExitToApp,
                     contentDescription = "登出",
                     onClick = { accountViewModel.signOut() },
                     size = FoliaSizeSmall,
@@ -738,7 +754,7 @@ fun PanelLocalTab(
         Spacer(Modifier.height(FoliaSpacing.sm))
         Row(verticalAlignment = Alignment.CenterVertically) {
             FoliaIconButton(
-                icon = Icons.Filled.Refresh,
+                icon = FoliaIcons.Refresh,
                 contentDescription = "重新扫描",
                 onClick = onRefresh,
                 size = FoliaSizeSmall,

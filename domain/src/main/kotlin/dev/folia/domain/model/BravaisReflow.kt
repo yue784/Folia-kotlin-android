@@ -251,9 +251,16 @@ object BravaisReflow {
      *
      * 越界返回 null。结果已按 [BravaisWall.orientation] 对应到该块的模板与镜像。
      */
-    fun reflow(column: Int, row: Int, expandedSlot: Int): List<BravaisSlotRect>? {
+    fun reflow(
+        column: Int,
+        row: Int,
+        expandedSlot: Int,
+        style: BravaisLayoutStyle = BravaisLayoutStyle.GRID,
+    ): List<BravaisSlotRect>? {
         if (expandedSlot !in 0 until BravaisMetrics.SLOTS_PER_BLOCK) return null
-        val orientation = BravaisWall.orientation(column, row)
+        // 必须与取 slot 时用同一个 style：让位表是按该块实际那套模板（含镜像）算的，
+        // 风格不一致会拿着 A 模板的表去摆 B 模板的格子。
+        val orientation = BravaisWall.orientation(column, row, style)
         val templateIndex = orientation / REFLECTION_COUNT
         val reflection = orientation % REFLECTION_COUNT
         val base = (templateIndex * BravaisMetrics.SLOTS_PER_BLOCK + expandedSlot) * BravaisMetrics.SLOTS_PER_BLOCK
@@ -267,6 +274,10 @@ object BravaisReflow {
      *
      * 越界返回 null。
      */
-    fun expandedRect(column: Int, row: Int, expandedSlot: Int): BravaisSlotRect? =
-        reflow(column, row, expandedSlot)?.getOrNull(expandedSlot)
+    fun expandedRect(
+        column: Int,
+        row: Int,
+        expandedSlot: Int,
+        style: BravaisLayoutStyle = BravaisLayoutStyle.GRID,
+    ): BravaisSlotRect? = reflow(column, row, expandedSlot, style)?.getOrNull(expandedSlot)
 }

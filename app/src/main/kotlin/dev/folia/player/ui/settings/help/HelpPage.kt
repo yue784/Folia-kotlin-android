@@ -46,6 +46,7 @@ import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import kotlinx.coroutines.launch
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 帮助页（对照 `HelpPage.tsx`）。侧栏脚部的固定入口，不属于任何设置分组。
@@ -93,14 +94,14 @@ fun HelpPage(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.md),
         ) {
             EntryCard(
-                icon = Icons.Filled.AutoAwesome,
+                icon = FoliaIcons.AutoAwesome,
                 title = "版本更新",
                 line = "在浏览器里看这个版本带来的变化",
                 onClick = { SystemActions.openUrl(context, ReleaseChecker.RELEASES_PAGE) },
                 modifier = Modifier.weight(1f),
             )
             EntryCard(
-                icon = Icons.Filled.Lightbulb,
+                icon = FoliaIcons.Lightbulb,
                 title = "项目主页",
                 line = "源码、问题反馈与使用说明",
                 onClick = { SystemActions.openUrl(context, ReleaseChecker.REPOSITORY_PAGE) },
@@ -120,7 +121,7 @@ fun HelpPage(modifier: Modifier = Modifier) {
                 onClick = { SystemActions.copyText(context, "QQ 群号", QQ_GROUP) },
             ) {
                 Icon(
-                    imageVector = Icons.Filled.ContentCopy,
+                    imageVector = FoliaIcons.ContentCopy,
                     contentDescription = null,
                     tint = colors.textTertiary,
                     modifier = Modifier.size(14.dp),
@@ -137,7 +138,7 @@ fun HelpPage(modifier: Modifier = Modifier) {
                 onClick = { SystemActions.copyText(context, "版本", versionLine) },
             ) {
                 Icon(
-                    imageVector = Icons.Filled.ContentCopy,
+                    imageVector = FoliaIcons.ContentCopy,
                     contentDescription = "复制版本信息",
                     tint = colors.textTertiary,
                     modifier = Modifier.size(14.dp),
@@ -267,7 +268,7 @@ private fun EntryCard(
             )
         }
         Icon(
-            imageVector = Icons.Filled.ChevronRight,
+            imageVector = FoliaIcons.ChevronRight,
             contentDescription = null,
             tint = colors.textTertiary,
             modifier = Modifier.size(16.dp),

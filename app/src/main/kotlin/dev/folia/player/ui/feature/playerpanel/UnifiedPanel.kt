@@ -25,6 +25,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -74,13 +76,23 @@ fun UnifiedPanel(
             ),
         modifier = modifier,
     ) {
+        // 面板是「浮在画面上的玻璃」：原版靠 backdrop-blur + 大扩散阴影把它托起来。
+        // Android 没有等价的背景模糊，就用同一档阴影补足层次，否则 92% 底色的面板会糊在背景里。
+        val panelShape = RoundedCornerShape(PanelMetrics.Corner)
         Column(
             modifier = Modifier
                 .width(layout.surfaceWidth.dp)
                 .heightIn(max = maxHeight)
-                .clip(RoundedCornerShape(PanelMetrics.Corner))
+                .shadow(
+                    elevation = PANEL_ELEVATION,
+                    shape = panelShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.30f),
+                    spotColor = Color.Black.copy(alpha = 0.42f),
+                )
+                .clip(panelShape)
                 .background(skin.glassFill)
-                .border(1.dp, skin.edge, RoundedCornerShape(PanelMetrics.Corner))
+                .border(1.dp, skin.edge, panelShape)
                 .animateContentSize()
                 .padding(PanelMetrics.Padding),
         ) {
@@ -129,3 +141,6 @@ fun PanelSectionLabel(text: String, modifier: Modifier = Modifier) {
         modifier = modifier.padding(vertical = 6.dp),
     )
 }
+
+/** 面板投影档位：对应原版 `0 36px 90px rgba(0,0,0,.5)` 的视觉重量（Compose 无负扩散，取 28dp）。 */
+private val PANEL_ELEVATION = 28.dp

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.player.ui.theme.FoliaControl
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.icons.FoliaIcons
 
 /** 下拉的一个选项（值 + 显示名）。值的相等性是选项的唯一标识。 */
 data class FoliaSelectOption(val value: String, val label: String)
@@ -86,7 +87,7 @@ fun FoliaSelect(
                 modifier = Modifier.weight(1f),
             )
             Icon(
-                imageVector = Icons.Filled.KeyboardArrowDown,
+                imageVector = FoliaIcons.KeyboardArrowDown,
                 contentDescription = contentDescription,
                 tint = colors.textSecondary,
                 modifier = Modifier
@@ -139,7 +140,7 @@ fun FoliaSelect(
                     )
                     if (isSelected) {
                         Icon(
-                            imageVector = Icons.Filled.Check,
+                            imageVector = FoliaIcons.Check,
                             contentDescription = null,
                             tint = colors.accent,
                             modifier = Modifier.size(14.dp),

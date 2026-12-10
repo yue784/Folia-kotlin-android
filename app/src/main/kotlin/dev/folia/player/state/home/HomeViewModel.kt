@@ -42,6 +42,15 @@ class HomeViewModel @Inject constructor(
     private val neteaseSession: dev.folia.data.online.NeteaseSessionStore,
     private val kugouAccount: dev.folia.data.online.KugouAccountStore,
     private val qqSession: dev.folia.data.online.QqSessionStore,
+    /** 飞牛登录后它的曲库才在墙上出现：登录 / 登出也要触发一次重拉。 */
+    private val feiniuSessions: dev.folia.data.online.FeiniuSessionStore,
+    /**
+     * 洛雪是否装了音源。
+     *
+     * 它同时决定两件事：洛雪在歌单墙 / 推荐页出不出现，以及「刚导入一份音源」之后
+     * 首页要不要立刻重拉——不重拉就得重启才看得到自己刚装的东西。
+     */
+    private val lxSources: dev.folia.data.online.lx.LxSourceManager,
 ) : ViewModel() {
 
     val tracks: StateFlow<List<Track>> = catalog.tracks
@@ -59,40 +68,132 @@ class HomeViewModel @Inject constructor(
      */
     private val onlineCards = MutableStateFlow<List<HomeCard>>(emptyList())
 
+    /** 推荐页签的卡：各平台的私人 FM / 每日推荐 / 推荐歌单。 */
+    private val radioCards = MutableStateFlow<List<HomeCard>>(emptyList())
+
     val content: StateFlow<HomeContent> =
-        combine(catalog.tracks, playlists, onlineCards) { tracks, local, remote ->
+        combine(catalog.tracks, playlists, onlineCards, radioCards) { tracks, local, remote, radio ->
             when (val base = buildHomeContent(tracks, local)) {
-                is HomeContent.Ready -> base.copy(foliaCards = remote + base.foliaCards)
+                is HomeContent.Ready -> base.copy(foliaCards = remote + base.foliaCards, radio = radio)
                 // 本地曲库是空的时候，只要在线歌单读到了东西，墙上就该有内容。
-                else -> if (remote.isEmpty()) {
+                else -> if (remote.isEmpty() && radio.isEmpty()) {
                     base
                 } else {
-                    HomeContent.Ready(remote, emptyList(), emptyList(), emptyList())
+                    HomeContent.Ready(remote, emptyList(), emptyList(), emptyList(), radio)
                 }
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeContent.Loading)
 
     init {
         refreshOnline()
+        refreshRadio()
         // 登录态一变就重拉：扫码成功、登出、换账号都会走到这里。
         viewModelScope.launch {
             combine(
                 neteaseSession.session,
                 kugouAccount.account,
                 qqSession.account,
-            ) { netease, kugou, qq ->
+                feiniuSessions.session,
+                lxSources.hasEnabledSources,
+            ) { netease, kugou, qq, feiniu, lxReady ->
                 // 只关心「有没有变」，不关心资料字段：用稳定的身份拼接当指纹。
-                "${netease?.cookie?.hashCode()}/${kugou?.token?.hashCode()}/${qq?.uin}"
+                "${netease?.cookie?.hashCode()}/${kugou?.token?.hashCode()}/${qq?.uin}/${feiniu?.serverUrl}/$lxReady"
             }.distinctUntilChanged()
                 // 第一次发射就是当前值：`init` 里已经拉过一遍，这里只处理「真的变了」。
                 .drop(1)
-                .collect { refreshOnline() }
+                .collect {
+                    refreshOnline()
+                    refreshRadio()
+                }
         }
     }
 
     fun refreshLibrary() {
         catalog.refresh()
         refreshOnline()
+        refreshRadio()
+    }
+
+    /** 当前是否登录了这个平台（只用来决定推荐页签给不给「私人 FM / 每日推荐」入口）。 */
+    private fun signedIn(providerId: String): Boolean = when (providerId) {
+        "netease" -> neteaseSession.current() != null
+        "kugou" -> kugouAccount.current() != null
+        "qq" -> qqSession.current() != null
+        // 飞牛的「登录」就是有一份可用的 NAS 会话；没有它，FM 一点就必然报未登录。
+        "feiniu" -> feiniuSessions.current() != null
+        else -> true
+    }
+
+    /**
+     * 拉一遍推荐页签。
+     *
+     * 推荐是「这个平台能给我什么」，所以：
+     *  - 私人 FM / 每日推荐是**能力**入口，只在平台已登录时出现（未登录点开必然失败）；
+     *  - 推荐歌单要现拉，失败只少几张卡，不影响 FM / 日推入口。
+     *
+     * 五个平台的推荐并发拉，和歌单墙同一个理由：串行会把首页拖成好几秒。
+     */
+    fun refreshRadio() {
+        viewModelScope.launch {
+            val providers = online.providers().filter { it.recommendations != null && it.isReadyForUse }
+            val cards = providers.map { provider ->
+                async {
+                    val out = ArrayList<HomeCard>()
+                    val caps = provider.capabilities
+                    val label = provider.displayName
+                    if (caps.personalFm && signedIn(provider.id)) {
+                        out += HomeCard(
+                            id = "fm:${provider.id}",
+                            name = "私人 FM",
+                            type = HomeCardType.PERSONAL_FM,
+                            trackIds = emptyList(),
+                            trackCount = 0,
+                            description = when (provider.id) {
+                                // 飞牛的「FM」不是算法推荐，是服务端在你的 NAS 曲库里漫游，照实说。
+                                "feiniu" -> "$label · 在你的曲库里漫游"
+                                // 洛雪没有账号，猜不出你喜欢什么：它放的是榜单轮播，别写成个性化。
+                                "lxmusic" -> "$label · 从榜单里挑的"
+                                else -> "$label · 一直播下去"
+                            },
+                            providerId = provider.id,
+                        )
+                    }
+                    if (caps.dailySongs && signedIn(provider.id)) {
+                        out += HomeCard(
+                            id = "daily:${provider.id}",
+                            name = "每日推荐",
+                            type = HomeCardType.ONLINE_DAILY,
+                            trackIds = emptyList(),
+                            trackCount = 0,
+                            description = "$label · 今天为你挑的",
+                            providerId = provider.id,
+                        )
+                    }
+                    if (caps.recommendedPlaylists) {
+                        val playlists = runCatching { online.recommendedPlaylists(provider.id, 12) }
+                            .getOrElse { emptyList() }
+                        playlists.forEach { playlist ->
+                            out += HomeCard(
+                                id = "online:${provider.id}:${playlist.id}",
+                                name = playlist.name,
+                                type = HomeCardType.ONLINE_PLAYLIST,
+                                trackIds = emptyList(),
+                                trackCount = playlist.trackCount,
+                                description = if (playlist.trackCount > 0) {
+                                    "$label · ${playlist.trackCount} 首"
+                                } else {
+                                    label
+                                },
+                                providerId = provider.id,
+                                coverUrl = playlist.coverUrl,
+                            )
+                        }
+                    }
+                    out
+                }
+            }.awaitAll().flatten()
+            radioCards.value = cards
+        }
     }
 
     /**
@@ -103,7 +204,8 @@ class HomeViewModel @Inject constructor(
      */
     fun refreshOnline() {
         viewModelScope.launch {
-            val providers = online.providers().filter { it.library != null }
+            // isReadyForUse：没导入音源时洛雪不进墙（它那时只剩内置兜底，不算一个来源）。
+            val providers = online.providers().filter { it.library != null && it.isReadyForUse }
             val cards = providers.map { provider ->
                 async {
                     val loaded = runCatching { online.playlists(provider.id) }.getOrElse { emptyList() }

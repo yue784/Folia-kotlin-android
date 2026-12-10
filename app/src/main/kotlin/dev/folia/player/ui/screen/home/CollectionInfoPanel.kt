@@ -44,6 +44,7 @@ import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.util.formatTime
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 集合页 Cut-in 信息面板（契约 02 §1.5–§1.6，sonnet `GridView.tsx:1859-2188`）。
@@ -124,7 +125,7 @@ fun CollectionInfoPanel(
             HomeCardType.FOLDER -> "本地文件夹"
             HomeCardType.PLAYLIST -> "本地歌单"
             // 在线歌单不走这个面板（点开是在线歌单页），这里只兜底。
-            HomeCardType.ONLINE_PLAYLIST -> ""
+            HomeCardType.ONLINE_PLAYLIST, HomeCardType.ONLINE_DAILY, HomeCardType.PERSONAL_FM -> ""
             HomeCardType.ALL_SONGS -> "本地资料库"
         }
         if (!creator.isNullOrBlank()) {
@@ -237,7 +238,7 @@ fun CollectionInfoPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.PlayArrow,
+                    imageVector = FoliaIcons.PlayArrow,
                     contentDescription = null,
                     tint = colors.background,
                     modifier = Modifier.size(16.dp),
@@ -259,7 +260,7 @@ fun CollectionInfoPanel(
                     .padding(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Shuffle,
+                    imageVector = FoliaIcons.Shuffle,
                     contentDescription = "随机播放",
                     tint = colors.primary,
                     modifier = Modifier.size(18.dp),

@@ -12,13 +12,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSize
 import dev.folia.player.ui.theme.FoliaTheme
 
+/** 手机端最小触控热区：视觉尺寸可以更小，但手指按到的范围不小于这个值。 */
+private val MIN_TOUCH_TARGET = 44.dp
+
 /**
  * 通用图标按钮（无业务语义）：圆角方形 / 圆形两种形态，图标 + 内容描述 + 可选底色。
  * 按下态由 [foliaClickable] 统一提供；禁用态降透明度。
+ *
+ * **触控热区**：原版是桌面鼠标环境（28–32px 的钮，指针精度高，没问题）；手机上同样的
+ * 尺寸会明显按不准。这里把「视觉尺寸」与「触控热区」拆开——画出来的底板仍是 [size]，
+ * 但外层占位保底 [MIN_TOUCH_TARGET]（44dp），手指落在图标周围也算命中，排版观感不变。
  */
 @Composable
 fun FoliaIconButton(
@@ -35,19 +43,25 @@ fun FoliaIconButton(
 ) {
     val alpha = if (enabled) 1f else 0.38f
     val resolvedTint = tint ?: FoliaTheme.colors.primary
+    val touchSize = if (size < MIN_TOUCH_TARGET) MIN_TOUCH_TARGET else size
     Box(
-        modifier = modifier
-            .size(size)
-            .clip(if (circular) CircleShape else FoliaRadius.pill)
-            .background(container)
-            .foliaClickable(enabled = enabled, onClick = onClick),
+        modifier = modifier.size(touchSize),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = resolvedTint.copy(alpha = alpha),
-            modifier = Modifier.size(iconSize),
-        )
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(if (circular) CircleShape else FoliaRadius.pill)
+                .background(container)
+                .foliaClickable(enabled = enabled, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = resolvedTint.copy(alpha = alpha),
+                modifier = Modifier.size(iconSize),
+            )
+        }
     }
 }

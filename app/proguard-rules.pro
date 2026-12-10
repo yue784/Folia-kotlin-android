@@ -19,3 +19,10 @@
 # 反射读取 BuildConfig 之外的元数据时用到：保留本应用的数据模型字段名，
 # 便于后续 Media3 迁移期按字段名调试。
 -keepclassmembers class dev.folia.domain.model.** { *; }
+
+# WebView 的 JS 桥：R8 认不出 @JavascriptInterface 的调用方（调用发生在 JS 里），
+# 不显式保留就会被改名/裁掉，表现为「脚本永远等不到 inited」。
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class dev.folia.data.online.lx.LxScriptRuntime$Bridge { *; }

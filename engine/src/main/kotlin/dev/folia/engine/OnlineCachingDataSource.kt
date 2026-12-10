@@ -11,6 +11,7 @@ import dev.folia.domain.crypto.CtrCipher
 import dev.folia.domain.repository.OnlineAudioCache
 import dev.folia.domain.repository.OnlineAudioResolver
 import dev.folia.domain.repository.OnlineTrackUri
+import dev.folia.domain.repository.ResolvedAudio
 import java.io.IOException
 import javax.crypto.Cipher
 
@@ -55,17 +56,24 @@ private class OnlineCachingDataSource(
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        val source = if (dataSpec.uri.scheme == OnlineTrackUri.SCHEME) {
+        val resolved = if (dataSpec.uri.scheme == OnlineTrackUri.SCHEME) {
             // null = 取流失败（会员 / 版权 / 地址过期）：抛出去让 ExoPlayer 走 onPlayerError，
             // 由播放器统一「跳下一首」，而不是卡在这一首上无限重试。
             resolver.resolve(dataSpec.uri.toString())
                 ?: throw IOException("在线取流失败：${dataSpec.uri}")
         } else {
-            dataSpec.uri.toString()
+            // 直接给出的 http(s) 地址没有附带凭据，按无头请求处理。
+            ResolvedAudio(dataSpec.uri.toString())
         }
-        val uri = Uri.parse(source)
+        val uri = Uri.parse(resolved.url)
         currentUri = uri
-        val spec = dataSpec.withUri(uri)
+        // 自建服务（飞牛）的串流要 Cookie 才认：头必须跟着这一跳走，
+        // 否则 ExoPlayer 拿到的是一个 401 的直链。
+        val spec = if (resolved.headers.isEmpty()) {
+            dataSpec.withUri(uri)
+        } else {
+            dataSpec.withUri(uri).withRequestHeaders(resolved.headers)
+        }
 
         val target = if (cache != null && uri.scheme == "file") {
             val (file, key) = openCached(uri)

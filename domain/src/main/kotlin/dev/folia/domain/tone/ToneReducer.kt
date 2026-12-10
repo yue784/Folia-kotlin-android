@@ -2,6 +2,7 @@ package dev.folia.domain.tone
 
 import dev.folia.domain.model.AudioChain
 import dev.folia.domain.model.FilterType
+import dev.folia.domain.model.GraphicEq
 import dev.folia.domain.model.PeqBand
 import dev.folia.domain.model.Prescription
 import dev.folia.domain.model.ToneEdit
@@ -143,6 +144,18 @@ object ToneReducer {
                 ),
             )
         }
+
+        is ToneEdit.SetGraphicGain -> tuning(
+            current,
+            GraphicEq.withGain(
+                prescription = current,
+                index = edit.index,
+                db = edit.db,
+                maxBands = ToneLimits.MAX_PEQ_BANDS,
+            ),
+        )
+
+        ToneEdit.FlattenGraphicEq -> tuning(current, GraphicEq.flattened(current))
 
         is ToneEdit.RemoveBand -> when (edit.index) {
             !in current.peq.indices -> current

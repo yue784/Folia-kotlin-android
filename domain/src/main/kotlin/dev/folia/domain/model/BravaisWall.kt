@@ -1,6 +1,8 @@
 package dev.folia.domain.model
 
 import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.min
 import kotlin.math.round
 import kotlin.math.sqrt
 
@@ -38,14 +40,38 @@ object BravaisMetrics {
     const val ORIENTATION_COUNT = 16
 
     /**
-     * 相机缩放档位（bravaisConstants.getBravaisScale）：按视口宽度分三档。
-     * 用户倍率（捏合）是 ⑤b 的事，这里只给基准档。
+     * 相机基准档。**两套数**，别合成一套：
+     * - [BravaisScalePolicy.BRAVAIS]：首页 / 集合页（`bravaisConstants.getBravaisScale`），0.44 / 0.54 / 0.65；
+     * - [BravaisScalePolicy.LATTICE]：队列拼贴（`PosterWall.getScale`），0.52 / 0.64 / 0.76。
+     *
+     * 两处注释都写着「与对面同一组数」，实际值差 15%（2026-10-12 只把 bravais 那套整档调小了）。
+     * 这里按各自**实际行为**分开，不按注释统一——统一任何一边都是改动视觉，不是修 bug。
      */
-    fun scaleFor(viewportWidthDp: Float): Float = when {
-        viewportWidthDp < 640f -> 0.44f
-        viewportWidthDp < 1100f -> 0.54f
-        else -> 0.65f
+    fun scaleFor(
+        viewportWidthDp: Float,
+        viewportHeightDp: Float,
+        policy: BravaisScalePolicy = BravaisScalePolicy.BRAVAIS,
+    ): Float = when (policy) {
+        BravaisScalePolicy.BRAVAIS -> when {
+            viewportWidthDp < 640f -> 0.44f
+            viewportWidthDp < 1100f -> 0.54f
+            else -> 0.65f
+        }
+        // 只看宽度会把手机横屏（宽 700~900）判进桌面档：磁贴大 23%，可见范围反而小一截。
+        // 短边压回竖屏档（PosterWall.tsx 的 `Math.min(width, height) < 480`）。
+        BravaisScalePolicy.LATTICE -> {
+            val byWidth = when {
+                viewportWidthDp < 640f -> 0.52f
+                viewportWidthDp < 1100f -> 0.64f
+                else -> 0.76f
+            }
+            if (min(viewportWidthDp, viewportHeightDp) < 480f) min(byWidth, 0.52f) else byWidth
+        }
     }
+
+    /** 只给宽度时的便捷重载（bravais 档，不看短边）。 */
+    fun scaleFor(viewportWidthDp: Float): Float =
+        scaleFor(viewportWidthDp, Float.MAX_VALUE, BravaisScalePolicy.BRAVAIS)
 
     /** 整层倾斜角（bravaisConstants.BRAVAIS_TILT_DEG）：home 不转，集合 −4°，海报 −10°。 */
     const val TILT_HOME = 0f
@@ -73,6 +99,23 @@ data class BravaisSlot(
 
 /** 磁贴的面（bravaisLook.BravaisTileKind）。卡片只是其中一种面。 */
 enum class BravaisTileKind { CONTENT, WALL, WINDOW, HEADING }
+
+/** 相机基准档的取数来源：首页 / 集合页一套，队列拼贴（Lattice）一套，两边数值本就不同。 */
+enum class BravaisScalePolicy { BRAVAIS, LATTICE }
+
+/**
+ * 墙面的排布风格。只决定「哪一块用哪套模板、块内哪个格放第几首」，不改变槽位几何本身
+ * （模板集合仍是那 4 套 × 4 镜像）。
+ *
+ * - [GRID]：sonnet 原版。模板按 `column + row × 2` 线性递推，块内 slot 序号与序列序号一一对应。
+ *   首页书脊、歌单 / 专辑 / 本地网格都用它——那几面墙是「书脊」，需要可预期的对齐。
+ * - [SCATTER]：队列拼贴（Lattice）专用。模板哈希化 + 撞左邻 / 上邻顺移 + 块内落位移位，
+ *   块与块之间不再按 4×2 周期复读同一套图案，同一首歌也不会总落在同一种形状的格子上。
+ *
+ * 加这个开关是因为上一轮把 SCATTER 直接写进了共用实现，首页和集合页跟着变了——那两面墙
+ * 的排布本来就该是稳定的。
+ */
+enum class BravaisLayoutStyle { GRID, SCATTER }
 
 /**
  * 世界层 transform（bravaisFrame.computeBravaisFrame 的纯数据部分）：
@@ -162,6 +205,10 @@ object BravaisWall {
     private val MIX_FOLD = 0x2c1b3c6du.toInt()
 
     private const val RESERVED_SEED = 0x5bd1e995
+
+    /** 两个与 MIX_X/MIX_Y 不同的盐：让「选模板」「选镜像」「块内移位」三件事互不同步。 */
+    private const val MIX_SALT_A = 0x1f3d5b7
+    private const val MIX_SALT_B = 0x6a09e66
     private val RESERVED_X = 0x27d4eb2du.toInt()
     private val RESERVED_Y = 0x165667b1u.toInt()
     private val RESERVED_A = 0x85ebca6bu.toInt()
@@ -178,19 +225,45 @@ object BravaisWall {
     }
 
     /**
-     * 一块的朝向（blockTemplates.getBlockOrientation）：
-     * 模板按 `column + row × 2` 递推（相邻块必然不同），镜像由坐标哈希决定（块场不会读出网格感）。
+     * 一块的朝向（blockTemplates.getBlockOrientation）。
+     *
+     * - [BravaisLayoutStyle.GRID]：原版。模板按 `column + row × 2` 递推，相邻块必然不同；
+     *   横向每 4 块、纵向每 2 块重来一遍——这是「书脊」需要的稳定性。
+     * - [BravaisLayoutStyle.SCATTER]：模板哈希选、撞上左邻 / 上邻就顺移一位，镜像另换一组盐
+     *   （免得镜像跟着模板同步变化，那反而更像规则纹理）。
      */
-    fun orientation(column: Int, row: Int): Int {
-        val template = mod(column + row * 2, TEMPLATES.size)
-        val reflection = (mixBlockCoords(column, row) % 4u).toInt()
+    fun orientation(column: Int, row: Int, style: BravaisLayoutStyle = BravaisLayoutStyle.GRID): Int {
+        val template = when (style) {
+            BravaisLayoutStyle.GRID -> mod(column + row * 2, TEMPLATES.size)
+            BravaisLayoutStyle.SCATTER -> templateIndex(column, row)
+        }
+        val reflection = when (style) {
+            BravaisLayoutStyle.GRID -> (mixBlockCoords(column, row) % 4u).toInt()
+            BravaisLayoutStyle.SCATTER -> (mixBlockCoords(row - MIX_SALT_A, column + MIX_SALT_B) % 4u).toInt()
+        }
         return template * 4 + reflection
     }
 
+    private fun rawTemplate(column: Int, row: Int): Int =
+        (mixBlockCoords(column, row) % TEMPLATES.size.toUInt()).toInt()
+
+    /** 哈希选模板，撞上左邻 / 上邻就顺移一位（最多试满一圈）。 */
+    private fun templateIndex(column: Int, row: Int): Int {
+        var index = rawTemplate(column, row)
+        repeat(TEMPLATES.size) {
+            val clashLeft = column > 0 && index == rawTemplate(column - 1, row)
+            val clashUp = row > 0 && index == rawTemplate(column, row - 1)
+            if (!clashLeft && !clashUp) return index
+            index = (index + 1) % TEMPLATES.size
+        }
+        return index
+    }
+
     /** 模板套 + 镜像后的 12 个矩形（blockTemplates 的 4 种镜像：原样 / 左右翻 / 上下翻 / 双向翻）。 */
-    fun template(column: Int, row: Int): List<BravaisSlotRect> {
-        val raw = TEMPLATES[orientation(column, row) / 4]
-        return when (orientation(column, row) % 4) {
+    fun template(column: Int, row: Int, style: BravaisLayoutStyle = BravaisLayoutStyle.GRID): List<BravaisSlotRect> {
+        val orientation = orientation(column, row, style)
+        val raw = TEMPLATES[orientation / 4]
+        return when (orientation % 4) {
             0 -> raw
             1 -> raw.map { BravaisSlotRect(BravaisMetrics.BLOCK_COLS - it.x - it.cols, it.y, it.cols, it.rows) }
             2 -> raw.map { BravaisSlotRect(it.x, BravaisMetrics.BLOCK_ROWS - it.y - it.rows, it.cols, it.rows) }
@@ -206,10 +279,10 @@ object BravaisWall {
     }
 
     /** 一块的 12 个 slot（世界 dp）。 */
-    fun blockSlots(column: Int, row: Int): List<BravaisSlot> {
+    fun blockSlots(column: Int, row: Int, style: BravaisLayoutStyle = BravaisLayoutStyle.GRID): List<BravaisSlot> {
         val originX = column * BravaisMetrics.blockWidth
         val originY = row * BravaisMetrics.blockHeight
-        return template(column, row).mapIndexed { index, rect ->
+        return template(column, row, style).mapIndexed { index, rect ->
             val x = originX + rect.x * BravaisMetrics.PITCH
             val y = originY + rect.y * BravaisMetrics.PITCH
             BravaisSlot(
@@ -296,7 +369,12 @@ object BravaisWall {
      * 这个 slot 在循环序列里的位置（不含起点偏移）；窗位 / 空墙返回 null。
      * 每个周期都包含每一项至少一次，所以墙永远不会「没有内容」。
      */
-    fun wrapIndex(slot: BravaisSlot, itemCount: Int, reservedPerBlock: Int): Int? {
+    fun wrapIndex(
+        slot: BravaisSlot,
+        itemCount: Int,
+        reservedPerBlock: Int,
+        style: BravaisLayoutStyle = BravaisLayoutStyle.GRID,
+    ): Int? {
         if (itemCount <= 0) return null
         val mask = if (reservedPerBlock > 0) reservedMask(slot.column, slot.row, reservedPerBlock) else null
         if (mask != null && mask[slot.slotIndex]) return null
@@ -308,20 +386,94 @@ object BravaisWall {
         }
         val period = wrapPeriod(itemCount, reservedPerBlock)
         val blockInPeriod = mod(slot.row, period.blockRows) * period.blocksPerRow + mod(slot.column, period.blocksPerRow)
-        return (blockInPeriod * period.perBlock + within) % itemCount
+        // 块内再循环移位：同一首在不同块里落在不同形状的格子上。
+        // 不加这层的话，某首歌在每一块里都占同一个序号，整墙看久了就是「这首总在大卡、那首总在小卡」。
+        // 移位按块坐标哈希取，块内是双射（不会两首挤进同一格），所以最近槽位 / 起点对齐都仍然成立。
+        // 只有队列拼贴吃这一层：书脊 / 集合页的块内落位要和索引一一对应，错开会让「第 N 首在第三块」
+        // 这种位置关系失去意义。
+        val seatShift = if (style == BravaisLayoutStyle.SCATTER) {
+            (mixBlockCoords(slot.column + MIX_SALT_B, slot.row - MIX_SALT_A) % period.perBlock.toUInt()).toInt()
+        } else {
+            0
+        }
+        return (blockInPeriod * period.perBlock + (within + seatShift) % period.perBlock) % itemCount
     }
 
     /** 让 [start] 显示第 0 项所需的偏移（起点的循环位置取负）。 */
-    fun startWrapOffset(start: BravaisSlot?, itemCount: Int, reservedPerBlock: Int): Int {
+    fun startWrapOffset(
+        start: BravaisSlot?,
+        itemCount: Int,
+        reservedPerBlock: Int,
+        style: BravaisLayoutStyle = BravaisLayoutStyle.GRID,
+    ): Int {
         if (start == null) return 0
-        val index = wrapIndex(start, itemCount, reservedPerBlock) ?: return 0
+        val index = wrapIndex(start, itemCount, reservedPerBlock, style) ?: return 0
         return mod(-index, itemCount)
     }
 
     /** 这个 slot 此刻该显示的条目下标（null = 空墙 / 窗）。 */
-    fun itemIndex(slot: BravaisSlot, itemCount: Int, reservedPerBlock: Int, wrapOffset: Int): Int? {
-        val index = wrapIndex(slot, itemCount, reservedPerBlock) ?: return null
+    fun itemIndex(
+        slot: BravaisSlot,
+        itemCount: Int,
+        reservedPerBlock: Int,
+        wrapOffset: Int,
+        style: BravaisLayoutStyle = BravaisLayoutStyle.GRID,
+    ): Int? {
+        val index = wrapIndex(slot, itemCount, reservedPerBlock, style) ?: return null
         return mod(index + wrapOffset, itemCount)
+    }
+
+    /**
+     * 第 [itemIndex] 项在墙上、离世界点 ([nearX], [nearY]) 最近的那个副本。
+     *
+     * 无限墙的每一项在每个周期里出现一次。这里先把「最近的周期副本」定出来（视点换算到
+     * 第几个周期），再在该周期的所有块里找显示这一项的 slot；返回的 slot 与 `blockSlots`
+     * 生成的是同一个（key 能直接对上展开卡的槽位），可以拿它的中心去摆相机。
+     *
+     * 用途：进队列拼贴时把镜头带到正在播的那首上（sonnet `useLatticePlaybackFocus`
+     * 的 `layout.nearest(...)`），而不是停在打开时的原点。
+     */
+    fun nearestSlotFor(
+        itemIndex: Int,
+        itemCount: Int,
+        reservedPerBlock: Int,
+        nearX: Float,
+        nearY: Float,
+        style: BravaisLayoutStyle = BravaisLayoutStyle.GRID,
+    ): BravaisSlot? {
+        if (itemCount <= 0 || itemIndex !in 0 until itemCount) return null
+        val reserved = reservedPerBlock.coerceIn(0, 6)
+        val period = wrapPeriod(itemCount, reserved)
+        val periodWidth = BravaisMetrics.blockWidth * period.blocksPerRow
+        val periodHeight = BravaisMetrics.blockHeight * period.blockRows
+        val cycleColumn = floor(nearX / periodWidth).toInt()
+        val cycleRow = floor(nearY / periodHeight).toInt()
+
+        // 要扫 3×3 个周期，不是视点所在的那一个：视点贴着周期边界时，最近的副本完全可能在
+        // 隔壁周期里（块内移位之后 slot 不再和坐标线性对应，这个边界更容易踩到）。
+        var best: BravaisSlot? = null
+        var bestDistance = Float.MAX_VALUE
+        for (cycleX in -1..1) {
+            for (cycleY in -1..1) {
+                for (row in 0 until period.blockRows) {
+                    for (column in 0 until period.blocksPerRow) {
+                        val blockColumn = column + (cycleColumn + cycleX) * period.blocksPerRow
+                        val blockRow = row + (cycleRow + cycleY) * period.blockRows
+                        blockSlots(blockColumn, blockRow, style).forEach { slot ->
+                            if (wrapIndex(slot, itemCount, reserved, style) != itemIndex) return@forEach
+                            val dx = slot.centerX - nearX
+                            val dy = slot.centerY - nearY
+                            val distance = dx * dx + dy * dy
+                            if (distance < bestDistance) {
+                                bestDistance = distance
+                                best = slot
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return best
     }
 
     // ---- 面（bravaisLook） ----

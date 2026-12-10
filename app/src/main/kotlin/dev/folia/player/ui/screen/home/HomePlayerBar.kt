@@ -34,6 +34,7 @@ import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.player.FloatingPlayerControls
 import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 底部播放条（业务组件，不属于任何一套 suite）。
@@ -124,7 +125,7 @@ private fun AccountOrb(
             )
         } else {
             Icon(
-                imageVector = Icons.Filled.Person,
+                imageVector = FoliaIcons.Person,
                 contentDescription = "账户",
                 tint = colors.primary.copy(alpha = 0.72f),
                 modifier = Modifier.size(20.dp),

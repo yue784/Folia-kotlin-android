@@ -68,14 +68,21 @@ class OnlineCollectionViewModel @Inject constructor(
         job?.cancel()
         _state.value = State(key = key, loading = true)
         job = viewModelScope.launch {
-            runCatching { online.playlistSongs(providerId, playlistId, limit = 1000, offset = 0) }
-                .onSuccess { page ->
-                    val tracks = page.items.map { it.toTrack(providerId) }
-                    songsById = page.items.zip(tracks).associate { (song, track) -> track.id to song }
+            // 「每日推荐」不是平台歌单：同一个导航栈、同一套渲染，只是读取改走 recommendations。
+            val songs = runCatching {
+                if (playlistId == dev.folia.player.state.home.HomeCardType.DAILY_PLAYLIST_ID) {
+                    online.dailySongs(providerId)
+                } else {
+                    online.playlistSongs(providerId, playlistId, limit = 1000, offset = 0).items
+                }
+            }
+                .onSuccess { items ->
+                    val tracks = items.map { it.toTrack(providerId) }
+                    songsById = items.zip(tracks).associate { (song, track) -> track.id to song }
                     _state.value = State(
                         key = key,
                         loading = false,
-                        songs = page.items,
+                        songs = items,
                         tracks = tracks,
                     )
                 }

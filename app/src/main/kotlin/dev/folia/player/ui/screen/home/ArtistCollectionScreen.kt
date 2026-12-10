@@ -80,6 +80,7 @@ import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.util.formatTime
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 歌手页（artist surface · 契约 02 §2）。
@@ -346,7 +347,7 @@ fun ArtistCollectionScreen(
             horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.md),
         ) {
             FoliaIconButton(
-                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                icon = FoliaIcons.ArrowBack,
                 contentDescription = "返回",
                 onClick = onBack,
                 circular = true,
@@ -354,7 +355,7 @@ fun ArtistCollectionScreen(
             )
             if (onEnqueue != null) {
                 ArtistHeaderPill(
-                    icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                    icon = FoliaIcons.PlaylistAdd,
                     label = "加入热门歌曲",
                     expanded = viewportWidthDp >= 640f,
                     enabled = topSongs.isNotEmpty(),
@@ -363,7 +364,7 @@ fun ArtistCollectionScreen(
             }
             if (onOpenAllSongs != null) {
                 ArtistHeaderPill(
-                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    icon = FoliaIcons.QueueMusic,
                     label = "全部歌曲",
                     expanded = viewportWidthDp >= 640f,
                     enabled = tracks.isNotEmpty(),
@@ -514,7 +515,7 @@ private fun ArtistInfoPanel(
                     modifier = Modifier.weight(1f),
                 )
                 FoliaIconButton(
-                    icon = Icons.Filled.Close,
+                    icon = FoliaIcons.Close,
                     contentDescription = "关闭",
                     onClick = onClose,
                     size = 28.dp,
@@ -538,7 +539,7 @@ private fun ArtistInfoPanel(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Filled.Album,
+                        imageVector = FoliaIcons.Album,
                         contentDescription = null,
                         tint = colors.primary.copy(alpha = 0.2f),
                         modifier = Modifier

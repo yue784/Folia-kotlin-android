@@ -41,16 +41,93 @@ class BravaisWallTest {
     }
 
     @Test
+    fun `书脊与集合页保持原版 4x2 块周期`() {
+        // GRID 是首页 / 集合页在用的排布，必须与 sonnet blockTemplates 原版逐位一致：
+        // 模板 = (column + row × 2) % 4，横向隔 4 块、纵向隔 2 块回到同一套。
+        for (column in -6..6) {
+            for (row in -4..4) {
+                assertEquals(
+                    "块 ($column,$row) 的模板不是原版递推",
+                    ((column + row * 2) % 4 + 4) % 4,
+                    BravaisWall.orientation(column, row) / 4,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `队列拼贴的排布打破 4x2 周期`() {
+        // SCATTER 下不该再按 4 块 / 2 块复读：抽查一圈，至少要有几处与 GRID 不同。
+        var differences = 0
+        for (column in 0..7) {
+            for (row in 0..5) {
+                if (BravaisWall.orientation(column, row, BravaisLayoutStyle.SCATTER) !=
+                    BravaisWall.orientation(column, row, BravaisLayoutStyle.GRID)
+                ) {
+                    differences += 1
+                }
+            }
+        }
+        assertTrue("SCATTER 与 GRID 应有大量不同，实际 $differences / 48", differences > 24)
+    }
+
+    @Test
     fun `slot 的世界坐标按 pitch 展开、宽高扣掉格缝`() {
+        // 不假设 (0,0) 用哪套模板：按它实际用的那套反查格子数。
         val slot = BravaisWall.blockSlots(0, 0).first()
-        assertEquals(0f, slot.x)
-        assertEquals(0f, slot.y)
-        // 模板 0 的首个 slot 是 3×2 格：宽 = 3 × 136 − 8。
-        assertEquals(3 * BravaisMetrics.PITCH - BravaisMetrics.GAP, slot.width, 0.001f)
-        assertEquals(2 * BravaisMetrics.PITCH - BravaisMetrics.GAP, slot.height, 0.001f)
+        val rect = BravaisWall.template(0, 0)[slot.slotIndex]
+        assertEquals(rect.x * BravaisMetrics.PITCH, slot.x, 0.001f)
+        assertEquals(rect.y * BravaisMetrics.PITCH, slot.y, 0.001f)
+        assertEquals(rect.cols * BravaisMetrics.PITCH - BravaisMetrics.GAP, slot.width, 0.001f)
+        assertEquals(rect.rows * BravaisMetrics.PITCH - BravaisMetrics.GAP, slot.height, 0.001f)
 
         val second = BravaisWall.blockSlots(1, 0)
         assertTrue(second.all { it.x >= BravaisMetrics.blockWidth })
+    }
+
+    @Test
+    fun `块内 12 个槽位映射到 12 首不同的歌`() {
+        // 块内移位必须是双射：否则两首歌会挤进同一格、另有格子空着。
+        // GRID 是恒等，SCATTER 才真的移位——两种都要满足。
+        for (style in BravaisLayoutStyle.entries) {
+            for (column in -3..3) {
+                for (row in -3..3) {
+                    val indices = BravaisWall.blockSlots(column, row, style)
+                        .mapNotNull { BravaisWall.wrapIndex(it, 24, 0, style) }
+                    assertEquals(12, indices.size)
+                    assertEquals("$style 块 ($column,$row) 有重复", 12, indices.toSet().size)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `只有队列拼贴做块内移位`() {
+        // 书脊 / 集合页的块内落位必须与 slotIndex 一一对应，位置关系才有意义；
+        // 歌词墙才需要错开，让同一首别总落在同形状的格子上。
+        val slot = BravaisWall.blockSlots(2, 1).first()
+        assertEquals(0, BravaisWall.wrapIndex(slot, 24, 0, BravaisLayoutStyle.GRID))
+        // 逐块看「第几个格 → 显示第几首」：GRID 必须恒等，SCATTER 至少有一块错开。
+        fun seats(column: Int, row: Int, style: BravaisLayoutStyle): List<Int> {
+            val slots = BravaisWall.blockSlots(column, row, style)
+            return slots.indices.map { index ->
+                BravaisWall.wrapIndex(slots[index], 24, 0, style)!! % 12
+            }
+        }
+        for (column in -2..2) for (row in -2..2) {
+            assertEquals(
+                "GRID 块 ($column,$row) 的落位应与序号一致",
+                (0 until 12).toList(),
+                seats(column, row, BravaisLayoutStyle.GRID),
+            )
+        }
+        val shifted = (-2..2).flatMap { column ->
+            (-2..2).map { row -> seats(column, row, BravaisLayoutStyle.SCATTER) }
+        }
+        assertTrue(
+            "SCATTER 应至少有一块错开落位",
+            shifted.any { seat -> seat.withIndex().any { (position, item) -> position != item } },
+        )
     }
 
     @Test
@@ -116,6 +193,18 @@ class BravaisWallTest {
     }
 
     @Test
+    fun `队列拼贴的档位比集合页大一档，横屏按短边压回竖屏档`() {
+        // sonnet PosterWall.getScale：0.52 / 0.64 / 0.76。
+        assertEquals(0.52f, BravaisMetrics.scaleFor(390f, 844f, BravaisScalePolicy.LATTICE))
+        assertEquals(0.64f, BravaisMetrics.scaleFor(900f, 1200f, BravaisScalePolicy.LATTICE))
+        assertEquals(0.76f, BravaisMetrics.scaleFor(1280f, 900f, BravaisScalePolicy.LATTICE))
+        // 手机横屏：宽落进桌面档，短边 < 480 要压回 0.52，否则磁贴大 23%、可见范围小一截。
+        assertEquals(0.52f, BravaisMetrics.scaleFor(844f, 390f, BravaisScalePolicy.LATTICE))
+        // 集合页不看短边。
+        assertEquals(0.54f, BravaisMetrics.scaleFor(844f, 390f, BravaisScalePolicy.BRAVAIS))
+    }
+
+    @Test
     fun `透光面规则：实色全画框、全透明内容只留标题、窗只来自部分透明`() {
         assertEquals(BravaisTileKind.CONTENT, BravaisWall.tileKind(hasItem = true, reserved = true))
         assertEquals(BravaisTileKind.WINDOW, BravaisWall.tileKind(hasItem = false, reserved = true))
@@ -134,5 +223,53 @@ class BravaisWallTest {
         val transform = BravaisWorldTransform(scale = 0.5f, x = 10f, y = 20f)
         assertEquals(60f, transform.screenX(100f), 0.001f)
         assertEquals(70f, transform.screenY(100f), 0.001f)
+    }
+
+    @Test
+    fun `nearestSlotFor 返回的槽位确实显示这一项`() {
+        // 队列拼贴按这个函数摆相机：返回的 slot 必须真的属于该项，否则镜头会落到别的卡上。
+        for (itemCount in listOf(1, 3, 12, 18, 40)) {
+            for (item in 0 until itemCount) {
+                val slot = BravaisWall.nearestSlotFor(item, itemCount, reservedPerBlock = 0, nearX = 0f, nearY = 0f)
+                assertTrue("itemCount=$itemCount item=$item 应当能找到槽位", slot != null)
+                assertEquals(
+                    "itemCount=$itemCount item=$item 的槽位显示的是别的项",
+                    item,
+                    BravaisWall.wrapIndex(slot!!, itemCount, reservedPerBlock = 0),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `nearestSlotFor 取离视点最近的那个周期副本`() {
+        val itemCount = 18
+        val item = 5
+        for (near in listOf(0f to 0f, 900f to -400f, -2600f to 1500f)) {
+            val slot = BravaisWall.nearestSlotFor(item, itemCount, 0, near.first, near.second)!!
+
+            // 暴力枚举若干周期，找真正的最近副本。
+            var bestKey = ""
+            var bestDistance = Float.MAX_VALUE
+            for (column in -6..6) {
+                for (row in -4..4) {
+                    BravaisWall.blockSlots(column, row).forEach { candidate ->
+                        if (BravaisWall.wrapIndex(candidate, itemCount, 0) != item) return@forEach
+                        val dx = candidate.centerX - near.first
+                        val dy = candidate.centerY - near.second
+                        val distance = dx * dx + dy * dy
+                        if (distance < bestDistance) {
+                            bestDistance = distance
+                            bestKey = candidate.key
+                        }
+                    }
+                }
+            }
+            // 周期副本里可能有多个等距解（镜像位置），只要求挑中的距离等于最小距离。
+            val dx = slot.centerX - near.first
+            val dy = slot.centerY - near.second
+            assertEquals("near=$near 没挑到最近的副本", bestDistance, dx * dx + dy * dy, 0.5f)
+            assertEquals(item, BravaisWall.wrapIndex(slot, itemCount, 0))
+        }
     }
 }

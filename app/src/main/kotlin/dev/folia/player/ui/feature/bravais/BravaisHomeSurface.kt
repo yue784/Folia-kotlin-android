@@ -30,16 +30,20 @@ import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 
 /**
- * 一级页签（sonnet `HomeViewTab` 的 7 个）。
+ * 一级页签（sonnet `homeSources.ts:123-131` 的装配顺序）。
  * [glyph] 是「一个字」短形（bravaisSeamTabLabels.abbreviateSeamTabLabel 的中文结果）：
- * 歌单 / 本地 / 专辑 / Navidrome / 电台 / 云盘 / 探索 → 歌 / 本 / 专 / N / 电 / 云 / 探。
+ * 歌单 / 推荐 / 专辑 / 本地 / Navidrome / 云盘 / 探索 → 歌 / 推 / 专 / 本 / N / 云 / 探。
+ *
+ * 顺序按 sonnet 的 tabs 装配表排（playlist → radio → albums → local → navidrome → cloud → explore），
+ * 不再是之前那套「本地/专辑」插在前面的顺序——书脊上竖排单字读起来要和 sonnet 一致。
+ * 注意：sonnet 的 `radio` 页签文案是「推荐」（`home.radioTab`），不是「电台」。
  */
 enum class BravaisViewTab(val key: String, val label: String, val glyph: String) {
     PLAYLIST("playlist", "歌单", "歌"),
-    LOCAL("local", "本地", "本"),
+    RADIO("radio", "推荐", "推"),
     ALBUMS("albums", "专辑", "专"),
+    LOCAL("local", "本地", "本"),
     NAVIDROME("navidrome", "Navidrome", "N"),
-    RADIO("radio", "电台", "电"),
     CLOUD("cloud", "云盘", "云"),
     EXPLORE("explore", "探索", "探"),
 }
@@ -81,6 +85,10 @@ private val PlayerClearance = 88.dp
 @Composable
 fun BravaisHomeSurface(
     cardsBySection: Map<BravaisSection, List<BravaisCardUi>>,
+    /** 「推荐」页签：各平台的私人 FM / 每日推荐 / 推荐歌单。 */
+    radioCards: List<BravaisCardUi> = emptyList(),
+    /** 打开时停在哪个页签（默认歌单；出图 / 深链用）。 */
+    initialTab: BravaisViewTab = BravaisViewTab.PLAYLIST,
     wallLook: LibraryWallLookState,
     loadCover: suspend (Long, Int) -> Bitmap?,
     onSelectCard: (BravaisCardUi) -> Unit,
@@ -89,6 +97,10 @@ fun BravaisHomeSurface(
     onOpenPlayer: () -> Unit,
     /** 登录 / 账户（侧栏底部工具列的人形图标）。 */
     onOpenLogin: () -> Unit = {},
+    /** 「⋯」更多：打开命令面板（sonnet「⋯」菜单的等价物，含目录 / 扫描 / 播放页 / 设置等真实动作）。 */
+    onOpenCommands: () -> Unit = {},
+    /** 「播放队列」：进 Lattice（sonnet 工具格 `queue` 的同一去向）。 */
+    onOpenQueue: () -> Unit = {},
     modifier: Modifier = Modifier,
     /** 当前播放曲目所属专辑（-1 / null = 没有在播）：用来给对应磁贴勾「正在播放」描边。 */
     nowPlayingAlbumId: Long? = null,
@@ -97,7 +109,7 @@ fun BravaisHomeSurface(
     /** 「禁用首页动态背景」：关掉时整层不倾斜。 */
     dynamicBackground: Boolean = true,
 ) {
-    var tab by rememberSaveable { mutableStateOf(BravaisViewTab.PLAYLIST) }
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
     var section by rememberSaveable { mutableStateOf(BravaisSection.FOLDERS) }
     // -1 = 跟随视口默认（窄屏书脊 / 宽屏完整信息条）；其它值是用户手动展开 / 收起的档位。
     var levelOverride by rememberSaveable { mutableStateOf(-1) }
@@ -105,6 +117,7 @@ fun BravaisHomeSurface(
     // 一级页签 → 墙内容：本地只有歌单 / 专辑 / 文件夹 / 歌手，其余页签空墙（提示）。
     val cards = when (tab) {
         BravaisViewTab.PLAYLIST -> cardsBySection[BravaisSection.PLAYLISTS].orEmpty()
+        BravaisViewTab.RADIO -> radioCards
         BravaisViewTab.LOCAL -> cardsBySection[section].orEmpty()
         BravaisViewTab.ALBUMS -> cardsBySection[BravaisSection.ALBUMS].orEmpty()
         else -> emptyList()
@@ -166,7 +179,10 @@ fun BravaisHomeSurface(
                         onSettings = onOpenSettings,
                         onOpenPlayer = onOpenPlayer,
                         onAccount = onOpenLogin,
-                        onMore = onOpenSettings,
+                        // 「⋯」打开命令面板，不再错接到设置。命令面板里已有目录 / 重新扫描 /
+                        // 打开播放页 / 设置等真实条目，与 sonnet「⋯」菜单是同一类动作清单。
+                        onMore = onOpenCommands,
+                        onQueue = onOpenQueue,
                     ),
                     compact = level == BravaisSeamLevel.SPINE,
                     bottomInset = PlayerClearance,
