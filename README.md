@@ -1,16 +1,21 @@
-# folia-kotlin
+# folia-kotlin-android
 
-[![CI](https://github.com/yue784/folia-kotlin/actions/workflows/ci.yml/badge.svg)](https://github.com/yue784/folia-kotlin/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.1.29-orange)](app/build.gradle.kts)
+[![CI](https://github.com/yue784/folia-kotlin-android/actions/workflows/ci.yml/badge.svg)](https://github.com/yue784/folia-kotlin-android/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.0.1-orange)](app/build.gradle.kts)
 [![Platform](https://img.shields.io/badge/Platform-Android%208%2B-green.svg?logo=android)](https://developer.android.com/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.0-7F52FF.svg?logo=kotlin)](https://kotlinlang.org/)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
 > **Folia 风格的 Android 原生音乐播放器。** Kotlin 2.4 + Jetpack Compose 构建界面，Media3 ExoPlayer 驱动解码与输出；以 MediaStore 本地曲库为底座，同时接入网易云、酷狗、QQ、飞牛（fnOS）与洛雪音源。调音链以 Media3 `AudioProcessor` 的形式插在音频输出路径上，不含 native 库。
 
+> [!WARNING]
+> **当前为测试版（v0.0.1），尚未正式发布。** 功能与在线接口仍在验证中，可能存在不稳定或未完成的部分，仅供测试与体验，请勿用于生产环境。正式版发布后本提示会移除。
+
 ---
 
 ## 项目定位
+
+> 项目目前处于**测试阶段**，当前版本 0.0.1（versionCode 1）为测试版，接口与功能持续迭代中。
 
 本项目是 [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major)（PC 端 Folia）设计语言的 Android 原生移植。与把 Web 界面装进 WebView 的做法不同，本项目用原生 Kotlin/Compose 重写表现层，用 Media3 ExoPlayer 承接解码、输出与媒体会话。
 
@@ -116,7 +121,7 @@ Release 开启 R8 与资源压缩：`material-icons-extended` 提供 1.1 万个�
 
 ## 项目状态
 
-当前版本 **0.1.29**（versionCode 30）。448 个单元测试在本地与 CI 配置下全过，`assembleDebug` / `assembleRelease` 均成功。
+当前版本 **0.0.1**（versionCode 1，测试版）。448 个单元测试在本地与 CI 配置下全过，`assembleDebug` / `assembleRelease` 均成功。
 
 - **已验证**：领域契约、数据层映射与编解码、Compose 关键屏出图、构建与混淆链路。
 - **需真机验证**：飞牛漫游 FM 与红心写回、洛雪自定义音源取址、各平台登录态下的推荐与私人 FM。在线接口无法在无账号的构建环境里联调。

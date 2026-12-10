@@ -48,7 +48,7 @@ scripts/build-android.sh [debug|release|lint|test|clean]
 - 截图：`app/build/screenshots/*.png`（Robolectric + `decorView.draw(Canvas)`，用于视觉校对）
 - 测试报告：`*/build/test-results/`
 
-改版本号同时改 `app/build.gradle.kts` 里的 `versionCode` 和 `versionName`；本版是 30 / 0.1.29。
+改版本号同时改 `app/build.gradle.kts` 里的 `versionCode` 和 `versionName`；本版是 1 / 0.0.1（测试版）。
 
 ## 3. 依赖仓库策略
 

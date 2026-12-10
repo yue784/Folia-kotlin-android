@@ -264,7 +264,7 @@ integration/
 
 ---
 
-## 11. 与现有 folia-kotlin 的衔接
+## 11. 与现有 folia-kotlin-android 的衔接
 
 | 现有代码 | 处置 |
 |---|---|

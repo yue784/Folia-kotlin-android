@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 桌面图标名 / 系统“应用信息”里的名字。
+         以前 manifest 直接写死 android:label="Folia"，部分桌面读不到硬编码 label，
+         表现为图标下面没有名字；改成标准资源引用后各 ROM 都能正常显示。 -->
+    <string name="app_name">Folia</string>
+</resources>

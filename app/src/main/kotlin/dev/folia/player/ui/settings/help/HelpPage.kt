@@ -189,7 +189,7 @@ fun HelpPage(modifier: Modifier = Modifier) {
 
             FoliaSettingRow(
                 title = "项目：",
-                subtitle = "yue784/folia-kotlin",
+                subtitle = "yue784/folia-kotlin-android",
                 onClick = { SystemActions.openUrl(context, ReleaseChecker.REPOSITORY_PAGE) },
             ) {
                 FoliaTextButton(
