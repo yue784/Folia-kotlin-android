@@ -61,6 +61,7 @@ import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.LocalReducedMotion
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 命令 + 它真正要做的事。UI 只发意图，动作由调用方注入（见 `AppNav` 的组装）。
@@ -149,7 +150,7 @@ fun CommandPalette(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Search,
+                            imageVector = FoliaIcons.Search,
                             contentDescription = null,
                             tint = colors.textTertiary,
                             modifier = Modifier.size(18.dp),
@@ -368,7 +369,7 @@ private fun CommandRow(
             )
         }
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardReturn,
+            imageVector = FoliaIcons.KeyboardReturn,
             contentDescription = null,
             tint = colors.textTertiary.copy(alpha = 0.5f),
             modifier = Modifier.size(14.dp),

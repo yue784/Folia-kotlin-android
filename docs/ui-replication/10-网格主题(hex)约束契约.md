@@ -482,7 +482,7 @@ ui/theme/     FoliaHexGrid.kt    // B 套专属 Token（spacing/断点/衰减常
 
 ---
 
-## 14. 与现有 folia-kotlin 的衔接
+## 14. 与现有 folia-kotlin-android 的衔接
 
 | 现有代码 | 处置 |
 |---|---|

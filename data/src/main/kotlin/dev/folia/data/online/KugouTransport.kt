@@ -53,6 +53,18 @@ internal object KugouTransport {
     /** cloudlist 网关用的版本号：与安卓客户端一致（`KG_ANDROID_CLIENTVER = 11440`）。 */
     private const val CLOUDLIST_CLIENTVER = "11440"
 
+    /** 酷狗网关按 `x-router` 分流：路径只写服务内路径，服务名放这个头里。 */
+    private const val ROUTER_CLOUDLIST = "cloudlist.service.kugou.com"
+    private const val ROUTER_EVERYDAY = "everydayrec.service.kugou.com"
+    private const val ROUTER_PERSISTENT_FM = "persnfm.service.kugou.com"
+
+    /** 私人 FM 正文里的固定设备指纹（App 端写死；缺了服务端回空 `data`）。 */
+    private const val FAKEM = "ca981cfc583a4c37f28d2d49000013c16a0a"
+
+    /** `u_info` 的 AES 密钥与 IV（App `libj.so` 里的静态表）。 */
+    private const val U_INFO_KEY = "269b560a2955ee7c8aeeeefaafe136da"
+    private const val U_INFO_IV = "6a74a4b145d6a017"
+
     /** cloudlist 的两个入口：网关根路径与自带 `/cloudlist.service` 前缀那条。 */
     private val CLOUDLIST_BASES = listOf(
         "https://gateway.kugou.com",
@@ -768,6 +780,223 @@ internal object KugouTransport {
     )
 
     // ---------------------------------------------------------------------
+    // 推荐（每日推荐 / 私人 FM）
+    // ---------------------------------------------------------------------
+
+    /**
+     * 每日推荐：`POST /everyday_song_recommend`（`x-router: everydayrec.service.kugou.com`）。
+     *
+     * 正文为空，`platform` 放在 query 里；返回 `data.song_list`。登录后按账号画像排序，
+     * 游客退回通用曲库。
+     *
+     * 注意路径里**不带**服务名：网关靠 `x-router` 把请求转给对应服务。把
+     * `/everydayrec.service` 拼进路径、又不带 router 的那一版会被网关当成未知路由，
+     * 回一个没有 `song_list` 的 200 —— 看着像「今天没有推荐」，实际是根本没到服务。
+     */
+    suspend fun everydayRecommend(device: KugouDevice, login: KugouAccount): List<OnlineSong> {
+        val token = login.appToken?.takeIf { it.isNotBlank() } ?: login.token
+        val json = gatewayPost(
+            path = "/everyday_song_recommend",
+            router = ROUTER_EVERYDAY,
+            device = device,
+            token = token,
+            userId = login.userId,
+            extraQuery = mapOf("platform" to "android"),
+            body = null,
+        ) ?: return emptyList()
+        return songsOf(json)
+    }
+
+    /**
+     * 私人 FM（「猜你喜欢」）：`POST /v2/personal_recommend`
+     * （`x-router: persnfm.service.kugou.com`）。
+     *
+     * 安卓 App 的取歌是两步：第一次 `action=login` 让服务端建这一轮的推荐池（顺带回
+     * `sync_point`），之后 `action=play` 继续要。这里没有跨请求的会话，所以每次都先
+     * 用 `login` 要一批；`login` 没给出歌时再用 `play` 试一次（有些账号反过来）。
+     *
+     * 正文里除了常规设备参数，还要 `key`（`md5(appid + 盐 + clientver + 毫秒时间)`）与
+     * 固定的 `fakem`：少任何一个，网关照回 200，但 `data` 是空的。
+     */
+    suspend fun personalFm(device: KugouDevice, login: KugouAccount): List<OnlineSong> {
+        val token = login.appToken?.takeIf { it.isNotBlank() } ?: login.token
+        val first = fmBatch(device, login, token, action = "login")
+        if (first.first.isNotEmpty()) return first.first
+        val second = fmBatch(device, login, token, action = "play")
+        if (second.first.isNotEmpty()) return second.first
+
+        // 两趟都没有歌：如果服务端明确给了原因（152 未登录、20028 要验证、风控…），
+        // 把它冒到界面上——否则用户只会看到「这次没有推荐」，没法判断是账号还是接口的问题。
+        val note = second.second ?: first.second
+        if (note != null) {
+            throw OnlineProviderError(
+                code = if (note.contains("登录") || note.contains("152")) {
+                    OnlineErrorCode.AUTH_REQUIRED
+                } else {
+                    OnlineErrorCode.NETWORK
+                },
+                message = "酷狗私人 FM：$note",
+                providerId = "kugou",
+            )
+        }
+        return emptyList()
+    }
+
+    private suspend fun fmBatch(
+        device: KugouDevice,
+        login: KugouAccount,
+        token: String,
+        action: String,
+    ): Pair<List<OnlineSong>, String?> {
+        val nowMs = System.currentTimeMillis()
+        val body = JSONObject().apply {
+            put("appid", ANDROID_APPID.toIntOrNull() ?: ANDROID_APPID)
+            put("clienttime", nowMs)
+            put("mid", device.mid)
+            put("action", action)
+            put("recommend_source_locked", 0)
+            put("song_pool_id", 0)
+            put("callerid", 0)
+            // App 端非会员是 0；传 1 会被当成「音乐包会员」去要会员曲。
+            put("m_type", 0)
+            put("platform", "android")
+            put("area_code", 1)
+            put("remain_songcnt", 0)
+            put("clientver", CLOUDLIST_CLIENTVER.toIntOrNull() ?: CLOUDLIST_CLIENTVER)
+            put("is_overplay", 0)
+            put("mode", "normal")
+            put("fakem", FAKEM)
+            put("key", md5Hex("$ANDROID_APPID${KugouSign.TRACKER_SALT}$CLOUDLIST_CLIENTVER$nowMs"))
+            put("uuid", "-")
+            if (login.userId.isNotBlank()) {
+                put("userid", login.userId.toLongOrNull() ?: login.userId)
+                put("kguid", login.userId.toLongOrNull() ?: login.userId)
+            }
+            if (token.isNotBlank()) {
+                put("token", token)
+                // 安卓身份要这一串（token 的 AES 密文），缺了服务端只回空 data。
+                uInfo(token).takeIf { it.isNotBlank() }?.let { put("u_info", it) }
+            }
+            if (action == "login") {
+                put("playlist_ver", 2)
+                put("active_swtich", "on")
+            }
+        }
+        val json = gatewayPost(
+            path = "/v2/personal_recommend",
+            router = ROUTER_PERSISTENT_FM,
+            device = device,
+            token = token,
+            userId = login.userId,
+            body = body,
+        ) ?: return emptyList<OnlineSong>() to null
+        return songsOf(json) to failureNote(json)
+    }
+
+    /** 服务端明说的失败原因（`status=0` 或非零 `error_code`）；成功时为 null。 */
+    private fun failureNote(json: JSONObject): String? {
+        val errorCode = json.optInt("error_code", 0)
+        val status = json.optInt("status", 1)
+        if (errorCode == 0 && status == 1) return null
+        val message = firstString(json, "error_msg", "error", "msg", "message").orEmpty()
+        return message.ifBlank { "服务端 status=$status" + if (errorCode != 0) "，error_code=$errorCode" else "" }
+    }
+
+    /** 安卓客户端的 `u_info`：AES-256-CBC/PKCS7 加密 `{"token":"…"}` 后转小写 hex。 */
+    private fun uInfo(token: String): String = runCatching {
+        val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            javax.crypto.Cipher.ENCRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(U_INFO_KEY.toByteArray(), "AES"),
+            javax.crypto.spec.IvParameterSpec(U_INFO_IV.toByteArray()),
+        )
+        cipher.doFinal("{\"token\":\"$token\"}".toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }.getOrDefault("")
+
+    /**
+     * 网关签名 POST（query 与正文都参与签名）。
+     *
+     * 路径只写服务内路径（`/v2/…`），服务由 `x-router` 指定 —— 这是酷狗网关的规矩：
+     * 把服务名拼进路径同时又不带 router，网关会转去一个不存在的地方回空 `data`。
+     */
+    private suspend fun gatewayPost(
+        path: String,
+        router: String,
+        device: KugouDevice,
+        token: String,
+        userId: String,
+        extraQuery: Map<String, String> = emptyMap(),
+        body: JSONObject?,
+    ): JSONObject? {
+        val clientTime = System.currentTimeMillis() / 1000
+        val params = linkedMapOf(
+            "dfid" to device.dfid.ifBlank { "-" },
+            "mid" to device.mid,
+            "uuid" to "-",
+            "appid" to ANDROID_APPID,
+            "clientver" to CLOUDLIST_CLIENTVER,
+            "clienttime" to clientTime.toString(),
+        )
+        if (token.isNotBlank()) params["token"] = token
+        if (userId.isNotBlank()) params["userid"] = userId
+        params.putAll(extraQuery)
+        val bodyText = body?.toString() ?: ""
+        val signature = KugouSign.androidSignature(params, bodyText, KugouSign.TRACKER_SALT)
+        val query = (params + ("signature" to signature)).entries.joinToString("&") {
+            "${it.key.urlEncoded()}=${it.value.urlEncoded()}"
+        }
+        val headers = signedHeaders(device, token, userId, clientTime, json = true, router = router)
+        return runCatching {
+            HttpJson.postJson("$KG_GATEWAY$path?$query", bodyText, headers)
+        }.getOrNull()
+    }
+
+    /**
+     * 从推荐响应里找曲目：各服务把歌放在 `data.song_list`、`data.info`、`data.list`
+     * 甚至 `data.data` 里，键名不统一。按形状找第一个「元素带 hash 的数组」，
+     * 再走 cloudlist 的那套映射——同一首歌在推荐与歌单里不会显示成两个样子。
+     */
+    private fun songsOf(json: JSONObject): List<OnlineSong> {
+        val array = findSongArray(json) ?: return emptyList()
+        val out = ArrayList<OnlineSong>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            mapCloudSong(item)?.let { out += it }
+        }
+        return out
+    }
+
+    private fun findSongArray(root: JSONObject): org.json.JSONArray? {
+        val queue = ArrayDeque<Any>()
+        queue += root
+        var budget = 64
+        while (queue.isNotEmpty() && budget-- > 0) {
+            when (val node = queue.removeFirst()) {
+                is org.json.JSONArray -> {
+                    if (node.length() == 0) continue
+                    val first = node.optJSONObject(0) ?: continue
+                    if (firstString(first, "hash", "FileHash", "filehash", "HASH") != null ||
+                        first.optJSONObject("audio_info") != null
+                    ) {
+                        return node
+                    }
+                    for (index in 0 until node.length()) node.optJSONObject(index)?.let { queue += it }
+                }
+                is JSONObject -> {
+                    for (key in node.keys()) {
+                        when (val value = node.opt(key)) {
+                            is JSONObject -> queue += value
+                            is org.json.JSONArray -> queue += value
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    // ---------------------------------------------------------------------
     // 平台歌单（歌单墙）
     // ---------------------------------------------------------------------
 
@@ -1079,7 +1308,7 @@ internal object KugouTransport {
         }
         return HttpJson.getJson(
             "$KG_GATEWAY$path?$query",
-            headers = signedHeaders(device, token, userId, clientTime, json = false, router = false),
+            headers = signedHeaders(device, token, userId, clientTime, json = false, router = null),
         )
     }
 
@@ -1146,7 +1375,7 @@ internal object KugouTransport {
         userId: String,
         clientTime: Long,
         json: Boolean,
-        router: Boolean = json,
+        router: String? = if (json) ROUTER_CLOUDLIST else null,
     ): Map<String, String> = buildMap {
         put("User-Agent", ANDROID_UA)
         if (json) put("Content-Type", "application/json")
@@ -1155,7 +1384,7 @@ internal object KugouTransport {
         put("clienttime", clientTime.toString())
         if (token.isNotBlank()) put("Cookie", leanCookie(userId, token, device.dfid.ifBlank { "-" }))
         if (token.isNotBlank()) put("Authorization", "KugooToken $token")
-        if (router) put("x-router", "cloudlist.service.kugou.com")
+        if (router != null) put("x-router", router)
         put("kg-rc", "1")
         put("kg-thash", "5d816a0")
         put("kg-rec", "1")

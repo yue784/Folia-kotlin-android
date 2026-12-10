@@ -29,7 +29,27 @@ data class HomeCard(
     val coverUrl: String? = null,
 )
 
-enum class HomeCardType { ALL_SONGS, FOLDER, ALBUM, ARTIST, PLAYLIST, ONLINE_PLAYLIST }
+enum class HomeCardType {
+    ALL_SONGS, FOLDER, ALBUM, ARTIST, PLAYLIST, ONLINE_PLAYLIST,
+
+    /** 平台的「私人 FM」入口：点开按平台要一批歌起播，并进电台形态。 */
+    PERSONAL_FM,
+
+    /** 平台的「每日推荐」：点开走在线集合页（曲目按平台现拉，id 为 [DAILY_PLAYLIST_ID]）。 */
+    ONLINE_DAILY,
+    ;
+
+    companion object {
+        /**
+         * 「每日推荐」在导航栈里的合成歌单 id。
+         *
+         * 日推不是平台歌单，没有 playlistId；这里用一个不会与真实 id 冲突的固定值，
+         * 由 `OnlineCollectionViewModel` 认出来改走 `dailySongs()`——这样它和普通在线歌单
+         * 共用同一个导航栈、同一套渲染，不用为它再造一屏列表。
+         */
+        const val DAILY_PLAYLIST_ID = "@daily"
+    }
+}
 
 /** 首页一级页签（对齐 PC homeGroups：在线音源判定不适用，本地库保留 Folia + 本地）。 */
 enum class HomeTab(val label: String) {
@@ -56,5 +76,7 @@ sealed interface HomeContent {
         val folders: List<HomeCard>,
         val albums: List<HomeCard>,
         val artists: List<HomeCard>,
+        /** 「推荐」页签：各平台的私人 FM / 每日推荐 / 推荐歌单。 */
+        val radio: List<HomeCard> = emptyList(),
     ) : HomeContent
 }

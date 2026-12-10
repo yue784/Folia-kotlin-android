@@ -75,6 +75,7 @@ import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.util.formatTime
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 底部播放胶囊三形态（契约 20 号 §三 / 17 号 §1）。
@@ -343,7 +344,7 @@ private fun MainRow(
         Spacer(Modifier.width(FoliaSpacing.sm))
 
         FoliaIconButton(
-            icon = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            icon = if (playing) FoliaIcons.Pause else FoliaIcons.PlayArrow,
             contentDescription = if (playing) "暂停" else "播放",
             onClick = onPlayPause,
             enabled = enabled && track != null,
@@ -360,7 +361,7 @@ private fun MainRow(
         // 右端 40dp 挂件位：面板按钮（契约 §3.1 / §3.4）；关闭面板按钮后整格不占位。
         if (!hidePanelButton) {
             FoliaIconButton(
-                icon = Icons.Filled.Tune,
+                icon = FoliaIcons.Tune,
                 contentDescription = "打开面板",
                 onClick = onOpenPanel,
                 enabled = enabled,
@@ -400,7 +401,7 @@ private fun HeaderRow(
             modifier = Modifier.weight(1f),
         )
         FoliaIconButton(
-            icon = Icons.Filled.SkipPrevious,
+            icon = FoliaIcons.SkipPrevious,
             contentDescription = "上一首",
             onClick = onPrevious,
             enabled = enabled && hasPrevious,
@@ -419,7 +420,7 @@ private fun HeaderRow(
                 .padding(horizontal = FoliaSpacing.sm),
         )
         FoliaIconButton(
-            icon = Icons.Filled.SkipNext,
+            icon = FoliaIcons.SkipNext,
             contentDescription = "下一首",
             onClick = onNext,
             enabled = enabled && hasNext,
@@ -428,7 +429,7 @@ private fun HeaderRow(
             tint = colors.textSecondary.copy(alpha = alpha),
         )
         FoliaIconButton(
-            icon = Icons.Filled.KeyboardArrowDown,
+            icon = FoliaIcons.KeyboardArrowDown,
             contentDescription = "收起",
             onClick = onCollapse,
             enabled = enabled,
@@ -512,7 +513,7 @@ private fun QuickRow(
                 onLongPress = { onSlotLongPress(PlayerControlSlotSide.PRIMARY) },
             )
         } else {
-            QuickAction(Icons.Filled.Shuffle, "随机", enabled, onShuffle)
+            QuickAction(FoliaIcons.Shuffle, "随机", enabled, onShuffle)
         }
         if (secondarySlot != null) {
             SlotActionButton(
@@ -521,7 +522,7 @@ private fun QuickRow(
                 onLongPress = { onSlotLongPress(PlayerControlSlotSide.SECONDARY) },
             )
         } else {
-            QuickAction(Icons.Filled.Repeat, "循环", enabled, onCycleRepeat)
+            QuickAction(FoliaIcons.Repeat, "循环", enabled, onCycleRepeat)
         }
         // `h-4 w-px bg-current opacity-15`：命令之间那道发丝线。
         Box(
@@ -531,10 +532,10 @@ private fun QuickRow(
                 .height(16.dp)
                 .background(colors.primary.copy(alpha = 0.15f)),
         )
-        QuickAction(Icons.Filled.KeyboardArrowUp, "面板", enabled, onOpenPanel)
+        QuickAction(FoliaIcons.KeyboardArrowUp, "面板", enabled, onOpenPanel)
         // 「调音」原来和「面板」指向同一个回调（两颗按钮同目标），撤掉那颗；
         // 调音台走面板控制页与命令面板两条真实入口。
-        QuickAction(Icons.Filled.Bolt, "命令面板", enabled, onOpenCommands)
+        QuickAction(FoliaIcons.Bolt, "命令面板", enabled, onOpenCommands)
     }
 }
 

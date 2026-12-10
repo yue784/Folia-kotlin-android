@@ -58,6 +58,7 @@ import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.Track
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 搜索工作区（契约 07 §1）：**来源 × 种类** 两排页签 + 结果区 + 历史。
@@ -112,7 +113,7 @@ fun SearchScreen(
         Spacer(Modifier.height(FoliaSpacing.md))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = colors.primary)
+                Icon(FoliaIcons.ArrowBack, "返回", tint = colors.primary)
             }
             Spacer(Modifier.width(8.dp))
             TextField(
@@ -130,7 +131,7 @@ fun SearchScreen(
                 },
                 leadingIcon = {
                     Icon(
-                        Icons.Default.Search,
+                        FoliaIcons.Search,
                         "搜索",
                         tint = colors.textTertiary,
                         modifier = Modifier.size(18.dp),
@@ -143,7 +144,7 @@ fun SearchScreen(
                             viewModel.onQueryChange("", tracks)
                         }) {
                             Icon(
-                                Icons.Default.Close,
+                                FoliaIcons.Close,
                                 "清空",
                                 tint = colors.textTertiary,
                                 modifier = Modifier.size(16.dp),
@@ -303,7 +304,7 @@ private fun HistorySection(
                 )
                 IconButton(onClick = { onRemove(word) }) {
                     Icon(
-                        Icons.Default.Close,
+                        FoliaIcons.Close,
                         "删除这条历史",
                         tint = colors.textTertiary,
                         modifier = Modifier.size(14.dp),
@@ -523,9 +524,9 @@ private fun LocalRow(
         // 行尾三颗（sonnet `SearchResultRow` 的 collect / save-to-playlist / add-to-queue）：
         // 只对本地曲目出现——在线曲目的入队与歌单依赖平台能力位，本端两个平台都没声明，
         // 画出来就是必然失败的按钮。
-        RowAction(Icons.Default.BookmarkAdd, "存进速记簿", onCollect?.let { run -> { run(track) } })
-        RowAction(Icons.Default.Star, "加入歌单", onSaveToPlaylist?.let { run -> { run(track) } })
-        RowAction(Icons.Default.Add, "加入队列", onEnqueue?.let { run -> { run(track) } })
+        RowAction(FoliaIcons.BookmarkAdd, "存进速记簿", onCollect?.let { run -> { run(track) } })
+        RowAction(FoliaIcons.Star, "加入歌单", onSaveToPlaylist?.let { run -> { run(track) } })
+        RowAction(FoliaIcons.Add, "加入队列", onEnqueue?.let { run -> { run(track) } })
         Badge(badge)
     }
 }

@@ -17,10 +17,22 @@ import java.net.URLEncoder
 fun interface OnlineAudioResolver {
     /**
      * @param placeholderUri 队列里的占位 uri（含平台与曲目身份）。
-     * @return 真实可播的 http(s) 地址；null = 这首拿不到地址（引擎按失败处理，跳下一首）。
+     * @return 真实可播的地址（外加取流要带的头）；null = 这首拿不到地址
+     *         （引擎按失败处理，跳下一首）。
      */
-    fun resolve(placeholderUri: String): String?
+    fun resolve(placeholderUri: String): ResolvedAudio?
 }
+
+/**
+ * 解析结果：地址 + 取流头。
+ *
+ * 只回一个字符串的旧形状对托管平台够用（凭据签在 query 里），对自建 NAS 不够：
+ * 飞牛的串流只认 `Cookie: music-token=…`，头必须和地址一起走到数据源。
+ */
+data class ResolvedAudio(
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+)
 
 /**
  * 在线占位 uri 的编解码（queue ↔ 引擎 ↔ 取流 三方共用同一套格式）。

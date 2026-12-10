@@ -57,6 +57,11 @@ class Media3Player(
     context: Context,
     onlineResolver: OnlineAudioResolver? = null,
     audioCache: OnlineAudioCache? = null,
+    /**
+     * 「与其他音源同时播放」：true = 不向系统请求音频焦点（别的应用出声时不停）。
+     * 与设置项 `mix_with_other_audio` 同源，默认开；运行期由 [setMixWithOtherAudio] 改。
+     */
+    initialMixWithOtherAudio: Boolean = true,
 ) : PlayerController, QueueController {
 
     /**
@@ -73,6 +78,16 @@ class Media3Player(
 
     private val dsp = FoliaDspAudioProcessor()
 
+    /** 音乐用途的属性；焦点策略单独由 [setMixWithOtherAudio] 决定，不写死在这份属性里。 */
+    private val audioAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .build()
+
+    /** 见 [setMixWithOtherAudio]。设置在后台调度器上收集，所以读侧用 @Volatile。 */
+    @Volatile
+    private var mixWithOtherAudio: Boolean = initialMixWithOtherAudio
+
     private val exoPlayer: ExoPlayer = ExoPlayer.Builder(
         context,
         FoliaRenderersFactory(context, dsp),
@@ -80,12 +95,12 @@ class Media3Player(
         .setLooper(Looper.getMainLooper())
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
         .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .build(),
-            /* handleAudioFocus = */ true,
+            audioAttributes,
+            /* handleAudioFocus = */ !initialMixWithOtherAudio,
         )
+        // 后台 / 熄屏继续播：不持 CPU 锁的话，切到别的应用后系统一休眠，
+        // 网络流就断在缓冲里（表现是「切出去一会儿就停」）。权限清单里已有 WAKE_LOCK。
+        .setWakeMode(C.WAKE_MODE_NETWORK)
         .setHandleAudioBecomingNoisy(true)
         .build()
 
@@ -178,7 +193,12 @@ class Media3Player(
 
     // ---- 播控 ---------------------------------------------------------------
 
-    override fun setQueue(tracks: List<Track>, startIndex: Int, autoPlay: Boolean) = onMain {
+    override fun setQueue(
+        tracks: List<Track>,
+        startIndex: Int,
+        autoPlay: Boolean,
+        startPositionMs: Long,
+    ) = onMain {
         this.tracks.clear()
         this.tracks.addAll(tracks)
         _queue.value = tracks.toList()
@@ -192,7 +212,7 @@ class Media3Player(
         }
 
         val start = startIndex.coerceIn(0, tracks.lastIndex)
-        exoPlayer.setMediaItems(tracks.map { it.toMediaItem() }, start, 0L)
+        exoPlayer.setMediaItems(tracks.map { it.toMediaItem() }, start, startPositionMs.coerceAtLeast(0L))
         exoPlayer.repeatMode = repeatMode.toPlayerRepeat()
         exoPlayer.prepare()
         if (autoPlay) exoPlayer.play() else exoPlayer.pause()
@@ -263,6 +283,25 @@ class Media3Player(
         this.volume = volume.coerceIn(0f, 1f)
         val applied = this.volume
         onMain { exoPlayer.volume = applied }
+    }
+
+    /**
+     * 「与其他音源同时播放」开关（设置 → 播放控制，默认开）。
+     *
+     * 打开 = `handleAudioFocus = false`：不向系统请求音频焦点。别的应用出声（导航播报、
+     * 短视频、游戏音效）时 ExoPlayer 收不到 LOSS，音乐不会被按下去，两边一起响。
+     * 关闭 = 按系统默认抢焦点：对方一出声，这边就暂停（ExoPlayer 的 AudioFocusManager 自理）。
+     *
+     * 必须重新下发 AudioAttributes：焦点策略挂在 AudioFocusManager 上，只在
+     * `setAudioAttributes` 时更新，改字段不会生效。切换时会顺带请求 / 放弃一次焦点，
+     * 所以先比一次值，避免设置流每次发射都重来一遍。
+     */
+    fun setMixWithOtherAudio(enabled: Boolean) {
+        if (mixWithOtherAudio == enabled) return
+        mixWithOtherAudio = enabled
+        onMain {
+            exoPlayer.setAudioAttributes(audioAttributes, /* handleAudioFocus = */ !enabled)
+        }
     }
 
     override fun apply(prescription: Prescription) {
@@ -357,23 +396,22 @@ class Media3Player(
         if (tracks.size <= 2) return@onMain
         val currentIndex = exoPlayer.currentMediaItemIndex
         val current = tracks.getOrNull(currentIndex)
+        // sonnet `shuffleQueue`：正在播的这首钉到第一位，其余 Fisher-Yates 洗。
+        // 不留在原位——留在第 N 位等于「打乱后还得往下滚 N 张才知道放什么」。
         val others = tracks.filterIndexed { i, _ -> i != currentIndex }.shuffled()
-        val newIndex = if (current != null) currentIndex.coerceIn(0, others.size) else 0
-        val newList = if (current != null) {
-            others.toMutableList().apply { add(newIndex, current) }
-        } else {
-            others
-        }
-        val position = exoPlayer.currentPosition
-        val wasPlaying = exoPlayer.playWhenReady
+        val newList = if (current != null) listOf(current) + others else others
 
-        tracks.clear()
-        tracks.addAll(newList)
-        _queue.value = newList.toList()
-        // 重建播放列表并回到打乱后当前曲目的同一进度：换序必然要重排，接受一次轻微缓冲。
-        exoPlayer.setMediaItems(newList.map { it.toMediaItem() }, newIndex, position)
-        exoPlayer.prepare()
-        if (wasPlaying) exoPlayer.play() else exoPlayer.pause()
+        // 就地换序（与 reorder / moveToNext 同一条路径），不重建播放列表：
+        // 旧实现用 setMediaItems + prepare 重建整条 playlist，正在播的那首会掉进 BUFFERING，
+        // 听感上就是「点打乱 → 暂停一下 → 打乱完继续」。
+        newList.forEachIndexed { target, want ->
+            val from = tracks.indexOfFirst { it === want }
+            if (from < 0 || from == target) return@forEachIndexed
+            tracks.removeAt(from)
+            tracks.add(target, want)
+            exoPlayer.moveMediaItem(from, target)
+        }
+        _queue.value = tracks.toList()
         publish()
     }
 

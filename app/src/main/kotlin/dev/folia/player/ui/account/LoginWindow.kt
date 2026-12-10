@@ -63,6 +63,7 @@ import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.util.QrBitmap
 import kotlinx.coroutines.delay
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 登录窗口（对应 sonnet `components/login/LoginHost.tsx` + `window/LoginScreen`）。
@@ -152,7 +153,7 @@ fun LoginWindow(accountViewModel: AccountViewModel) {
                                     modifier = Modifier.weight(1f),
                                 )
                                 FoliaIconButton(
-                                    icon = Icons.Filled.Close,
+                                    icon = FoliaIcons.Close,
                                     contentDescription = "关闭登录窗口",
                                     onClick = { accountViewModel.closeLogin() },
                                     tint = colors.textTertiary,
@@ -176,6 +177,7 @@ fun LoginWindow(accountViewModel: AccountViewModel) {
                             }
                             when (scene) {
                                 LoginScene.FORM -> LoginForm(
+                                    providerId = state.login.providerId,
                                     draft = draft,
                                     submitting = state.login.submitting,
                                     failure = state.login.failure,
@@ -184,13 +186,19 @@ fun LoginWindow(accountViewModel: AccountViewModel) {
                                     onUser = { value -> accountViewModel.updateDraft { it.copy(username = value) } },
                                     onPassword = { value -> accountViewModel.updateDraft { it.copy(password = value) } },
                                     onSubmit = {
-                                        accountViewModel.submitPassword(draft.url, draft.username, draft.password)
+                                        accountViewModel.submitLogin(draft.url, draft.username, draft.password)
                                     },
                                 )
 
                                 LoginScene.ACCOUNT -> AccountPane(
                                     account = active,
-                                    canRefresh = active?.providerId != AccountViewModel.NAVI_PROVIDER_ID,
+                                    // 只有扫码平台有「重新问一次昵称 / 会员」的接口：
+                                    // Navidrome 与飞牛是自建服务，资料就是你填的那两栏。
+                                    canRefresh = active?.providerId in setOf(
+                                        AccountViewModel.NETEASE_PROVIDER_ID,
+                                        AccountViewModel.KUGOU_PROVIDER_ID,
+                                        AccountViewModel.QQ_PROVIDER_ID,
+                                    ),
                                     refreshing = state.refreshingProfile,
                                     onRefresh = {
                                         active?.let { accountViewModel.refreshProfile(it.providerId) }
@@ -416,7 +424,8 @@ private fun sceneTitle(scene: LoginScene, row: ProviderAccount?): String {
 }
 
 @Composable
-private fun LoginForm(
+internal fun LoginForm(
+    providerId: String?,
     draft: NavidromeDraft,
     submitting: Boolean,
     failure: dev.folia.domain.account.PasswordLoginError?,
@@ -427,12 +436,18 @@ private fun LoginForm(
     onSubmit: () -> Unit,
 ) {
     val colors = FoliaTheme.colors
+    val feiniu = providerId == AccountViewModel.FEINIU_PROVIDER_ID
     Column(
         verticalArrangement = Arrangement.spacedBy(FoliaSpacing.md),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
-            text = "用 Navidrome（Subsonic）服务器的账号登录。地址形如 http://192.168.1.10:4533。",
+            text = if (feiniu) {
+                "登录你自己 NAS 上的飞牛音乐：第一栏填局域网地址（如 192.168.1.10:5666），" +
+                    "人在外面时填 FN ID（一串短码）。"
+            } else {
+                "用 Navidrome（Subsonic）服务器的账号登录。地址形如 http://192.168.1.10:4533。"
+            },
             color = colors.textSecondary,
             fontSize = FoliaType.hint,
             lineHeight = FoliaType.hintLineHeight,
@@ -440,8 +455,8 @@ private fun LoginForm(
         FoliaTextField(
             value = draft.url,
             onValueChange = onUrl,
-            label = "服务器地址",
-            placeholder = "http://",
+            label = if (feiniu) "地址 / FN ID" else "服务器地址",
+            placeholder = if (feiniu) "192.168.1.10:5666 或 abcd1234" else "http://",
             keyboardType = KeyboardType.Uri,
             enabled = !submitting,
         )
@@ -620,7 +635,7 @@ fun LoginDoneMark(modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = Icons.Filled.Check,
+            imageVector = FoliaIcons.Check,
             contentDescription = null,
             tint = FoliaTheme.colors.ok,
             modifier = Modifier.size(28.dp),

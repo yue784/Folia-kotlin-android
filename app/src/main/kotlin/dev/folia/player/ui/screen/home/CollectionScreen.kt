@@ -67,6 +67,7 @@ import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.util.formatTime
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 集合页（契约 10 号 §9.1）：一张首页卡打开后的 **hex 六边形网格墙**（tracks 模式，
@@ -323,7 +324,7 @@ private fun ArtistPill(name: String, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
     ) {
         Icon(
-            imageVector = Icons.Filled.Person,
+            imageVector = FoliaIcons.Person,
             contentDescription = null,
             tint = FoliaTheme.colors.primary,
             modifier = Modifier.size(16.dp),
@@ -351,7 +352,7 @@ private fun PlayAllPill(onPlayAll: () -> Unit) {    Row(
         horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
     ) {
         Icon(
-            imageVector = Icons.Filled.PlayArrow,
+            imageVector = FoliaIcons.PlayArrow,
             contentDescription = null,
             tint = FoliaTheme.colors.primary,
         )
@@ -389,4 +390,6 @@ private fun sectionLabel(card: HomeCard): String = when (card.type) {
     HomeCardType.ARTIST -> "歌手"
     HomeCardType.PLAYLIST -> "歌单"
     HomeCardType.ONLINE_PLAYLIST -> "在线歌单"
+    HomeCardType.ONLINE_DAILY -> "每日推荐"
+    HomeCardType.PERSONAL_FM -> "私人 FM"
 }

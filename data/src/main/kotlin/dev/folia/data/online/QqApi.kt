@@ -699,11 +699,117 @@ internal object QqApi {
         if (cookie.isNotBlank()) put("Cookie", cookie)
     }
 
+    // ---------------------------------------------------------------------
+    // 推荐（每日 30 首 / 私人 FM / 推荐歌单）
+    // ---------------------------------------------------------------------
+
+    /**
+     * 每日 30 首。
+     *
+     * `music.recommend.RecommendFeed/get_recommend_feed` 只回「今天这一版日推」的容器信息
+     * （`contentId` 是一个日推歌单的 disstid），曲目仍要按 disstid 走 [tidSongs] 取。
+     * 少数账号/版本会直接把歌塞在 `songlist` 里，那种就直接用。
+     */
+    suspend fun dailySongs(http: QqHttp, cookie: String): List<OnlineSong> {
+        val payload = JSONObject().apply {
+            put("comm", comm(cookie))
+            put(
+                "req_0",
+                JSONObject().apply {
+                    put("module", "music.recommend.RecommendFeed")
+                    put("method", "get_recommend_feed")
+                    put("param", JSONObject().put("PageSize", 30))
+                },
+            )
+        }
+        val data = musicu(http, cookie, payload)?.optJSONObject("req_0")?.optJSONObject("data")
+            ?: return emptyList()
+        data.optJSONArray("songlist")?.let { direct ->
+            songs(direct).takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        val entries = firstArray(data, "recommendList", "recomList", "vecRecommend", "list", "content")
+            ?: return emptyList()
+        val disstid = (0 until entries.length()).firstNotNullOfOrNull { index ->
+            val item = entries.optJSONObject(index) ?: return@firstNotNullOfOrNull null
+            firstString(item, "contentId", "dissid", "dissId", "disstid", "id")
+        } ?: return emptyList()
+        return tidSongs(http, cookie, disstid, 30)
+    }
+
+    /**
+     * 私人 FM / 猜你喜欢的一批。
+     *
+     * `music.radioProxy.MbTrackRadioSvr/get_radio_track`（`radiotype=3` 是「猜你喜欢」电台）。
+     * 它每次回一小批，可以反复要——私人 FM 的续歌就靠它。
+     */
+    suspend fun personalFm(http: QqHttp, cookie: String, limit: Int = 30): List<OnlineSong> {
+        val payload = JSONObject().apply {
+            put("comm", comm(cookie))
+            put(
+                "req_0",
+                JSONObject().apply {
+                    put("module", "music.radioProxy.MbTrackRadioSvr")
+                    put("method", "get_radio_track")
+                    put(
+                        "param",
+                        JSONObject().apply {
+                            put("radiotype", 3)
+                            put("pagenum", 1)
+                            put("PageSize", limit)
+                            put("musicids", JSONArray())
+                            put("onlysong", 0)
+                        },
+                    )
+                },
+            )
+        }
+        val data = musicu(http, cookie, payload)?.optJSONObject("req_0")?.optJSONObject("data")
+            ?: return emptyList()
+        val array = firstArray(data, "tracks", "songlist", "songList", "list", "vecSong")
+            ?: return emptyList()
+        return songs(array).take(limit)
+    }
+
+    /**
+     * 推荐歌单（`playlist.HotRecommendServer/get_hot_recommend`，匿名也能读）。
+     *
+     * 各版本把它塞在 `content` / `v_playlist` / `list` 里，键名也不统一，所以这里按形状找数组，
+     * 再走和「我的歌单」同一套 [rows] 解析——同一份歌单在首页与这里不会显示成两个名字。
+     */
+    suspend fun recommendedPlaylists(http: QqHttp, cookie: String, limit: Int): List<OnlinePlaylist> {
+        val payload = JSONObject().apply {
+            put("comm", comm(cookie))
+            put(
+                "req_0",
+                JSONObject().apply {
+                    put("module", "playlist.HotRecommendServer")
+                    put("method", "get_hot_recommend")
+                    put("param", JSONObject().apply {
+                        put("async", 1)
+                        put("cmd", 2)
+                    })
+                },
+            )
+        }
+        val data = musicu(http, cookie, payload)?.optJSONObject("req_0")?.optJSONObject("data")
+            ?: return emptyList()
+        val array = firstArray(data, "v_playlist", "vPlaylist", "content", "playlists", "list", "vecPlaylist")
+            ?: return emptyList()
+        return rows(array, subscribed = false).take(limit)
+    }
+
+    /** 在若干候选键里找第一个「元素是对象」的数组（各版本字段名不一致，只按形状认）。 */
+    private fun firstArray(data: JSONObject, vararg keys: String): JSONArray? =
+        keys.firstNotNullOfOrNull { key ->
+            data.optJSONArray(key)?.takeIf { array -> array.length() > 0 && array.optJSONObject(0) != null }
+        }
+
     private fun songs(array: JSONArray): List<OnlineSong> {
         val out = ArrayList<OnlineSong>(array.length())
         for (index in 0 until array.length()) {
             val item = array.optJSONObject(index) ?: continue
-            normalize(item)?.let { out += it }
+            // 电台 / 推荐接口常把歌套在 `track_info` 里，字段与普通歌曲一致。
+            normalize(item.optJSONObject("track_info") ?: item)?.let { out += it }
         }
         return out
     }

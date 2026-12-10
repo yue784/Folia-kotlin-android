@@ -20,6 +20,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,6 +35,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -73,6 +77,7 @@ import dev.folia.player.ui.screen.command.CommandEntry
 import dev.folia.player.ui.screen.command.CommandPalette
 import dev.folia.player.ui.screen.command.ArtistAction
 import dev.folia.player.ui.screen.command.GridAction
+import dev.folia.player.state.home.HomeCardType
 import dev.folia.player.state.home.LocalSection
 import dev.folia.player.ui.screen.command.DirectoryAction
 import dev.folia.player.ui.screen.command.LocalArtistSurface
@@ -222,6 +227,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // 进后台时把播放现场写一次：位置本来每 5 秒落一次盘，这里补的是
+            // 「刚拖完进度条就划走」——不然最后那几秒会丢。
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_STOP) viewModel.flushPlaybackState()
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
             // `local_library_auto_scan`：启动后自动扫一次媒体库（没有权限时 refresh 会安静返回）。
             LaunchedEffect(settings["local_library_auto_scan"]) {
                 if (settings["local_library_auto_scan"] == "true") viewModel.refreshLibrary()
@@ -237,9 +253,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 前台服务只为"后台继续响"而存在：第一次真正播放时才拉起来。
+            // 前台服务只为"后台继续响"而存在：用户一按下播放就拉起来。
+            //
+            // 不等到 PLAYING：在线曲目从点播到出声之间有一段 PREPARING（取流 + 缓冲），
+            // 这期间切走应用的话，服务还没起、进程没有前台身份，系统可以把播放掐掉。
+            // PREPARING 时 playWhenReady 已为真、列表也不为空，MediaSessionService 的
+            // isPlaybackOngoing() 同样成立，会正常进前台，不会被 5 秒规则判为「没调 startForeground」。
             LaunchedEffect(snapshot.status) {
-                if (snapshot.status == PlaybackStatus.PLAYING) PlaybackService.start(this@MainActivity)
+                if (snapshot.status == PlaybackStatus.PLAYING || snapshot.status == PlaybackStatus.PREPARING) {
+                    PlaybackService.start(this@MainActivity)
+                }
             }
 
             // 契约 18 号 §4.4：降级动效开关 → 波次同拍、翻牌淡化、整层不倾斜。
@@ -478,8 +501,8 @@ private fun AppNav(
             LibraryWallLook.PARTIAL -> LibraryWallLook.CLEAR
             LibraryWallLook.CLEAR -> LibraryWallLook.SOLID
         }
-        fun toggle(key: String) {
-            val on = settingsViewModel.values.value[key] == "true"
+        fun toggle(key: String, default: Boolean = false) {
+            val on = (settingsViewModel.values.value[key] ?: default.toString()).toBoolean()
             settingsViewModel.set(key, (!on).toString())
         }
         listOfNotNull(
@@ -489,7 +512,7 @@ private fun AppNav(
             ),
             CommandEntry(AppCommand("next", "下一首", "播放", "跳到队列里的下一首", listOf("skip", "next")), viewModel::next),
             CommandEntry(AppCommand("prev", "上一首", "播放", "回到队列里的上一首", listOf("previous", "back")), viewModel::previous),
-            CommandEntry(AppCommand("shuffle", "打乱队列", "播放", "当前曲目保持原位，其余随机重排", listOf("shuffle", "random")), viewModel::shuffle),
+            CommandEntry(AppCommand("shuffle", "打乱队列", "播放", "正在播的这首挪到第一位，其余随机重排", listOf("shuffle", "random")), viewModel::shuffle),
             CommandEntry(
                 AppCommand("repeat-cycle", "切换循环模式", "播放", "关 → 列表循环 → 单曲循环", listOf("repeat", "loop")),
                 viewModel::cycleRepeatMode,
@@ -512,6 +535,40 @@ private fun AppNav(
                 AppCommand("playback-entry-stay", "播放后留在原处", "播放", "只开始播放，不跳页", listOf("entry view", "stay", "原地播放", "不跳转")),
                 { settingsViewModel.set("playback_entry_view", PlaybackEntryView.STAY.id) },
             ) else null,
+            // sonnet `settings-toggle-lattice-auto-focus`（键 `lattice_auto_focus_on_song_change`，默认开）：
+            // 关掉后队列拼贴不再跟着切歌挪镜头，也不替用户展开当前卡。
+            CommandEntry(
+                AppCommand(
+                    "lattice-auto-focus",
+                    "队列拼贴：切歌自动聚焦",
+                    "外观",
+                    "切歌时把镜头带到正在播的那张卡；关掉则停在原处",
+                    listOf("lattice", "auto focus", "follow", "队列拼贴", "切歌自动聚焦", "跟随播放", "拼贴"),
+                ),
+                { toggle("lattice_auto_focus_on_song_change", default = true) },
+            ),
+            // sonnet `settings-media-cache`（键 `enable_media_cache`，默认开）+ 同时播放
+            // （键 `mix_with_other_audio`，默认开）。两项都在设置页有行，这里给一条快捷拨动。
+            CommandEntry(
+                AppCommand(
+                    "media-cache",
+                    "缓存播过的在线歌曲",
+                    "存储",
+                    "关掉后不再下载新缓存；已经存下的仍能离线播放",
+                    listOf("cache", "media cache", "缓存", "离线", "下载"),
+                ),
+                { toggle("enable_media_cache", default = true) },
+            ),
+            CommandEntry(
+                AppCommand(
+                    "mix-with-other-audio",
+                    "与其他音源同时播放",
+                    "播放",
+                    "别的应用出声时不暂停音乐；关掉则按系统默认抢焦点",
+                    listOf("mix", "audio focus", "同时播放", "一起响", "焦点"),
+                ),
+                { toggle("mix_with_other_audio", default = true) },
+            ),
             CommandEntry(
                 AppCommand("go-home", "回首页", "导航", "回到资料库首页", listOf("home", "library")),
                 {
@@ -993,11 +1050,19 @@ private fun AppNav(
                         navigate(Screen.Search)
                     },
                     onOpenPlayer = { navigate(Screen.Player) },
+                    // bravais 缝工具格的「队列」：与 sonnet 的 queue 一样进队列拼贴（Lattice）。
+                    onOpenQueue = { navigate(Screen.Lattice) },
                     onOpenCollection = { card ->
-                        // 在线歌单与本地集合走**同一个栈、同一套渲染**：曲目由宿主现拉，
-                        // 网格主题铺网格、墙面主题铺墙，不再另开一屏列表。
-                        collectionNav.openRoot(LocalCollections.fromHomeCard(card), CollectionOrigin.HOME)
-                        navigate(Screen.Collection)
+                        if (card.type == HomeCardType.PERSONAL_FM) {
+                            // 私人 FM 不是集合：按平台要一批歌起播，然后进电台形态（不进集合栈）。
+                            viewModel.startPersonalFm(card.providerId.orEmpty())
+                            navigate(Screen.Lattice)
+                        } else {
+                            // 在线歌单 / 每日推荐与本地集合走**同一个栈、同一套渲染**：曲目由宿主现拉，
+                            // 网格主题铺网格、墙面主题铺墙，不再另开一屏列表。
+                            collectionNav.openRoot(LocalCollections.fromHomeCard(card), CollectionOrigin.HOME)
+                            navigate(Screen.Collection)
+                        }
                     },
                     accountAvatarUrl = signedInAccount?.avatarUrl,
                     accountSignedIn = signedInAccount != null,

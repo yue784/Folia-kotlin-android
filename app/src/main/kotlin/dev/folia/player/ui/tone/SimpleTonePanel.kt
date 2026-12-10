@@ -43,6 +43,10 @@ internal fun SimpleTonePanel(
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
+        // 十段图形均衡放在最上面：这是"调 EQ"最常用的入口，
+        // 不该藏在「高级 → 参数曲线」里。下面是音调 / 宽度 / 前级这些整体音色。
+        GraphicEqPanel(prescription = prescription, onEdit = onEdit)
+
         ToneSection(
             title = "原声直通",
             supporting = "开启后整条 DSP 链不参与，输出逐位等于原文件。调整任一参数会自动关闭直通。",

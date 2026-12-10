@@ -48,6 +48,7 @@ import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.FoliaTab
 import dev.folia.player.ui.theme.FoliaTheme
 import kotlin.math.roundToInt
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 首页页签胶囊族（Grid3DHomeTabs.tsx + GridViewTabs.tsx）：
@@ -221,7 +222,7 @@ fun LocalSectionTabs(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Map,
+                    imageVector = FoliaIcons.Map,
                     contentDescription = null,
                     tint = colors.textSecondary,
                     modifier = Modifier.size(14.dp),

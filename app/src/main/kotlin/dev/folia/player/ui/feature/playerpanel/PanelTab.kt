@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.ui.graphics.vector.ImageVector
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 播放页面板页签全集（契约 06 §2.1，与 sonnet `UnifiedPanel.tsx:42-43` 同集合）。
@@ -30,14 +31,14 @@ enum class PanelTab(
     /** 内容少的页签：矮而宽时摊宽上限 392 而非 560。 */
     val narrow: Boolean = false,
 ) {
-    COVER("封面", Icons.Filled.Album, narrow = true),
-    LOCAL("文件夹", Icons.Filled.Folder, narrow = true),
-    NAVI("在线", Icons.Filled.Cloud, narrow = true),
-    CONTROLS("控制", Icons.Filled.Tune),
-    QUEUE("播放列表", Icons.AutoMirrored.Filled.QueueMusic),
-    ACCOUNT("账户", Icons.AutoMirrored.Filled.VolumeUp, narrow = true),
-    ONLINE_LYRICS("歌词", Icons.Filled.Subtitles, narrow = true),
-    AI_DIRECTOR("AI 导演", Icons.Filled.AutoAwesome, narrow = true),
+    COVER("封面", FoliaIcons.Album, narrow = true),
+    LOCAL("文件夹", FoliaIcons.Folder, narrow = true),
+    NAVI("在线", FoliaIcons.Cloud, narrow = true),
+    CONTROLS("控制", FoliaIcons.Tune),
+    QUEUE("播放列表", FoliaIcons.QueueMusic),
+    ACCOUNT("账户", FoliaIcons.VolumeUp, narrow = true),
+    ONLINE_LYRICS("歌词", FoliaIcons.Subtitles, narrow = true),
+    AI_DIRECTOR("AI 导演", FoliaIcons.AutoAwesome, narrow = true),
     ;
 
     companion object {

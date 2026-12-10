@@ -25,8 +25,19 @@ interface PlayerController {
     /** UI 只读的状态快照；实现负责在播放线程更新它。 */
     val snapshot: StateFlow<PlaybackSnapshot>
 
-    /** 换队列并从 [startIndex] 开始播；[startIndex] 越界则只更新队列。 */
-    fun setQueue(tracks: List<Track>, startIndex: Int = 0, autoPlay: Boolean = true)
+    /**
+     * 换队列并从 [startIndex] 开始播；[startIndex] 越界则只更新队列。
+     *
+     * [startPositionMs] 是「从这一首的第几毫秒开始」：恢复上次现场时用它，
+     * 而不是先 setQueue 再 seekTo —— 后者会有一个瞬间把 0 位置发布出去，
+     * 恢复后的第一次落盘就可能把旧位置覆盖成 0。
+     */
+    fun setQueue(
+        tracks: List<Track>,
+        startIndex: Int = 0,
+        autoPlay: Boolean = true,
+        startPositionMs: Long = 0L,
+    )
 
     fun play()
     fun pause()

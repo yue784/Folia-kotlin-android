@@ -46,6 +46,7 @@ import dev.folia.player.ui.theme.FoliaSize
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 播放队列面板（业务组件，G1 的真实入口）：
@@ -87,7 +88,7 @@ fun QueuePanel(
             )
             Spacer(Modifier.width(FoliaSpacing.sm))
             FoliaIconButton(
-                icon = Icons.Filled.Shuffle,
+                icon = FoliaIcons.Shuffle,
                 contentDescription = "打乱队列",
                 onClick = onShuffle,
                 enabled = queue.size > 2,
@@ -95,7 +96,7 @@ fun QueuePanel(
                 iconSize = 18.dp,
             )
             FoliaIconButton(
-                icon = Icons.Filled.ClearAll,
+                icon = FoliaIcons.ClearAll,
                 contentDescription = "清空队列",
                 onClick = onClear,
                 enabled = queue.isNotEmpty(),
@@ -183,7 +184,7 @@ private fun QueueRow(
 
         Box {
             FoliaIconButton(
-                icon = Icons.Filled.MoreHoriz,
+                icon = FoliaIcons.MoreHoriz,
                 contentDescription = "更多操作",
                 onClick = { menuOpen = true },
                 size = FoliaSize.iconButton,

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.ui.graphics.vector.ImageVector
 import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.RepeatMode
+import dev.folia.player.ui.icons.FoliaIcons
 
 /** 胶囊两个槽位中的哪一个（契约 20 号 §4.1）。 */
 enum class PlayerControlSlotSide { PRIMARY, SECONDARY }
@@ -37,16 +38,16 @@ data class ControlSlotUi(
 fun controlSlotIcon(action: PlayerControlSlotAction, repeatMode: RepeatMode, liked: Boolean): ImageVector =
     when (action) {
         PlayerControlSlotAction.LOOP ->
-            if (repeatMode == RepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat
-        PlayerControlSlotAction.PREV -> Icons.Filled.SkipPrevious
-        PlayerControlSlotAction.NEXT -> Icons.Filled.SkipNext
-        PlayerControlSlotAction.SHUFFLE -> Icons.Filled.Shuffle
+            if (repeatMode == RepeatMode.ONE) FoliaIcons.RepeatOne else FoliaIcons.Repeat
+        PlayerControlSlotAction.PREV -> FoliaIcons.SkipPrevious
+        PlayerControlSlotAction.NEXT -> FoliaIcons.SkipNext
+        PlayerControlSlotAction.SHUFFLE -> FoliaIcons.Shuffle
         PlayerControlSlotAction.LIKE ->
-            if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder
-        PlayerControlSlotAction.LYRICS_TIMELINE -> Icons.Filled.Subtitles
-        PlayerControlSlotAction.VOLUME -> Icons.AutoMirrored.Filled.VolumeUp
-        PlayerControlSlotAction.QUEUE -> Icons.AutoMirrored.Filled.QueueMusic
-        PlayerControlSlotAction.SONG_WALL -> Icons.Filled.GridView
-        PlayerControlSlotAction.SLEEP_TIMER -> Icons.Filled.Timer
-        PlayerControlSlotAction.LOCATE -> Icons.Filled.MyLocation
+            if (liked) FoliaIcons.Favorite else FoliaIcons.FavoriteBorder
+        PlayerControlSlotAction.LYRICS_TIMELINE -> FoliaIcons.Subtitles
+        PlayerControlSlotAction.VOLUME -> FoliaIcons.VolumeUp
+        PlayerControlSlotAction.QUEUE -> FoliaIcons.QueueMusic
+        PlayerControlSlotAction.SONG_WALL -> FoliaIcons.GridView
+        PlayerControlSlotAction.SLEEP_TIMER -> FoliaIcons.Timer
+        PlayerControlSlotAction.LOCATE -> FoliaIcons.MyLocation
     }

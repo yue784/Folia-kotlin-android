@@ -16,6 +16,10 @@ datastore = "1.1.1"
 # 二维码编码：把网易云扫码登录的 qrUrl 编成位图（纯 Java，无 Android 依赖）。
 zxing = "3.5.3"
 junit = "4.13.2"
+# lucide 线性图标（sonnet 原版的图标库，Compose 端口，1:1 路径数据）。
+lucide = "1.1.0"
+# 单元测试里的 Compose 渲染（无 KVM 环境用 Robolectric 原生图形出图，验证手机端布局）。
+robolectric = "4.14.1"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
@@ -44,6 +48,11 @@ androidx-datastore-preferences = { module = "androidx.datastore:datastore-prefer
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 junit = { module = "junit:junit", version.ref = "junit" }
+lucide-icons = { module = "com.composables:icons-lucide", version.ref = "lucide" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+androidx-compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
+androidx-compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
+androidx-test-core = { module = "androidx.test:core", version = "1.6.1" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

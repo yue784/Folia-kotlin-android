@@ -88,6 +88,38 @@ class OnlineMusicRepository : OnlineMusicFacade {
         return page.withFilledCovers(provider)
     }
 
+    override suspend fun dailySongs(providerId: String): List<OnlineSong> {
+        val provider = OnlineProviderRegistry.get(providerId) ?: return emptyList()
+        val recommendations = provider.recommendations ?: return emptyList()
+        // 推荐是首页的一排卡：一个平台未登录 / 网络失败不该让整页空掉，所以这里吞错给空表；
+        // 私人 FM 是用户主动点开的，错误要冒到界面（见 personalFm）。
+        return runCatching { recommendations.dailySongs() }.getOrElse { emptyList() }
+            .withFilledCovers(provider)
+    }
+
+    override suspend fun personalFm(providerId: String, exclude: Set<String>): List<OnlineSong> {
+        val provider = OnlineProviderRegistry.require(providerId)
+        val recommendations = provider.recommendations ?: throw OnlineProviderError(
+            code = OnlineErrorCode.UNSUPPORTED,
+            message = "${provider.displayName} 没有私人 FM",
+            providerId = providerId,
+        )
+        return recommendations.personalFm(exclude).withFilledCovers(provider)
+    }
+
+    override suspend fun recommendedPlaylists(providerId: String, limit: Int): List<OnlinePlaylist> {
+        val provider = OnlineProviderRegistry.get(providerId) ?: return emptyList()
+        val recommendations = provider.recommendations ?: return emptyList()
+        return runCatching { recommendations.recommendedPlaylists(limit) }.getOrElse { emptyList() }
+    }
+
+    /** 封面兜底（列表版）：推荐接口同样会裁封面，走同一套补图。 */
+    private suspend fun List<OnlineSong>.withFilledCovers(provider: OnlineMusicProvider): List<OnlineSong> {
+        val covers = provider.covers ?: return this
+        if (isEmpty() || all { !it.album?.coverUrl.isNullOrBlank() }) return this
+        return runCatching { covers.fillMissingCovers(this) }.getOrNull() ?: this
+    }
+
     /**
      * 封面兜底：列表接口裁掉封面时（cloudlist / GetSongList 等），在这里**统一**补一次。
      *
@@ -116,5 +148,22 @@ class OnlineMusicRepository : OnlineMusicFacade {
             providerId = provider.id,
         )
         return lyrics.getLyrics(song)
+    }
+
+    override suspend fun setLiked(providerId: String, mediaId: String, liked: Boolean) {
+        val provider = OnlineProviderRegistry.require(providerId)
+        val likes = provider.likes ?: throw OnlineProviderError(
+            code = OnlineErrorCode.UNSUPPORTED,
+            message = "${provider.displayName} 不能收藏",
+            providerId = providerId,
+        )
+        likes.setLiked(mediaId, liked)
+    }
+
+    override suspend fun likedIds(providerId: String, limit: Int): Set<String> {
+        val provider = OnlineProviderRegistry.get(providerId) ?: return emptySet()
+        val likes = provider.likes ?: return emptySet()
+        // 点亮红心是增强项：拉不到就当作「都没收藏」，不该让播放页报错或空白。
+        return runCatching { likes.likedIds(limit) }.getOrElse { emptySet() }
     }
 }

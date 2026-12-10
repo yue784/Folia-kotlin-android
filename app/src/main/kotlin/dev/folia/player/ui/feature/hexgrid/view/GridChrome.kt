@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,9 +31,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
+import dev.folia.player.ui.theme.FoliaBreakpoint
 import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 网格墙顶部 Chrome（契约 10 号 §9.1/§9.2）：
@@ -72,88 +75,56 @@ fun HexGridChrome(
     // 长按入口不要点击涟漪（会闪一圈水波）。
     val titleInteraction = remember { MutableInteractionSource() }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
             .padding(horizontal = FoliaHexGrid.chromeInsetX, vertical = FoliaHexGrid.chromeInsetY),
     ) {
+        // 手机档（<600dp）：标题是绝对居中的，右上「歌手 + 播放全部」一挤就会压字。
+        // 改成三段式 Row：返回 / 标题（吃掉剩余宽度并省略）/ 右上胶囊。
+        if (maxWidth < FoliaBreakpoint.mediumMinDp.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChromeBackButton(background = buttonBackground, onBack = onBack)
+                ChromeTitle(
+                    title = title,
+                    subtitle = subtitle,
+                    onTitleClick = onTitleClick,
+                    onTitleLongClick = onTitleLongClick,
+                    titlePanelOpen = titlePanelOpen,
+                    pillBackground = pillBackground,
+                    pillShape = pillShape,
+                    interaction = titleInteraction,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = FoliaSpacing.xs),
+                )
+                trailing?.invoke()
+            }
+            return@BoxWithConstraints
+        }
+
         // 返回键：left-6 top-5，w-10 h-10 圆。
         Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .size(FoliaHexGrid.chromeButton)
-                .clip(CircleShape)
-                .background(buttonBackground)
-                .foliaClickable(onClick = onBack),
-            contentAlignment = Alignment.Center,
+            modifier = Modifier.align(Alignment.CenterStart),
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "返回",
-                tint = colors.primary,
-                modifier = Modifier.size(FoliaSpacing.lg),
-            )
+            ChromeBackButton(background = buttonBackground, onBack = onBack)
         }
 
-        // 中间标题：left-1/2 top-5 -translate-x-1/2（标题 20% 胶囊底 → 用 bg 65% 一致处理）。
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .then(
-                    when {
-                        onTitleLongClick != null -> Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .titleCombinedClick(titleInteraction, onTitleClick, onTitleLongClick)
-
-                        onTitleClick != null -> Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .foliaTap(onClick = onTitleClick)
-
-                        else -> Modifier
-                    },
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = title,
-                    color = colors.primary,
-                    fontSize = FoliaHexGrid.chromeTitleSize,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clip(pillShape)
-                        .background(pillBackground)
-                        .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.xs),
-                )
-                if (onTitleClick != null) {
-                    Icon(
-                        imageVector = if (titlePanelOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                        contentDescription = if (titlePanelOpen) "收起信息面板" else "展开信息面板",
-                        tint = colors.primary.copy(alpha = 0.5f),
-                        modifier = Modifier
-                            .padding(start = FoliaSpacing.xs)
-                            .size(18.dp),
-                    )
-                }
-            }
-            if (subtitle.isNotEmpty()) {
-                Text(
-                    text = subtitle,
-                    color = colors.primary.copy(alpha = FoliaHexGrid.chromeSubtitleAlpha),
-                    fontSize = FoliaHexGrid.chromeSubtitleSize,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(top = FoliaSpacing.xs)
-                        .clip(pillShape)
-                        .background(pillBackground)
-                        .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.xs),
-                )
-            }
-        }
+        ChromeTitle(
+            title = title,
+            subtitle = subtitle,
+            onTitleClick = onTitleClick,
+            onTitleLongClick = onTitleLongClick,
+            titlePanelOpen = titlePanelOpen,
+            pillBackground = pillBackground,
+            pillShape = pillShape,
+            interaction = titleInteraction,
+            modifier = Modifier.align(Alignment.Center),
+        )
 
         // 右上胶囊槽位：right-6 top-5。
         Box(
@@ -161,6 +132,97 @@ fun HexGridChrome(
             contentAlignment = Alignment.Center,
         ) {
             trailing?.invoke()
+        }
+    }
+}
+
+/** 返回圆钮（40dp，圆底）。 */
+@Composable
+private fun ChromeBackButton(background: Color, onBack: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(FoliaHexGrid.chromeButton)
+            .clip(CircleShape)
+            .background(background)
+            .foliaClickable(onClick = onBack),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = FoliaIcons.ArrowBack,
+            contentDescription = "返回",
+            tint = FoliaTheme.colors.primary,
+            modifier = Modifier.size(FoliaSpacing.lg),
+        )
+    }
+}
+
+/** 中央标题 + 副标题（标题胶囊底；存在信息面板时带上下箭头）。 */
+@Composable
+private fun ChromeTitle(
+    title: String,
+    subtitle: String,
+    onTitleClick: (() -> Unit)?,
+    onTitleLongClick: (() -> Unit)?,
+    titlePanelOpen: Boolean,
+    pillBackground: Color,
+    pillShape: androidx.compose.ui.graphics.Shape,
+    interaction: MutableInteractionSource,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FoliaTheme.colors
+    Column(
+        modifier = modifier.then(
+            when {
+                onTitleLongClick != null -> Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .titleCombinedClick(interaction, onTitleClick, onTitleLongClick)
+
+                onTitleClick != null -> Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .foliaTap(onClick = onTitleClick)
+
+                else -> Modifier
+            },
+        ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = title,
+                color = colors.primary,
+                fontSize = FoliaHexGrid.chromeTitleSize,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(pillShape)
+                    .background(pillBackground)
+                    .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.xs),
+            )
+            if (onTitleClick != null) {
+                Icon(
+                    imageVector = if (titlePanelOpen) FoliaIcons.KeyboardArrowUp else FoliaIcons.KeyboardArrowDown,
+                    contentDescription = if (titlePanelOpen) "收起信息面板" else "展开信息面板",
+                    tint = colors.primary.copy(alpha = 0.5f),
+                    modifier = Modifier
+                        .padding(start = FoliaSpacing.xs)
+                        .size(18.dp),
+                )
+            }
+        }
+        if (subtitle.isNotEmpty()) {
+            Text(
+                text = subtitle,
+                color = colors.primary.copy(alpha = FoliaHexGrid.chromeSubtitleAlpha),
+                fontSize = FoliaHexGrid.chromeSubtitleSize,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(top = FoliaSpacing.xs)
+                    .clip(pillShape)
+                    .background(pillBackground)
+                    .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.xs),
+            )
         }
     }
 }

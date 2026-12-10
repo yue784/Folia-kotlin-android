@@ -60,13 +60,16 @@ import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.tone.AdvancedTonePanel
 import dev.folia.player.ui.tone.SimpleTonePanel
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 调音台 Sheet（契约 06 §4，对应 sonnet `AudioEqualizerDialog`）。
  *
  * 结构逐项对齐：标题「音频效果」+ 右上总开关 → 方案条 → **4 大类 / 8 页签**两级导航 → 内容区。
- * 与 sonnet 的差异只有一处，且是 2026-12-05 已定的：**均衡器保留 kt 的可变段 PEQ**
- * （曲线 + 增删段 + Q），不改十根定频推子。其余 7 页按引擎真实存在的 10 节 DSP 接线：
+ * 均衡器页按 sonnet 分成「图形 / 参数」两层：图形层是 31 Hz–16 kHz 的十根定频推子（与 sonnet 的
+ * 十段 EQ 同一组频点），参数层保留 kt 的可变段 PEQ（曲线 + 增删段 + Q）。两层不是两套参数：
+ * 推子写的就是那 10 段 PEAK，切换、落盘、下发都走同一份 `Prescription`。
+ * 其余 7 页按引擎真实存在的 10 节 DSP 接线：
  * 修复=低频/高频截止（PEQ 的低通/高通段）、压缩=前级+限幅、混响=宽度+交叉馈送、
  * 饱和=前级+链末限幅、母带=响度+前级+限幅+抖动、后置均衡=音调 shelf、播放=链路读数。
  * 每页页脚都写清 sonnet 的哪颗算法本端没有、当前滑杆实际控制什么。
@@ -154,7 +157,7 @@ fun AudioConsoleSheet(
                     )
                     Spacer(Modifier.size(FoliaSpacing.sm))
                     FoliaIconButton(
-                        icon = Icons.Filled.Close,
+                        icon = FoliaIcons.Close,
                         contentDescription = "关闭调音台",
                         onClick = onDismiss,
                         size = 28.dp,
@@ -396,7 +399,9 @@ private fun EqualizerPane(
             options = listOf(false, true),
             selected = advanced,
             onSelect = { advanced = it },
-            label = { if (it) "高级" else "简单" },
+            // 「图形」= 十根定频推子（sonnet 的十段 EQ），「参数」= 曲线 + 逐段改频率/Q。
+            // 两者读写的是同一份配方：推子推上去，参数页那一段的增益立刻跟着变。
+            label = { if (it) "参数" else "图形" },
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(FoliaSpacing.xs))

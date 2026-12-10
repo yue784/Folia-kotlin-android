@@ -53,6 +53,7 @@ import dev.folia.player.ui.kit.sampleCoverFor
 import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 卡片数据模型（契约 10 号 §7.1 GridItem 的 Kotlin 等价，§13.2 D2 处置）：
@@ -201,7 +202,7 @@ fun PolaroidCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Check,
+                    imageVector = FoliaIcons.Check,
                     contentDescription = "已选中",
                     tint = colors.onAccent,
                     modifier = Modifier.size(14.dp),
@@ -296,7 +297,7 @@ private fun FullBleedContent(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.PlayArrow,
+                    imageVector = FoliaIcons.PlayArrow,
                     contentDescription = "播放",
                     tint = colors.primary,
                     modifier = Modifier.size(FoliaHexGrid.cardActionButton / 2),
@@ -407,7 +408,7 @@ internal fun HexCardCover(
                 ).value
             }
             Icon(
-                imageVector = Icons.Filled.Album,
+                imageVector = FoliaIcons.Album,
                 contentDescription = null,
                 tint = colors.primary.copy(alpha = FoliaHexGrid.coverPlaceholderIconAlpha),
                 modifier = Modifier

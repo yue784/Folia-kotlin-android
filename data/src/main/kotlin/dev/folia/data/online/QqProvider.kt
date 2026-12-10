@@ -11,6 +11,7 @@ import dev.folia.domain.repository.OnlineCoverProvider
 import dev.folia.domain.repository.OnlineLibraryProvider
 import dev.folia.domain.repository.OnlineMusicProvider
 import dev.folia.domain.repository.OnlinePlaybackProvider
+import dev.folia.domain.repository.OnlineRecommendationProvider
 import dev.folia.domain.repository.OnlineSearchProvider
 
 /**
@@ -38,6 +39,10 @@ class QqProvider(
         lyrics = false,
         userLibrary = true,
         playlists = true,
+        recommendations = true,
+        dailySongs = true,
+        personalFm = true,
+        recommendedPlaylists = true,
     )
 
     /** QQ 的歌词要单独签名，这一版没做：开关是 false，界面不会给入口。 */
@@ -69,6 +74,36 @@ class QqProvider(
             val cookie = session.current()?.cookie.orEmpty()
             return QqApi.fillCovers(QqHttp(), cookie, songs)
         }
+    }
+
+    /**
+     * 推荐：每日 30 首 / 私人 FM / 推荐歌单。
+     *
+     * 三条都走 musicu，**登录后才有内容**（日推与私人 FM 是账号级推荐；只有推荐歌单
+     * 匿名也能读）。未登录时日推与 FM 抛 `auth-required`，界面说「先登录」而不是「没有推荐」。
+     */
+    override val recommendations: OnlineRecommendationProvider = object : OnlineRecommendationProvider {
+
+        override suspend fun dailySongs(): List<OnlineSong> {
+            val cookie = requireCookie()
+            return QqApi.dailySongs(QqHttp(), cookie)
+        }
+
+        override suspend fun personalFm(exclude: Set<String>): List<OnlineSong> {
+            val cookie = requireCookie()
+            return QqApi.personalFm(QqHttp(), cookie)
+                .filterNot { "${it.sourceRef.providerId}:${it.sourceRef.mediaId}" in exclude }
+        }
+
+        override suspend fun recommendedPlaylists(limit: Int): List<OnlinePlaylist> =
+            QqApi.recommendedPlaylists(QqHttp(), session.current()?.cookie.orEmpty(), limit)
+
+        private fun requireCookie(): String = session.current()?.cookie?.takeIf { it.isNotBlank() }
+            ?: throw OnlineProviderError(
+                code = OnlineErrorCode.AUTH_REQUIRED,
+                message = "请先在账户里登录 QQ 音乐",
+                providerId = id,
+            )
     }
 
     override val search: OnlineSearchProvider = object : OnlineSearchProvider {

@@ -68,6 +68,28 @@ class EncryptedAudioCache(
     /** 同一首正在下载时不要重复发起（点了两次、上一首/下一首来回切都会走到这里）。 */
     private val inFlight = ConcurrentHashMap<String, Job>()
 
+    /**
+     * 缓存总开关（设置 → 存储 → 启用媒体缓存，默认开）。
+     *
+     * 关掉只停**写入**：已落盘的密文仍然照常命中并播放。sonnet 的 `enableMediaCache`
+     * 也是这个语义（只挡 `cachePlayedTrackAssets` 这条写路径），读取不受它管——
+     * 关缓存是为了「别再往磁盘里存」，不是为了把已经存好的歌变成每次都要重新下载。
+     *
+     * `@Volatile`：写在设置流（Default 调度器）里，读在播放 / 下载线程里。
+     */
+    @Volatile
+    private var enabled = true
+
+    /** 见 [enabled]。关闭时把在飞的下载一并掐掉，否则「关掉之后还在下」会白耗流量。 */
+    fun setEnabled(on: Boolean) {
+        if (enabled == on) return
+        enabled = on
+        if (!on) {
+            inFlight.values.forEach { it.cancel() }
+            inFlight.clear()
+        }
+    }
+
     /** 同时最多下几首：播放时最多触发一两首，留 2 个并发足够，别把带宽抢干。 */
     private val permits = Semaphore(2)
 
@@ -162,7 +184,12 @@ class EncryptedAudioCache(
      * [urlProvider] 在后台协程里才执行：缓存要的是 320k 的地址，与正在播放的
      * 无损地址不是同一条，这次取流不能挡在起播前面。
      */
-    fun storeAsync(fileName: String, urlProvider: suspend () -> String?) {
+    fun storeAsync(
+        fileName: String,
+        urlProvider: suspend () -> String?,
+        headers: Map<String, String> = emptyMap(),
+    ) {
+        if (!enabled) return
         if (!isSafeName(fileName)) return
         if (cachedFile(fileName) != null) return
         // 移动数据下不下载。播放照常流式进行，缓存留到下次连 Wi-Fi 播这首时再补。
@@ -174,7 +201,7 @@ class EncryptedAudioCache(
                 scope.launch {
                     try {
                         val url = runCatching { urlProvider() }.getOrNull()
-                        if (!url.isNullOrBlank()) permits.withPermit { store(key, url) }
+                        if (!url.isNullOrBlank()) permits.withPermit { store(key, url, headers) }
                     } finally {
                         inFlight.remove(key)
                     }
@@ -183,10 +210,17 @@ class EncryptedAudioCache(
         }
     }
 
-    fun storeAsync(fileName: String, url: String) = storeAsync(fileName) { url }
+    fun storeAsync(fileName: String, url: String, headers: Map<String, String> = emptyMap()) =
+        storeAsync(fileName, { url }, headers)
 
     /** 下载 + 加密写入。返回是否落盘成功（失败不抛，缓存失败不该影响播放）。 */
-    suspend fun store(fileName: String, url: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun store(
+        fileName: String,
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+    ): Boolean = withContext(Dispatchers.IO) {
+        // 排队期间用户可能刚把开关关掉：落地前再看一眼。
+        if (!enabled) return@withContext false
         if (!isSafeName(fileName)) return@withContext false
         if (cachedFile(fileName) != null) return@withContext true
         // 进后台排队后网络可能已经变了（用户从 Wi-Fi 走到街上），落地前再判一次。
@@ -203,6 +237,9 @@ class EncryptedAudioCache(
                 readTimeout = 20_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", HttpJson.USER_AGENT)
+                // 自建服务（飞牛）的串流要 Cookie 才认：不带的话缓存每次都拿 401，
+                // 「缓存在线歌曲」在飞牛上等于永远不生效。
+                headers.forEach { (name, value) -> setRequestProperty(name, value) }
             }
             val status = connection.responseCode
             if (status !in 200..299) {

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -70,6 +71,7 @@ import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.LocalReducedMotion
 import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 缝里的一枚竖排页签（来自 homeModel 的数据投影，不在 UI 里自造）。
@@ -278,25 +280,28 @@ private fun HomeSeam(
     ) {
         Spacer(Modifier.height(FoliaSpacing.xs))
 
-        // 页头「书库」小字（横排，bravaisHome.css .bravais-seam-home-title）。
-        Text(
-            text = "书库",
-            color = colors.primary.copy(alpha = 0.72f),
-            fontSize = if (compact) 11.sp else 15.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = (if (compact) 0.06f * 11f else 0.3f * 15f).sp,
-            maxLines = 1,
-        )
-        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+        // 页头「书库」小字（bravaisHome.css .bravais-seam-home-title）只在宽缝出现：
+        // 原图书脊（窄缝）里没有这行字，顶上只有一颗开合键——手机端高度紧张，也不该占一行。
+        if (!compact) {
+            Text(
+                text = "书库",
+                color = colors.primary.copy(alpha = 0.72f),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (0.3f * 15f).sp,
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
 
-        // 展开 / 收起信息条（书脊上是「展开」，窄缝里是「缩回书脊」）。
+        // 开合缝（原图书脊顶部那颗四向箭头 ✛）：书脊上是「展开」，宽缝上是「收回书脊」。
         FoliaIconButton(
             icon = if (model.variant == BravaisSeamVariant.HOME) {
-                Icons.Filled.CloseFullscreen
+                FoliaIcons.Collapse
             } else {
-                Icons.Filled.OpenInFull
+                FoliaIcons.Expand
             },
-            contentDescription = if (model.variant == BravaisSeamVariant.HOME) "收起信息条" else "展开信息条",
+            contentDescription = if (model.variant == BravaisSeamVariant.HOME) "收回书脊" else "展开信息条",
             onClick = actions.onToggleLevel,
             size = iconButton,
             iconSize = glyph,
@@ -374,7 +379,7 @@ private fun HomeSeam(
             // 账户：与下面几颗工具图标同一套写法（同样的尺寸、同色、同样的点击反馈），
             // 落在页签列与搜索之间，位置就是截图圈出来的那一格。
             FoliaIconButton(
-                icon = Icons.Filled.Person,
+                icon = FoliaIcons.Person,
                 contentDescription = "登录 / 账户",
                 onClick = actions.onAccount,
                 size = iconButton,
@@ -382,7 +387,7 @@ private fun HomeSeam(
                 tint = colors.primary.copy(alpha = 0.66f),
             )
             FoliaIconButton(
-                icon = Icons.Filled.Search,
+                icon = FoliaIcons.Search,
                 contentDescription = "搜索",
                 onClick = actions.onSearch,
                 size = iconButton,
@@ -390,28 +395,42 @@ private fun HomeSeam(
                 tint = colors.primary.copy(alpha = 0.66f),
             )
             FoliaIconButton(
-                icon = Icons.Filled.Settings,
+                icon = FoliaIcons.Settings,
                 contentDescription = "设置",
                 onClick = actions.onSettings,
                 size = iconButton,
                 iconSize = glyph,
                 tint = colors.primary.copy(alpha = 0.66f),
             )
+            // 第 4 颗是「播放队列」（sonnet DOCK_TOOLS 的 queue = 进 Lattice），
+            // 不再是「展开播放页」——后者与页头的展开键重复，且 sonnet 里播放页入口在「⋯」菜单。
             FoliaIconButton(
-                icon = Icons.Filled.OpenInFull,
-                contentDescription = "展开播放页",
-                onClick = actions.onOpenPlayer,
+                icon = FoliaIcons.QueueMusic,
+                contentDescription = "播放队列",
+                onClick = actions.onQueue,
                 size = iconButton,
                 iconSize = glyph,
                 tint = colors.primary.copy(alpha = 0.66f),
             )
             FoliaIconButton(
-                icon = Icons.Filled.MoreHoriz,
+                icon = FoliaIcons.MoreHoriz,
                 contentDescription = "更多",
                 onClick = actions.onMore,
                 size = iconButton,
                 iconSize = glyph,
                 tint = colors.primary.copy(alpha = 0.52f),
+            )
+            Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
+            // 书脊最下方那颗 ↗：进播放页（原图书脊底部独立于工具列的一颗）。
+            FoliaIconButton(
+                icon = FoliaIcons.OpenPlayer,
+                contentDescription = "打开播放页",
+                onClick = actions.onOpenPlayer,
+                size = iconButton,
+                iconSize = glyph,
+                tint = colors.primary.copy(alpha = 0.58f),
+                container = colors.primary.copy(alpha = 0.08f),
+                circular = true,
             )
         }
         Spacer(Modifier.height(FoliaSpacing.xs))
@@ -437,7 +456,7 @@ private fun SpineSeam(
     ) {
         Spacer(Modifier.height(FoliaSpacing.sm))
         FoliaIconButton(
-            icon = Icons.Filled.ChevronLeft,
+            icon = FoliaIcons.ChevronLeft,
             contentDescription = "返回",
             onClick = actions.onBack,
             size = 30.dp,
@@ -448,7 +467,7 @@ private fun SpineSeam(
         )
         Spacer(Modifier.height(FoliaSpacing.xs))
         FoliaIconButton(
-            icon = Icons.Filled.OpenInFull,
+            icon = FoliaIcons.OpenInFull,
             contentDescription = "展开信息条",
             onClick = actions.onToggleLevel,
             size = 28.dp,
@@ -488,7 +507,7 @@ private fun SpineSeam(
         }
 
         FoliaIconButton(
-            icon = Icons.Filled.PlayArrow,
+            icon = FoliaIcons.PlayArrow,
             contentDescription = "播放全部",
             onClick = actions.onPlay,
             size = 32.dp,
@@ -606,7 +625,7 @@ private fun FullSeam(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             FoliaIconButton(
-                icon = Icons.Filled.ChevronLeft,
+                icon = FoliaIcons.ChevronLeft,
                 contentDescription = "返回",
                 onClick = actions.onBack,
                 size = 32.dp,
@@ -616,7 +635,7 @@ private fun FullSeam(
                 circular = true,
             )
             FoliaIconButton(
-                icon = Icons.Filled.CloseFullscreen,
+                icon = FoliaIcons.CloseFullscreen,
                 contentDescription = "收起信息条",
                 onClick = actions.onToggleLevel,
                 size = 30.dp,
@@ -671,7 +690,7 @@ private fun FullSeam(
         }
 
         FoliaIconButton(
-            icon = Icons.Filled.PlayArrow,
+            icon = FoliaIcons.PlayArrow,
             contentDescription = "播放全部",
             onClick = actions.onPlay,
             size = 40.dp,
@@ -682,7 +701,7 @@ private fun FullSeam(
         )
         Spacer(Modifier.height(FoliaSpacing.xs))
         FoliaIconButton(
-            icon = Icons.Filled.Shuffle,
+            icon = FoliaIcons.Shuffle,
             contentDescription = "随机播放",
             onClick = actions.onShuffle,
             size = 32.dp,

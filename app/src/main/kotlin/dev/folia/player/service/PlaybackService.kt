@@ -18,7 +18,9 @@ import javax.inject.Inject
  * 迁移前这里手写 MediaSessionCompat + 通知 + 音频焦点 + MediaButtonReceiver；
  * 迁移后 [MediaSessionService] 把这几件事全包了，服务只负责「把同一个 ExoPlayer
  * 包成一个 MediaSession」：
- *  - ExoPlayer 已开启 `handleAudioFocus` 与 `handleAudioBecomingNoisy`，焦点与拔耳机由它处理；
+ *  - 拔耳机暂停由 ExoPlayer 的 `handleAudioBecomingNoisy` 处理；音频焦点策略跟随设置
+ *    「与其他音源同时播放」（默认开 = 不抢焦点，别的应用出声时不停），见
+ *    `Media3Player.setMixWithOtherAudio`；
  *  - 通知栏的上一首/下一首/进度直接作用于 ExoPlayer 的播放列表，与我们 UI 看到的队列同源；
  *  - 媒体键由 MediaSession 统一分发，不再需要单独的 MediaButtonReceiver 广播接收器。
  *

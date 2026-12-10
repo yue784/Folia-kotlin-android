@@ -89,9 +89,19 @@ sealed interface ToneEdit {
      */
     data class MoveBand(val index: Int, val hz: Float, val db: Float) : ToneEdit
 
+    /**
+     * 十段推子：把第 [index] 个固定频点推到 [db]。
+     *
+     * 传下标而不是频率：界面上的十根推子就是 [GraphicEq.BANDS_HZ] 那十个点，
+     * 让 UI 每次自己去算「这个频点是第几段」只会多一处可能对不上的映射。
+     */
+    data class SetGraphicGain(val index: Int, val db: Float) : ToneEdit
+
+    /** 十段全部归 0（只删这十个固定频点上的段，修复截止段与自建段原样保留）。 */
+    data object FlattenGraphicEq : ToneEdit
+
     /** 追加一段新 EQ；超过上限时 reducer 原样返回，不抛异常。 */
     data class AddBand(val type: FilterType = FilterType.PEAK) : ToneEdit
-
     data class RemoveBand(val index: Int) : ToneEdit
 
     /** 恢复出厂：直通开、无 EQ、宽度 1.0。 */

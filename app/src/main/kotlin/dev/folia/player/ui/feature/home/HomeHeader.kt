@@ -13,6 +13,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,10 +48,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.folia.player.state.home.HomeTab
 import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.theme.FoliaBreakpoint
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 首页页头（Grid3D.tsx:408-825）：
@@ -68,6 +71,10 @@ fun HomeHeader(
     onOpenSettings: () -> Unit,
     /** 命令面板（长按标题打开）：触屏没有 Cmd+K，标题是最稳的隐藏入口。 */
     onOpenCommands: () -> Unit = {},
+    /** 手机档搜索入口：窄屏不塞输入框，点放大镜进搜索页（与 sonnet 紧凑档「搜索滑入」等价）。 */
+    onOpenSearchEntry: () -> Unit = {},
+    /** 播放队列（队列拼贴）入口；null = 不画（与 sonnet 一级页签右侧那颗队列图标同一动作）。 */
+    onOpenQueue: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     /** 媒体库扫描中（契约 21 号 §1.4 的进度环；原型是百分比 conic-gradient，这里用不定长弧）。 */
     scanning: Boolean = false,
@@ -76,66 +83,114 @@ fun HomeHeader(
     val isDaylight = !colors.isDark
     // 标题只是长按入口，不要点击涟漪（点标题会闪一圈水波）。
     val titleInteraction = remember { MutableInteractionSource() }
-    // 移动端两行布局（差异表 H4）：PC 三等分单行在手机宽度下会把页签挤扁（"本地"截断成"…"），
-    // 第一行放标题+设置+搜索，第二行页签独占整行居中。
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.xxl),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // 左：标题 + 设置钮（PC text-2xl bold opacity-90；图标 20px）
-            Text(
-                text = "Folia",
-                color = colors.primary.copy(alpha = 0.9f),
-                fontSize = FoliaType.homeTitle,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.combinedClickable(
-                    interactionSource = titleInteraction,
-                    indication = null,
-                    onClick = {},
-                    onLongClick = onOpenCommands,
-                ),
-            )
-            Icon(
-                imageVector = Icons.Filled.Settings,
-                contentDescription = "设置",
-                tint = colors.primary.copy(alpha = 0.9f),
-                modifier = Modifier
-                    .padding(start = FoliaSpacing.lg)
-                    .size(FoliaSizeSettings.icon)
-                    .clip(FoliaRadius.pill)
-                    .foliaClickable(onClick = onOpenSettings)
-                    .padding(FoliaSizeSettings.iconInner),
-            )
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        // 手机档（<600dp）：输入框固定 224dp 会把标题和图标挤出屏幕，改成放大镜入口。
+        val compact = maxWidth < FoliaBreakpoint.mediumMinDp.dp
+        // 移动端两行布局（差异表 H4）：PC 三等分单行在手机宽度下会把页签挤扁（"本地"截断成"…"），
+        // 第一行放标题+设置+入口，第二行页签独占整行居中。
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.xxl),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 左：标题 + 设置钮（PC text-2xl bold opacity-90；图标 20px）
+                Text(
+                    text = "Folia",
+                    color = colors.primary.copy(alpha = 0.9f),
+                    fontSize = FoliaType.homeTitle,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.combinedClickable(
+                        interactionSource = titleInteraction,
+                        indication = null,
+                        onClick = {},
+                        onLongClick = onOpenCommands,
+                    ),
+                )
+                HeaderIconButton(
+                    icon = FoliaIcons.Settings,
+                    contentDescription = "设置",
+                    onClick = onOpenSettings,
+                    tint = colors.primary.copy(alpha = 0.9f),
+                )
 
-            // 扫描进度环：真正在扫时才出现，转一圈 1.1s（契约 21 号 §1.4）。
-            if (scanning) {
-                ScanningRing()
+                // 扫描进度环：真正在扫时才出现，转一圈 1.1s（契约 21 号 §1.4）。
+                if (scanning) {
+                    ScanningRing()
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                if (onOpenQueue != null) {
+                    HeaderIconButton(
+                        icon = FoliaIcons.QueueMusic,
+                        contentDescription = "播放队列",
+                        onClick = onOpenQueue,
+                        tint = colors.primary.copy(alpha = 0.9f),
+                    )
+                }
+
+                // 右：搜索。宽屏是 224px 玻璃输入框；手机档收成一枚放大镜，点开进搜索页。
+                if (compact) {
+                    HeaderIconButton(
+                        icon = FoliaIcons.Search,
+                        contentDescription = "搜索",
+                        onClick = onOpenSearchEntry,
+                        tint = colors.primary.copy(alpha = 0.9f),
+                    )
+                } else {
+                    HomeSearchField(
+                        query = searchQuery,
+                        onQueryChange = onSearchQueryChange,
+                        onSubmit = onSearchSubmit,
+                        placeholder = if (activeTab == HomeTab.LOCAL) "搜索本地歌曲..." else "搜索歌单...",
+                        rest = if (isDaylight) colors.primary.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.05f),
+                        focused = if (isDaylight) colors.primary.copy(alpha = 0.1f) else Color.White.copy(alpha = 0.1f),
+                    )
+                }
             }
 
-            Spacer(Modifier.weight(1f))
-
-            // 右：搜索框（PC md:w-56 → 224px，rounded-full 玻璃底，左图标 16px）
-            HomeSearchField(
-                query = searchQuery,
-                onQueryChange = onSearchQueryChange,
-                onSubmit = onSearchSubmit,
-                placeholder = if (activeTab == HomeTab.LOCAL) "搜索本地歌曲..." else "搜索歌单...",
-                rest = if (isDaylight) colors.primary.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.05f),
-                focused = if (isDaylight) colors.primary.copy(alpha = 0.1f) else Color.White.copy(alpha = 0.1f),
-            )
+            // 第二行：一级页签胶囊独占整行
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = FoliaSpacing.md),
+                contentAlignment = Alignment.Center,
+            ) {
+                HomeTabBar(active = activeTab, onSelect = onTabSelected)
+            }
         }
+    }
+}
 
-        // 第二行：一级页签胶囊独占整行
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = FoliaSpacing.md),
-            contentAlignment = Alignment.Center,
-        ) {
-            HomeTabBar(active = activeTab, onSelect = onTabSelected)
-        }
+/**
+ * 页头图标钮：40dp 触控热区 + 20dp 线性图标。
+ *
+ * 原来直接用 36dp 的 Icon + 内边距，热区只有 32dp 出头——手机竖屏上偏小、
+ * 连点容易打空。热区固定 40dp（≥ 常用 44dp 视觉近似），图标本身不变大，
+ * 所以排版观感与原来一致。
+ */
+@Composable
+private fun HeaderIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    tint: Color,
+) {
+    Box(
+        modifier = Modifier
+            .padding(start = FoliaSpacing.md)
+            .size(40.dp)
+            .clip(FoliaRadius.pill)
+            .foliaClickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -172,12 +227,6 @@ private fun ScanningRing() {
     }
 }
 
-/** 页头图标尺寸（PC Settings size={20} + p-2 热区）。 */
-private object FoliaSizeSettings {
-    val icon = 36.dp
-    val iconInner = 8.dp
-    val iconGlyph = 20.dp
-}
 
 @Composable
 private fun HomeSearchField(
@@ -208,10 +257,10 @@ private fun HomeSearchField(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Search,
+                    imageVector = FoliaIcons.Search,
                     contentDescription = null,
                     tint = colors.primary.copy(alpha = 0.4f),
-                    modifier = Modifier.size(FoliaSizeSettings.iconGlyph),
+                    modifier = Modifier.size(20.dp),
                 )
                 Box(Modifier.padding(start = FoliaSpacing.md)) {
                     if (query.isEmpty()) {

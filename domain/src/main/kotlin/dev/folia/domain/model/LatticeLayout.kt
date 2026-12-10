@@ -1,7 +1,5 @@
 package dev.folia.domain.model
 
-import kotlin.math.abs
-import kotlin.math.min
 
 /**
  * 队列拼贴（Lattice）布局 —— 契约 18 号 §4.6 / 20 号 §4.3，纯计算。
@@ -10,8 +8,8 @@ import kotlin.math.min
  *  - [LatticeWallForm.WALL]：海报墙 / 歌词墙（默认）。12 列密排的拼贴块（几何见 [LatticeWall]），
  *    点开的卡原地长成 6×6、同块邻卡重新让位，墙本身不离开 —— 与 sonnet 的队列拼贴一致。
  *  - [LatticeWallForm.POSTER]：浮卡拼贴。双列（宽屏多列）错落网格，点当前卡在墙中央浮起一张大卡。
- *  - [LatticeWallForm.RADIO]：电台。当前卡居中，左右各露一张，其余藏到屏外；
- *    对应 sonnet `radio/RadioWall` 的"环形卡"在触屏上的降级（一次只正视一张）。
+ *  - [LatticeWallForm.RADIO]：电台。正中一张大方卡，两边沿弧逐张缩小、倾斜、下沉（几何见 [RadioWall]），
+ *    对应 sonnet `radio/RadioWall`。
  *
  * 这里只算「卡片落在哪、多大、多亮」，不含任何配色与交互；UI 只按结果摆位。
  */
@@ -55,18 +53,6 @@ data class LatticeTile(
     val height: Float,
     /** 列错落带来的固定倾角（度），奇偶列相反，幅度 ±[LatticeLayout.MAX_TILT]。 */
     val tiltDeg: Float,
-)
-
-/** 电台形态的一张卡：相对屏幕中心的偏移、缩放与透明度。 */
-data class LatticeRadioTile(
-    val index: Int,
-    val offset: Int,
-    val centerX: Float,
-    val centerY: Float,
-    val width: Float,
-    val height: Float,
-    val scale: Float,
-    val alpha: Float,
 )
 
 object LatticeLayout {
@@ -143,54 +129,4 @@ object LatticeLayout {
         if (tiles.isEmpty()) return 0f
         return tiles.maxOf { it.y + it.height } + margin
     }
-
-    /** 电台形态视野半径：中心左右各 2 张。 */
-    const val RADIO_VISIBLE_EACH_SIDE = 2
-
-    /**
-     * 电台布局：围绕 [current] 取前后各 [RADIO_VISIBLE_EACH_SIDE] 张（循环），
-     * 越远越小越淡。返回顺序按 offset 升序（左 → 右）。
-     */
-    fun radio(
-        count: Int,
-        current: Int,
-        viewportWidthDp: Float,
-        viewportHeightDp: Float,
-    ): List<LatticeRadioTile> {
-        if (count <= 0) return emptyList()
-        val center = current.coerceIn(0, count - 1)
-        val cardWidth = min(viewportWidthDp * 0.62f, 340f).coerceAtLeast(120f)
-        val cardHeight = cardWidth * POSTER_ASPECT
-        val spacing = cardWidth * 0.72f
-        val cx = viewportWidthDp / 2f
-        val cy = viewportHeightDp / 2f
-        return (-RADIO_VISIBLE_EACH_SIDE..RADIO_VISIBLE_EACH_SIDE).map { offset ->
-            // 队列两端循环：第 -1 张就是最后一首。
-            val index = ((center + offset) % count + count) % count
-            val distance = abs(offset)
-            LatticeRadioTile(
-                index = index,
-                offset = offset,
-                centerX = cx + offset * spacing,
-                centerY = cy + distance * 16f,
-                width = cardWidth,
-                height = cardHeight,
-                scale = 1f - distance * 0.16f,
-                alpha = 1f - distance * 0.3f,
-            )
-        }
-    }
-
-    /**
-     * 电台形态点哪张算选中：看点击点离各卡中心最近的可见卡。
-     * 返回队列下标；点太远（超过卡宽一半）返回 null，交给"点空白"处理。
-     */
-    fun radioHit(
-        tiles: List<LatticeRadioTile>,
-        x: Float,
-        y: Float,
-    ): Int? = tiles
-        .filter { abs(x - it.centerX) <= it.width * it.scale / 2f && abs(y - it.centerY) <= it.height * it.scale / 2f }
-        .minByOrNull { abs(x - it.centerX) }
-        ?.index
 }

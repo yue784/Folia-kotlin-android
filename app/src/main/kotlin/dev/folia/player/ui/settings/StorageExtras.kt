@@ -81,10 +81,17 @@ fun StorageExtras(
     var pending by remember { mutableStateOf<List<ConfigCodec.Diff>?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
 
+    val cacheEnabled = values["enable_media_cache"] != "false"
+
     FoliaSettingsGroup(title = "在线缓存") {
         FoliaSettingRow(
             title = "已缓存歌曲",
-            subtitle = "听过的在线歌曲会在 Wi-Fi 下按 320k 加密缓存到本机，再次播放不再走网络；移动数据下不下载",
+            // 开关关掉后这行不能还写着「会缓存」：用户刚拨的开关就在上面两行。
+            subtitle = if (cacheEnabled) {
+                "听过的在线歌曲会在 Wi-Fi 下按 320k 加密缓存到本机，再次播放不再走网络；移动数据下不下载"
+            } else {
+                "缓存已关闭：不再新增下载，已缓存的部分仍可播放"
+            },
             first = true,
         ) {
             val stats = cacheStats

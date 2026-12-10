@@ -89,6 +89,14 @@ data class OnlineAudioSource(
     val quality: String = "standard",
     val preview: Boolean = false,
     val clipStartMs: Long? = null,
+    /**
+     * 取流时必须带上的请求头（自建服务用它验身份）。
+     *
+     * 托管平台把凭据签进地址里，自建 NAS 不是：飞牛的串流只认
+     * `Cookie: music-token=…`，而 ExoPlayer 不会替我们把 Cookie 塞进请求。
+     * 所以地址与头要一起交给引擎（见 `OnlineAudioResolver`）。
+     */
+    val headers: Map<String, String> = emptyMap(),
 )
 
 /** 歌词一行。[timeMs] 是这一行开始的时间。 */
@@ -118,6 +126,12 @@ data class ProviderCapabilities(
     val albums: Boolean = false,
     val artists: Boolean = false,
     val recommendations: Boolean = false,
+    /** 每日推荐（推荐页签的「每日推荐」卡）。 */
+    val dailySongs: Boolean = false,
+    /** 私人 FM（推荐页签的「私人 FM」卡 + 电台形态）。 */
+    val personalFm: Boolean = false,
+    /** 推荐歌单（推荐页签的推荐歌单卡）。 */
+    val recommendedPlaylists: Boolean = false,
     val mutations: Boolean = false,
     val wordByWordLyrics: Boolean = false,
     val likes: Boolean = false,

@@ -18,7 +18,7 @@ import java.net.URL
  */
 object ReleaseChecker {
 
-    private const val OWNER_REPO = "yue784/folia-kotlin"
+    private const val OWNER_REPO = "yue784/folia-kotlin-android"
 
     /** 发布页（人也该去的地方，检查失败时同样给得出）。 */
     const val RELEASES_PAGE = "https://github.com/$OWNER_REPO/releases"

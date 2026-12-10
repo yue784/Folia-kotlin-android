@@ -40,6 +40,7 @@ import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
+import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 「加入歌单」选择器（契约 07 S10，对齐 sonnet `playlist.saveToPlaylist`）。
@@ -140,7 +141,7 @@ fun PlaylistPickerDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Icon(
-                                    Icons.Default.Add,
+                                    FoliaIcons.Add,
                                     contentDescription = null,
                                     tint = colors.accent,
                                     modifier = Modifier.width(16.dp),

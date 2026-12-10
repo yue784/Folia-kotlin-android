@@ -27,6 +27,9 @@ kotlin {
 // 换存储（DataStore → Room → proto 文件）不改任何调用方。
 dependencies {
     implementation(project(":domain"))
+    testImplementation(libs.junit)
+    // 单测里要用真的 org.json：android.jar 里的是桩，JSONObject() 直接抛 Stub!
+    testImplementation("org.json:json:20240303")
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.datastore.preferences)
 }

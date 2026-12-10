@@ -44,6 +44,10 @@ fun BravaisHomeScreen(
     onOpenCollection: (HomeCard) -> Unit,
     /** 打开登录窗口（侧栏底部的人形图标）。 */
     onOpenLogin: () -> Unit = {},
+    /** 「⋯」更多 = 命令面板（含目录 / 扫描 / 播放页 / 设置）。 */
+    onOpenCommands: () -> Unit = {},
+    /** 「播放队列」= 队列拼贴（Lattice）。 */
+    onOpenQueue: () -> Unit = {},
     nowPlayingAlbumId: Long? = null,
     reducedMotion: Boolean = dev.folia.player.ui.theme.LocalReducedMotion.current,
     dynamicBackground: Boolean = true,
@@ -61,6 +65,7 @@ fun BravaisHomeScreen(
     ) {
         BravaisHomeSurface(
             cardsBySection = cardsBySection,
+            radioCards = ready?.radio?.map { it.toBravaisUi() }.orEmpty(),
             wallLook = wallLook,
             loadCover = loadCover,
             onSelectCard = { selected ->
@@ -70,6 +75,8 @@ fun BravaisHomeScreen(
             onOpenSettings = onOpenSettings,
             onOpenPlayer = onOpenPlayer,
             onOpenLogin = onOpenLogin,
+            onOpenCommands = onOpenCommands,
+            onOpenQueue = onOpenQueue,
             nowPlayingAlbumId = nowPlayingAlbumId,
             reducedMotion = reducedMotion,
             dynamicBackground = dynamicBackground,
@@ -112,10 +119,10 @@ private fun HomeContent.Ready.toBravaisSections(): Map<BravaisSection, List<Brav
 )
 
 private fun HomeContent.Ready.allCards(): List<HomeCard> =
-    foliaCards + folders + albums + artists
+    foliaCards + radio + folders + albums + artists
 
 private fun HomeContent.Ready.isEmpty(): Boolean =
-    foliaCards.isEmpty() && folders.isEmpty() && albums.isEmpty() && artists.isEmpty()
+    foliaCards.isEmpty() && folders.isEmpty() && albums.isEmpty() && artists.isEmpty() && radio.isEmpty()
 
 private fun HomeCard.toBravaisUi(): BravaisCardUi = BravaisCardUi(
     id = id,
@@ -134,4 +141,6 @@ private fun HomeCardType.bravaisLabel(): String = when (this) {
     HomeCardType.ARTIST -> "歌手"
     HomeCardType.PLAYLIST -> "歌单"
     HomeCardType.ONLINE_PLAYLIST -> "在线"
+    HomeCardType.PERSONAL_FM -> "私人 FM"
+    HomeCardType.ONLINE_DAILY -> "每日推荐"
 }

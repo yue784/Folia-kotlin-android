@@ -255,7 +255,7 @@ class ToneSessionTest {
         val applied = mutableListOf<Prescription>()
         override val snapshot: StateFlow<PlaybackSnapshot> = MutableStateFlow(PlaybackSnapshot())
 
-        override fun setQueue(tracks: List<Track>, startIndex: Int, autoPlay: Boolean) = Unit
+        override fun setQueue(tracks: List<Track>, startIndex: Int, autoPlay: Boolean, startPositionMs: Long) = Unit
         override fun play() = Unit
         override fun pause() = Unit
         override fun toggle() = Unit

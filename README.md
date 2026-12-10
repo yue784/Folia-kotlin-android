@@ -1,103 +1,138 @@
-# folia-kotlin
+# folia-kotlin-android
 
-[![CI](https://github.com/yue784/folia-kotlin/actions/workflows/ci.yml/badge.svg)](https://github.com/yue784/folia-kotlin/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.1.10-orange)](app/build.gradle.kts)
+[![CI](https://github.com/yue784/folia-kotlin-android/actions/workflows/ci.yml/badge.svg)](https://github.com/yue784/folia-kotlin-android/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.0.1-orange)](app/build.gradle.kts)
 [![Platform](https://img.shields.io/badge/Platform-Android%208%2B-green.svg?logo=android)](https://developer.android.com/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.0-7F52FF.svg?logo=kotlin)](https://kotlinlang.org/)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
-> **Folia 风格的安卓原生音乐播放器。** Kotlin 2.4 + Jetpack Compose 构建界面层，Media3 ExoPlayer 驱动解码与输出，以 MediaStore 本地曲库为数据源，不依赖任何在线音源服务。
+> **Folia 风格的 Android 原生音乐播放器。** Kotlin 2.4 + Jetpack Compose 构建界面，Media3 ExoPlayer 驱动解码与输出；以 MediaStore 本地曲库为底座，同时接入网易云、酷狗、QQ、飞牛（fnOS）与洛雪音源。调音链以 Media3 `AudioProcessor` 的形式插在音频输出路径上，不含 native 库。
+
+> [!WARNING]
+> **当前为测试版（v0.0.1），尚未正式发布。** 功能与在线接口仍在验证中，可能存在不稳定或未完成的部分，仅供测试与体验，请勿用于生产环境。正式版发布后本提示会移除。
 
 ---
 
 ## 项目定位
 
-本项目是 [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major)（PC 端 Folia）设计语言的 Android 原生移植。与把 Web 界面装进 WebView 的做法不同，本项目用原生 Kotlin/Compose 重写表现层，用 Media3 ExoPlayer 承接解码、输出与媒体会话，调音链以 media3 `AudioProcessor` 的形式插在音频输出路径上。
+> 项目目前处于**测试阶段**，当前版本 0.0.1（versionCode 1）为测试版，接口与功能持续迭代中。
 
-早期 UI 曾参考 [furry-maimai-fork/folia-sonnet](https://github.com/furry-maimai-fork/folia-sonnet) 的结构；当前以 `folia-major` 0.8.2 为唯一设计基准，按 [docs/ui-replication/](docs/ui-replication/) 中的施工文档逐步重建。
+本项目是 [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major)（PC 端 Folia）设计语言的 Android 原生移植。与把 Web 界面装进 WebView 的做法不同，本项目用原生 Kotlin/Compose 重写表现层，用 Media3 ExoPlayer 承接解码、输出与媒体会话。
+
+早期 UI 曾参考 [folia-sonnet](https://github.com/yue784/folia-sonnet)；当前以 `folia-major` 0.8.2 为设计基准，按 [docs/ui-replication/](docs/ui-replication/) 中的施工文档逐步重建。唯一的 WebView 用途是运行用户主动导入的洛雪 JS 音源（只暴露网络与几个工具函数，碰不到文件与账号）。
 
 ## 核心特性
 
 ### 播放
 
-- 本地曲库：MediaStore 扫描 + 权限处理
+- 本地曲库：MediaStore 扫描 + 权限处理；在线曲目走统一的取流 / 加密缓存通道
 - 播放 / 暂停 / 上一首 / 下一首 / 拖进度 / 音量，队列在引擎侧而非 UI 侧
+- **现场持久化**：进程重启后恢复队列、当前下标、播放进度、随机/循环与 FM 来源；位置 5 秒一写，`ON_STOP` 立即落盘
+- **私人 FM**：网易云 / 酷狗 / QQ 的平台推荐；飞牛在 NAS 曲库里服务端漫游；洛雪从榜单里挑（无账号，不冒充个性化）
+- 缓存开关（默认开）与多音源同时播放；音频设备切换时重建输出流并恢复进度
 - 后台播放 + 通知栏 + 锁屏 + 耳机线控（MediaSession + 前台服务 + 音频焦点）
-- 音频设备切换：接入或拔出蓝牙、耳机时，引擎投递边沿事件，上层重建输出流并恢复进度与状态，避免"播放中却无声"
+
+### 音源
+
+| 音源 | 登录方式 | 能力 |
+| --- | --- | --- |
+| 网易云 / 酷狗 / QQ | 扫码 / 账号 | 搜索、推荐、私人 FM、歌单、歌词 |
+| 飞牛音乐（fnOS） | 服务器地址 + 账号密码 | 搜索、播放、歌词、歌单、漫游 FM、红心写回 NAS |
+| 洛雪音源 | 免登录；**需导入至少一份启用的音源才显示** | 酷我公开搜索 / 歌词 / 榜单 / 榜单 FM，以及自定义 JS 音源取址 |
+
+飞牛登录支持 FN ID 短码与完整地址，密码以 sha256 传输，串流请求头透传到播放与缓存。洛雪没有账号也没有自带曲库，所以没装音源时它不会出现在歌单墙、推荐页、搜索来源和账户页；设置页仍保留入口供导入第一份音源。
 
 ### 解码
 
 | 格式 | 方案 | 说明 |
 | --- | --- | --- |
-| WAV / FLAC / MP3 / AAC / M4A / OGG / OPUS / AMR | Media3 ExoPlayer | 渐进式容器由 ExoPlayer 解析，音频轨交给平台 MediaCodec（或 ExoPlayer 内置解码器）解码 |
-| WMA / APE 等冷门格式 | 不支持 | 原生引擎已移除；如确有需要，后续可另接 ExoPlayer 扩展解码模块 |
-
-解码与输出不再经过 `libfolia.so`：ExoPlayer 的 `DataSource` 直接读 `content://` / `file://`，无需再把 URI 换成 fd。
+| WAV / FLAC / MP3 / AAC / M4A / OGG / OPUS / AMR | Media3 ExoPlayer | 容器由 ExoPlayer 解析，音频轨交给平台 MediaCodec 或内置解码器 |
+| WMA / APE 等冷门格式 | 不支持 | 原生 C++ 引擎已移除，可后续再接 ExoPlayer 扩展 |
 
 ### 调音
 
-- **双层调音 UI**：简单层（直通 / 预设 / 低音 / 高音 / 交叉 / 宽度 / 前级）与高级层（PEQ 逐段 + Canvas 图形 EQ 拖节点）共享同一份 `Prescription`，切换不丢参数
-- **注册表驱动的 DSP 链**：RG / 前级 / PEQ / 交叉馈送 / 宽度 / 音调 / 响度 / 声道矩阵 / 真峰限幅 / TPDF 抖动，按信号链顺序接入，中性时结构性旁路
-- **media3 实现**：整条链接在一个 `AudioProcessor` 里（`FoliaDspAudioProcessor`），由 `DefaultAudioSink` 在写 AudioTrack 前调用；直通时逐字节拷贝，不做逐样本运算
-- **参数平滑**：`rt::SmoothedValue` 一处实现、全链复用，消除拖动与切方案时的咔哒声
-- **多套调音方案**：命名、新建、重命名、删除、切换；整库持久化，旧单配方数据自动迁移为"默认方案"
-- 配方以单行文本线格式（`~` 分隔）编解码，由 `DataStorePresetRepository` 纯 Kotlin 实现；旧 8 段数据缺新段时回落默认值，升级不丢配置
+- **十段图形 EQ**：31 Hz – 16 kHz，±12 dB，Q=1.41；推子就是引擎里的 10 段 PEAK，与「参数」页共用同一份 `Prescription`，不新增落盘字段
+- **参数层**：逐段改频率 / 增益 / Q，Canvas 曲线拖节点；与推子双向同步
+- **DSP 链**：RG / 前级 / PEQ / 交叉馈送 / 宽度 / 音调 / 响度 / 声道矩阵 / 真峰限幅 / TPDF 抖动，按信号链顺序接入，中性时结构性旁路
+- 多套命名方案，整库持久化；配方为单行文本线格式，旧数据自动迁移
+- 音频线程上无锁、无分配、无日志；参数经 `AtomicReference` 交接
 
 ### 架构
 
 ```
 app/        Compose 壳、Hilt 组装点、Media3 MediaSessionService   ← 唯一知道具体实现是谁的模块
   ├── domain/   纯 Kotlin：模型 + 契约（import android.* 会编译失败）
-  ├── data/     MediaStore 曲库 + DataStore 配方存储 + 在线歌落盘缓存
+  ├── data/     MediaStore 曲库、DataStore 配方/现场、在线平台 API、加密缓存、洛雪音源运行时
   └── engine/   Media3/ExoPlayer 实现 PlayerController + AudioProcessor 调音链
 ```
 
-引擎内部的纪律：`Media3Player` 把队列映射到 ExoPlayer 播放列表，所有播控收敛到应用主线程；
-`FoliaDspAudioProcessor` 在音频线程上无锁、无分配、无日志，只做标量运算与内存拷贝；参数经 `AtomicReference` 交接，不阻塞实时路径。
+---
 
-## 快速开始
+## 构建环境
 
-环境要求：JDK 17、Android SDK（compileSdk 35）。Gradle 由 wrapper 固定为 9.1.0；Kotlin 2.4.0 由 AGP 内置 Kotlin 提供，无需单独应用 `kotlin-android` 插件；播放栈为 Media3 ExoPlayer 1.5.x，由 Maven 依赖引入，不需要 NDK / CMake / Oboe。
+| 项 | 版本 / 说明 |
+| --- | --- |
+| JDK | **17**（AGP 9 / Gradle 9 下限；JDK 20+ 会因 toolchain 解析失败而中断） |
+| Android SDK | `platforms;android-35`、`build-tools;36.0.0`、`platform-tools` |
+| NDK / CMake / Oboe | **不需要**：引擎已是 Kotlin + Media3，没有 native 代码 |
+| Gradle | wrapper 固定 9.1.0 |
+| Kotlin | 2.4.0，由 AGP 内置 Kotlin 提供，不单独应用 `kotlin-android` |
+| 媒体栈 | androidx.media3 1.5.x，Maven 依赖引入 |
+| minSdk / targetSdk | 26 / 35（Android 8.0+） |
+
+本机二选一设置 SDK 路径：
 
 ```bash
 echo "sdk.dir=/path/to/android-sdk" > local.properties
-./gradlew :app:assembleDebug
-./gradlew :app:assembleRelease
+# 或导出 ANDROID_HOME（scripts/build-android.sh 会写 local.properties）
 ```
 
-也可以直接走封装好的脚本（自动设置 JDK 17 与 SDK 路径，可选 `debug|release|lint|test|clean`）：
+常用命令：
 
 ```bash
+# 构建
+./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
+
+# 全部单测（448 个）
+./gradlew :domain:test :data:testDebugUnitTest \
+  :engine:testDebugUnitTest :app:testDebugUnitTest
+
+# 封装入口：debug|release|lint|test|clean
 scripts/build-android.sh release
 ```
 
-> Release 构建仍开启 R8 与资源压缩：`material-icons-extended` 提供 1.1 万个图标类，
-> 本应用实际只用 51 个，不混淆会把整库打进 dex。
+Release 开启 R8 与资源压缩：`material-icons-extended` 提供 1.1 万个图标类，本应用实际只用 51 个，不混淆会把整库打进 dex。未配置签名 secrets 时回退 debug 签名，产物仍可安装。
 
-纯 JVM 侧验证：
+> **Robolectric 单测**会用到两份 `android-all-instrumented` jar（SDK 34 / 35）。它们现在由 Gradle 从仓库解析后放到 `app/build/robolectric-sdk/`，Robolectric 只读本地目录；不再让它自己用裸 HTTP 去 Maven Central 拉包（GitHub Actions 共用出口 IP 时容易吃 429）。升级 Robolectric 或改 `@Config(sdk = ...)` 时要同步 `app/build.gradle.kts` 里的两份坐标。
 
-```bash
-./gradlew :domain:test
-```
+仓库依赖优先级写在 `settings.gradle.kts`：`CI=true` 用官方源，本地开发用国内镜像优先、官方源回退。更多环境与 CI 细节见 [docs/build-and-ci.md](docs/build-and-ci.md)。
 
-解码与调音不再有主机侧 C++ 单测：链路改由 media3 `AudioProcessor` 实现，正确性以真机听感与
-`dumpDiagnostics()` 的欠载/错误读数为主。APK 不再包含 `libfolia.so` / `liboboe.so`。
+## CI
+
+| Job | 做什么 |
+| --- | --- |
+| `kotlin-unit-tests` | JDK 17 + `:domain:test`，纯 JVM，反馈最快 |
+| `android-build` | JDK 17 + SDK 35；编译 Debug / Release，跑 `data` / `engine` / `app` 单测，上传报告与 Debug APK |
+
+发布走 `release.yml`：推 `v*` 标签时构建 Release、校验签名、上传 APK 与 R8 mapping。
+
+早先工作流里有一个 `cmake -S engine` 的主机 C++ 任务，但仓库从没有 `CMakeLists.txt`（引擎早已切到 Media3），导致所有 PR 必红；现已移除。
 
 ## 项目状态
 
-当前版本 **0.1.10**（versionCode 11），处于公开开发阶段。
+当前版本 **0.0.1**（versionCode 1，测试版）。448 个单元测试在本地与 CI 配置下全过，`assembleDebug` / `assembleRelease` 均成功。
 
-- **已实证**：`domain` 契约与测试在纯 JVM 上通过；`app` 的 Compose / Hilt / Media3 组装为单一 ExoPlayer 实例，MediaSessionService 复用同一播放器。
-- **未实证**：真机听感。ExoPlayer 解码路径、AudioProcessor 调音链、媒体通知与音频焦点需在真机上逐项验证后再决定是否合入下游。
-- **已知边界**：DSP 交叉馈送为简化版（不建模耳间延迟/HRTF）；限幅无前瞻；参数在缓冲区边界切换，极端快速拖动可能有极轻微阶跃。
-- **尚未实现**：Vulkan 舞台 / MSDF 歌词 / 封面（阶段 5）、FIR 卷积与 HRTF/SOFA 空间处理、ReplayGain 自动扫描、SAF 目录 / 网络流。
+- **已验证**：领域契约、数据层映射与编解码、Compose 关键屏出图、构建与混淆链路。
+- **需真机验证**：飞牛漫游 FM 与红心写回、洛雪自定义音源取址、各平台登录态下的推荐与私人 FM。在线接口无法在无账号的构建环境里联调。
+- **已知边界**：DSP 交叉馈送为简化版（不建模耳间延迟 / HRTF），限幅无前瞻；洛雪榜单条目没有封面，榜单页用占位块。
 
 ## 上游与致谢
 
 | 项目 | 关系 | 协议 |
 | --- | --- | --- |
-| [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major) | PC 原版与设计参照（`main` @ `0.8.2`，只读）；UI 结构、交互与设计语言的唯一基准 | 见上游仓库 |
-| [furry-maimai-fork/folia-sonnet](https://github.com/furry-maimai-fork/folia-sonnet) | 早期 Android 参考实现，UI 结构曾借鉴 | 见上游仓库 |
+| [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major) | PC 原版与设计参照（`main` @ `0.8.2`，只读） | 见上游仓库 |
+| [yue784/folia-sonnet](https://github.com/yue784/folia-sonnet) | 早期 Android 参考实现，UI 结构曾借鉴 | 见上游仓库 |
 | [AndroidX Media3](https://github.com/androidx/media) | ExoPlayer 解码/输出、MediaSessionService 会话与通知 | Apache-2.0 |
 | Android MediaCodec | 平台音频解码后端 | Android SDK |
 
@@ -114,9 +149,9 @@ Copyright (c) 2026 yue784
 
 ## 文档
 
-- [docs/ui-replication/](docs/ui-replication/) — UI 复刻的九份施工文档：阶段索引、UI 结构对照、按钮与控件清单、模块划分与依赖图、功能接通方案、动效参数表、设计 Token 表、差异与决策登记表、技术栈与换算规范、接口缺口说明。
-- [engine/third_party/README.md](engine/third_party/README.md) — 内置第三方解码库的来源与许可说明。
+- [docs/ui-replication/](docs/ui-replication/) — UI 复刻的施工文档：结构对照、控件清单、模块划分、动效参数、设计 Token、差异登记等。
+- [docs/build-and-ci.md](docs/build-and-ci.md) — 构建环境、依赖镜像、CI 任务说明与常见失败排查。
 
 ## 贡献
 
-Issue 与 Pull Request 欢迎。提交前请先跑通主机侧单测与 `:app:assembleDebug`，并在 PR 中说明真机验证情况。真机运行是当前最需要社区帮助的部分。
+Issue 与 Pull Request 欢迎。提交前跑通 `:domain:test :data:testDebugUnitTest :engine:testDebugUnitTest :app:testDebugUnitTest` 与 `:app:assembleDebug`，并在 PR 中说明真机验证情况。

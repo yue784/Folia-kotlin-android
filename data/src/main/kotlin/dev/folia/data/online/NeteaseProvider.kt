@@ -16,6 +16,7 @@ import dev.folia.domain.repository.OnlineLyricsProvider
 import dev.folia.domain.repository.OnlineLibraryProvider
 import dev.folia.domain.repository.OnlineMusicProvider
 import dev.folia.domain.repository.OnlinePlaybackProvider
+import dev.folia.domain.repository.OnlineRecommendationProvider
 import dev.folia.domain.repository.OnlineSearchProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,8 +28,8 @@ import org.json.JSONObject
  * 未登录时取流只给 96kbps 试听档，登录后才给 320k / 无损，会员曲也才有地址。
  * 所以 [session] 不是可选项——它是「登录态接进播放」这件事的落点。
  *
- * 只声明真正实现的能力：歌单、红心、推荐都没有实现，开关保持 false
- * （契约 01 §5：开关上不能撒谎）。
+ * 只声明真正实现的能力：搜索 / 取流 / 歌词 / 推荐（每日、私人 FM、推荐歌单）。
+ * 红心与歌单编辑没有实现，开关保持 false（契约 01 §5：开关上不能撒谎）。
  */
 class NeteaseProvider(
     private val session: NeteaseSessionStore,
@@ -41,6 +42,10 @@ class NeteaseProvider(
         search = true,
         playback = true,
         lyrics = true,
+        recommendations = true,
+        dailySongs = true,
+        personalFm = true,
+        recommendedPlaylists = true,
     )
 
     private fun cookie(): String = session.current()?.cookie.orEmpty()
@@ -300,6 +305,96 @@ class NeteaseProvider(
                 providerId = id,
                 mediaId = songId,
             ),
+        )
+    }
+
+    // ---------------------------------------------------------------------
+    // 推荐（每日 / 私人 FM / 推荐歌单）
+    // ---------------------------------------------------------------------
+
+    /**
+     * 三条都是 weapi 老接口，**必须带登录 Cookie**：
+     *  - 每日推荐 `/weapi/v1/discovery/recommend/songs` → `data.dailySongs`；
+     *  - 私人 FM `/weapi/v1/radio/get` → 顶层 `data` 数组（每次十几首，可反复要）；
+     *  - 推荐歌单 `/weapi/personalized/playlist` → `result`（匿名也给，登录后更贴口味）。
+     *
+     * 未登录时前两条会回 301；这里如实抛 `auth-required`，让界面说「要先登录」，
+     * 而不是显示「今天没有推荐」。
+     */
+    override val recommendations: OnlineRecommendationProvider = object : OnlineRecommendationProvider {
+
+        override suspend fun dailySongs(): List<OnlineSong> {
+            val json = NeteaseWeApi.post(
+                "/weapi/v1/discovery/recommend/songs",
+                JSONObject(),
+                cookie(),
+            ).json
+            requireSuccess(json, "每日推荐")
+            val data = json.optJSONObject("data")
+            val songs = data?.optJSONArray("dailySongs")
+                ?: json.optJSONArray("recommend")
+                ?: JSONArray()
+            return mapRecommended(songs)
+        }
+
+        override suspend fun personalFm(exclude: Set<String>): List<OnlineSong> {
+            val json = NeteaseWeApi.post("/weapi/v1/radio/get", JSONObject(), cookie()).json
+            requireSuccess(json, "私人 FM")
+            val songs = json.optJSONArray("data") ?: JSONArray()
+            return mapRecommended(songs).filterNot { it.queueKey() in exclude }
+        }
+
+        override suspend fun recommendedPlaylists(limit: Int): List<OnlinePlaylist> {
+            val payload = JSONObject().apply {
+                put("limit", limit.coerceIn(1, 60))
+                put("total", true)
+                put("n", 1000)
+            }
+            val json = NeteaseWeApi.post("/weapi/personalized/playlist", payload, cookie()).json
+            val result = json.optJSONArray("result") ?: return emptyList()
+            val out = ArrayList<OnlinePlaylist>(result.length())
+            for (index in 0 until result.length()) {
+                val item = result.optJSONObject(index) ?: continue
+                val id = item.opt("id")?.toString()?.takeIf { it.isNotBlank() } ?: continue
+                val name = item.optString("name").trim().takeIf { it.isNotBlank() } ?: continue
+                out += OnlinePlaylist(
+                    id = id,
+                    providerId = "netease",
+                    name = name,
+                    coverUrl = item.optString("picUrl").takeIf { it.isNotBlank() }?.let(::httpsUrl),
+                    trackCount = item.optInt("trackCount", item.optInt("songCount", 0)),
+                    creator = item.optJSONObject("creator")?.optString("nickname")?.takeIf { it.isNotBlank() },
+                    subscribed = false,
+                )
+            }
+            return out
+        }
+    }
+
+    /** 推荐列表的条目映射：字段与搜索同源（`ar`/`al`/`dt` 或 `artists`/`album`/`duration`）。 */
+    private fun mapRecommended(array: JSONArray): List<OnlineSong> {
+        val out = ArrayList<OnlineSong>(array.length())
+        for (index in 0 until array.length()) {
+            val raw = array.optJSONObject(index) ?: continue
+            normalize(raw, emptyMap())?.let { out += it }
+        }
+        return out
+    }
+
+    private fun OnlineSong.queueKey(): String = "${sourceRef.providerId}:${sourceRef.mediaId}"
+
+    /** 推荐接口的拒绝：301 = 未登录，其它非 200 = 服务端拒绝（如实报，别当成空推荐）。 */
+    private fun requireSuccess(json: JSONObject, what: String) {
+        val code = json.optInt("code", 200)
+        if (code == 200) return
+        throw OnlineProviderError(
+            code = if (code == 301 || code == -462) OnlineErrorCode.AUTH_REQUIRED else OnlineErrorCode.NETWORK,
+            message = if (code == 301 || code == -462) {
+                "网易云$what 需要先登录"
+            } else {
+                "网易云$what 失败：code=$code"
+            },
+            providerId = id,
         )
     }
 

@@ -1,11 +1,10 @@
 package dev.folia.domain.model
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 契约 18 号 §4.6：队列拼贴的两种布局（海报墙 / 电台）与进入视图解析。 */
+/** 契约 18 号 §4.6：队列拼贴的海报墙布局与进入视图解析（电台几何见 `RadioWallTest`）。 */
 class LatticeLayoutTest {
 
     private val width = 360f
@@ -49,28 +48,6 @@ class LatticeLayoutTest {
         val tiles = LatticeLayout.poster(count = 5, width, columns = 2)
         val expected = tiles.maxOf { it.y + it.height } + 16f
         assertEquals(expected, LatticeLayout.posterContentHeight(5, width), 0.01f)
-    }
-
-    @Test
-    fun `电台以当前卡居中且两侧循环取队尾队首`() {
-        val tiles = LatticeLayout.radio(count = 4, current = 0, viewportWidthDp = width, viewportHeightDp = 720f)
-        val center = tiles.first { it.offset == 0 }
-        assertEquals(0, center.index)
-        assertEquals(width / 2f, center.centerX, 0.01f)
-        assertEquals(1f, center.scale, 0.001f)
-        // 当前卡左侧一张 = 队列最后一首（循环）
-        assertEquals(3, tiles.first { it.offset == -1 }.index)
-        // 越远越小越淡
-        assertTrue(tiles.first { it.offset == 2 }.scale < center.scale)
-        assertTrue(tiles.first { it.offset == 2 }.alpha < center.alpha)
-    }
-
-    @Test
-    fun `电台命中取最近的可见卡`() {
-        val tiles = LatticeLayout.radio(count = 5, current = 2, viewportWidthDp = width, viewportHeightDp = 720f)
-        val center = tiles.first { it.offset == 0 }
-        assertEquals(2, LatticeLayout.radioHit(tiles, center.centerX, center.centerY))
-        assertNull(LatticeLayout.radioHit(tiles, -10_000f, -10_000f))
     }
 
     @Test

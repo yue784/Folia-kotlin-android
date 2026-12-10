@@ -7,6 +7,10 @@ import dev.folia.data.navidrome.NavidromeConfig
 import dev.folia.data.navidrome.NavidromePing
 import dev.folia.data.navidrome.NavidromeRepository
 import dev.folia.data.navidrome.NavidromeState
+import dev.folia.data.online.FeiniuApi
+import dev.folia.data.online.FeiniuSession
+import dev.folia.data.online.FeiniuSessionStore
+import dev.folia.data.online.FeiniuUrls
 import dev.folia.data.online.KugouAccount
 import dev.folia.data.online.KugouAccountStore
 import dev.folia.data.online.KugouAppAuth
@@ -112,6 +116,10 @@ class AccountViewModel @Inject constructor(
     private val kugouAuth: KugouAppAuth,
     private val qqQrLogin: QqQrLogin,
     private val qqSession: QqSessionStore,
+    private val feiniuSessions: FeiniuSessionStore,
+    private val feiniuApi: FeiniuApi,
+    /** 洛雪没有账号，但「没装音源就不算一个来源」——它那一行按这个值决定出不出。 */
+    private val lxSources: dev.folia.data.online.lx.LxSourceManager,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(AccountUiState())
@@ -131,7 +139,13 @@ class AccountViewModel @Inject constructor(
             navidrome.state.collect {
                 _state.value = _state.value.copy(
                     navidrome = it,
-                    rows = buildRows(it, neteaseSession.current(), kugouAccount.current(), qqSession.current()),
+                    rows = buildRows(
+                        it,
+                        neteaseSession.current(),
+                        kugouAccount.current(),
+                        qqSession.current(),
+                        feiniuSessions.current(),
+                    ),
                 )
             }
         }
@@ -139,7 +153,13 @@ class AccountViewModel @Inject constructor(
         viewModelScope.launch {
             neteaseSession.session.collect { session ->
                 _state.value = _state.value.copy(
-                    rows = buildRows(_state.value.navidrome, session, kugouAccount.current(), qqSession.current()),
+                    rows = buildRows(
+                        _state.value.navidrome,
+                        session,
+                        kugouAccount.current(),
+                        qqSession.current(),
+                        feiniuSessions.current(),
+                    ),
                 )
             }
         }
@@ -147,7 +167,41 @@ class AccountViewModel @Inject constructor(
         viewModelScope.launch {
             kugouAccount.account.collect { account ->
                 _state.value = _state.value.copy(
-                    rows = buildRows(_state.value.navidrome, neteaseSession.current(), account, qqSession.current()),
+                    rows = buildRows(
+                        _state.value.navidrome,
+                        neteaseSession.current(),
+                        account,
+                        qqSession.current(),
+                        feiniuSessions.current(),
+                    ),
+                )
+            }
+        }
+        // 飞牛登录 / 登出同理。
+        viewModelScope.launch {
+            feiniuSessions.session.collect { session ->
+                _state.value = _state.value.copy(
+                    rows = buildRows(
+                        _state.value.navidrome,
+                        neteaseSession.current(),
+                        kugouAccount.current(),
+                        qqSession.current(),
+                        session,
+                    ),
+                )
+            }
+        }
+        // 洛雪：导入第一份音源 / 删掉最后一份 → 那一行出现或消失。
+        viewModelScope.launch {
+            lxSources.hasEnabledSources.collect {
+                _state.value = _state.value.copy(
+                    rows = buildRows(
+                        _state.value.navidrome,
+                        neteaseSession.current(),
+                        kugouAccount.current(),
+                        qqSession.current(),
+                        feiniuSessions.current(),
+                    ),
                 )
             }
         }
@@ -180,6 +234,7 @@ class AccountViewModel @Inject constructor(
         neteaseSessionValue: NeteaseSession?,
         kugouAccountValue: KugouAccount?,
         qqAccountValue: QqAccount?,
+        feiniuSessionValue: FeiniuSession?,
     ): List<ProviderAccount> {
         val navidromeUser = navidromeState.config
             ?.takeIf { navidromeState.signedIn }
@@ -261,10 +316,28 @@ class AccountViewModel @Inject constructor(
             },
             methods = listOf(LoginMethod(id = "qr", kind = LoginMethodKind.QR_CODE, label = "扫码登录")),
         )
+        // 飞牛：自建 NAS，只有账号密码表单（没有二维码）。地址每家都不一样，
+        // 所以表单比别家多一栏「地址 / FN ID」。
+        val feiniuRow = ProviderAccount(
+            providerId = FEINIU_PROVIDER_ID,
+            displayName = "飞牛音乐",
+            shortName = "飞牛",
+            requiresAccount = true,
+            availability = Availability(configured = true, canSignIn = true),
+            status = if (feiniuSessionValue != null) AccountStatus.AUTHENTICATED else AccountStatus.ANONYMOUS,
+            user = feiniuSessionValue?.let {
+                AccountUser(id = it.userGuid.ifBlank { it.serverUrl }, nickname = it.label)
+            },
+            methods = listOf(LoginMethod(id = "password", kind = LoginMethodKind.PASSWORD, label = "账号密码")),
+        )
         val others = OnlineProviderRegistry.list()
             .filter {
                 it.id != NAVI_PROVIDER_ID && it.id != NETEASE_PROVIDER_ID &&
-                    it.id != KUGOU_PROVIDER_ID && it.id != QQ_PROVIDER_ID
+                    it.id != KUGOU_PROVIDER_ID && it.id != QQ_PROVIDER_ID &&
+                    it.id != FEINIU_PROVIDER_ID &&
+                    // 免登录那一类：还没配好的（洛雪没装音源）不列——那一行除了「免登录」
+                    // 三个字什么也给不了用户，点进去也没有可做的事。
+                    it.isReadyForUse
             }
             .map { provider ->
                 ProviderAccount(
@@ -276,7 +349,7 @@ class AccountViewModel @Inject constructor(
                     status = AccountStatus.ANONYMOUS,
                 )
             }
-        return listOf(navidromeRow, neteaseRow, kugouRow, qqRow) + others
+        return listOf(navidromeRow, neteaseRow, kugouRow, qqRow, feiniuRow) + others
     }
 
     // ---- 登录 ----
@@ -293,8 +366,9 @@ class AccountViewModel @Inject constructor(
             lead != RowLead.SIGN_IN -> {
                 _state.value = _state.value.copy(login = LoginUi(providerId = target))
             }
-            // Navidrome 是表单式登录：开窗直接给表单，不自动开始（`loginView.ts:84`）。
+            // 表单式登录（Navidrome / 飞牛）：开窗直接给表单，不自动开始（`loginView.ts:84`）。
             row?.methods?.any { it.kind == LoginMethodKind.PASSWORD } == true -> {
+                if (target == FEINIU_PROVIDER_ID) prefillFeiniuDraft()
                 _state.value = _state.value.copy(
                     login = LoginUi(providerId = target, phase = LoginPhase.PASSWORD),
                 )
@@ -423,6 +497,98 @@ class AccountViewModel @Inject constructor(
         _state.value = _state.value.copy(login = _state.value.login.copy(done = false))
     }
 
+    /** 登录窗口的「登录」按钮：按当前选中的平台分发到各自的表单提交。 */
+    fun submitLogin(url: String, username: String, password: String) {
+        if (_state.value.login.providerId == FEINIU_PROVIDER_ID) {
+            submitFeiniu(url, username, password)
+        } else {
+            submitPassword(url, username, password)
+        }
+    }
+
+    /** 飞牛表单预填：地址（是 FN ID 就给短码）+ 上次登录的用户名，密码永远不回填。 */
+    private fun prefillFeiniuDraft() {
+        val server = feiniuSessions.serverUrl()
+        _draft.value = NavidromeDraft(
+            url = if (server.isBlank()) "" else FeiniuUrls.fnIdOf(server).ifBlank { server },
+            username = feiniuSessions.current()?.userName ?: _draft.value.username,
+            password = "",
+        )
+    }
+
+    /**
+     * 提交飞牛的地址 + 账号密码。
+     *
+     * 失败照 [PasswordLoginError] 分类：飞牛把「密码错」包在业务码 120001 里（不是 HTTP 401），
+     * 而「地址填成了 80 端口 / 没装音乐应用」回的是 HTML 页面 —— 两者要让用户看到不同的下一句话。
+     */
+    private fun submitFeiniu(url: String, username: String, password: String) {
+        if (url.isBlank() || username.isBlank() || password.isBlank()) {
+            _state.value = _state.value.copy(
+                login = _state.value.login.copy(
+                    providerId = FEINIU_PROVIDER_ID,
+                    phase = LoginPhase.PASSWORD,
+                    failure = PasswordLoginError.INVALID_CREDENTIALS,
+                    detail = "地址、用户名、密码都要填",
+                ),
+            )
+            return
+        }
+        _state.value = _state.value.copy(
+            login = _state.value.login.copy(
+                providerId = FEINIU_PROVIDER_ID,
+                phase = LoginPhase.PASSWORD,
+                submitting = true,
+                failure = null,
+                detail = null,
+            ),
+        )
+        viewModelScope.launch {
+            try {
+                val session = feiniuApi.login(url, username, password)
+                _draft.value = NavidromeDraft(
+                    url = FeiniuUrls.fnIdOf(session.serverUrl).ifBlank { session.serverUrl },
+                    username = session.userName,
+                    password = "",
+                )
+                _state.value = _state.value.copy(
+                    login = _state.value.login.copy(
+                        phase = LoginPhase.CONFIRMED,
+                        submitting = false,
+                        failure = null,
+                        detail = null,
+                    ),
+                )
+                doneJob?.cancel()
+                doneJob = viewModelScope.launch {
+                    delay(240)
+                    _state.value = _state.value.copy(login = _state.value.login.copy(done = true))
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val code = (error as? dev.folia.domain.model.OnlineProviderError)?.code
+                _state.value = _state.value.copy(
+                    login = _state.value.login.copy(
+                        phase = LoginPhase.PASSWORD,
+                        submitting = false,
+                        failure = when (code) {
+                            dev.folia.domain.model.OnlineErrorCode.INVALID_CREDENTIALS ->
+                                PasswordLoginError.INVALID_CREDENTIALS
+                            dev.folia.domain.model.OnlineErrorCode.NETWORK,
+                            dev.folia.domain.model.OnlineErrorCode.TIMEOUT ->
+                                PasswordLoginError.NETWORK
+                            dev.folia.domain.model.OnlineErrorCode.INVALID_RESPONSE ->
+                                PasswordLoginError.UNAVAILABLE
+                            else -> PasswordLoginError.UNKNOWN
+                        },
+                        detail = error.message,
+                    ),
+                )
+            }
+        }
+    }
+
     /**
      * 提交账号密码登录（Navidrome / Subsonic）。
      *
@@ -500,6 +666,7 @@ class AccountViewModel @Inject constructor(
             NETEASE_PROVIDER_ID -> neteaseSession.clear()
             KUGOU_PROVIDER_ID -> kugouAccount.clear()
             QQ_PROVIDER_ID -> qqSession.clear()
+            FEINIU_PROVIDER_ID -> feiniuSessions.clear()
         }
     }
 
@@ -646,6 +813,7 @@ class AccountViewModel @Inject constructor(
         const val NETEASE_PROVIDER_ID = "netease"
         const val KUGOU_PROVIDER_ID = "kugou"
         const val QQ_PROVIDER_ID = "qq"
+        const val FEINIU_PROVIDER_ID = "feiniu"
 
         /** 昵称 / 会员资料多久算过期（启动时超过这个间隔才重新取）。 */
         private const val PROFILE_TTL_MS = 6 * 60 * 60 * 1000L
