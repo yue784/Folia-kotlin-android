@@ -69,6 +69,16 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
     /** 逐样本逼近系数，按采样率算好（8 ms 时间常数）。 */
     private var fadeCoef = 0.003f
 
+    /**
+     * 下一块音频是否需要把增益**直接对齐**目标，而不是从当前值爬过去。
+     *
+     * 斜坡只在「连续流内部」有意义：同一段波形里增益跳变会把波形切一刀（爆音），
+     * 所以要摊成 8 ms。但 configure / flush / reset 之后波形本来就断了，此时若还从
+     * 上一段的旧增益往新目标爬，反而会把新曲开头的音量灌成全量再衰减——既不是用户
+     * 想要的淡入，也正是换源爆音的来源之一。所以换流后的第一块直接对齐。
+     */
+    private var gainNeedsSnap = true
+
     /** 与 [prescriptionRef] 相等的最近一次已生效配方；用于判断是否需要重算系数。 */
     private var applied: Prescription? = null
 
@@ -176,6 +186,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         encoding = inputAudioFormat.encoding
         fadeCoef = (1f / (DECLICK_TAU_SECONDS * sampleRate)).coerceIn(0.00005f, 0.5f)
         fadeCurrent = fadeGainRef.get() / GAIN_UNITY.toFloat()
+        gainNeedsSnap = true
         applied = null
         resetFilterState()
         transL.reset()
@@ -194,6 +205,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         // flush 意味着波形本来就不连续（seek / 换源），此时直接对齐目标值，
         // 不要从上一段的增益再爬一遍。
         fadeCurrent = fadeGainRef.get() / GAIN_UNITY.toFloat()
+        gainNeedsSnap = true
         applied = null
         resetFilterState()
         transL.reset()
@@ -208,6 +220,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
 
     override fun onReset() {
         fadeCurrent = fadeGainRef.get() / GAIN_UNITY.toFloat()
+        gainNeedsSnap = true
         applied = null
         resetFilterState()
         transL.reset()
@@ -309,6 +322,11 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         // 目标增益（可能在这一瞬间发生阶跃）；实际乘上去的是逐样本逼近它的 fadeNow。
         val fadeTarget = fadeGainRef.get() / GAIN_UNITY.toFloat()
         val fadeCoefLocal = fadeCoef
+        // 流刚换过（或刚配置）：这一块不爬坡，直接站在目标值上。
+        if (gainNeedsSnap) {
+            fadeCurrent = fadeTarget
+            gainNeedsSnap = false
+        }
         var fadeNow = fadeCurrent
         val filtering = transActive
         // volatile 读提到循环外：逐样本读会带内存屏障，几十万次的开销不该付。
