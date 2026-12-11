@@ -55,6 +55,20 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
      */
     private val fadeGainRef = AtomicInteger(GAIN_UNITY)
 
+    /**
+     * 增益的**当前实际值**（仅音频线程读写）。
+     *
+     * [fadeGainRef] 是目标值，可能在一瞬间从 1 跳到 0（换曲、中止过渡、暂停）。
+     * 如果直接把目标值乘上去，波形在跳变点被硬切一刀，听感就是「啪」的一声爆音
+     * ——在双实例切换、切歌时尤其明显。这里让实际增益按约 8 ms 的时间常数逐样本
+     * 逼近目标：阶跃被抹成一小段斜坡，低于人耳对瞬态的敏感度，也不会影响
+     * 秒级的交叉淡化曲线（那条曲线每 20 ms 才动一点点）。
+     */
+    private var fadeCurrent = 1f
+
+    /** 逐样本逼近系数，按采样率算好（8 ms 时间常数）。 */
+    private var fadeCoef = 0.003f
+
     /** 与 [prescriptionRef] 相等的最近一次已生效配方；用于判断是否需要重算系数。 */
     private var applied: Prescription? = null
 
@@ -160,6 +174,8 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         sampleRate = inputAudioFormat.sampleRate
         channelCount = inputAudioFormat.channelCount
         encoding = inputAudioFormat.encoding
+        fadeCoef = (1f / (DECLICK_TAU_SECONDS * sampleRate)).coerceIn(0.00005f, 0.5f)
+        fadeCurrent = fadeGainRef.get() / GAIN_UNITY.toFloat()
         applied = null
         resetFilterState()
         transL.reset()
@@ -175,6 +191,9 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
+        // flush 意味着波形本来就不连续（seek / 换源），此时直接对齐目标值，
+        // 不要从上一段的增益再爬一遍。
+        fadeCurrent = fadeGainRef.get() / GAIN_UNITY.toFloat()
         applied = null
         resetFilterState()
         transL.reset()
@@ -188,6 +207,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onReset() {
+        fadeCurrent = fadeGainRef.get() / GAIN_UNITY.toFloat()
         applied = null
         resetFilterState()
         transL.reset()
@@ -286,7 +306,10 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         output.order(ByteOrder.nativeOrder())
 
         val p = prescriptionRef.get().sanitized()
-        val fade = fadeGainRef.get() / GAIN_UNITY.toFloat()
+        // 目标增益（可能在这一瞬间发生阶跃）；实际乘上去的是逐样本逼近它的 fadeNow。
+        val fadeTarget = fadeGainRef.get() / GAIN_UNITY.toFloat()
+        val fadeCoefLocal = fadeCoef
+        var fadeNow = fadeCurrent
         val filtering = transActive
         // volatile 读提到循环外：逐样本读会带内存屏障，几十万次的开销不该付。
         val tapping = tapEnabled
@@ -298,7 +321,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         if (!filtering && !echoOn && (p.passthrough || isNeutral(p))) {
             // 直通时若没有淡出（fade≈1），原样逐字节拷贝，零染色；
             // 但过渡期间 fade<1 必须逐样本缩放，否则淡出听不出来。
-            if (!tapping && fade >= 0.999f) {
+            if (!tapping && fadeTarget >= 0.999f && fadeNow >= 0.999f) {
                 output.put(inputBuffer)
                 output.flip()
                 return
@@ -307,9 +330,11 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
             val floatFast = encoding == C.ENCODING_PCM_FLOAT
             val frameCountFast = size / ((if (floatFast) 4 else 2) * channelCount)
             for (frame in 0 until frameCountFast) {
-                var l = readSample(inputBuffer) * fade
+                fadeNow += (fadeTarget - fadeNow) * fadeCoefLocal
+                if (abs(fadeTarget - fadeNow) < GAIN_SNAP) fadeNow = fadeTarget
+                var l = readSample(inputBuffer) * fadeNow
                 if (stereoFast) {
-                    val r = readSample(inputBuffer) * fade
+                    val r = readSample(inputBuffer) * fadeNow
                     if (tapping) tap(l, r)
                     writeSample(output, l)
                     writeSample(output, r)
@@ -318,6 +343,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
                     writeSample(output, l)
                 }
             }
+            fadeCurrent = fadeNow
             inputBuffer.position(inputBuffer.limit())
             output.flip()
             return
@@ -341,6 +367,10 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         val dither = p.ditherEnabled && encoding == C.ENCODING_PCM_16BIT
 
         for (frame in 0 until frameCount) {
+            // 逐样本逼近目标增益：把「1 → 0」「0.3 → 1」这类阶跃摊成 ~8 ms 的斜坡。
+            fadeNow += (fadeTarget - fadeNow) * fadeCoefLocal
+            if (abs(fadeTarget - fadeNow) < GAIN_SNAP) fadeNow = fadeTarget
+            val fade = fadeNow
             var l = readSample(inputBuffer)
             var r = if (stereo) readSample(inputBuffer) else l
 
@@ -449,6 +479,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         }
 
         if (echoOn) echoWrite = echoW
+        fadeCurrent = fadeNow
         inputBuffer.position(inputBuffer.limit())
         output.flip()
     }
@@ -735,6 +766,18 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
 
         /** 定点增益刻度：10000 = 1.0，留给淡化的分辨率约 0.0001。 */
         const val GAIN_UNITY = 10_000
+
+        /**
+         * 增益去咔哒的时间常数：8 ms。
+         *
+         * 选这个长度是因为它同时满足两头——短到听不出「音量在滑」，长到足以把
+         * 一次 1→0 的阶跃摊成几百个采样点的斜坡（48 kHz 下约 380 点），
+         * 波形不再有断口。真正的交叉淡化曲线是秒级的，这个平滑完全不会改变它的形状。
+         */
+        const val DECLICK_TAU_SECONDS = 0.008f
+
+        /** 与目标差小于万分之一时直接对齐，避免指数逼近永远差一点点。 */
+        const val GAIN_SNAP = 0.0001f
 
         /** Butterworth Q：二阶节在 -3 dB 处无峰值，扫频时不会有共振尖。 */
         const val BUTTERWORTH_Q = 0.70710678f

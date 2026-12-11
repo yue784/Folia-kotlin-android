@@ -24,6 +24,13 @@ enum class OutputRoute { UNKNOWN, SPEAKER, WIRED, BLUETOOTH }
  */
 data class PlaybackSnapshot(
     val status: PlaybackStatus = PlaybackStatus.IDLE,
+    /**
+     * 播放意图（用户想不想播），区别于 [status]（当前实际在做什么）。
+     *
+     * 缓冲中（[PlaybackStatus.PREPARING]）用户可能「想播但还没出声」，也可能是「暂停着
+     * 拖进度」。系统通知要靠它决定缓冲时显示暂停键（可取消等待）还是播放键。
+     */
+    val playWhenReady: Boolean = false,
     val positionMs: Long = 0,
     val durationMs: Long = 0,
     /** 已缓冲到的位置（毫秒）。本地文件通常等于时长；在线/慢盘时小于 [positionMs] 之后的点。 */

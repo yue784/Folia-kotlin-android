@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -13,13 +15,11 @@ android {
         applicationId = "dev.folia.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.0.1"
+        versionCode = 5
+        versionName = "0.0.5"
 
         // 只保留 arm64-v8a。32 位 armeabi-v7a 设备已基本绝迹（Google Play 2021 起强制 64 位），
         // 去掉后能省约 11 MB 的 ONNX Runtime so。x86/x86_64 只有模拟器会用，同样不打包。
-        // 注意：libonnxruntime.so 已用 --include_ops_by_config 按 SCNet 模型裁剪过算子，
-        // 见 data 模块的裁剪版 so（jniLibs/arm64-v8a）。
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -27,13 +27,27 @@ android {
 
     packaging {
         jniLibs {
-            // 压缩 so 以控制下载体积。裁剪版 ORT 后单 so 约 5 MB，压缩收益变小，
-            // 但保留 useLegacyPackaging 以维持既有安装行为。
+            // 压缩 so 以控制下载体积，保留 useLegacyPackaging 以维持既有安装行为。
             useLegacyPackaging = true
-            // onnxruntime-android AAR 自带完整版 libonnxruntime.so（34 MB）；
-            // 我们用 include_ops_by_config 裁剪版（仅 SCNet 算子）放到 app/src/main/jniLibs，
-            // pickFirst 让本地裁剪版胜出，避免打包进完整版。
-            pickFirsts += listOf("lib/arm64-v8a/libonnxruntime.so")
+            // 只打包 onnxruntime-android AAR 自带的完整版 libonnxruntime.so。
+            //
+            // 曾经为了省体积，把 libonnxruntime.so 用 `--include_ops_by_config` 裁到 7 MB
+            // 放到 jniLibs 里，再用 pickFirst 盖掉 AAR 的完整版。这条路有两个坑，
+            // 而且都是「静默失败」，非常难从日志反推：
+            //
+            // 1. 裁剪版只按 SCNet 的算子表生成，缺 Beat This! 所需的 int8 量化算子
+            //    （ConvInteger / MatMulInteger / DynamicQuantizeLinear / ReduceL2 等），
+            //    建会话时报 "Failed to find kernel for ..."。
+            // 2. 更彻底的一种：如果裁剪时带了 `--minimal_build`，产出的 so 是 ORT 最小构建，
+            //    它**根本不解析 .onnx 文件**，只认预转换过的 .ort 格式。设备上表现为
+            //    "ONNX format model is not supported in this build"——看起来像模型文件坏了，
+            //    实际上是运行库能力问题。
+            //
+            // 设备端实测结论：用完整版。体积 +9 MB 换「换模型不用重新裁剪 so」，
+            // 这笔交易划算；真要省体积，正确做法是把模型转成 .ort 并用与之匹配的
+            // minimal build，两件事必须成对做，不能只做一半。
+            // 所以这里不再声明 pickFirsts，让 AAR 的 so 正常参与合并。
+            pickFirsts += listOf("lib/arm64-v8a/libc++_shared.so")
         }
     }
 
@@ -49,16 +63,36 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    // 正式签名由环境变量注入（CI 从仓库 secrets 解出 keystore）；缺省时回退 debug 签名，
-    // 保证 `assembleRelease` 的产物始终可安装，而不是一个装不上的 unsigned 包。
-    val releaseKeystore = System.getenv("FOLIA_KEYSTORE_PATH")
+    // 签名来源优先级：环境变量（CI 从 secrets 注入）> 仓库根 keystore.properties（本地）
+    // > 回退 debug。两条路径都取自同一份 jks，换机器只需放对应材料，无需改构建脚本。
+    // 回退 debug 保证 `assembleRelease` 的产物始终可安装，而不是装不上的 unsigned 包。
+    val localKeystoreProps = rootProject.file("keystore.properties").takeIf { it.isFile }
+        ?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
+    val envKeystore = System.getenv("FOLIA_KEYSTORE_PATH")
+    val (storeFileValue, storePassValue, aliasValue, keyPassValue) = when {
+        envKeystore != null -> arrayOf(
+            envKeystore,
+            System.getenv("FOLIA_KEYSTORE_PASSWORD"),
+            System.getenv("FOLIA_KEY_ALIAS"),
+            System.getenv("FOLIA_KEY_PASSWORD"),
+        )
+        localKeystoreProps != null -> arrayOf(
+            localKeystoreProps.getProperty("storeFile"),
+            localKeystoreProps.getProperty("storePassword"),
+            localKeystoreProps.getProperty("keyAlias"),
+            localKeystoreProps.getProperty("keyPassword"),
+        )
+        else -> arrayOf<String?>(null, null, null, null)
+    }
+    val hasReleaseSigning = !storeFileValue.isNullOrBlank()
     signingConfigs {
-        if (releaseKeystore != null) {
+        if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(releaseKeystore)
-                storePassword = System.getenv("FOLIA_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("FOLIA_KEY_ALIAS")
-                keyPassword = System.getenv("FOLIA_KEY_PASSWORD")
+                // storeFile 按 app 模块解析，与 keystore.properties 里 `../folia-release.jks` 的约定一致。
+                storeFile = file(storeFileValue)
+                storePassword = storePassValue
+                keyAlias = aliasValue
+                keyPassword = keyPassValue
             }
         }
     }
@@ -73,7 +107,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
+            signingConfig = signingConfigs.getByName(if (hasReleaseSigning) "release" else "debug")
         }
     }
 }

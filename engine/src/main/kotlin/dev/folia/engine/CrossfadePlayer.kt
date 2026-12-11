@@ -57,6 +57,18 @@ internal class CrossfadePlayer(
     private var cachedPlaylist: ImmutableList<SimpleBasePlayer.MediaItemData> = ImmutableList.of()
 
     /**
+     * 当前曲的「真实时长」覆盖结果。
+     *
+     * 队列项的时长来自 [Track.durationMs]，那是**曲目元信息**：在线曲目有可能是 0
+     * （搜索接口没给 timelength、本地文件没读容器头）。而媒体解码器是知道真实时长的
+     * （[CrossfadeSnapshot.durationMs]）。系统通知/锁屏的进度条只认 MediaItemData.durationUs，
+     * 拿不到就渲染成一条空槽——用户看到的就是「没有进度、也没有时间」。
+     * 所以当前曲一律用 MAX(元信息, 解码器报告) 覆盖一次。
+     */
+    private var durationOverrideKey: String? = null
+    private var durationOverridePlaylist: ImmutableList<SimpleBasePlayer.MediaItemData>? = null
+
+    /**
      * 宿主（Media3Player）在引擎回调里显式触发刷新。
      *
      * 引擎每次发布状态都应让我们重取一遍：SimpleBasePlayer 会自己 diff 出
@@ -72,11 +84,18 @@ internal class CrossfadePlayer(
         // 空队列时 media3 只允许 IDLE / ENDED；这里统一按 IDLE 报，避免断言炸在系统进程里。
         val playerState = if (tracks.isEmpty()) Player.STATE_IDLE else snap.status.toPlayerState()
 
+        val index = snap.queueIndex.coerceIn(0, tracks.lastIndex.coerceAtLeast(0))
+
         val builder = SimpleBasePlayer.State.Builder()
             .setAvailableCommands(COMMANDS)
             .setPlaybackState(playerState)
             .setPlayWhenReady(
-                snap.status == PlaybackStatus.PLAYING,
+                when (snap.status) {
+                    PlaybackStatus.PLAYING -> true
+                    // 缓冲中保留「想播」的意图：通知显示暂停键（可取消等待），与主流一致。
+                    PlaybackStatus.PREPARING -> snap.playWhenReady
+                    else -> false
+                },
                 Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
             )
             .setRepeatMode(snap.repeatMode.toPlayerRepeat())
@@ -87,7 +106,9 @@ internal class CrossfadePlayer(
             .setSeekBackIncrementMs(SEEK_INCREMENT_MS)
             .setSeekForwardIncrementMs(SEEK_INCREMENT_MS)
             .setMaxSeekToPreviousPositionMs(MAX_SEEK_TO_PREVIOUS_MS)
-            .setPlaylist(playlistFor(tracks))
+            .setPlaylist(
+                if (tracks.isEmpty()) ImmutableList.of() else playlistForCurrent(tracks, index, snap.durationMs),
+            )
 
         if (tracks.isEmpty()) {
             builder.setCurrentMediaItemIndex(0).setContentPositionMs(0L)
@@ -95,7 +116,7 @@ internal class CrossfadePlayer(
         }
 
         if (playerState == Player.STATE_BUFFERING) builder.setIsLoading(true)
-        builder.setCurrentMediaItemIndex(snap.queueIndex.coerceIn(0, tracks.lastIndex))
+        builder.setCurrentMediaItemIndex(index)
         if (snap.status == PlaybackStatus.PLAYING) {
             // 出声时按倍速外推：系统通知的进度条是「读一次算一次」，不外推就会
             // 在两次 200ms 轮询之间停住，看起来一顿一顿。
@@ -234,6 +255,45 @@ internal class CrossfadePlayer(
     }
 
     // ---- 投影 ---------------------------------------------------------------
+
+    /**
+     * 当前曲的队列投影：其它项复用缓存，只把当前曲的 durationUs 换成「元信息与解码器报告取大」。
+     *
+     * 只在有效时长确实比元信息长时才重建，并按 `队列版本#下标#时长` 缓存，
+     * 200 ms 一次的 [getState] 不会因此产生分配。
+     */
+    private fun playlistForCurrent(
+        tracks: List<Track>,
+        index: Int,
+        reportedDurationMs: Long,
+    ): ImmutableList<SimpleBasePlayer.MediaItemData> {
+        val base = playlistFor(tracks)
+        val track = tracks.getOrNull(index) ?: return base
+        val effective = maxOf(track.durationMs, reportedDurationMs)
+        if (effective <= 0L || effective == track.durationMs) return base
+        val key = "${engine.queueVersion}#$index#$effective"
+        if (key == durationOverrideKey) return durationOverridePlaylist ?: base
+        val item = toMediaItem(track)
+        val builder = ImmutableList.builder<SimpleBasePlayer.MediaItemData>()
+        base.forEachIndexed { i, data ->
+            if (i == index) {
+                builder.add(
+                    SimpleBasePlayer.MediaItemData.Builder(uidOf(track, i))
+                        .setMediaItem(item)
+                        .setMediaMetadata(item.mediaMetadata)
+                        .setIsSeekable(true)
+                        .setDurationUs(effective * 1_000L)
+                        .build(),
+                )
+            } else {
+                builder.add(data)
+            }
+        }
+        val list = builder.build()
+        durationOverrideKey = key
+        durationOverridePlaylist = list
+        return list
+    }
 
     private fun playlistFor(tracks: List<Track>): ImmutableList<SimpleBasePlayer.MediaItemData> {
         val version = engine.queueVersion

@@ -12,6 +12,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -161,10 +162,32 @@ class Media3Player(
             // 网络流就断在缓冲里（表现是「切出去一会儿就停」）。权限清单里已有 WAKE_LOCK。
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setHandleAudioBecomingNoisy(true)
+            // 面向「点开就响」的缓冲策略，替代默认的 50s / 2.5s 保守值。
+            .setLoadControl(loadControl())
             .build()
         player.addAnalyticsListener(audioListener)
         return player to dsp
     }
+
+    /**
+     * 缓冲策略：默认值（50s 起播缓冲 / 断流后 5s 才续）对在线流太保守，弱网下体感是
+     * 「点了半天才响」。这里按主流音乐 App 的取舍收紧：
+     *  - 15s 起播缓冲：够扛住一次网络抖动，又不会为了攒满 50s 干等；
+     *  - 1.5s 即可出声 / 断流 3s 续播：首播更快，卡顿恢复也更跟手；
+     *  - 上限 60s：长曲与持续弱网下不会频繁二次缓冲。
+     *
+     * 两路播放器共用同一份参数，过渡换边时缓冲行为一致。
+     */
+    private fun loadControl(): DefaultLoadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            /* minBufferMs = */ 15_000,
+            /* maxBufferMs = */ 60_000,
+            /* bufferForPlaybackMs = */ 1_500,
+            /* bufferForPlaybackAfterRebufferMs = */ 3_000,
+        )
+        // 起播阶段优先按「时间」而非「字节」判断缓冲是否够：不同码率下等待更一致。
+        .setPrioritizeTimeOverSizeThresholds(true)
+        .build()
 
     private val engine = CrossfadeEngine(
         scope = scope,
@@ -196,17 +219,24 @@ class Media3Player(
      */
     private val realtimeBus = RealtimeFeatureBus(
         engine = engine,
-        beatGridSource = object : dev.folia.domain.analysis.BeatGridSource {
-            override fun current(): dev.folia.domain.analysis.BeatGrid {
-                val id = engine.snapshot.value.currentTrack?.stableId ?: return dev.folia.domain.analysis.BeatGrid.EMPTY
-                val t = timingCache[id] ?: return dev.folia.domain.analysis.BeatGrid.EMPTY
-                if (!t.hasBeat) return dev.folia.domain.analysis.BeatGrid.EMPTY
-                return dev.folia.domain.analysis.BeatGrid(
+        contextSource = object : dev.folia.domain.analysis.VisualContextSource {
+            override fun current(): dev.folia.domain.analysis.TrackVisualContext {
+                val id = engine.snapshot.value.currentTrack?.stableId
+                    ?: return dev.folia.domain.analysis.TrackVisualContext.EMPTY
+                val t = timingCache[id] ?: return dev.folia.domain.analysis.TrackVisualContext.EMPTY
+                return dev.folia.domain.analysis.TrackVisualContext(
                     beatsMs = t.beatGridMs,
                     downbeatsMs = t.downbeatsMs,
-                    meter = 0,
-                    confidence = 0f,
+                    // meter / confidence 以前在这里被写死成 0：库里明明有，视效却永远拿不到。
+                    meter = t.meter,
+                    confidence = t.confidence,
                     source = t.beatSource,
+                    headSilenceMs = t.trim.headMs,
+                    tailSilenceMs = t.trim.tailMs,
+                    silenceAnalyzed = t.trim.analyzed,
+                    vocalRanges = t.vocalRanges,
+                    sections = t.sections,
+                    durationMs = t.durationMs,
                 )
             }
         },
@@ -227,9 +257,11 @@ class Media3Player(
     private var routeCachedAt = 0L
 
     init {
-        // 引擎每 200ms 发布一次状态；这里把它同时转给门面（系统通知）与 UI 快照。
-        engine.onStateChanged = {
-            facade.invalidate()
+        // 引擎每次发布状态都会回调这里：UI 快照每帧更新（进度条要平滑），
+        // 但只有「结构变化」（播放态 / 曲目 / 队列 / seek 跳变）才刷新门面——
+        // 通知与锁屏的进度由 media3 的 PositionSupplier 外推，不必逐帧重建。
+        engine.onStateChanged = { structureChanged ->
+            if (structureChanged) facade.invalidate()
             publish()
         }
         engine.onPlayerError = ::onPlayerError
@@ -243,7 +275,12 @@ class Media3Player(
         featureRepository?.let { repo ->
             scope.launch {
                 repo.changes.collect { change ->
-                    if (change.section != FeatureSection.DSP) return@collect
+                    // 段落也算「这首的特征变了」：不一致刷新的话，补算完的段落要等重启才生效。
+                    if (change.section != FeatureSection.DSP &&
+                        change.section != FeatureSection.SECTIONS
+                    ) {
+                        return@collect
+                    }
                     timingCache.remove(change.trackId)
                     loadTiming(change.trackId)
                 }
@@ -442,6 +479,10 @@ class Media3Player(
                 beatSource = runCatching {
                     dev.folia.domain.analysis.BeatSource.valueOf(dsp.beatSource)
                 }.getOrDefault(dev.folia.domain.analysis.BeatSource.NONE),
+                meter = dsp.beatMeter,
+                confidence = dsp.beatConfidence,
+                vocalRanges = profile.vad.vocalActiveRanges,
+                sections = profile.sections,
             )
         }
     }

@@ -37,12 +37,14 @@ class CacheAnalysisCoordinator @Inject constructor(
     fun start() {
         scope.launch {
             cache.storedAudio.collect { ready ->
-                scheduler.enqueueLightweight(ready.trackId, ready.fileName)
+                // 逐条隔离：某一条投递失败（WorkManager 尚未就绪 / 单首参数异常）不能让
+                // collect 协程整体崩掉——崩掉之后这个进程就再也收不到缓存事件了。
+                runCatching { scheduler.enqueueLightweight(ready.trackId, ready.fileName) }
                 // 重型任务也一起投：它带 Wi-Fi 约束，不会立刻跑，
                 // 但需要提前排进队列——否则用户拔掉 Wi-Fi 的瞬间就再也不会被安排。
-                scheduler.enqueueHeavy(ready.trackId, ready.fileName)
+                runCatching { scheduler.enqueueHeavy(ready.trackId, ready.fileName) }
                 // 节拍独立投递：没有网络约束，Wi-Fi 没连上也能先把拍点算出来。
-                scheduler.enqueueBeat(BeatAnalysisRequest(ready.trackId, fileName = ready.fileName))
+                runCatching { scheduler.enqueueBeat(BeatAnalysisRequest(ready.trackId, fileName = ready.fileName)) }
             }
         }
         scope.launch { scanExisting() }

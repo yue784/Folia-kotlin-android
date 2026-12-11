@@ -131,7 +131,7 @@ fun PlayerScreen(
     val scanning by viewModel.scanning.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
     // 智能动感：实时频谱。默认开；关闭后连采样都不做（音频线程零额外开销）。
-    val realtimeFrame by viewModel.realtimeFrame.collectAsStateWithLifecycle()
+    // 不在这里 collect：50 fps 的帧会把整页一起重组，交给 LiveBeatVisualizer 自己订阅。
     val beatVisualizerOn = settings["beat_visualizer"] != "false"
     // 只在播放页可见时采样：离开页面立刻停，后台不再跑 FFT。
     DisposableEffect(beatVisualizerOn) {
@@ -362,8 +362,8 @@ fun PlayerScreen(
             // 律动条放在这一层：它在 Chrome 与面板之下，不会抢控件的手势与可读性。
             Box(modifier = Modifier.fillMaxSize()) {
                 if (beatVisualizerOn) {
-                    BeatVisualizer(
-                        frame = realtimeFrame,
+                    LiveBeatVisualizer(
+                        frames = viewModel.realtimeFrame,
                         color = FoliaTheme.colors.accent,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)

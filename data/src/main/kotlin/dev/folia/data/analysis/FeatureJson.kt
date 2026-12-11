@@ -1,6 +1,8 @@
 package dev.folia.data.analysis
 
 import dev.folia.domain.analysis.DrumHit
+import dev.folia.domain.analysis.SectionTag
+import dev.folia.domain.analysis.TrackSection
 import dev.folia.domain.analysis.VocalRange
 import org.json.JSONArray
 
@@ -96,6 +98,45 @@ internal object FeatureJson {
                     val start = pair.optLong(0)
                     val end = pair.optLong(1)
                     if (end >= start) out.add(VocalRange(start, end))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 段落紧凑格式：`[[startMs, endMs, level×1000, tagOrdinal], ...]`。
+     *
+     * level 存千分位整数：一段的亮度只要 0.1% 的精度，用 Int 比写浮点文本省一半字节，
+     * 也避免 `0.30000000000000004` 这种序列化噪声。tag 由 level 反推即可，
+     * 但显式存下来，将来换标定规则时旧行不会被重新解释。
+     */
+    fun encodeSections(sections: List<TrackSection>): String {
+        val array = JSONArray()
+        sections.forEach { section ->
+            array.put(
+                JSONArray()
+                    .put(section.startMs)
+                    .put(section.endMs)
+                    .put((section.level.coerceIn(0f, 1f) * 1000f).toInt())
+                    .put(section.tag.ordinal),
+            )
+        }
+        return array.toString()
+    }
+
+    fun decodeSections(raw: String): List<TrackSection> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            ArrayList<TrackSection>(array.length()).also { out ->
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONArray(i) ?: continue
+                    val start = item.optLong(0)
+                    val end = item.optLong(1)
+                    if (end <= start) continue
+                    val level = (item.optDouble(2, 500.0) / 1000.0).toFloat().coerceIn(0f, 1f)
+                    val tag = SectionTag.entries.getOrNull(item.optInt(3, -1)) ?: SectionTag.of(level)
+                    out.add(TrackSection(start, end, level, tag))
                 }
             }
         }.getOrDefault(emptyList())

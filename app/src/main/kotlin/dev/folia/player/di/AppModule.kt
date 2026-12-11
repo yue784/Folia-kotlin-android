@@ -121,25 +121,53 @@ object AppModule {
             audioCache = audioCache,
             featureRepository = featureRepository,
             /*
-             * 本地曲目不在加密缓存里，`CacheAnalysisCoordinator` 永远看不到它们——
-             * 于是它们的拍点从来没被算过，智能过渡对本地库整体退化成固定时长。
-             * 播到哪首就把哪首投给节拍链（content:// 直接解码），几十秒后网格就位，
-             * 下一首起对齐才生效。在线曲目由缓存完成事件负责，这里不重复投。
+             * 播到哪首就把哪首投给节拍链：
+             *  - 本地曲目（content:// / file://）不在加密缓存里，`CacheAnalysisCoordinator`
+             *    永远看不到它们，direct 解码即可；
+             *  - 在线曲目只能读**加密缓存**（流式地址有时效，也不该为分析把整首再拉一遍），
+             *    所以这里先看缓存是否已落盘：已在就投 fileName，没在就交给「缓存完成事件」
+             *    那条链（`CacheAnalysisCoordinator`）在下载完成后补投。
+             *
+             * 之前这里只处理本地曲目，在线曲目全靠缓存事件——而缓存对酷狗/飞牛/洛雪
+             * 又从来没生效过（见 `OnlinePlaybackProvider.getCacheAudioSource` 的默认值），
+             * 两条链一起断，表现就是「模型好像没工作」。
              */
             onNeedsBeatAnalysis = { track ->
-                val local = !track.id.startsWith("online:") &&
-                    (track.uri.startsWith("content://") || track.uri.startsWith("file://"))
-                if (local) {
-                    analysisScheduler.enqueueBeat(
-                        BeatAnalysisRequest(
-                            trackId = track.stableId,
-                            uri = track.uri,
-                            title = track.title,
-                            artist = track.artist,
-                            album = track.album,
-                            durationMs = track.durationMs,
-                        ),
-                    )
+                // 这个回调是从引擎的状态轮询里同步打出来的（主线程）。取缓存文件名要摸
+                // Keystore、判断缓存是否落盘要 stat 文件，放到 IO 上做，别为一次投递卡住播放。
+                scope.launch(Dispatchers.IO) {
+                    when {
+                        track.uri.startsWith("${OnlineTrackUri.SCHEME}:") -> {
+                            val ref = OnlineTrackUri.parse(track.uri)
+                            val fileName = ref?.let { audioCache.fileName(it.providerId, it.mediaId) }
+                            // 缓存没落盘时不投：Worker 只会白跑一次解码再退回 PENDING。
+                            if (fileName != null && audioCache.cachedFile(fileName) != null) {
+                                analysisScheduler.enqueueBeat(
+                                    BeatAnalysisRequest(
+                                        trackId = track.stableId,
+                                        fileName = fileName,
+                                        title = track.title,
+                                        artist = track.artist,
+                                        album = track.album,
+                                        durationMs = track.durationMs,
+                                    ),
+                                )
+                            }
+                        }
+
+                        track.uri.startsWith("content://") || track.uri.startsWith("file://") -> {
+                            analysisScheduler.enqueueBeat(
+                                BeatAnalysisRequest(
+                                    trackId = track.stableId,
+                                    uri = track.uri,
+                                    title = track.title,
+                                    artist = track.artist,
+                                    album = track.album,
+                                    durationMs = track.durationMs,
+                                ),
+                            )
+                        }
+                    }
                 }
             },
         )
@@ -327,13 +355,16 @@ object AppModule {
         )
         val source = runBlocking { runCatching { facade.resolveAudioSource(song) }.getOrNull() }
             ?: return@OnlineAudioResolver null
-        // 不等待：起播优先。缓存另取 320k 地址（不跟播放的无损地址共用），
-        // 且只在非计费网络下才真正发起下载。头的来源与播放一致：自建服务（飞牛）
-        // 的串流要靠 Cookie 才认，缓存不带同一份头会一直拿 401。
+        // 不等待：起播优先。缓存另取平台给的缓存档位（通常是 320k，飞牛这类自建源是原文件），
+        // 地址与请求头**一起**交给缓存层——飞牛的串流要 Cookie，拿播放时那份会中途 401。
+        // 只在非计费网络下才真正发起下载。
         cache.storeAsync(
             fileName,
-            { runCatching { facade.resolveCacheAudioSource(song)?.url }.getOrNull() },
-            source.headers,
+            {
+                facade.resolveCacheAudioSource(song)?.let { source ->
+                    ResolvedAudio(source.url, source.headers)
+                }
+            },
             // 带上 origin：缓存完整落盘后，EncryptedAudioCache 会用它发出
             // 「可以分析了」的事件（trackId 由 providerId + mediaId 拼出）。
             providerId = ref.providerId,

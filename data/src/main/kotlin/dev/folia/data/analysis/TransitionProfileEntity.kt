@@ -85,6 +85,14 @@ data class TransitionProfileEntity(
      * 的旧曲目永远不再跑节拍」，智能过渡对这些曲子永久退化成固定时长。
      */
     @ColumnInfo(name = "beatStatus", defaultValue = "'PENDING'") val beatStatus: String = "PENDING",
+
+    /**
+     * 段落粗分（v5 新增）：整轨能量台阶切出来的段，`[[start,end,level×1000,tag], ...]`。
+     *
+     * 空串 = 还没算过。由轻量流式解码顺手产出，不依赖模型开关；
+     * 消费端（律动视效）拿它做「安静段压暗、副歌提亮」的慢速编排。
+     */
+    @ColumnInfo(name = "sectionsJson", defaultValue = "''") val sectionsJson: String = "",
 ) {
 
     fun toDomain(): TrackFeatureProfile = TrackFeatureProfile(
@@ -123,6 +131,7 @@ data class TransitionProfileEntity(
             attempts = heavyAttempts,
             lastError = heavyLastError,
         ),
+        sections = FeatureJson.decodeSections(sectionsJson),
         updatedAtMs = updatedAtMs,
     )
 
@@ -164,6 +173,7 @@ data class TransitionProfileEntity(
             heavyAttempts = 0,
             heavyLastError = "",
             beatStatus = AnalysisStatus.PENDING.name,
+            sectionsJson = "",
         )
     }
 }

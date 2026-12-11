@@ -38,6 +38,30 @@ data class RealtimeFrame(
     val bpm: Float = 0f,
     /** 拍点来源：MODEL / TRACKER_FALLBACK / FFT_FALLBACK / NONE。 */
     val beatSource: String = "NONE",
+
+    /**
+     * 对数间隔的细分频段能量（默认 12 段，40 Hz – 16 kHz，0..1）。
+     *
+     * 三个频段够表达「低音在跳」，但表达不出「军鼓和镲片是两件事」。
+     * 数组形式的契约留在这里，消费端为空时自己退回 [bass]/[mid]/[treble] 插值——
+     * 这样旧实现（预览替身、测试）不改也能跑。
+     */
+    val bands: List<Float> = emptyList(),
+
+    /**
+     * 拍包络 0..1：这一拍已经过去多久的形状（刚过拍 = 1，接近下一拍 = 0）。
+     *
+     * 与 [onBeat] 的区别：那个是「这一帧刚好命中」的布尔值，40 ms 一帧只能闪一下；
+     * 这个是从网格相位（或 FFT 兜底的衰减）推出来的连续值，直接当亮度用就有了
+     * 「随拍呼吸」而不是「被拍闪一下」。
+     */
+    val beatEnvelope: Float = 0f,
+
+    /**
+     * 段落亮度 0..1（来自 [dev.folia.domain.analysis.TrackSection.level]），
+     * 已经过慢速平滑；没有段落数据时为 -1（消费端按「不调制」处理）。
+     */
+    val sectionLevel: Float = -1f,
 ) {
     /** 低频主导的整体强度，视效最常用的那个数。 */
     val energy: Float get() = maxOf(bass, mid * 0.7f, treble * 0.5f)

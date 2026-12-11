@@ -45,13 +45,18 @@ interface OnlinePlaybackProvider {
     suspend fun getAudioSource(song: OnlineSong): OnlineAudioSource?
 
     /**
-     * 缓存专用地址：**320k 这一档**，用来把无损/高解析的体积压下来。
+     * 缓存专用地址。
      *
-     * 只换缓存文件，不换正在播放的流——首次播放仍是原音质，缓存命中时才播这一份。
-     * 返回 null = 平台没有这一档或取不到，调用方回退播放地址（体积大一些，但不会失败）。
-     * 取不到时不要抛：缓存是可选优化。
+     * 默认**复用播放地址**：缓存是「听过的歌下次秒开」的基础能力，不该要求每个平台
+     * 各写一遍。以前这里默认返回 null，而调用方（`OnlineAudioResolver`）拿到 null
+     * 并不会回退到播放地址——结果就是酷狗 / 飞牛 / 洛雪 / 自建源**从来没缓存过**，
+     * 只有手写了这个方法的网易云和 QQ 能用。
+     *
+     * 平台有更省的档位（320k）时再覆写：体积能压到无损的 1/4，命中缓存时播的也是这一份。
+     * 取不到时不要抛——缓存是可选优化，抛出去会把整条播放路径带崩。
      */
-    suspend fun getCacheAudioSource(song: OnlineSong): OnlineAudioSource? = null
+    suspend fun getCacheAudioSource(song: OnlineSong): OnlineAudioSource? =
+        runCatching { getAudioSource(song) }.getOrNull()
 
     /** 平台真实的音质档位；null = 用默认 standard/high/lossless/hires。 */
     val audioQualityLevels: List<String>?

@@ -19,6 +19,20 @@ data class FeatureCacheStats(
      * 永远是 PENDING；只看 analyzed 会让用户以为「分析没动」，其实接缝早已对齐。
      */
     val beatReady: Int = 0,
+    /**
+     * 节拍任务还在排队 / 正在跑的曲目数。
+     *
+     * 与 [beatReady] 一起看才有意义：这里长期不为 0 而 [beatReady] 不涨，
+     * 说明节拍任务在反复失败或被杀，而不是「还没轮到」。
+     */
+    val beatPending: Int = 0,
+    /**
+     * 节拍任务已判定失败的曲目数（模型加载失败、音频解不了、一个拍点都没检到）。
+     *
+     * 单独暴露出来是为了让「模型没工作」可被发现：之前失败只写日志，
+     * 界面上和「还没分析」长得一模一样。
+     */
+    val beatFailed: Int = 0,
     val bytes: Long = 0L,
 ) {
     val isEmpty: Boolean get() = tracks == 0

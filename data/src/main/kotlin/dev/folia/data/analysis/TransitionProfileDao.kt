@@ -93,6 +93,22 @@ interface TransitionProfileDao {
     suspend fun updateVad(trackId: String, status: String, ranges: String, now: Long): Int
 
     /**
+     * 段落粗分单段更新（v5）：只碰 sectionsJson，不动 dsp/vad/heavy。
+     *
+     * 单独一段的理由与 [updateBeat] 相同：旧库里的已完成曲目补算段落时，
+     * 绝不能顺手重写 dsp 段——那会把模型拍点覆盖成轻量追踪器的空网格。
+     */
+    @Query(
+        """
+        UPDATE track_feature_profile SET
+            sectionsJson = :sections,
+            updatedAtMs = :now
+        WHERE trackId = :trackId
+        """,
+    )
+    suspend fun updateSections(trackId: String, sections: String, now: Long): Int
+
+    /**
      * 模型节拍的单段更新（P1）：只碰 bpm / 拍网格 / 重拍 / 来源三列，
      * 不动轻量层的响度/静音/VAD。与 [updateDsp] 并发写同一行也不会互相覆盖。
      */
@@ -152,6 +168,21 @@ interface TransitionProfileDao {
     /** 节拍段状态；null = 连行都没有（还没建骨架），等同于需要分析。 */
     @Query("SELECT beatStatus FROM track_feature_profile WHERE trackId = :trackId")
     suspend fun beatStatusOf(trackId: String): String?
+
+    /**
+     * 把「失败」的节拍条目整体退回 PENDING。
+     *
+     * 只应由**运行环境换代**（APK 更新 / 模型或 ORT 换了）触发：那一批 FAILED 记的是
+     * 「旧环境算不出来」，不是「这首歌没有拍点」。不重排的话，用户换上了修好的版本，
+     * 设置页依旧显示「7 首失败」，而那 7 首永远不会再被分析——看起来就像修复没生效。
+     */
+    @Query(
+        """
+        UPDATE track_feature_profile SET beatStatus = 'PENDING', updatedAtMs = :now
+        WHERE beatStatus = 'FAILED'
+        """,
+    )
+    suspend fun requeueFailedBeats(now: Long): Int
 
     @Query(
         """
@@ -259,4 +290,12 @@ interface TransitionProfileDao {
     /** 有模型拍点的曲目数：智能过渡的对拍依据，独立于轻/重型状态。 */
     @Query("SELECT COUNT(*) FROM track_feature_profile WHERE beatSource = 'MODEL'")
     suspend fun beatReadyCount(): Int
+
+    /** 节拍任务还没跑完（排队 / 抢占中）的曲目数。 */
+    @Query("SELECT COUNT(*) FROM track_feature_profile WHERE beatStatus = 'PENDING' OR beatStatus = 'PROCESSING'")
+    suspend fun beatPendingCount(): Int
+
+    /** 节拍任务已判定失败的曲目数。 */
+    @Query("SELECT COUNT(*) FROM track_feature_profile WHERE beatStatus = 'FAILED'")
+    suspend fun beatFailedCount(): Int
 }

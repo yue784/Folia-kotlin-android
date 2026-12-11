@@ -144,6 +144,17 @@ internal class CrossfadeEngine(
     /** 本次过渡是否仍在进行（用于丢弃过期的曲末回填）。 */
     private var transitioning = false
 
+    /** 换队列时「队列已换、播放器还没换」的 90 ms 窗口：这期间不发布状态，
+     * 否则快照会拿新曲的元信息配旧曲的播放进度，UI 先跳一下再跳回来。 */
+    @Volatile
+    private var switchingQueue = false
+
+    /** 上一次发布的「结构指纹」：区分「只是进度在走」与「状态 / 曲目 / 队列真的变了」。 */
+    private var lastStructureKey: StructureKey? = null
+
+    /** 上一次发布的播放位置：用来识别 seek 造成的位置跳变。 */
+    private var lastPublishedPosition = 0L
+
     /**
      * 正在淡入的那一首在 [tracks] 里的下标；未在过渡时为 -1。
      *
@@ -157,8 +168,15 @@ internal class CrossfadeEngine(
     /** 已经释放：释放后轮询与状态发布都要停手，避免往已释放的 ExoPlayer 上取值。 */
     private var released = false
 
-    /** 播放器离散状态 / 错误 / 曲目变化时回调（交给 Media3Player 发布快照、门面刷新状态）。 */
-    var onStateChanged: (() -> Unit)? = null
+    /**
+     * 状态发布回调。参数 [structureChanged] 表示「会影响 MediaSession / 系统通知的结构」
+     * 是否变化（播放态、曲目、队列、倍速、时长、或 seek 造成的进度跳变）。
+     *
+     * 进度本身每次轮询都在变，但系统通知的进度由 media3 的 PositionSupplier 外推，
+     * 不需要为每一帧重建通知——所以宿主只在结构变化时才刷新门面，避免 50ms 一次
+     * 的通知 / 锁屏重组（那是纯浪费的 CPU 与 SystemUI 压力）。
+     */
+    var onStateChanged: ((structureChanged: Boolean) -> Unit)? = null
 
     /** 播放器报错。Media3Player 用它做「在线曲解析失败自动跳过」。 */
     var onPlayerError: ((PlaybackException) -> Unit)? = null
@@ -200,7 +218,15 @@ internal class CrossfadeEngine(
                 publish()
                 maybeTriggerCrossfade()
                 maybeSkipTailSilence()
-                delay(POSITION_POLL_MS)
+                // 只有真正在出声时才高频采样进度；暂停 / 曲终 / 空闲降到 1s 一次。
+                // 状态变化本身走 Player.Listener 事件，不会因为降频而漏掉。
+                delay(
+                    when {
+                        transitioning -> POLL_STEP_MS
+                        active.isPlaying -> POSITION_POLL_MS
+                        else -> IDLE_POLL_MS
+                    },
+                )
             }
         }
     }
@@ -210,6 +236,8 @@ internal class CrossfadeEngine(
     fun setQueue(newTracks: List<Track>, startIndex: Int, autoPlay: Boolean, startPositionMs: Long) {
         // 整条队列被换掉：淡化到一半的那首没有意义了，直接丢弃（不完成它）。
         abortTransition()
+        // 旧的那路是不是正在出声——决定换源前要不要先淡出（播放中硬换必爆音）。
+        val wasPlaying = active.isPlaying
         tracks.clear()
         tracks.addAll(newTracks)
         if (tracks.isEmpty()) {
@@ -219,19 +247,30 @@ internal class CrossfadeEngine(
             return
         }
         currentIndex = startIndex.coerceIn(0, tracks.lastIndex)
-        loadActive(tracks[currentIndex], startPositionMs, autoPlay)
-        if (autoPlay) {
-            if (transition.playbackFade && transition.enabled) {
+        val target = tracks[currentIndex]
+        val fadeEnabled = transition.enabled && transition.playbackFade
+        val load = {
+            switchingQueue = false
+            loadActive(target, startPositionMs, autoPlay)
+            when {
                 // 起播做一次淡入（不重叠，从 0 升到目标音量）。
-                active.volume = volume
-                fadeGain(activeDsp, from = 0f, to = 1f, durationMs = PLAYBACK_FADE_MS)
-            } else {
-                activeDsp.setFadeGain(1f)
+                autoPlay && fadeEnabled -> {
+                    active.volume = volume
+                    activeDsp.setFadeGain(0f)
+                    fadeGain(activeDsp, from = 0f, to = 1f, durationMs = PLAYBACK_FADE_MS)
+                }
+                else -> activeDsp.setFadeGain(1f)
             }
-        } else {
-            activeDsp.setFadeGain(1f)
+            touchQueue()
         }
-        touchQueue()
+        if (autoPlay && wasPlaying && fadeEnabled) {
+            // 换队列（点专辑/歌单播放）与切歌一样是硬换源：先 90 ms 淡出再装新曲，
+            // 否则正响着的那一路会在任意相位被 stop() 截断，听感是一声爆响。
+            switchingQueue = true
+            fadeGain(activeDsp, from = 1f, to = 0f, durationMs = SWITCH_FADE_OUT_MS) { load() }
+        } else {
+            load()
+        }
     }
 
     fun play() {
@@ -293,10 +332,35 @@ internal class CrossfadeEngine(
     fun playAt(index: Int) {
         if (index !in tracks.indices) return
         abortTransition()
-        currentIndex = index
-        loadActive(tracks[index], 0L, autoPlay = true)
-        activeDsp.setFadeGain(1f)
-        touchQueue()
+        switchTo(index, 0L)
+    }
+
+    /**
+     * 硬切场景（点队列某首、关闭过渡时的上/下一首）的换源。
+     *
+     * 直接 `stop() + setMediaItem` 会把正在出声的波形在任意相位上截断，接上满音量的
+     * 新曲——听感就是「啪/炸」一下。这里先做 ~90 ms 淡出再换源，换完从 0 淡入 ~180 ms：
+     * 总延迟不到 0.3 s，用户感觉仍是「立刻切」，但断口被斜坡抹掉了。
+     *
+     * 过渡开启且当前在播时，正常切歌本来就走交叉淡化，走不到这里；
+     * 这条路径只在「过渡被关掉 / 当前是暂停或未就绪」时兜底。
+     */
+    private fun switchTo(index: Int, positionMs: Long) {
+        val track = tracks.getOrNull(index) ?: return
+        val load = {
+            currentIndex = index
+            loadActive(track, positionMs, autoPlay = true)
+            activeDsp.setFadeGain(0f)
+            fadeGain(activeDsp, from = 0f, to = 1f, durationMs = SWITCH_FADE_IN_MS)
+            touchQueue()
+        }
+        val fadeEnabled = transition.enabled && transition.playbackFade
+        if (fadeEnabled && active.isPlaying) {
+            // 淡出用当前音量到 0：正常播放时就是 1.0；万一是个半截增益也不会突跳。
+            fadeGain(activeDsp, from = 1f, to = 0f, durationMs = SWITCH_FADE_OUT_MS) { load() }
+        } else {
+            load()
+        }
     }
 
     fun seekTo(positionMs: Long) {
@@ -764,10 +828,7 @@ internal class CrossfadeEngine(
             val mode = resolveMode(currentIndex, target)
             startCrossfadeTo(target, planFor(currentIndex, target, mode), mode)
         } else {
-            currentIndex = target
-            loadActive(tracks[target], 0L, autoPlay = true)
-            activeDsp.setFadeGain(1f)
-            touchQueue()
+            switchTo(target, 0L)
         }
     }
 
@@ -963,7 +1024,7 @@ internal class CrossfadeEngine(
     }
 
     private fun publish() {
-        if (released) return
+        if (released || switchingQueue) return
         // 过渡期间「当前曲」是正在淡入的那一路：用户听到的新曲已经开始了，
         // 进度条也该从它这里取（0 → 走），否则会在淡化最后一刻再跳一次。
         val source = if (transitioning) standby else active
@@ -974,15 +1035,17 @@ internal class CrossfadeEngine(
             if (it == C.TIME_UNSET || it <= 0L) track?.durationMs ?: 0L else it
         }
         val position = source.currentPosition.coerceAtLeast(0L)
-        _snapshot.value = PlaybackSnapshot(
-            status = when {
-                state == Player.STATE_IDLE -> PlaybackStatus.IDLE
-                state == Player.STATE_BUFFERING -> PlaybackStatus.PREPARING
-                state == Player.STATE_READY ->
-                    if (source.playWhenReady) PlaybackStatus.PLAYING else PlaybackStatus.PAUSED
-                state == Player.STATE_ENDED -> PlaybackStatus.ENDED
-                else -> PlaybackStatus.IDLE
-            },
+        val status = when {
+            state == Player.STATE_IDLE -> PlaybackStatus.IDLE
+            state == Player.STATE_BUFFERING -> PlaybackStatus.PREPARING
+            state == Player.STATE_READY ->
+                if (source.playWhenReady) PlaybackStatus.PLAYING else PlaybackStatus.PAUSED
+            state == Player.STATE_ENDED -> PlaybackStatus.ENDED
+            else -> PlaybackStatus.IDLE
+        }
+        val snapshot = PlaybackSnapshot(
+            status = status,
+            playWhenReady = source.playWhenReady,
             positionMs = if (state == Player.STATE_ENDED) duration else position,
             durationMs = duration,
             bufferedPositionMs = source.bufferedPosition.coerceAtLeast(position),
@@ -993,10 +1056,52 @@ internal class CrossfadeEngine(
             shuffleEnabled = shuffleEnabled,
             playbackSpeed = source.playbackParameters.speed,
         )
-        onStateChanged?.invoke()
+        // StateFlow 用 equals 去重：暂停 / 停在原地时这里不会触发下游重组。
+        _snapshot.value = snapshot
+
+        // 结构指纹只装「通知/锁屏需要重建」的字段，不含逐帧变化的进度。
+        val key = StructureKey(
+            status = status,
+            playWhenReady = source.playWhenReady,
+            trackId = track?.stableId,
+            index = index,
+            queueSize = tracks.size,
+            durationMs = duration,
+            repeatMode = repeatMode,
+            shuffleEnabled = shuffleEnabled,
+            speed = snapshot.playbackSpeed,
+        )
+        // 拖动进度 / 通知 seek 会让位置瞬间跳变：必须刷新门面，否则系统进度会沿旧基准外推。
+        val jumped = abs(position - lastPublishedPosition) > SEEK_DISCONTINUITY_MS
+        val structureChanged = key != lastStructureKey || jumped
+        lastStructureKey = key
+        lastPublishedPosition = position
+        onStateChanged?.invoke(structureChanged)
     }
 
+    /**
+     * 影响 MediaSession / 系统通知的结构字段（不含逐帧变化的进度）。
+     *
+     * 只要它不变，门面（[CrossfadePlayer]）就无需重建 State——进度交给 media3 的
+     * PositionSupplier 外推，通知与锁屏不会因为「位置多了 50ms」而反复刷新。
+     */
+    private data class StructureKey(
+        val status: PlaybackStatus,
+        val playWhenReady: Boolean,
+        val trackId: String?,
+        val index: Int,
+        val queueSize: Int,
+        val durationMs: Long,
+        val repeatMode: RepeatMode,
+        val shuffleEnabled: Boolean,
+        val speed: Float,
+    )
+
     private companion object {
+        /** 硬切换曲时的淡出/淡入时长：足够抹掉断口，又不会被感知成「慢」。 */
+        const val SWITCH_FADE_OUT_MS = 90L
+        const val SWITCH_FADE_IN_MS = 180L
+
         /**
          * 位置轮询间隔。
          *
@@ -1006,6 +1111,13 @@ internal class CrossfadeEngine(
          */
         const val POSITION_POLL_MS = 50L
         const val POLL_STEP_MS = 16L
+
+        /** 暂停 / 曲终 / 空闲时的采样间隔：没有进度可采，降到 1s 省电。 */
+        const val IDLE_POLL_MS = 1_000L
+
+        /** 位置一次跳变超过它即视为 seek（而非正常播放推进），需要强制刷新门面。 */
+        const val SEEK_DISCONTINUITY_MS = 1_500L
+
         const val PLAYBACK_FADE_MS = 250L
         const val READY_TIMEOUT_MS = 2_000L
 

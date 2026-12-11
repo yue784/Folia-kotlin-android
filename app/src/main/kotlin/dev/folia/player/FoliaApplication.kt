@@ -4,6 +4,7 @@ import android.app.Application
 import dagger.hilt.android.HiltAndroidApp
 import dev.folia.domain.tone.ToneController
 import dev.folia.player.analysis.CacheAnalysisCoordinator
+import dev.folia.player.analysis.ForegroundAnalysis
 import dev.folia.player.integration.CrashLog
 import dev.folia.player.integration.RunLog
 import javax.inject.Inject
@@ -22,12 +23,22 @@ class FoliaApplication : Application() {
     @Inject
     lateinit var cacheAnalysisCoordinator: CacheAnalysisCoordinator
 
+    /**
+     * 进程内即时分析：WorkManager 在国产 ROM 上常被长期延后，缓存下完了分析却一动不动。
+     * 这一层只要进程活着就直接分析（轻量 + 节拍），WorkManager 退居「跨进程兜底」。
+     */
+    @Inject
+    lateinit var foregroundAnalysis: ForegroundAnalysis
+
     override fun onCreate() {
         super.onCreate()
         // 先装崩溃记录再碰引擎：调音页这类"一进就崩"的问题，靠这份文件定位。
         CrashLog.install(this)
         toneController.warmUp()
-        // 只挂订阅，不做任何重活：真正的解码与推理在 WorkManager 的后台任务里。
+        // 两条链路都只挂订阅，不做重活：
+        //  - foreground：进程内直接跑（主路径，不受后台调度策略影响）；
+        //  - coordinator：投 WorkManager（进程被杀/重启后的兜底）。
+        foregroundAnalysis.start()
         cacheAnalysisCoordinator.start()
         RunLog.i("App", "进程启动")
     }

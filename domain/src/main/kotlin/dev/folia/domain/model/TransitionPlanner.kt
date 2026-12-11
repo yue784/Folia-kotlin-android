@@ -28,6 +28,18 @@ data class TrackTiming(
     val bassActive: Boolean = false,
     /** 拍网格来源（P4）：MODEL / TRACKER_FALLBACK / NONE。默认 NONE 保证旧调用点兼容。 */
     val beatSource: dev.folia.domain.analysis.BeatSource = dev.folia.domain.analysis.BeatSource.NONE,
+    /**
+     * 拍号（4 = 4/4）与模型置信度（P4 补齐）。
+     *
+     * 这两个值模型早就算出来了，但一直停在库里没往上带：结果是视效拿到的网格
+     * `meter` 恒为 0，做不出「每四拍一次强跳」；置信度也不可见，错拍的曲子照样满幅闪。
+     */
+    val meter: Int = 0,
+    val confidence: Float = 0f,
+    /** 人声区间（毫秒，相对音频起点）：视效用它区分「有人在唱」与纯伴奏的亮度。 */
+    val vocalRanges: List<dev.folia.domain.analysis.VocalRange> = emptyList(),
+    /** 段落粗分（P3）：慢速明暗编排的依据，见 [dev.folia.domain.analysis.TrackSection]。 */
+    val sections: List<dev.folia.domain.analysis.TrackSection> = emptyList(),
 ) {
     val beatMs: Float get() = if (bpm > 0f) 60_000f / bpm else 0f
     val hasBeat: Boolean get() = bpm > 0f && beatGridMs.isNotEmpty()

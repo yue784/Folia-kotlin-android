@@ -4,4 +4,8 @@
          以前 manifest 直接写死 android:label="Folia"，部分桌面读不到硬编码 label，
          表现为图标下面没有名字；改成标准资源引用后各 ROM 都能正常显示。 -->
     <string name="app_name">Folia</string>
+
+    <!-- 媒体通知渠道名（下拉通知栏「播放控制」分组标题）。由 Media3 的
+         DefaultMediaNotificationProvider 首次创建渠道时使用。 -->
+    <string name="media_channel_name">播放控制</string>
 </resources>

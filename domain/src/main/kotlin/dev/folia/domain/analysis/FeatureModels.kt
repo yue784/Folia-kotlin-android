@@ -168,6 +168,13 @@ data class TrackFeatureProfile(
     val dsp: DspFeatures = DspFeatures(),
     val vad: VadFeatures = VadFeatures(),
     val heavy: HeavyFeatures = HeavyFeatures(),
+    /**
+     * 段落粗分（P3）：整轨能量台阶切出来的段，用于视效的段落级明暗编排。
+     *
+     * 独立于 [dsp] / [heavy]：它由轻量流式解码顺手算出，不依赖模型，
+     * 也不随模型开关变化。空列表 = 还没算过（旧数据或超短曲）。
+     */
+    val sections: List<TrackSection> = emptyList(),
     /** 最后一次写入时间（epoch ms），用于排查「为什么还是旧数据」。 */
     val updatedAtMs: Long = 0L,
 ) {
@@ -176,7 +183,7 @@ data class TrackFeatureProfile(
 }
 
 /** 特征变更通知的粒度：消费端据此决定要不要重新拉整份档案。 */
-enum class FeatureSection { DSP, VAD, HEAVY }
+enum class FeatureSection { DSP, VAD, HEAVY, SECTIONS }
 
 /**
  * 特征写库后的变更信号（A4 伏笔）。

@@ -7,6 +7,7 @@ import dev.folia.domain.analysis.FeatureChange
 import dev.folia.domain.analysis.FeatureSchema
 import dev.folia.domain.analysis.FeatureSection
 import dev.folia.domain.analysis.HeavyFeatures
+import dev.folia.domain.analysis.TrackSection
 import dev.folia.domain.analysis.TrackFeatureProfile
 import dev.folia.domain.analysis.TrackMeta
 import dev.folia.domain.analysis.VadFeatures
@@ -102,6 +103,16 @@ class RoomAudioFeatureRepository(
         return updated > 0
     }
 
+    override suspend fun putSections(trackId: String, sections: List<TrackSection>): Boolean {
+        val updated = dao.updateSections(
+            trackId = trackId,
+            sections = FeatureJson.encodeSections(sections),
+            now = clock(),
+        )
+        if (updated > 0) emitChange(FeatureChange(trackId, FeatureSection.SECTIONS))
+        return updated > 0
+    }
+
     override suspend fun putBeat(
         trackId: String,
         bpm: Float,
@@ -161,6 +172,14 @@ class RoomAudioFeatureRepository(
     override suspend fun releaseBeat(trackId: String) {
         dao.releaseBeat(trackId, clock())
     }
+
+    /**
+     * 运行环境换代后重排失败的节拍条目，返回重排数量。
+     *
+     * 不发 [FeatureChange]：这条 UPDATE 跨所有曲目，事件总线的 key 是单曲 trackId，
+     * 用空 id 广播反而会让订阅方误判。调用时机是启动扫描之前，UI 拿到的已经是新状态。
+     */
+    suspend fun requeueFailedBeats(): Int = dao.requeueFailedBeats(clock())
 
     override suspend fun heavyQueue(limit: Int, maxAttempts: Int): List<TrackMeta> =
         dao.heavyQueue(limit, maxAttempts).map { it.toMeta() }

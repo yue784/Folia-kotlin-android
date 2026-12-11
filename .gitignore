@@ -16,5 +16,10 @@ cmake-build-*/
 .cxx/
 dist/
 
+# 签名材料（含口令，绝不入库）
+keystore.properties
+*.jks
+*.keystore
+
 # 系统
 .DS_Store

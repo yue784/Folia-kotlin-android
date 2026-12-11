@@ -55,7 +55,14 @@ class HeavyAnalysisRunner(
         val encrypted = cache.cachedFile(fileName) ?: return@withContext Outcome.Skipped
         val key = cache.cipherFor(fileName) ?: return@withContext Outcome.Skipped
 
-        val profile = repository.get(trackId) ?: return@withContext Outcome.Skipped
+        // 没有骨架行时先建一条：`claimHeavy` 是 `UPDATE ... WHERE heavyStatus='PENDING'`，
+        // 没有行就更新 0 行。重型任务与轻量任务是并发投递的，谁先跑不确定——
+        // 以前遇到「重型先跑」就直接 Skipped，这首要等下次冷启动扫描才会被重新安排。
+        val profile = repository.get(trackId) ?: repository.ensure(
+            // 标题留空：缓存事件只带 provider/media id，等播放时由 loadTiming 回填，
+            // 这里猜一个反而会写错。
+            dev.folia.domain.analysis.TrackMeta(trackId, "", "", "", 0L),
+        )
         if (profile.heavy.status == AnalysisStatus.COMPLETED) return@withContext Outcome.Skipped
 
         // 抢占：两个 Worker 同时醒来时只有一个真正开跑，避免同一首被并行算两遍。

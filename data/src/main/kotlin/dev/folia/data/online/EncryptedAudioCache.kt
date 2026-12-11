@@ -3,10 +3,12 @@ package dev.folia.data.online
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.util.Log
 import dev.folia.domain.crypto.CtrCipher
 import dev.folia.domain.repository.AudioCacheStats
 import dev.folia.domain.repository.AudioKey
 import dev.folia.domain.repository.OnlineAudioCache
+import dev.folia.domain.repository.ResolvedAudio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -245,30 +247,42 @@ class EncryptedAudioCache(
      *
      * 刻意做成「不等待」：它由播放路径触发，绝不能阻塞起播。
      *
-     * [urlProvider] 在后台协程里才执行：缓存要的是 320k 的地址，与正在播放的
-     * 无损地址不是同一条，这次取流不能挡在起播前面。
+     * [sourceProvider] 在后台协程里才执行：缓存要的是平台给的缓存档位（通常是 320k），
+     * 与正在播放的无损地址不是同一条；这次取流不能挡在起播前面。
+     *
+     * 注意地址与**请求头**必须从同一个地方拿：飞牛的串流只认 `Cookie: music-token=…`，
+     * 拿播放时的旧 cookie 去下缓存会在中途 401（表现为「缓存永远是 0 首」）。
      */
     fun storeAsync(
         fileName: String,
-        urlProvider: suspend () -> String?,
-        headers: Map<String, String> = emptyMap(),
+        sourceProvider: suspend () -> ResolvedAudio?,
         providerId: String? = null,
         mediaId: String? = null,
     ) {
-        if (!enabled) return
+        if (!enabled) {
+            Log.d(TAG, "缓存已关闭，跳过 $fileName")
+            return
+        }
         if (!isSafeName(fileName)) return
         if (cachedFile(fileName) != null) return
         // 移动数据下不下载。播放照常流式进行，缓存留到下次连 Wi-Fi 播这首时再补。
-        if (onMeteredNetwork()) return
+        if (onMeteredNetwork()) {
+            Log.d(TAG, "当前网络计费，暂不缓存 $fileName")
+            return
+        }
         inFlight.compute(fileName) { key, running ->
             if (running?.isActive == true) {
                 running
             } else {
                 scope.launch {
                     try {
-                        val url = runCatching { urlProvider() }.getOrNull()
-                        if (!url.isNullOrBlank()) {
-                            permits.withPermit { store(key, url, headers, providerId, mediaId) }
+                        val source = runCatching { sourceProvider() }.getOrNull()
+                        if (source == null || source.url.isBlank()) {
+                            Log.w(TAG, "拿不到缓存地址，跳过 $fileName")
+                        } else {
+                            permits.withPermit {
+                                store(key, source.url, source.headers, providerId, mediaId)
+                            }
                         }
                     } finally {
                         inFlight.remove(key)
@@ -284,7 +298,7 @@ class EncryptedAudioCache(
         headers: Map<String, String> = emptyMap(),
         providerId: String? = null,
         mediaId: String? = null,
-    ) = storeAsync(fileName, { url }, headers, providerId, mediaId)
+    ) = storeAsync(fileName, { ResolvedAudio(url, headers) }, providerId, mediaId)
 
     /** 下载 + 加密写入。返回是否落盘成功（失败不抛，缓存失败不该影响播放）。 */
     suspend fun store(
@@ -300,7 +314,12 @@ class EncryptedAudioCache(
         if (cachedFile(fileName) != null) return@withContext true
         // 进后台排队后网络可能已经变了（用户从 Wi-Fi 走到街上），落地前再判一次。
         if (onMeteredNetwork()) return@withContext false
-        val key = keys.derive(fileName) ?: return@withContext false
+        val key = keys.derive(fileName) ?: run {
+            // Keystore 彻底不可用（被 root 改坏 / TEE 异常）：缓存写不了也读不了，
+            // 只能每次重新下载。这里必须留痕，否则用户只会看到「缓存一直是 0 首」。
+            Log.w(TAG, "缓存密钥不可用（Keystore 异常），跳过写入 $fileName")
+            return@withContext false
+        }
         if (!root.exists() && !root.mkdirs()) return@withContext false
 
         val target = File(root, fileName)
@@ -368,7 +387,10 @@ class EncryptedAudioCache(
                 _storedAudio.emit(CachedAudioReady(fileName, providerId, mediaId))
             }
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // 不抛：缓存失败不能影响播放。但一定要留痕——「缓存永远是 0 首」
+            // 在设备上没有任何其他线索可查。
+            Log.w(TAG, "缓存下载失败（$fileName）：${e.message}")
             partial.delete()
             false
         } finally {
@@ -413,6 +435,8 @@ class EncryptedAudioCache(
     private fun versionPrefix(): String = "v$NAMING_VERSION-"
 
     companion object {
+        private const val TAG = "FoliaCache"
+
         /** 密文扩展名：一眼能看出「这不是可直接播放的音频」。 */
         const val EXTENSION = ".fca"
 
