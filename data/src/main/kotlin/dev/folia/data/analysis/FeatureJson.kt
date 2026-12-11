@@ -52,11 +52,16 @@ internal object FeatureJson {
         }.getOrDefault(emptyList())
     }
 
-    /** 鼓点紧凑格式：`[[tMs, strength], ...]`。几百个点约 6 KB，Binder/文件都放得下。 */
+    /**
+     * 鼓点紧凑格式：`[[tMs, strength, kind], ...]`。几百个点约 8 KB，Binder/文件都放得下。
+     *
+     * 第三位是 kick/snare/hat（0/1/2）；旧版本写的是两个元素，解码时补 -1（未分类），
+     * 消费端据此退回「按强度统一驱动」，不会因为少一位就整条鼓点流丢掉。
+     */
     fun encodeDrumHits(hits: List<DrumHit>): String {
         val array = JSONArray()
         hits.forEach { hit ->
-            array.put(JSONArray().put(hit.tMs).put(hit.strength.toDouble()))
+            array.put(JSONArray().put(hit.tMs).put(hit.strength.toDouble()).put(hit.kind))
         }
         return array.toString()
     }
@@ -72,6 +77,8 @@ internal object FeatureJson {
                         DrumHit(
                             tMs = pair.optLong(0),
                             strength = pair.optDouble(1, 1.0).toFloat().coerceIn(0f, 1f),
+                            kind = pair.optInt(2, DrumHit.KIND_UNKNOWN)
+                                .coerceIn(DrumHit.KIND_UNKNOWN, DrumHit.KIND_HAT),
                         ),
                     )
                 }

@@ -26,7 +26,7 @@ class StemFeatureExtractor(
 ) {
 
     /** 段内检出的一个鼓点。`tMs` 是**段内相对时间**，由调用方加上段偏移。 */
-    data class Onset(val tMs: Long, val strength: Float)
+    data class Onset(val tMs: Long, val strength: Float, val kind: Int = DrumHit.KIND_UNKNOWN)
 
     /**
      * 一段（11 秒）的分析结果。
@@ -75,6 +75,19 @@ class StemFeatureExtractor(
      */
     private val bassBinLimit = (BASS_MAX_HZ * nFft / sampleRate).toInt().coerceIn(1, bins - 1)
 
+    /**
+     * 鼓点三带的 bin 边界：底鼓 / 军鼓 / 踩镲。
+     *
+     * 与 Web 侧 `drumHitPicking.ts` 的 KICK_MAX_HZ / SNARE_MAX_HZ / HAT_MIN_HZ 逐字一致，
+     * **包括 4000–6000 Hz 那段不属于任何一带的空档**：军鼓的高频泛音以前被算进踩镲，
+     * 鼓面会偏弱、偏碎。改这里就要同步改那边（Web 有对账测试）。
+     */
+    private val kickMaxBin = (KICK_MAX_HZ * nFft / sampleRate).toInt().coerceIn(1, bins - 1)
+    // 先把每条边界夹到合法 bin，再保证三带单调不减。不能写成 coerceIn(prev + 1, bins - 1)：
+    // 低采样率下（如单测的 8kHz，Nyquist 仅 4kHz）HAT_MIN_HZ 超出 Nyquist，会出现下限 > 上限而抛异常。
+    private val snareMaxBin = (SNARE_MAX_HZ * nFft / sampleRate).toInt().coerceIn(1, bins - 1).coerceAtLeast(kickMaxBin)
+    private val hatMinBin = (HAT_MIN_HZ * nFft / sampleRate).toInt().coerceIn(1, bins - 1).coerceAtLeast(snareMaxBin)
+
     fun extract(stemsSpec: FloatArray): Segment {
         require(stemsSpec.size >= STEM_COUNT * 4 * planeSize) {
             "频谱长度不足：${stemsSpec.size} < ${STEM_COUNT * 4 * planeSize}"
@@ -83,9 +96,13 @@ class StemFeatureExtractor(
         val drumEnergy = energyEnvelope(stemsSpec, STEM_DRUMS)
         val vocalEnergy = energyEnvelope(stemsSpec, STEM_VOCALS)
         val bassLow = bandEnergy(stemsSpec, STEM_BASS, 0, bassBinLimit)
+        // 鼓 stem 的三条频带：只用来给已检出的鼓点分类，不参与「有没有鼓点」的判定。
+        val kick = bandEnergy(stemsSpec, STEM_DRUMS, 0, kickMaxBin)
+        val snare = bandEnergy(stemsSpec, STEM_DRUMS, kickMaxBin, snareMaxBin)
+        val hat = bandEnergy(stemsSpec, STEM_DRUMS, hatMinBin, bins)
 
         return Segment(
-            onsets = detectOnsets(drumEnergy),
+            onsets = detectOnsets(drumEnergy, kick, snare, hat),
             vocalEnergy = vocalEnergy,
             bassLowEnergy = bassLow,
         )
@@ -150,7 +167,12 @@ class StemFeatureExtractor(
      *  3. **峰值 + 最小间隔**：`flux[t]` 必须不小于左右邻居，且距离上一个点至少
      *     [MIN_GAP_MS]。没有这个约束，一次鼓击的衰减尾巴会被切成 3-4 个假点。
      */
-    private fun detectOnsets(energy: FloatArray): List<Onset> {
+    private fun detectOnsets(
+        energy: FloatArray,
+        kick: FloatArray,
+        snare: FloatArray,
+        hat: FloatArray,
+    ): List<Onset> {
         if (energy.size < 2) return emptyList()
 
         val flux = FloatArray(energy.size)
@@ -164,6 +186,12 @@ class StemFeatureExtractor(
         }
         if (maxFlux <= 0f) return emptyList()
 
+        // 三带各算一条归一化上升曲线：分类时比较「这一帧哪条带涨得最凶」，
+        // 用各自的最大值归一，避免低频天然能量大就永远判成底鼓。
+        val kickFlux = normalizedFlux(kick)
+        val snareFlux = normalizedFlux(snare)
+        val hatFlux = normalizedFlux(hat)
+
         val out = ArrayList<Onset>(32)
         var lastFrame = Int.MIN_VALUE / 2
         for (t in 1 until energy.size - 1) {
@@ -171,9 +199,38 @@ class StemFeatureExtractor(
             if (value < MIN_STRENGTH) continue
             if (flux[t] < flux[t - 1] || flux[t] < flux[t + 1]) continue
             if (t - lastFrame < minGapFrames) continue
-            out.add(Onset(tMs = (t * frameMs).toLong(), strength = value.coerceIn(0f, 1f)))
+            out.add(
+                Onset(
+                    tMs = (t * frameMs).toLong(),
+                    strength = value.coerceIn(0f, 1f),
+                    kind = classify(kickFlux[t], snareFlux[t], hatFlux[t]),
+                ),
+            )
             lastFrame = t
         }
+        return out
+    }
+
+    /** 三带上升里最强的那条带；三条都没涨（不该发生，峰必然来自某处）记未知。 */
+    private fun classify(kick: Float, snare: Float, hat: Float): Int = when {
+        kick >= snare && kick >= hat && kick > 0f -> DrumHit.KIND_KICK
+        snare >= hat && snare > 0f -> DrumHit.KIND_SNARE
+        hat > 0f -> DrumHit.KIND_HAT
+        else -> DrumHit.KIND_UNKNOWN
+    }
+
+    /** 正向差分，再按全段最大值归一化（0..1）。 */
+    private fun normalizedFlux(energy: FloatArray): FloatArray {
+        val out = FloatArray(energy.size)
+        var max = 0f
+        for (t in 1 until energy.size) {
+            val delta = energy[t] - energy[t - 1]
+            if (delta > 0f) {
+                out[t] = delta
+                if (delta > max) max = delta
+            }
+        }
+        if (max > 0f) for (t in out.indices) out[t] /= max
         return out
     }
 
@@ -201,5 +258,13 @@ class StemFeatureExtractor(
 
         /** 贝斯判定上限。 */
         const val BASS_MAX_HZ = 250f
+
+        /**
+         * 鼓点三带边界。与 Web `drumHitPicking.ts` / Android `DrumBandEdges.kt` 同一组数，
+         * 中间 4000–6000 Hz 是刻意留的空档（军鼓泛音与踩镲的分界）。
+         */
+        const val KICK_MAX_HZ = 150f
+        const val SNARE_MAX_HZ = 4000f
+        const val HAT_MIN_HZ = 6000f
     }
 }

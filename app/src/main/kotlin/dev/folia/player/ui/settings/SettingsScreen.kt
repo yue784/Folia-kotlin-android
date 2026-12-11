@@ -843,6 +843,24 @@ private fun SpecItem(
         SettingKind.SELECT -> SelectItem(spec, values, onChange, first = first)
         SettingKind.PICTURE -> PictureItem(spec, values, onChange, first = first)
         SettingKind.COLOR -> ColorItem(spec, values, onChange, first = first)
+        SettingKind.ACTION -> ActionItem(spec, onChange, first = first)
+    }
+}
+
+@Composable
+private fun ActionItem(
+    spec: SettingSpec,
+    onChange: (String, String) -> Unit,
+    first: Boolean,
+) {
+    val colors = FoliaTheme.colors
+    FoliaSettingRow(
+        title = spec.title,
+        subtitle = spec.subtitle,
+        first = first,
+        onClick = { onChange(spec.id, "run") },
+    ) {
+        Text("打开", color = colors.accent, fontSize = FoliaType.tag)
     }
 }
 

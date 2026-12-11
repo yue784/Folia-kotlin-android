@@ -10,7 +10,7 @@ import dev.folia.domain.model.PlayerControlSlotAction
  * 桌面专属（🖥️）、在线音源与 AI（需网络/凭证）按契约排除，不在导航中伪造入口。
  * 每项的默认值与键名逐条取自契约 23 号 §三。
  */
-enum class SettingKind { TOGGLE, SEGMENTED, SLIDER, SELECT, PICTURE, COLOR }
+enum class SettingKind { TOGGLE, SEGMENTED, SLIDER, SELECT, PICTURE, COLOR, ACTION }
 
 data class SettingOption(val value: String, val label: String)
 
@@ -90,6 +90,15 @@ object SettingsSchema {
         subtitle: String? = null, visible: (Map<String, String>) -> Boolean = { true },
         unavailable: String? = null,
     ) = SettingSpec(id, title, SettingKind.PICTURE, default, subtitle, options, visible = visible, unavailable = unavailable)
+
+    /**
+     * 动作项：不存值，点一下触发一个一次性操作（例如跳到另一个应用）。
+     * [id] 仍然要唯一，`SettingsViewModel.set` 按 id 分发。
+     */
+    private fun action(
+        id: String, title: String, subtitle: String? = null,
+        visible: (Map<String, String>) -> Boolean = { true },
+    ) = SettingSpec(id, title, SettingKind.ACTION, "", subtitle, visible = visible)
 
     private fun isOn(state: Map<String, String>, id: String): Boolean = state[id] == "true"
 
@@ -380,6 +389,17 @@ object SettingsSchema {
             toggle("ponder_touch_button", "思索触控按钮", true,
             unavailable = "「思索」功能本端未实现"),
             toggle("keep_screen_awake", "保持屏幕常亮", false),
+            toggle(
+                "lite_link_enabled", "Folia Lite 联动", false,
+                subtitle = "允许 Folia Lite 读取播放队列与智能动感特征，并遥控本机播放。" +
+                    "需要安装 Folia Lite、且在它那侧也打开同一个开关；两端安装包必须使用同一签名",
+            ),
+            // 跳转按钮：只在联动开关打开时出现，避免没装 Lite 的人看到一个无效入口。
+            action(
+                "open_lite_app", "打开 Folia Lite",
+                subtitle = "跳到 Lite 的遥控界面。Lite 那边的「打开 Folia」在它自己的设置页里",
+                visible = { isOn(it, "lite_link_enabled") },
+            ),
         ),
     )
 

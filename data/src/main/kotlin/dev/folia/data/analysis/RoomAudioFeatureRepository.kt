@@ -55,6 +55,30 @@ class RoomAudioFeatureRepository(
     override suspend fun get(trackId: String): TrackFeatureProfile? =
         dao.find(trackId)?.toDomain()
 
+    override suspend fun findByMeta(
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+    ): TrackFeatureProfile? {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        dao.findByMeta(cleanTitle, cleanArtist, album.trim(), durationMs)?.let { return it.toDomain() }
+
+        // 精确匹配失败再走宽松匹配：跨应用时系统媒体会话的字段与库里的标签经常只差
+        // 一个括号、一个分隔符，或者干脆把 "歌名 - 歌手" 整串塞进标题。
+        // 没有标题就没有可匹配的东西，直接放弃，避免 `LIKE '%%'` 命中任意一首。
+        if (cleanTitle.isBlank() && cleanArtist.isBlank()) return null
+        return dao.findByMetaLoose(
+            title = cleanTitle,
+            titleLike = "%${cleanTitle.ifBlank { cleanArtist }}%",
+            artist = cleanArtist,
+            artistLike = "%$cleanArtist%",
+            album = album.trim(),
+            durationMs = durationMs,
+        )?.toDomain()
+    }
+
     override suspend fun ensure(meta: TrackMeta): TrackFeatureProfile {
         dao.insertIgnore(TransitionProfileEntity.skeleton(meta, clock()))
         // 元信息可能变（用户改了标签），但特征不该因此失效。

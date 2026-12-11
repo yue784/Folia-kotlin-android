@@ -85,4 +85,15 @@ interface RealtimeFeatureSource {
      * 音频线程的取样与后台 FFT 都不该在没人看的时候继续跑。
      */
     fun setSamplingEnabled(enabled: Boolean)
+
+    /**
+     * 外部（Folia Lite 的联动频谱）请求取样。
+     *
+     * 与 [setSamplingEnabled] 分开记，是因为两者**互不覆盖**：Lite 在后台读频谱时，
+     * 播放页可能并没有打开；而播放页关掉时也不能把 Lite 正在用的取样一起关掉。
+     * 实现方应把两个开关做「或」再决定是否真的跑 FFT。
+     *
+     * 默认空实现：没有实时链路的替身不用关心。
+     */
+    fun setExternalSampling(enabled: Boolean) {}
 }

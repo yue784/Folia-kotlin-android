@@ -334,10 +334,20 @@ internal class CrossfadePlayer(
      * MediaItem 里只剩标题歌手）；认不出来才拼一个最小可播的替身。
      */
     private fun MediaItem.toTrackOrReuse(): Track {
-        val known = engine.currentTracks().firstOrNull { it.id == mediaId }
+        // 三道匹配，按可靠性从高到低：
+        //  1. 本类对外发布的 mediaId 是 `stableId#index`（见 [uidOf]），去掉下标即稳定身份；
+        //  2. 也可能收到裸 stableId（跨应用 / 系统恢复现场）；
+        //  3. 兼容旧调用方仍按 Track.id 传的情况。
+        // 原先只比 id，而 id 对本地曲目是 MediaStore 的 _ID，与 mediaId 永远对不上，
+        // 每次从外部设队列都会退化成「拼一个最小替身」，丢掉 albumId / folderPath。
+        val raw = mediaId.orEmpty()
+        val stable = raw.substringBeforeLast('#')
+        val known = engine.currentTracks().firstOrNull {
+            it.stableId == stable || it.stableId == raw || it.id == raw
+        }
         if (known != null) return known
         return Track(
-            id = mediaId.orEmpty(),
+            id = raw,
             uri = localConfiguration?.uri?.toString().orEmpty(),
             title = mediaMetadata.title?.toString().orEmpty(),
             artist = mediaMetadata.artist?.toString().orEmpty(),

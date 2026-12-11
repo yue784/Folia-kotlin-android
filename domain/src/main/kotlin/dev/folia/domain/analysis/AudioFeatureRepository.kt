@@ -22,6 +22,20 @@ interface AudioFeatureRepository {
     suspend fun get(trackId: String): TrackFeatureProfile?
 
     /**
+     * 按「歌名 + 歌手 + 专辑 + 时长」反查一份档案。
+     *
+     * 只给跨应用读取用：对方手上没有 stableId（本地曲目的 id 是它自己的媒体库 _ID），
+     * 只能拿展示信息来对齐。**内部一律走 [get]，不要用这个**——重名曲会错配。
+     * 返回最近更新的一条；查不到返回 null。
+     */
+    suspend fun findByMeta(
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+    ): TrackFeatureProfile?
+
+    /**
      * 幂等建骨架：记录不存在就插入一条所有段为 PENDING 的档案，存在则只刷新元信息。
      *
      * 首播触发分析时先调它，后面的 [putDsp] / [putVad] 才有行可改。
