@@ -17,16 +17,18 @@ import androidx.room.RoomDatabase
  */
 @Database(
     entities = [TransitionProfileEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = true,
     // 1→2 新增三段轻量列；2→3 新增模型节拍来源列（beatSource/beatMeter/beatConfidence）；
-    // 3→4 新增节拍任务自己的状态列（beatStatus）。
+    // 3→4 新增节拍任务自己的状态列（beatStatus）；4→5 新增段落粗分列（sectionsJson）。
     // 都交给 AutoMigration 生成 ALTER TABLE——新增列全部带 defaultValue，
     // 生成器知道给已有行填什么，旧数据安全退化成「未分析」。
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
         AutoMigration(from = 3, to = 4, spec = BeatStatusMigration::class),
+        // 4→5 只有一列纯新增，默认空串 = 「还没算过」：旧行不用回填，下次播放顺带补算。
+        AutoMigration(from = 4, to = 5),
     ],
 )
 abstract class FoliaFeatureDatabase : RoomDatabase() {

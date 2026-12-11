@@ -323,6 +323,11 @@ object SettingsSchema {
                 subtitle = "播放页底部跟随音乐跳动的频谱条；关闭后不再做实时采样，省一点电",
             ),
             toggle(
+                "beat_model_enabled", "节拍模型分析", false,
+                subtitle = "用 Beat This! 模型提取每首歌的拍点与重拍，智能过渡和律动视效靠它对齐；" +
+                    "关闭时只用轻量追踪器与 FFT 兜底，省电、省内存。默认关闭",
+            ),
+            toggle(
                 "mix_with_other_audio", "与其他音源同时播放", true,
                 subtitle = "别的应用出声（导航、短视频、游戏）时不停音乐；关闭则按系统默认，对方一出声就暂停",
             ),

@@ -5,6 +5,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import dev.folia.domain.crypto.CtrCipher
 import dev.folia.domain.repository.AudioKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -109,35 +110,70 @@ class AudioPcmDecoder(
      *
      * 用可增长的缓冲而不是「先收集 List<FloatArray> 再拼接」：后者在最后一步
      * 会同时持有两份完整 PCM（约 64 MB），正是最容易被系统 kill 的时刻。
+     *
+     * @param maxSamples 硬上限：超过就放弃（返回 null）。调用方用时长做前置判断，
+     *   这里是防止「容器里的时长标错」时仍然把内存吃爆。
      */
-    suspend fun decodeAll(encrypted: File, key: AudioKey): Pair<FloatArray, Int>? =
-        collectSamples { sink -> decode(encrypted, key, sink) }
+    suspend fun decodeAll(
+        encrypted: File,
+        key: AudioKey,
+        maxSamples: Int = Int.MAX_VALUE,
+    ): Pair<FloatArray, Int>? = collectSamples(maxSamples) { sink -> decode(encrypted, key, sink) }
 
     /** [decodeUri] 的全量版本，同上。 */
     suspend fun decodeAllUri(
         context: android.content.Context,
         uri: android.net.Uri,
-    ): Pair<FloatArray, Int>? = collectSamples { sink -> decodeUri(context, uri, sink) }
+        maxSamples: Int = Int.MAX_VALUE,
+    ): Pair<FloatArray, Int>? = collectSamples(maxSamples) { sink -> decodeUri(context, uri, sink) }
 
     /** 把流式回调收成一条 PCM：首块确定采样率，后续按需扩容。 */
     private suspend fun collectSamples(
+        maxSamples: Int,
         decode: suspend (sink: suspend (FloatArray, Int, Int) -> Unit) -> Unit,
     ): Pair<FloatArray, Int>? {
         var buffer = FloatArray(INITIAL_CAPACITY)
         var size = 0
         var rate = 0
-        val ok = runCatching {
+        // 不能用 runCatching：它会连 CancellationException 一起吞掉，
+        // 于是「超时/取消」变成了「返回 null」，上层以为只是没解出数据，
+        // 队列继续往下跑——真正该做的中断永远生效不了。这里显式区分。
+        val ok = try {
             decode { samples, count, sampleRate ->
                 rate = sampleRate
+                if (size.toLong() + count > maxSamples.toLong()) {
+                    throw java.io.IOException("解码样本数超过上限 $maxSamples")
+                }
                 if (size + count > buffer.size) {
+                    // 1.5 倍扩容，而不是 2 倍：一首 6 分钟 48 kHz 的曲子约 17 M 样本，
+                    // 2 倍增长会把缓冲推到 84 M（336 MB），叠上随后那次 copyOf 的精确副本，
+                    // 峰值就顶到了整机堆上限——表现是 OOM（Error，不是 Exception），
+                    // 上面那层 catch(Exception) 拦不住，整条分析协程直接死掉。
                     var capacity = buffer.size
-                    while (capacity < size + count) capacity *= 2
+                    while (capacity < size + count) {
+                        capacity += (capacity + 1) / 2
+                    }
                     buffer = buffer.copyOf(capacity)
                 }
                 samples.copyInto(buffer, size, 0, count)
                 size += count
             }
-        }.isSuccess
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OutOfMemoryError) {
+            // 把「崩进程」降级成「这首失败」：至少队列还能往下走，用户能看到原因。
+            throw java.io.IOException(
+                "内存不足：已缓存 ${size / 1024 / 1024} M 样本，无法继续扩容",
+                e,
+            )
+        } catch (e: java.io.IOException) {
+            // 解码停滞 / 超上限 / 内存不足：都是「这首为什么没算出来」的答案，
+            // 不能吞成 null，否则设置页只剩一句「解码失败」，没有可查的线索。
+            throw e
+        } catch (e: Exception) {
+            false
+        }
         if (!ok || size == 0) return null
         // 容量刚好吻合（4 分钟以上基本都会走到）时直接交出去，避免再复制一份几十 MB。
         return (if (size == buffer.size) buffer else buffer.copyOf(size)) to rate
@@ -176,8 +212,19 @@ class AudioPcmDecoder(
             var outputDone = false
             var pcmFloat = false
 
+            // 停滞看门狗：dequeue 本身有 10 ms 超时，正常情况下每一轮都会「喂进一块」或
+            // 「吐出一块」。若连续很久两头都没动静，说明 codec 卡在了某个内部状态
+            // （常见于文件尾被截断、容器元数据与真实码流不符、某些厂商解码器对特定
+            // AAC/FLAC 帧的死锁）。没有这道检查，`while (!outputDone)` 会永远空转：
+            // 消费者协程拿不到返回值，`running` 永远为 true，整个分析队列就此停摆，
+            // 而且**不报错**——用户看到的就是「一直 0/6 不动」。
+            var lastProgressAt = System.nanoTime()
+            var lastProgressCount = 0L
+
             while (!outputDone) {
                 coroutineContext.ensureActive()
+
+                var progressed = false
 
                 if (!inputDone) {
                     val inIndex = codec.dequeueInputBuffer(TIMEOUT_US)
@@ -193,7 +240,9 @@ class AudioPcmDecoder(
                         } else {
                             codec.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
                             extractor.advance()
+                            lastProgressCount += size
                         }
+                        progressed = true
                     }
                 }
 
@@ -206,6 +255,7 @@ class AudioPcmDecoder(
                         pcmFloat = outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
                             outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) ==
                             android.media.AudioFormat.ENCODING_PCM_FLOAT
+                        progressed = true
                     }
 
                     MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
@@ -223,10 +273,20 @@ class AudioPcmDecoder(
                             if (mono.isNotEmpty()) onSamples(mono, mono.size, sampleRate)
                         }
                         codec.releaseOutputBuffer(outIndex, false)
+                        progressed = true
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                             outputDone = true
                         }
                     }
+                }
+
+                if (progressed) {
+                    lastProgressAt = System.nanoTime()
+                } else if (System.nanoTime() - lastProgressAt > STALL_TIMEOUT_NS) {
+                    throw java.io.IOException(
+                        "解码停滞：${STALL_TIMEOUT_NS / 1_000_000_000}s 内无任何输入/输出推进" +
+                            "（已处理 ${lastProgressCount} 字节，inputDone=$inputDone）",
+                    )
                 }
             }
 
@@ -275,6 +335,9 @@ class AudioPcmDecoder(
     private companion object {
         /** 10 ms：够长，不至于空转；够短，EOS 时不会白等一秒。 */
         const val TIMEOUT_US = 10_000L
+
+        /** 15 s 无任何推进判定为解码停滞，抛错让上层标记失败、队列继续。 */
+        const val STALL_TIMEOUT_NS = 15L * 1_000_000_000L
 
         /** 全量解码的初始容量（约 1 分钟 44.1 kHz 单声道），后续按 2 倍扩容。 */
         const val INITIAL_CAPACITY = 44_100 * 60

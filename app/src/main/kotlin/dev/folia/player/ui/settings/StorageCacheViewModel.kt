@@ -9,6 +9,8 @@ import dev.folia.domain.repository.AudioCacheStats
 import dev.folia.domain.repository.OnlineAudioCache
 import dev.folia.domain.repository.PlayerController
 import dev.folia.player.analysis.CacheAnalysisCoordinator
+import dev.folia.player.analysis.ForegroundAnalysis
+import dev.folia.player.analysis.ForegroundAnalysisState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +30,7 @@ class StorageCacheViewModel @Inject constructor(
     private val featureAdmin: FeatureCacheAdmin,
     private val player: PlayerController,
     private val analysisCoordinator: CacheAnalysisCoordinator,
+    private val foregroundAnalysis: ForegroundAnalysis,
 ) : ViewModel() {
 
     /** null = 还没统计出来，UI 显示「统计中…」而不是假的 0。 */
@@ -49,6 +52,26 @@ class StorageCacheViewModel @Inject constructor(
 
     private val _featureCleared = MutableStateFlow<FeatureCacheStats?>(null)
     val featureCleared: StateFlow<FeatureCacheStats?> = _featureCleared.asStateFlow()
+
+    /** 进程内即时分析（轻量 + 节拍）的实时进度，让「到底有没有在跑」一眼可见。 */
+    val analysisState: StateFlow<ForegroundAnalysisState> = foregroundAnalysis.state
+
+    init {
+        // 分析每完成一首就顺手刷新统计：用户点完「立即分析」后，数字应当自己往上走，
+        // 而不是停在「暂无」让人以为按钮没反应。
+        viewModelScope.launch {
+            foregroundAnalysis.state.collect { state ->
+                if (!state.running && state.done > 0) {
+                    runCatching { featureAdmin.stats() }.onSuccess { _featureStats.value = it }
+                }
+            }
+        }
+    }
+
+    /** 用户主动触发：不等 WorkManager 的后台时机，立刻分析所有已缓存曲目。 */
+    fun analyzeNow() {
+        foregroundAnalysis.analyzeAllCached()
+    }
 
     /** 每次进入存储页都重算一次：用户可能刚听了几首，退回设置时数字应当是新的。 */
     fun refresh() {

@@ -28,6 +28,8 @@ class RoomFeatureCacheAdmin(
             analyzed = dao.analyzedCount(),
             separated = dao.separatedCount(),
             beatReady = dao.beatReadyCount(),
+            beatPending = dao.beatPendingCount(),
+            beatFailed = dao.beatFailedCount(),
             bytes = databaseBytes(),
         )
     }

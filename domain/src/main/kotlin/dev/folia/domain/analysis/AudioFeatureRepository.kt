@@ -34,6 +34,15 @@ interface AudioFeatureRepository {
     suspend fun putVad(trackId: String, vad: VadFeatures): Boolean
 
     /**
+     * 写段落粗分（P3）。只覆盖 `sectionsJson`，不碰 dsp / vad / heavy。
+     *
+     * 会单独成段，是因为「补算段落」需要在已完成的老曲目上跑一次流式解码：
+     * 那条路径绝不能走 [putDsp]——它会把 bpm / 拍网格 / 重拍一起写回轻量追踪器的值，
+     * 等于把模型算好的网格冲掉。
+     */
+    suspend fun putSections(trackId: String, sections: List<TrackSection>): Boolean
+
+    /**
      * 写模型节拍结果（P1）：只覆盖 bpm / 拍网格 / 重拍三个既有字段，
      * 不碰轻量层写的响度、静音、VAD。返回 false 表示没有该行（调用方应先 [ensure]）。
      *

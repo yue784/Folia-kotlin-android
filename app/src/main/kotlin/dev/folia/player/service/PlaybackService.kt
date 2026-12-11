@@ -1,18 +1,13 @@
 package dev.folia.player.service
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -20,6 +15,7 @@ import androidx.media3.session.MediaSessionService
 import dagger.hilt.android.AndroidEntryPoint
 import dev.folia.engine.Media3Player
 import dev.folia.player.MainActivity
+import dev.folia.player.R
 import dev.folia.player.integration.RunLog
 import dev.folia.player.platform.RomCompat
 import javax.inject.Inject
@@ -27,16 +23,16 @@ import javax.inject.Inject
 /**
  * 前台媒体服务：媒体通知、锁屏/蓝牙/耳机按键、音频焦点、后台保活统一交给 Media3。
  *
- * 迁移前这里手写 MediaSessionCompat + 通知 + 音频焦点 + MediaButtonReceiver；
- * 迁移后 [MediaSessionService] 把这几件事全包了，服务只负责「把同一个 ExoPlayer
- * 包成一个 MediaSession」：
- *  - 拔耳机暂停由 ExoPlayer 的 `handleAudioBecomingNoisy` 处理；音频焦点策略跟随设置
- *    「与其他音源同时播放」（默认开 = 不抢焦点，别的应用出声时不停），见
- *    `Media3Player.setMixWithOtherAudio`；
- *  - 通知栏的上一首/下一首/进度直接作用于 ExoPlayer 的播放列表，与我们 UI 看到的队列同源；
- *  - 媒体键由 MediaSession 统一分发，不再需要单独的 MediaButtonReceiver 广播接收器。
+ * 服务只做一件事：把 [Media3Player] 的稳定门面 `Player` 包成一个 [MediaSession]。
+ * 通知内容、按钮与紧凑视图由 Media3 的 `DefaultMediaNotificationProvider` 生成——它按
+ * availableCommands 自动放「上一首 / 播放暂停 / 下一首」，compact view 索引也自己算好，
+ * 所以这里**不手写 PlaybackState、不手写通知、也不伪造占位通知**。
  *
- * 服务不持有播放逻辑：[Media3Player] 是 Application 级单例，服务销毁不代表播放器销毁。
+ * 关于前台（这是「暂停几秒后卡片降级成单按钮」的关键）：
+ * Media3 默认在暂停时把服务从前台 detach（`shouldRunInForeground(..., false)` 为假），
+ * Android 13+ 随后会把媒体卡片降级。这里覆写 [onUpdateNotification]，只要会话里还有
+ * 可播内容（暂停也算），就把 `startInForegroundRequired` 强制为真——用的是 Media3
+ * 构建的**真实媒体通知**，前台、通知、PlaybackState 三者始终同源，不会互相打架。
  */
 @UnstableApi
 @AndroidEntryPoint
@@ -46,18 +42,23 @@ class PlaybackService : MediaSessionService() {
     lateinit var engine: Media3Player
 
     private var mediaSession: MediaSession? = null
-    private var notificationManager: NotificationManager? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var destroyed = false
 
     override fun onCreate() {
         super.onCreate()
         RunLog.i("Service", "PlaybackService 创建")
-        notificationManager = getSystemService(NotificationManager::class.java)
-        ensureChannel()
-        // 二次保险：万一某些机型 onStartCommand 的投递时序和别人不一样（或者它压根没被调），
-        // 3 秒后自查一次——此时离系统超时还有余量，补上就不崩。
-        mainHandler.postDelayed({ ensureForeground() }, 3_000)
+        // 通知完全交给 Media3：只换一个中文渠道名，其余（样式、按钮、紧凑视图）用默认实现。
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .setChannelId(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID)
+                .setChannelName(R.string.media_channel_name)
+                .build(),
+        )
+        // 兜底：正常路径由 onStartCommand / 播放器状态变化触发前台；这里只在「仍然不在前台」
+        // 时补一次（isPlaybackOngoing 反映 Media3 的 startedInForeground），且同样用真实通知，
+        // 绝不伪造一个无按钮的占位通知去覆盖媒体卡片。
+        mainHandler.postDelayed({ if (!isPlaybackOngoing()) ensureForeground() }, FOREGROUND_RETRY_MS)
         try {
             val builder = MediaSession.Builder(this, engine.player)
             // sessionActivity 是「系统可以在后台把 MainActivity 拉起来」的唯一代码入口：
@@ -103,103 +104,64 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     /**
-     * 前台服务启动的兜底。
+     * 通知与前台状态的单一入口。
      *
-     * 系统给 `startForegroundService()` 一个硬窗口：期间必须要么 `startForeground()`、
-     * 要么 `stopSelf()`，否则抛 `ForegroundServiceDidNotStartInTimeException`。
+     * Media3 默认在暂停时传 `startInForegroundRequired=false`（它据此把服务 detach 前台）。
+     * 只要会话里还有可播内容（暂停也属于「还在听这首歌」），这里就强制前台，让内部的
+     * `updateNotification` 走 startForeground 分支：通知、按钮、PlaybackState 都由
+     * 同一份真实数据生成，系统不会把卡片降级。
      *
-     * media3 1.5.1 的 `MediaSessionService.onStartCommand` **完全不管前台**（反编译确认：
-     * 整个方法里没有一次 `startForeground` 调用，只处理媒体动作后 `return START_STICKY`）。
-     * 它只会在播放器状态变化触发 `onUpdateNotification` 时顺带进前台——状态不变，
-     * 这十秒就空转，到点必崩。
-     *
-     * 所以这里必须自己接管，且**不能按「有没有内容」来决定**：崩溃日志里那次就是
-     * 「PREPARING 两秒后暂停」，播放器始终没到能让 media3 进前台的状态。
+     * 队列清空 / IDLE 时 [hasPlayableContent] 为假，保持 Media3 默认行为（移除通知并退前台），
+     * 不会出现「空转的前台服务」。
      */
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        super.onUpdateNotification(session, startInForegroundRequired || hasPlayableContent(session))
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val foreground = ensureForeground()
         val player = mediaSession?.player
         if (player == null || player.mediaItemCount == 0) {
-            RunLog.i("Service", "启动请求无内容可播，进前台后立即退出")
-            if (foreground) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            }
+            // 没有任何内容：立即退出，避免 startForegroundService 的 5 秒窗口空转被判崩溃。
+            RunLog.i("Service", "启动请求无内容可播，直接退出")
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        return try {
-            super.onStartCommand(intent, flags, startId)
-        } catch (error: Throwable) {
-            RunLog.w("Service", "onStartCommand 失败：${error.javaClass.simpleName}: ${error.message}")
-            START_NOT_STICKY
-        }
+        // media3 1.5.1 的 onStartCommand 完全不管前台，只回 START_STICKY。这里用真实媒体
+        // 通知补一次前台，覆盖「点播后还没进 READY 就被暂停」这类状态不再变化的场景。
+        ensureForeground()
+        return super.onStartCommand(intent, flags, startId)
     }
 
     /**
-     * 没在前台就补一次。
+     * 用 Media3 构建的真实媒体通知进入前台；没有可播内容时什么都不做。
      *
-     * 判断「已经在媒体通知上」时必须看 `FLAG_FOREGROUND_SERVICE`：只看 id 的话，
-     * 上一次播放暂停后残留的普通通知（同一个 id）会被误判成「已进前台」，于是这里
-     * 跳过 `startForeground`——这正是上一版仍然崩掉的原因。
+     * 走 [onUpdateNotification] 而不是自己拼 Notification：前台、通知 id、按钮、时钟全部
+     * 与系统看到的一致，不会出现「前台通知 ≠ 媒体卡片」的分裂。
      */
-    private fun ensureForeground(): Boolean {
-        if (destroyed) return false
-        val manager = notificationManager ?: return false
-        val alreadyForeground = try {
-            manager.activeNotifications.any { status ->
-                status.id == MEDIA_NOTIFICATION_ID &&
-                    (status.notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+    private fun ensureForeground() {
+        if (destroyed) return
+        val session = mediaSession ?: return
+        if (!hasPlayableContent(session)) return
+        runCatching { onUpdateNotification(session, true) }
+            .onFailure {
+                // Android 12+ 从后台启动前台服务可能被拒。此情况下放弃前台即可：
+                // 播放器本身是 Application 单例，界面回到前台后状态变化会再次触发刷新。
+                RunLog.w("Service", "前台通知刷新失败：${it.javaClass.simpleName}: ${it.message}")
             }
-        } catch (error: Throwable) {
-            false
-        }
-        if (alreadyForeground) return true
-        return try {
-            ServiceCompat.startForeground(
-                this,
-                MEDIA_NOTIFICATION_ID,
-                NotificationCompat.Builder(this, CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_media_play)
-                    .setContentTitle("Folia")
-                    .setContentText("正在准备播放")
-                    .setOngoing(true)
-                    .setSilent(true)
-                    .setShowWhen(false)
-                    .setPriority(NotificationCompat.PRIORITY_LOW)
-                    .build(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            )
-            RunLog.i("Service", "已进前台（占位通知，随后由媒体通知替换）")
-            true
-        } catch (error: Throwable) {
-            // 补失败也不能让它变成崩溃：日志里说清楚原因，系统会按超时处理。
-            RunLog.w("Service", "进前台失败：${error.javaClass.simpleName}: ${error.message}")
-            false
-        }
+    }
+
+    /** 可播内容 = 队列非空且播放器不处于 IDLE。暂停仍然算，卡片要保持完整可操作。 */
+    private fun hasPlayableContent(session: MediaSession): Boolean {
+        val player = session.player
+        return player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE
     }
 
     /**
-     * 渠道用 media3 的默认 id：占位通知与媒体通知同渠道，替换时不会出现「两个通知」。
-     * 已存在就不动，避免把用户调过的通知设置重置。
-     */
-    private fun ensureChannel() {
-        val manager = notificationManager ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "播放控制",
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "媒体播放与后台继续播放"
-            setShowBadge(false)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-        }
-        manager.createNotificationChannel(channel)
-    }
-
-    /**
-     * 用户从最近任务划掉 App：没在播就顺手收掉服务；还在播则保留，
-     * 让通知栏继续可控（前台服务的正常行为）。
+     * 用户从最近任务划掉 App。
+     *
+     * 只有真的没有可播内容时才停止服务；暂停（playWhenReady=false 但队列还在）必须保留
+     * 前台会话——否则 MediaSession 被释放、通知被移除，系统再把卡片重建时就是残缺的。
+     * 这与 Media3 的约束一致：暂停时我们已强制前台，`isPlaybackOngoing()` 为真，保留是合法的。
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
@@ -207,7 +169,7 @@ class PlaybackService : MediaSessionService() {
             "Service",
             "任务从最近列表移除：playing=${player?.playWhenReady} items=${player?.mediaItemCount}",
         )
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+        if (player == null || player.mediaItemCount == 0) {
             stopSelf()
         }
     }
@@ -224,9 +186,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
-        /** 与 [DefaultMediaNotificationProvider] 的默认值保持一致，替换时才不会叠成两条。 */
-        private const val MEDIA_NOTIFICATION_ID = DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID
-        private const val CHANNEL_ID = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        /** 前台补发的延迟：给 Media3 内部 MediaController 连接与首帧通知留出时间。 */
+        private const val FOREGROUND_RETRY_MS = 2_000L
 
         /** 同一瞬间可能被 Activity 的多次重组连着叫，1.5 秒内合并成一次。 */
         @Volatile

@@ -120,7 +120,10 @@ class FeatureAnalysisScheduler(
                     .setRequiresBatteryNotLow(true)
                     .build(),
             )
-            // 失败不重试：解码不了就是解码不了，重试只是多烧几分钟电。
+            // 内容性问题（没有拍点 / 解码失败）在 Worker 里直接落 FAILED，不走重试；
+            // 只有环境/瞬时问题（模型没加载起来、缓存文件暂时被回收）才 retry——
+            // 退避 1 分钟起，别在「模型坏了」的时候每 30 秒把整首歌重新解码一遍。
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
             .addTag(TAG_BEAT)
             .build()
 

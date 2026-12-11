@@ -3,8 +3,10 @@ package dev.folia.data.analysis
 import dev.folia.data.online.EncryptedAudioCache
 import dev.folia.domain.analysis.AnalysisStatus
 import dev.folia.domain.analysis.AudioFeatureRepository
+import dev.folia.domain.analysis.EnergyEnvelopeCollector
 import dev.folia.domain.analysis.LightweightAnalysis
 import dev.folia.domain.analysis.LightweightAnalyzer
+import dev.folia.domain.analysis.SectionAnalyzer
 import dev.folia.domain.analysis.TrackMeta
 
 /**
@@ -47,6 +49,42 @@ class LightweightAnalysisRunner(
      * @param fileName 缓存文件名（`EncryptedAudioCache.fileName` 的产物）。
      * @return 分析结果；文件不存在 / 密钥不可用 / 解码失败时返回 null。
      */
+    /**
+     * 是否需要补算段落（P3）。
+     *
+     * 只对「轻量段已完成、但段落为空」的曲目返回 true——也就是从旧版本升级上来的存量。
+     * 补算走 [analyzeSections]，它**不写 dsp 段**：那条路径会把模型拍点覆盖成空网格。
+     */
+    suspend fun needsSections(trackId: String): Boolean {
+        val profile = repository.get(trackId) ?: return false
+        return profile.dsp.status == AnalysisStatus.COMPLETED && profile.sections.isEmpty()
+    }
+
+    /**
+     * 只补算段落：流式解码一遍，攒能量包络，切段，写 sectionsJson。
+     *
+     * 为什么值得为存量曲目多解一次：段落是视效「安静段压暗 / 副歌提亮」的唯一依据，
+     * 而它不依赖模型、不吃整轨内存，代价就是一次顺序解码（通常几秒）。
+     */
+    suspend fun analyzeSections(trackId: String, fileName: String): Boolean {
+        val encrypted = cache.cachedFile(fileName) ?: return false
+        val key = cache.cipherFor(fileName) ?: return false
+        var envelope: EnergyEnvelopeCollector? = null
+        val info = try {
+            decoder.decode(encrypted, key) { samples, count, sampleRate ->
+                val collector = envelope ?: EnergyEnvelopeCollector(sampleRate).also { envelope = it }
+                collector.accept(samples, 0, count)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return false
+        }
+        val collector = envelope ?: return false
+        val sections = SectionAnalyzer.analyze(collector.finish(), totalMs = info.estimatedDurationMs)
+        return repository.putSections(trackId, sections)
+    }
+
     suspend fun analyze(trackId: String, fileName: String): LightweightAnalysis? {
         // 顺序很重要：cachedFile 已经内含「密钥不可用就当作未命中」的判断，
         // 所以先拿文件再拿密钥，两步都过才说明这份密文真的可解。
@@ -63,12 +101,21 @@ class LightweightAnalysisRunner(
 
         // 采样率要到解码出第一个块才知道，分析器因此懒创建。
         var analyzer: LightweightAnalyzer? = null
-        val info = runCatching {
+        // 同一遍解码顺手攒段落用的能量包络：每 0.5 s 一个 RMS，内存约 600 个 float。
+        var envelope: EnergyEnvelopeCollector? = null
+        // 不能用 runCatching 兜一切：它会把 CancellationException 也吞掉，
+        // 于是「超时/取消」被当成「解不出数据」，上层会继续往下跑，中断就失效了。
+        val info = try {
             decoder.decode(encrypted, key) { samples, count, sampleRate ->
                 val active = analyzer ?: LightweightAnalyzer(sampleRate).also { analyzer = it }
                 active.accept(samples, 0, count)
+                val collector = envelope
+                    ?: EnergyEnvelopeCollector(sampleRate).also { envelope = it }
+                collector.accept(samples, 0, count)
             }
-        }.getOrElse {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
             // 解码失败（文件截断、编码不支持、Keystore 换了代际）：保持 PENDING，
             // 下次触发时重试。这里不写 FAILED —— 那是「重试用尽」的语义。
             return null
@@ -80,6 +127,11 @@ class LightweightAnalysisRunner(
 
         repository.putDsp(trackId, analysis.dsp)
         repository.putVad(trackId, analysis.vad)
+        // 段落与 dsp 同源同一遍解码：dsp 已 COMPLETED 的存量曲目由 analyzeSections 单独补。
+        envelope?.let {
+            val sections = SectionAnalyzer.analyze(it.finish(), totalMs = durationMs)
+            if (sections.isNotEmpty()) repository.putSections(trackId, sections)
+        }
 
         // 骨架里 duration 是 0（缓存事件不带时长），分析完补上：
         // vocalActiveRanges 与 beatGrid 都以「距音频起点的毫秒」为基准，
