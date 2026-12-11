@@ -83,8 +83,10 @@ class StemFeatureExtractor(
      * 鼓面会偏弱、偏碎。改这里就要同步改那边（Web 有对账测试）。
      */
     private val kickMaxBin = (KICK_MAX_HZ * nFft / sampleRate).toInt().coerceIn(1, bins - 1)
-    private val snareMaxBin = (SNARE_MAX_HZ * nFft / sampleRate).toInt().coerceIn(kickMaxBin + 1, bins - 1)
-    private val hatMinBin = (HAT_MIN_HZ * nFft / sampleRate).toInt().coerceIn(snareMaxBin + 1, bins - 1)
+    // 先把每条边界夹到合法 bin，再保证三带单调不减。不能写成 coerceIn(prev + 1, bins - 1)：
+    // 低采样率下（如单测的 8kHz，Nyquist 仅 4kHz）HAT_MIN_HZ 超出 Nyquist，会出现下限 > 上限而抛异常。
+    private val snareMaxBin = (SNARE_MAX_HZ * nFft / sampleRate).toInt().coerceIn(1, bins - 1).coerceAtLeast(kickMaxBin)
+    private val hatMinBin = (HAT_MIN_HZ * nFft / sampleRate).toInt().coerceIn(1, bins - 1).coerceAtLeast(snareMaxBin)
 
     fun extract(stemsSpec: FloatArray): Segment {
         require(stemsSpec.size >= STEM_COUNT * 4 * planeSize) {
