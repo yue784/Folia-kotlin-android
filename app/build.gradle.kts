@@ -15,6 +15,26 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.0.1"
+
+        // 只保留 arm64-v8a。32 位 armeabi-v7a 设备已基本绝迹（Google Play 2021 起强制 64 位），
+        // 去掉后能省约 11 MB 的 ONNX Runtime so。x86/x86_64 只有模拟器会用，同样不打包。
+        // 注意：libonnxruntime.so 已用 --include_ops_by_config 按 SCNet 模型裁剪过算子，
+        // 见 data 模块的裁剪版 so（jniLibs/arm64-v8a）。
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // 压缩 so 以控制下载体积。裁剪版 ORT 后单 so 约 5 MB，压缩收益变小，
+            // 但保留 useLegacyPackaging 以维持既有安装行为。
+            useLegacyPackaging = true
+            // onnxruntime-android AAR 自带完整版 libonnxruntime.so（34 MB）；
+            // 我们用 include_ops_by_config 裁剪版（仅 SCNet 算子）放到 app/src/main/jniLibs，
+            // pickFirst 让本地裁剪版胜出，避免打包进完整版。
+            pickFirsts += listOf("lib/arm64-v8a/libonnxruntime.so")
+        }
     }
 
     buildFeatures {

@@ -21,6 +21,10 @@ import dev.folia.data.DataStoreScratchpadRepository
 import dev.folia.data.DataStoreSettingsRepository
 import dev.folia.data.DataStoreThemeRepository
 import dev.folia.data.MediaStoreMusicLibrary
+import dev.folia.data.analysis.FeatureAnalysisScheduler
+import dev.folia.data.analysis.FoliaFeatureDatabase
+import dev.folia.data.analysis.RoomAudioFeatureRepository
+import dev.folia.data.analysis.RoomFeatureCacheAdmin
 import dev.folia.data.online.EncryptedAudioCache
 import dev.folia.data.online.FeiniuApi
 import dev.folia.data.online.FeiniuProvider
@@ -55,6 +59,10 @@ import dev.folia.domain.repository.LibraryWallLookRepository
 import dev.folia.domain.repository.MusicLibrary
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSourceRef
+import dev.folia.domain.model.RealtimeFeatureSource
+import dev.folia.domain.model.TransitionConfig
+import dev.folia.domain.analysis.AudioFeatureRepository
+import dev.folia.domain.analysis.FeatureCacheAdmin
 import dev.folia.domain.repository.OnlineAudioCache
 import dev.folia.domain.repository.OnlineAudioResolver
 import dev.folia.domain.repository.OnlineMusicFacade
@@ -101,9 +109,16 @@ object AppModule {
         onlineResolver: OnlineAudioResolver,
         audioCache: EncryptedAudioCache,
         settings: SettingsRepository,
+        featureRepository: AudioFeatureRepository,
         @ApplicationScope scope: CoroutineScope,
     ): Media3Player {
-        val player = Media3Player(context, onlineResolver, audioCache)
+        // 静音裁剪需要特征库：首尾静音长度由轻量分析写库，这里只负责查与缓存。
+        val player = Media3Player(
+            context = context,
+            onlineResolver = onlineResolver,
+            audioCache = audioCache,
+            featureRepository = featureRepository,
+        )
         /*
          * 两条「跟着设置走」的开关在这里落地，而不是放在 Activity / 设置页：
          *  - 缓存开关必须对后台下载也成立（用户拨完就切走，在飞的下载要立刻停）；
@@ -116,6 +131,9 @@ object AppModule {
             settings.values.collect { values ->
                 audioCache.setEnabled(values["enable_media_cache"] != "false")
                 player.setMixWithOtherAudio(values["mix_with_other_audio"] != "false")
+                // 过渡开关（无缝过渡 / 模式 / 时长 / 播放淡入淡出）：
+                // 四项一起解析成一份强类型配置推给引擎，避免引擎里再散着读四个字符串键。
+                player.setTransition(TransitionConfig.fromSettings(values))
             }
         }
         return player
@@ -128,6 +146,57 @@ object AppModule {
     @Provides
     @Singleton
     fun provideQueueController(engine: Media3Player): QueueController = engine
+
+    /**
+     * 实时频谱：播放页的律动视效读它。
+     *
+     * 与 PlayerController 分开成一条契约，是为了让 UI 不必知道「引擎」这个实现，
+     * 也让没有音频输出（预览/测试）的场景能注入一个恒静的替身。
+     */
+    @Provides
+    @Singleton
+    fun provideRealtimeFeatureSource(engine: Media3Player): RealtimeFeatureSource = engine.realtime
+
+    /**
+     * 分析特征库。
+     *
+     * 单独一个库文件、且允许破坏性重建：这些数据随时可以从音频重算，不值得为它写迁移。
+     */
+    @Provides
+    @Singleton
+    fun provideFeatureDatabase(@ApplicationContext context: Context): FoliaFeatureDatabase =
+        // get 而不是 create：Worker 不走 Hilt，它也从 get 取实例，
+        // 两边必须是同一个 Room 对象（详见 FoliaFeatureDatabase 的说明）。
+        FoliaFeatureDatabase.get(context)
+
+    /**
+     * 特征档案仓储：智能过渡、动感视效、以及将来的跨应用 Provider 都读同一个实例，
+     * 保证「谁看到的数据都一样」。
+     */
+    @Provides
+    @Singleton
+    fun provideAudioFeatureRepository(db: FoliaFeatureDatabase): AudioFeatureRepository =
+        RoomAudioFeatureRepository(db.profiles())
+
+    /** 分析任务投递器：订阅缓存落盘事件，把该跑的歌交给 WorkManager。 */
+    @Provides
+    @Singleton
+    fun provideFeatureAnalysisScheduler(@ApplicationContext context: Context): FeatureAnalysisScheduler =
+        FeatureAnalysisScheduler(context)
+
+    /**
+     * 分析缓存管理：设置页「存储」用它展示占用并清空。
+     *
+     * 与仓储共用同一个库实例：清空必须删掉仓储正在读的那张表，
+     * 两个 Room 对象会各自持有连接池，删除与读取互相看不见对方的锁。
+     */
+    @Provides
+    @Singleton
+    fun provideFeatureCacheAdmin(
+        @ApplicationContext context: Context,
+        db: FoliaFeatureDatabase,
+        scheduler: FeatureAnalysisScheduler,
+    ): FeatureCacheAdmin = RoomFeatureCacheAdmin(context, db, db.profiles(), scheduler)
 
     @Provides
     @Singleton
@@ -203,12 +272,22 @@ object AppModule {
     fun provideOnlineAudioResolver(
         facade: OnlineMusicFacade,
         cache: EncryptedAudioCache,
+        analysisScheduler: FeatureAnalysisScheduler,
     ): OnlineAudioResolver = OnlineAudioResolver { uri ->
         val ref = OnlineTrackUri.parse(uri) ?: return@OnlineAudioResolver null
         val fileName = cache.fileName(ref.providerId, ref.mediaId)
 
         cache.cachedFile(fileName)?.let { file ->
             cache.touch(fileName)
+            // 命中旧缓存的两件事（都幂等）：
+            //  1. 补记来源索引——本版本之前下载的文件没有记录，扫描时认不出来；
+            //  2. 投一次分析——它可能已经缓存很久但从没分析过。
+            // Worker 会先查状态，已完成的直接跳出，不会重复解码。
+            cache.rememberOrigin(fileName, ref.providerId, ref.mediaId)
+            analysisScheduler.enqueueLightweight(
+                "online:${ref.providerId}:${ref.mediaId}",
+                fileName,
+            )
             return@OnlineAudioResolver ResolvedAudio(Uri.fromFile(file).toString())
         }
 
@@ -231,6 +310,10 @@ object AppModule {
             fileName,
             { runCatching { facade.resolveCacheAudioSource(song)?.url }.getOrNull() },
             source.headers,
+            // 带上 origin：缓存完整落盘后，EncryptedAudioCache 会用它发出
+            // 「可以分析了」的事件（trackId 由 providerId + mediaId 拼出）。
+            providerId = ref.providerId,
+            mediaId = ref.mediaId,
         )
         ResolvedAudio(source.url, source.headers)
     }

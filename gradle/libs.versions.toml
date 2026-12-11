@@ -13,6 +13,15 @@ ksp = "2.3.12"
 media3 = "1.5.1"
 coreKtx = "1.13.1"
 datastore = "1.1.1"
+# 特征档案（TransitionProfile）的结构化存储：按 status 查询、单字段原子更新都靠 SQL。
+# 2.8.x 是当前稳定线；3.x 换成了 room3 artifact 与 SQLiteDriver API，现有工程不值得为此迁移。
+room = "2.8.5"
+# 后台离线分析的任务调度：约束（Wi-Fi / 电量）、去重、失败退避、进程重启后恢复。
+# 用 2.9.x 稳定线，2.10 换了一批构造 API，这里没必要跟。
+work = "2.9.1"
+# 重型分离的推理引擎。SCNet 是「模型之外自己做 STFT」的谱域网络，
+# ONNX Runtime 只负责把图跑起来，13 MB 的 int8 权重经它加载。
+onnxruntime = "1.31.1"
 # 二维码编码：把网易云扫码登录的 qrUrl 编成位图（纯 Java，无 Android 依赖）。
 zxing = "3.5.3"
 junit = "4.13.2"
@@ -44,6 +53,11 @@ androidx-media3-session = { module = "androidx.media3:media3-session", version.r
 androidx-media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
 androidx-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
+androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
+androidx-room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
+androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
+androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
+onnxruntime-android = { module = "com.microsoft.onnxruntime:onnxruntime-android", version.ref = "onnxruntime" }
 
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 

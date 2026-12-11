@@ -71,7 +71,11 @@ fun StorageExtras(
     val cacheStats by cacheViewModel.stats.collectAsStateWithLifecycle()
     val clearing by cacheViewModel.clearing.collectAsStateWithLifecycle()
     val lastCleared by cacheViewModel.lastCleared.collectAsStateWithLifecycle()
+    val featureStats by cacheViewModel.featureStats.collectAsStateWithLifecycle()
+    val featureClearing by cacheViewModel.featureClearing.collectAsStateWithLifecycle()
+    val featureCleared by cacheViewModel.featureCleared.collectAsStateWithLifecycle()
     var confirmingClear by remember { mutableStateOf(false) }
+    var confirmingFeatureClear by remember { mutableStateOf(false) }
 
     // 每次打开存储页都重算：用户可能刚从播放页退回来，缓存数已经变了。
     LaunchedEffect(Unit) { cacheViewModel.refresh() }
@@ -143,6 +147,74 @@ fun StorageExtras(
         lastCleared?.takeIf { it.songs > 0 }?.let { cleared ->
             Text(
                 text = "已清除 ${cleared.songs} 首，释放 ${formatBytes(cleared.bytes)}",
+                color = colors.textTertiary,
+                fontSize = FoliaType.tag,
+                modifier = Modifier.padding(horizontal = FoliaSpacing.sm, vertical = 6.dp),
+            )
+        }
+    }
+
+    FoliaSettingsGroup(title = "音轨分析数据") {
+        FoliaSettingRow(
+            title = "已分析曲目",
+            subtitle = buildString {
+                append("过渡靠它对齐鼓点、跳过首尾静音、判断低频厚不厚；没分析过的曲子会退化为固定时长")
+                val s = featureStats
+                if (s != null && s.separated > 0) append("；其中 ${s.separated} 首做过四轨分离")
+            },
+            first = true,
+        ) {
+            val s = featureStats
+            Text(
+                text = when {
+                    s == null -> "统计中…"
+                    s.isEmpty -> "暂无"
+                    else -> "${s.tracks} 首中 ${s.analyzed} 首 · ${formatBytes(s.bytes)}"
+                },
+                color = colors.textTertiary,
+                fontSize = FoliaType.tag,
+            )
+        }
+        FoliaSettingRow(
+            title = "清除分析数据",
+            subtitle = when {
+                featureClearing -> "正在删除…"
+                confirmingFeatureClear -> "删除后不可恢复；下次播放会重新分析，首播时过渡会退化为固定时长"
+                else -> "只删 BPM / 拍点 / 静音 / 分离结果，不动歌本身与在线缓存"
+            },
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+            ) {
+                if (confirmingFeatureClear) {
+                    FoliaTextButton(
+                        text = "取消",
+                        color = colors.textSecondary,
+                        onClick = { confirmingFeatureClear = false },
+                    )
+                    FoliaTextButton(
+                        text = "确认",
+                        color = colors.accent,
+                        onClick = {
+                            confirmingFeatureClear = false
+                            cacheViewModel.clearFeatures()
+                        },
+                    )
+                } else {
+                    FoliaTextButton(
+                        text = if (featureClearing) "清除中" else "清除",
+                        enabled = !featureClearing && (featureStats?.isEmpty == false),
+                        onClick = { confirmingFeatureClear = true },
+                    )
+                }
+            }
+        }
+        featureCleared?.takeIf { !it.isEmpty }?.let { cleared ->
+            Text(
+                // 补一句「正在重新分析」：清完会立刻重排任务，统计里的曲目数很快又涨回来，
+                // 不说明的话用户会以为「清了但没清掉」。
+                text = "已清除 ${cleared.tracks} 首的分析结果，释放 ${formatBytes(cleared.bytes)}；正在重新分析",
                 color = colors.textTertiary,
                 fontSize = FoliaType.tag,
                 modifier = Modifier.padding(horizontal = FoliaSpacing.sm, vertical = 6.dp),

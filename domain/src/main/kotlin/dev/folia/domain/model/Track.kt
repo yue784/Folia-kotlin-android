@@ -38,4 +38,13 @@ data class Track(
 ) {
     val displaySubtitle: String
         get() = if (artist.isBlank()) album else artist
+
+    /**
+     * 持久化用的稳定标识（见 [StableTrackId]）。
+     *
+     * 分析结果（Room 主键）、跨应用特征契约都按它索引，**不要**再用 [id] 做持久化 key：
+     * 本地曲目的 [id] 会随媒体库重建而重排。
+     */
+    val stableId: String
+        get() = StableTrackId.of(id, uri, durationMs)
 }

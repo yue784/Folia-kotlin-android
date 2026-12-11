@@ -11,6 +11,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -48,6 +52,9 @@ class EncryptedAudioCache(
     private val baseDir = File(context.cacheDir, DIR_NAME)
     private val keys = AudioCacheKeys(context)
 
+    /** 文件名 → 来源。见 [CacheOriginIndex] 的说明：摘要不可逆，必须旁存一份。 */
+    private val origins = CacheOriginIndex(context)
+
     /**
      * 当前密钥代际的目录（`online-audio/<dek 指纹>`）。
      *
@@ -67,6 +74,25 @@ class EncryptedAudioCache(
 
     /** 同一首正在下载时不要重复发起（点了两次、上一首/下一首来回切都会走到这里）。 */
     private val inFlight = ConcurrentHashMap<String, Job>()
+
+    /**
+     * 「某首刚刚完整落盘」的事件流，供离线分析调度器订阅。
+     *
+     * `extraBufferCapacity` + `DROP_OLDEST`：订阅方（WorkManager 投递）偶尔会慢一拍，
+     * 但不能反过来把下载协程挂住——缓存是播放路径上的副产物，绝不能被分析拖慢。
+     * 丢掉一条的代价只是「这首等下次播放再触发」，可接受。
+     */
+    private val _storedAudio = MutableSharedFlow<CachedAudioReady>(
+        replay = 0,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /**
+     * 缓存完整落盘事件。只覆盖**本进程内新下载完成**的文件；
+     * 进程重启前就已在磁盘上的旧缓存不会补发（需要在启动时另做一次扫描补偿）。
+     */
+    val storedAudio: SharedFlow<CachedAudioReady> = _storedAudio.asSharedFlow()
 
     /**
      * 缓存总开关（设置 → 存储 → 启用媒体缓存，默认开）。
@@ -125,6 +151,42 @@ class EncryptedAudioCache(
     }
 
     /**
+     * 补记缓存文件的来源。
+     *
+     * 用途只有一个：**本版本之前下载的旧缓存**没有索引记录，扫描时认不出是哪首歌。
+     * 播放命中这些文件时顺手补上，下次启动扫描就能接手。幂等，可重复调用。
+     */
+    fun rememberOrigin(fileName: String, providerId: String, mediaId: String) {
+        if (!isSafeName(fileName)) return
+        origins.record(fileName, providerId, mediaId)
+    }
+
+    /**
+     * 磁盘上**所有已知来源**的完整缓存，供启动时补偿扫描（把已下载但没分析过的歌补上）。
+     *
+     * 只返回索引里查得到来源的文件：查不到的多半是本版本之前下载的旧缓存，
+     * 它们既拼不出 trackId 也无法在分析结果里定位——靠播放时 [rememberOrigin]
+     * 逐个补，而不是在这里猜。
+     *
+     * 会顺手清掉索引里指向「文件已不存在」的悬挂记录（用户清了缓存、
+     * 系统回收了 `cacheDir`），避免索引无限膨胀。
+     */
+    fun cachedAudioIndex(): List<CachedAudioReady> {
+        val files = runCatching {
+            root.listFiles()?.filter { it.isFile && isSafeName(it.name) }.orEmpty()
+        }.getOrDefault(emptyList())
+        val present = files.mapTo(HashSet()) { it.name }
+        val recorded = origins.all()
+
+        recorded.keys.filter { it !in present }.forEach { origins.forget(it) }
+
+        return files.mapNotNull { file ->
+            val origin = recorded[file.name] ?: return@mapNotNull null
+            CachedAudioReady(file.name, origin.first, origin.second)
+        }
+    }
+
+    /**
      * 占用统计：`online-audio` 下所有 `.fca`（含旧密钥代际）。
      *
      * 旧代际的密文已解不开、播放时会重新下载，但它们确实占着磁盘，
@@ -151,6 +213,8 @@ class EncryptedAudioCache(
         inFlight.values.forEach { it.cancel() }
         inFlight.clear()
         allCacheFiles().forEach { runCatching { it.delete() } }
+        // 索引与文件同生共死：留着只会让下次扫描把「已删除」误当成「可分析」。
+        origins.clear()
         baseDir.mkdirs()
         AudioCacheStats(songs = 0, bytes = 0L)
     }
@@ -188,6 +252,8 @@ class EncryptedAudioCache(
         fileName: String,
         urlProvider: suspend () -> String?,
         headers: Map<String, String> = emptyMap(),
+        providerId: String? = null,
+        mediaId: String? = null,
     ) {
         if (!enabled) return
         if (!isSafeName(fileName)) return
@@ -201,7 +267,9 @@ class EncryptedAudioCache(
                 scope.launch {
                     try {
                         val url = runCatching { urlProvider() }.getOrNull()
-                        if (!url.isNullOrBlank()) permits.withPermit { store(key, url, headers) }
+                        if (!url.isNullOrBlank()) {
+                            permits.withPermit { store(key, url, headers, providerId, mediaId) }
+                        }
                     } finally {
                         inFlight.remove(key)
                     }
@@ -210,14 +278,21 @@ class EncryptedAudioCache(
         }
     }
 
-    fun storeAsync(fileName: String, url: String, headers: Map<String, String> = emptyMap()) =
-        storeAsync(fileName, { url }, headers)
+    fun storeAsync(
+        fileName: String,
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        providerId: String? = null,
+        mediaId: String? = null,
+    ) = storeAsync(fileName, { url }, headers, providerId, mediaId)
 
     /** 下载 + 加密写入。返回是否落盘成功（失败不抛，缓存失败不该影响播放）。 */
     suspend fun store(
         fileName: String,
         url: String,
         headers: Map<String, String> = emptyMap(),
+        providerId: String? = null,
+        mediaId: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         // 排队期间用户可能刚把开关关掉：落地前再看一眼。
         if (!enabled) return@withContext false
@@ -283,6 +358,15 @@ class EncryptedAudioCache(
             target.setLastModified(System.currentTimeMillis())
             purgeStaleParts()
             purgeForeignNames()
+            // rename 之后才通知：此刻文件已经是完整密文、写入流已关闭，
+            // 订阅方（离线分析）可以安全地打开它。缺 providerId/mediaId 时不发，
+            // 因为没有它们拼不出 trackId，分析结果无处可存。
+            if (providerId != null && mediaId != null) {
+                // 先落索引再发事件：订阅方接到事件后可能立刻扫描磁盘，
+                // 索引晚一步写入会让它看不到这份刚下完的文件。
+                origins.record(fileName, providerId, mediaId)
+                _storedAudio.emit(CachedAudioReady(fileName, providerId, mediaId))
+            }
             true
         } catch (_: Exception) {
             partial.delete()

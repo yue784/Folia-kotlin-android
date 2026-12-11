@@ -1,0 +1,226 @@
+package dev.folia.data.analysis
+
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import dev.folia.domain.crypto.CtrCipher
+import dev.folia.domain.repository.AudioKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteOrder
+import kotlin.coroutines.coroutineContext
+
+/**
+ * 把缓存的**密文** `.fca` 解成单声道 PCM 浮点样本，流式喂给分析器。
+ *
+ * 三步，缺一不可：
+ *  1. **解密**：`.fca` 是 AES-256-CTR 密文，`MediaExtractor` 直接读会当成垃圾。
+ *     CTR 允许从任意位置起解，但这里从头解一遍即可。
+ *  2. **解码**：解密得到的是原始容器字节（mp3 / flac / aac …），还要过
+ *     `MediaExtractor` + `MediaCodec` 才能拿到 PCM。这一步不能省——分析器要的是波形。
+ *  3. **单声道化**：分析只关心节奏与能量，立体声没有额外信息，取各声道均值即可。
+ *
+ * 明文只以**临时文件**形式存在，且只活在这次解码期间：函数返回或异常时都会删掉。
+ * 不把明文常驻成「分析用的中间产物」，是因为那等于在磁盘上留一份可直接播放的音频，
+ * 把加密缓存的意义抵消掉了。
+ */
+class AudioPcmDecoder(
+    private val tempDir: File,
+) {
+
+    /** 解码出来的音频基本信息，用于校验与日志。 */
+    data class Info(
+        val sampleRate: Int,
+        val channels: Int,
+        val estimatedDurationMs: Long,
+    )
+
+    /**
+     * @param encrypted 缓存的密文文件（`cachedFile` 的返回值）。
+     * @param key 该文件的 AES-256 密钥与 IV（`cipherFor` 的返回值）。
+     * @param onSamples 每解出一块 PCM 就回调一次：单声道样本、有效长度（可小于数组长度）、
+     *   以及当前流的采样率。采样率随块一起给，是因为分析器要按它算帧长，
+     *   而它在解码开始前并不知道容器里是 44.1k 还是 48k。回调是挂起函数，
+     *   分析器可以就地消费，整个流程不会把整首歌驻留在内存里。
+     */
+    suspend fun decode(
+        encrypted: File,
+        key: AudioKey,
+        onSamples: suspend (samples: FloatArray, count: Int, sampleRate: Int) -> Unit,
+    ): Info = withContext(Dispatchers.IO) {
+        if (!tempDir.exists() && !tempDir.mkdirs()) {
+            error("无法创建分析临时目录：${tempDir.absolutePath}")
+        }
+        val plain = File(tempDir, "${encrypted.name}.plain")
+        try {
+            decryptTo(encrypted, key, plain)
+            decodeContainer(plain, onSamples)
+        } finally {
+            // 明文用完即删。即使这里删失败（例如被别的进程占用），
+            // 下次启动时 [purgeTemp] 还会再兜一次底。
+            runCatching { plain.delete() }
+        }
+    }
+
+    /** 清掉上一次进程被杀时留下的明文临时文件。 */
+    fun purgeTemp() {
+        runCatching {
+            tempDir.listFiles()?.forEach { if (it.isFile) it.delete() }
+        }
+    }
+
+    private suspend fun decryptTo(source: File, key: AudioKey, target: File) {
+        val cipher = CtrCipher.decryptor(key.key, key.iv, position = 0)
+        source.inputStream().use { input ->
+            FileOutputStream(target).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    val out = cipher.update(buffer, 0, read) ?: continue
+                    if (out.isNotEmpty()) output.write(out)
+                }
+                cipher.doFinal()?.let { if (it.isNotEmpty()) output.write(it) }
+            }
+        }
+    }
+
+    private suspend fun decodeContainer(
+        file: File,
+        onSamples: suspend (samples: FloatArray, count: Int, sampleRate: Int) -> Unit,
+    ): Info {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(file.absolutePath)
+            val trackIndex = (0 until extractor.trackCount).firstOrNull { index ->
+                extractor.getTrackFormat(index)
+                    .getString(MediaFormat.KEY_MIME)
+                    ?.startsWith("audio/") == true
+            } ?: error("缓存文件里没有音频轨")
+
+            val format = extractor.getTrackFormat(trackIndex)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: error("音频轨缺少 MIME")
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                format.getLong(MediaFormat.KEY_DURATION)
+            } else {
+                0L
+            }
+
+            extractor.selectTrack(trackIndex)
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var pcmFloat = false
+
+            while (!outputDone) {
+                coroutineContext.ensureActive()
+
+                if (!inputDone) {
+                    val inIndex = codec.dequeueInputBuffer(TIMEOUT_US)
+                    if (inIndex >= 0) {
+                        val input = codec.getInputBuffer(inIndex) ?: continue
+                        input.clear()
+                        val size = extractor.readSampleData(input, 0)
+                        if (size < 0) {
+                            codec.queueInputBuffer(
+                                inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                            )
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                when (val outIndex = codec.dequeueOutputBuffer(info, TIMEOUT_US)) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val outFormat = codec.outputFormat
+                        sampleRate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        channels = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                            .coerceAtLeast(1)
+                        pcmFloat = outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                            outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) ==
+                            android.media.AudioFormat.ENCODING_PCM_FLOAT
+                    }
+
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+
+                    else -> if (outIndex >= 0) {
+                        val output = codec.getOutputBuffer(outIndex)
+                        if (output != null && info.size > 0) {
+                            output.position(info.offset)
+                            output.limit(info.offset + info.size)
+                            val mono = if (pcmFloat) {
+                                toMonoFloat(output, channels)
+                            } else {
+                                toMono16(output, channels)
+                            }
+                            if (mono.isNotEmpty()) onSamples(mono, mono.size, sampleRate)
+                        }
+                        codec.releaseOutputBuffer(outIndex, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            outputDone = true
+                        }
+                    }
+                }
+            }
+
+            return Info(
+                sampleRate = sampleRate,
+                channels = channels,
+                estimatedDurationMs = if (durationUs > 0) durationUs / 1000 else 0L,
+            )
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun toMono16(buffer: java.nio.ByteBuffer, channels: Int): FloatArray {
+        val shorts = buffer.order(ByteOrder.nativeOrder()).asShortBuffer()
+        val frames = shorts.remaining() / channels
+        if (frames <= 0) return FloatArray(0)
+        val out = FloatArray(frames)
+        for (frame in 0 until frames) {
+            var sum = 0f
+            for (c in 0 until channels) {
+                sum += shorts.get() / 32768f
+            }
+            out[frame] = sum / channels
+        }
+        return out
+    }
+
+    private fun toMonoFloat(buffer: java.nio.ByteBuffer, channels: Int): FloatArray {
+        val floats = buffer.order(ByteOrder.nativeOrder()).asFloatBuffer()
+        val frames = floats.remaining() / channels
+        if (frames <= 0) return FloatArray(0)
+        val out = FloatArray(frames)
+        for (frame in 0 until frames) {
+            var sum = 0f
+            for (c in 0 until channels) {
+                sum += floats.get()
+            }
+            out[frame] = sum / channels
+        }
+        return out
+    }
+
+    private companion object {
+        /** 10 ms：够长，不至于空转；够短，EOS 时不会白等一秒。 */
+        const val TIMEOUT_US = 10_000L
+    }
+}

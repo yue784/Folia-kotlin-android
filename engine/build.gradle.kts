@@ -34,3 +34,11 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
+android {
+    // 单元测试里 media3 会碰到 android.util.Log 之类的空桩；返回默认值即可，
+    // 这里测的是 DSP 的算术，不依赖任何 Android 运行时行为。
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+}

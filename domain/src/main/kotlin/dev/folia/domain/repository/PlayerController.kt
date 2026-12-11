@@ -69,5 +69,13 @@ interface PlayerController {
      */
     fun dumpDiagnostics(): String = ""
 
+    /**
+     * 用户清空了「音轨分析数据」。
+     *
+     * 实现必须丢弃内存里的特征索引：库已经空了，若仍拿旧 BPM/静音值去做对齐与裁剪，
+     * 用户会觉得「清除了但没有任何变化」。默认空实现，假件不必关心。
+     */
+    fun onAnalysisCacheCleared() {}
+
     fun release()
 }

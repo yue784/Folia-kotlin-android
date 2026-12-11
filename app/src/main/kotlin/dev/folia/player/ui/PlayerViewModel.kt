@@ -8,6 +8,8 @@ import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
+import dev.folia.domain.model.RealtimeFeatureSource
+import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.Playlist
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
@@ -68,9 +70,24 @@ class PlayerViewModel @Inject constructor(
     private val settings: SettingsRepository,
     /** 私人 FM 要按平台现要歌（推荐接口在数据层，由门面统一补封面 / 吞单平台失败）。 */
     private val online: OnlineMusicFacade,
+    /** 实时频谱（智能动感）：只在播放页可见时采样。 */
+    private val realtime: RealtimeFeatureSource,
 ) : ViewModel() {
 
     val snapshot: StateFlow<PlaybackSnapshot> = player.snapshot
+
+    /** 律动视效的输入；没在看播放页时恒为静音。 */
+    val realtimeFrame: StateFlow<RealtimeFrame> = realtime.frames
+
+    /**
+     * 播放页进入/离开时调用。
+     *
+     * 显式开关而不是「有订阅就采」：StateFlow 的订阅者数量在 Compose 里很难精确
+     * 对应「页面是否可见」（预览、重组都会短暂订阅），用生命周期直接控更可靠。
+     */
+    fun setBeatVisualizerActive(active: Boolean) {
+        realtime.setSamplingEnabled(active)
+    }
 
     /** 只读队列镜像（来自 QueueController）。 */
     val queue: StateFlow<List<Track>> = queueController.queue

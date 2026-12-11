@@ -1,0 +1,200 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 2,
+    "identityHash": "a6209128282abc21bd65a32d303789f8",
+    "entities": [
+      {
+        "tableName": "track_feature_profile",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`trackId` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `album` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `schemaVersion` INTEGER NOT NULL, `timelineBase` TEXT NOT NULL, `updatedAtMs` INTEGER NOT NULL, `dspStatus` TEXT NOT NULL, `bpm` REAL NOT NULL, `beatGridMsJson` TEXT NOT NULL, `downbeatsMsJson` TEXT NOT NULL, `replayGainDb` REAL NOT NULL, `integratedLufs` REAL NOT NULL, `headSilenceMs` INTEGER NOT NULL DEFAULT 0, `tailSilenceMs` INTEGER NOT NULL DEFAULT 0, `silenceAnalyzed` INTEGER NOT NULL DEFAULT 0, `vadStatus` TEXT NOT NULL, `vocalRangesJson` TEXT NOT NULL, `heavyStatus` TEXT NOT NULL, `drumHitsJson` TEXT NOT NULL, `vocalEnergyCurveJson` TEXT NOT NULL, `bassActive` INTEGER NOT NULL, `heavyAttempts` INTEGER NOT NULL, `heavyLastError` TEXT NOT NULL, PRIMARY KEY(`trackId`))",
+        "fields": [
+          {
+            "fieldPath": "trackId",
+            "columnName": "trackId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "artist",
+            "columnName": "artist",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "album",
+            "columnName": "album",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "durationMs",
+            "columnName": "durationMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "columnName": "schemaVersion",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "timelineBase",
+            "columnName": "timelineBase",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dspStatus",
+            "columnName": "dspStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bpm",
+            "columnName": "bpm",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "beatGridMsJson",
+            "columnName": "beatGridMsJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "downbeatsMsJson",
+            "columnName": "downbeatsMsJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "replayGainDb",
+            "columnName": "replayGainDb",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "integratedLufs",
+            "columnName": "integratedLufs",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "headSilenceMs",
+            "columnName": "headSilenceMs",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "tailSilenceMs",
+            "columnName": "tailSilenceMs",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "silenceAnalyzed",
+            "columnName": "silenceAnalyzed",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "vadStatus",
+            "columnName": "vadStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "vocalRangesJson",
+            "columnName": "vocalRangesJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "heavyStatus",
+            "columnName": "heavyStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "drumHitsJson",
+            "columnName": "drumHitsJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "vocalEnergyCurveJson",
+            "columnName": "vocalEnergyCurveJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bassActive",
+            "columnName": "bassActive",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "heavyAttempts",
+            "columnName": "heavyAttempts",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "heavyLastError",
+            "columnName": "heavyLastError",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "trackId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_track_feature_profile_heavyStatus_updatedAtMs",
+            "unique": false,
+            "columnNames": [
+              "heavyStatus",
+              "updatedAtMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_track_feature_profile_heavyStatus_updatedAtMs` ON `${TABLE_NAME}` (`heavyStatus`, `updatedAtMs`)"
+          },
+          {
+            "name": "index_track_feature_profile_title_artist",
+            "unique": false,
+            "columnNames": [
+              "title",
+              "artist"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_track_feature_profile_title_artist` ON `${TABLE_NAME}` (`title`, `artist`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'a6209128282abc21bd65a32d303789f8')"
+    ]
+  }
+}

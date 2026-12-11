@@ -18,6 +18,17 @@ interface QueueController {
     fun insertNext(track: Track)
 
     /**
+     * 直接切到队列里的第 [index] 首并开始播放。
+     *
+     * 和「连按 next 直到落点」的区别：这是一次精确定位，中间不会经过其它曲目，
+     * 也不会触发它们各自的解析/解码。外部遥控（跳到用户点的那一行）必须走这个入口，
+     * 靠 [PlayerController.next] 连发既不准也会在解析失败的曲目上卡住。
+     *
+     * [index] 越界时忽略（不抛异常）：遥控端拿到的队列可能已经过期一秒。
+     */
+    fun playAt(index: Int)
+
+    /**
      * 追加到队尾（「加入队列」，对应 sonnet `addAllToQueue`）。
      * 队列为空时装载第一首但不自动播（保持"加了不抢播"的语义）。
      */
