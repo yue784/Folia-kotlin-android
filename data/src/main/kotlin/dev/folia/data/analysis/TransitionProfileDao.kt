@@ -40,13 +40,24 @@ interface TransitionProfileDao {
     )
     suspend fun refreshMeta(trackId: String, title: String, artist: String, album: String, durationMs: Long)
 
+    /**
+     * 写轻量段。**节拍三列有「模型优先」不变量**：
+     *
+     * 新曲的轻量 Worker 与重型 Worker 可能并发，重型在解码后立刻跑模型节拍（P1「先拍后分」），
+     * 有可能比轻量更早写完。如果这里无条件覆盖 bpm / 网格，模型的真拍点会被 BeatTracker 的
+     * 等间隔格盖掉，而 beatSource 还留着 MODEL——数据自相矛盾。
+     *
+     * 所以：只要当前行已经是 MODEL，就保留其 bpm 与网格；否则写轻量结果并标记来源。
+     * SQLite 的 SET 全部基于旧行求值，后面对的 `beatSource` 判断读到的仍是旧值，安全。
+     */
     @Query(
         """
         UPDATE track_feature_profile SET
             dspStatus = :status,
-            bpm = :bpm,
-            beatGridMsJson = :beatGrid,
-            downbeatsMsJson = :downbeats,
+            bpm = CASE WHEN beatSource = 'MODEL' THEN bpm ELSE :bpm END,
+            beatGridMsJson = CASE WHEN beatSource = 'MODEL' THEN beatGridMsJson ELSE :beatGrid END,
+            downbeatsMsJson = CASE WHEN beatSource = 'MODEL' THEN downbeatsMsJson ELSE :downbeats END,
+            beatSource = CASE WHEN beatSource = 'MODEL' THEN 'MODEL' ELSE 'TRACKER_FALLBACK' END,
             replayGainDb = :replayGainDb,
             integratedLufs = :integratedLufs,
             headSilenceMs = :headSilenceMs,
@@ -80,6 +91,67 @@ interface TransitionProfileDao {
         """,
     )
     suspend fun updateVad(trackId: String, status: String, ranges: String, now: Long): Int
+
+    /**
+     * 模型节拍的单段更新（P1）：只碰 bpm / 拍网格 / 重拍 / 来源三列，
+     * 不动轻量层的响度/静音/VAD。与 [updateDsp] 并发写同一行也不会互相覆盖。
+     */
+    @Query(
+        """
+        UPDATE track_feature_profile SET
+            bpm = :bpm,
+            beatGridMsJson = :beats,
+            downbeatsMsJson = :downbeats,
+            beatSource = :source,
+            beatConfidence = :confidence,
+            beatMeter = :meter,
+            beatStatus = :status,
+            updatedAtMs = :now
+        WHERE trackId = :trackId
+        """,
+    )
+    suspend fun updateBeat(
+        trackId: String,
+        bpm: Float,
+        beats: String,
+        downbeats: String,
+        source: String,
+        confidence: Float,
+        meter: Int,
+        status: String,
+        now: Long,
+    ): Int
+
+    /** 节拍段失败：只改状态，**不动** bpm/网格——轻量层的兜底网格还要继续用。 */
+    @Query(
+        """
+        UPDATE track_feature_profile SET beatStatus = 'FAILED', updatedAtMs = :now
+        WHERE trackId = :trackId
+        """,
+    )
+    suspend fun markBeatFailed(trackId: String, now: Long): Int
+
+    /** 原子抢占节拍任务：只有 PENDING 才归本次跑。 */
+    @Query(
+        """
+        UPDATE track_feature_profile SET beatStatus = 'PROCESSING', updatedAtMs = :now
+        WHERE trackId = :trackId AND beatStatus = 'PENDING'
+        """,
+    )
+    suspend fun claimBeat(trackId: String, now: Long): Int
+
+    /** 取消（Worker 被杀）时把抢占退回 PENDING，**不动**已有网格。 */
+    @Query(
+        """
+        UPDATE track_feature_profile SET beatStatus = 'PENDING', updatedAtMs = :now
+        WHERE trackId = :trackId AND beatStatus = 'PROCESSING'
+        """,
+    )
+    suspend fun releaseBeat(trackId: String, now: Long): Int
+
+    /** 节拍段状态；null = 连行都没有（还没建骨架），等同于需要分析。 */
+    @Query("SELECT beatStatus FROM track_feature_profile WHERE trackId = :trackId")
+    suspend fun beatStatusOf(trackId: String): String?
 
     @Query(
         """
@@ -148,6 +220,7 @@ interface TransitionProfileDao {
             vadStatus = 'PENDING', vocalRangesJson = '[]',
             heavyStatus = 'PENDING', drumHitsJson = '[]', vocalEnergyCurveJson = '[]',
             bassActive = 0, heavyAttempts = 0, heavyLastError = '',
+            beatSource = 'NONE', beatMeter = 0, beatConfidence = 0, beatStatus = 'PENDING',
             updatedAtMs = :now
         WHERE trackId = :trackId
         """,
@@ -165,11 +238,25 @@ interface TransitionProfileDao {
     @Query("SELECT COUNT(*) FROM track_feature_profile")
     suspend fun count(): Int
 
-    /** 轻量段完成数：有这一行，过渡才谈得上「对齐拍点、跳静音」。 */
-    @Query("SELECT COUNT(*) FROM track_feature_profile WHERE dspStatus = 'COMPLETED'")
+    /**
+     * 「有可用过渡特征」的曲目数。
+     *
+     * 两个来源都算：轻量段完成（BPM / 静音 / VAD），或模型拍点完成。
+     * 本地曲目只会走后者（它们不进加密缓存，没有轻量段），只数 dspStatus 会永远显示 0。
+     */
+    @Query(
+        """
+        SELECT COUNT(*) FROM track_feature_profile
+        WHERE dspStatus = 'COMPLETED' OR beatStatus = 'COMPLETED'
+        """,
+    )
     suspend fun analyzedCount(): Int
 
     /** 重型分离完成数：最有价值，也最慢最耗电的一段。 */
     @Query("SELECT COUNT(*) FROM track_feature_profile WHERE heavyStatus = 'COMPLETED'")
     suspend fun separatedCount(): Int
+
+    /** 有模型拍点的曲目数：智能过渡的对拍依据，独立于轻/重型状态。 */
+    @Query("SELECT COUNT(*) FROM track_feature_profile WHERE beatSource = 'MODEL'")
+    suspend fun beatReadyCount(): Int
 }

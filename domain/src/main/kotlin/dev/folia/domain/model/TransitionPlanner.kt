@@ -26,6 +26,8 @@ data class TrackTiming(
      * 两股低频叠成糊，这是最需要避开的一种接缝。
      */
     val bassActive: Boolean = false,
+    /** 拍网格来源（P4）：MODEL / TRACKER_FALLBACK / NONE。默认 NONE 保证旧调用点兼容。 */
+    val beatSource: dev.folia.domain.analysis.BeatSource = dev.folia.domain.analysis.BeatSource.NONE,
 ) {
     val beatMs: Float get() = if (bpm > 0f) 60_000f / bpm else 0f
     val hasBeat: Boolean get() = bpm > 0f && beatGridMs.isNotEmpty()
@@ -256,6 +258,39 @@ object TransitionPlanner {
         while (ratio >= 2f) ratio /= 2f
         while (ratio < 1f) ratio *= 2f
         return abs(ratio - 1f) <= PERIOD_TOLERANCE
+    }
+
+    /**
+     * 逐段拍长比对（P3）：判断两首曲子的节拍是否可比，支持变速。
+     *
+     * 与 [periodsCompatible]（单一 BPM 比值）的区别：这里对两份真实拍网格各自取
+     * 「相邻间隔的中位数」再比。变速曲的全局 bpm 只是均值，会把 120→128 的曲子
+     * 压成一个数，和 124 BPM 的常速曲比不出差异；逐段中位数则反映主导拍速。
+     *
+     * 仍是 1:1 / 2:1 两种关系（DJ 混音唯一不打架的组合），容忍度同 [PERIOD_TOLERANCE]。
+     * 网格太短（< 4 拍）返回 false——数据不足以判断。
+     */
+    fun periodsCompatibleByGrid(a: List<Long>, b: List<Long>): Boolean {
+        val ma = medianGap(a)
+        val mb = medianGap(b)
+        if (ma <= 0f || mb <= 0f) return false
+        var ratio = ma / mb
+        while (ratio >= 2f) ratio /= 2f
+        while (ratio < 1f) ratio *= 2f
+        return abs(ratio - 1f) <= PERIOD_TOLERANCE
+    }
+
+    /** 相邻拍间隔的中位数；不足 4 拍返回 0。 */
+    private fun medianGap(beats: List<Long>): Float {
+        if (beats.size < 4) return 0f
+        val gaps = ArrayList<Float>(beats.size - 1)
+        for (i in 1 until beats.size) {
+            val d = (beats[i] - beats[i - 1]).toFloat()
+            if (d > 0f) gaps.add(d)
+        }
+        if (gaps.isEmpty()) return 0f
+        gaps.sort()
+        return gaps[gaps.size / 2]
     }
 
     /** 二分找第一个 >= [target] 的位置。 */

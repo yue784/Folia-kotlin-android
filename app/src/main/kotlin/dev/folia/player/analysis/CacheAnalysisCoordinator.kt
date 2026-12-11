@@ -1,5 +1,6 @@
 package dev.folia.player.analysis
 
+import dev.folia.data.analysis.BeatAnalysisRequest
 import dev.folia.data.analysis.FeatureAnalysisScheduler
 import dev.folia.data.online.EncryptedAudioCache
 import dev.folia.player.di.ApplicationScope
@@ -40,6 +41,8 @@ class CacheAnalysisCoordinator @Inject constructor(
                 // 重型任务也一起投：它带 Wi-Fi 约束，不会立刻跑，
                 // 但需要提前排进队列——否则用户拔掉 Wi-Fi 的瞬间就再也不会被安排。
                 scheduler.enqueueHeavy(ready.trackId, ready.fileName)
+                // 节拍独立投递：没有网络约束，Wi-Fi 没连上也能先把拍点算出来。
+                scheduler.enqueueBeat(BeatAnalysisRequest(ready.trackId, fileName = ready.fileName))
             }
         }
         scope.launch { scanExisting() }
@@ -69,6 +72,7 @@ class CacheAnalysisCoordinator @Inject constructor(
             // 单次投递失败（WorkManager 未初始化等）不该让后面的全部放弃。
             runCatching { scheduler.enqueueLightweight(item.trackId, item.fileName) }
             runCatching { scheduler.enqueueHeavy(item.trackId, item.fileName) }
+            runCatching { scheduler.enqueueBeat(BeatAnalysisRequest(item.trackId, fileName = item.fileName)) }
         }
     }
 

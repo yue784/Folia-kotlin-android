@@ -228,6 +228,37 @@ class TransitionPlannerTest {
     }
 
     @Test
+    fun `P3_模型式非等间隔重拍可用于入口对齐`() {
+        // 模型的 downbeat 是真实检测值，可能与等间隔偏离几十毫秒。
+        // 120 BPM 名义拍长 500 ms，重拍在 4000/8000/12000（允许 ±几十 ms 抖动）。
+        val from = timing(durationMs = 200_000, bpm = 120f)
+        val to = timing(
+            durationMs = 200_000,
+            bpm = 120f,
+            headMs = 3_000,
+            downbeatOverride = listOf(0L, 3_980L, 8_010L, 12_020L),
+        )
+        val plan = TransitionPlanner.plan(
+            TransitionPlanner.Input(from = from, to = to, requestedFadeMs = 5_000)
+        )
+        // 入口应吸到 3980（第一个不早于 head=3000 的重拍），而不是名义的 4000。
+        assertEquals(3_980L, plan.inStartMs)
+        assertTrue(plan.entryAligned)
+    }
+
+    @Test
+    fun `P3_逐段拍长比对识别变速曲同速段`() {
+        // 变速曲：前半 120 BPM（500ms）、后半 128 BPM（469ms）。
+        // 两段各自内部规整，逐段比对应判兼容；全程单一 BPM 的均值会失准。
+        val a = listOf(0L, 500L, 1000L, 1500L, 2000L, 2469L, 2938L, 3407L)
+        val b = listOf(0L, 500L, 1000L, 1500L, 2000L, 2469L, 2938L, 3407L)
+        assertTrue(TransitionPlanner.periodsCompatibleByGrid(a, b))
+        // 明显不同速的两段应判不兼容。
+        val c = listOf(0L, 333L, 666L, 999L, 1332L, 1665L, 1998L, 2331L)
+        assertFalse(TransitionPlanner.periodsCompatibleByGrid(a, c))
+    }
+
+    @Test
     fun `窗口放不下时整体判为不可用`() {
         val plan = TransitionPlanner.plan(
             TransitionPlanner.Input(

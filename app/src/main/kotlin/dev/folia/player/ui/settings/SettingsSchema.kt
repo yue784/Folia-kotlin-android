@@ -264,7 +264,8 @@ object SettingsSchema {
         specs = listOf(
             toggle(
                 "automix_enabled", "无缝过渡", false,
-                subtitle = "曲末提前叠入下一首，按下面的模式交接；关闭则直接切换",
+                subtitle = "曲末提前叠入下一首，按下面的模式交接；关闭则直接切换。" +
+                    "第一次播放的曲子会先跑一次节拍分析（一首约一分钟），跑完接缝才谈得上对拍",
             ),
             select(
                 "transition_mode", "过渡模式", "auto",
@@ -287,18 +288,23 @@ object SettingsSchema {
                 ),
                 subtitle = "智能＝按两首的 BPM 差、拍网格、首尾静音、低频活跃度现挑手法，并避开上一次用过的；" +
                     "其余是固定手法：频谱类改音色，节奏类改律动——拍点检测不准的曲子会退化成普通淡化",
+                // 总开关关着时这一行整体不出现：以前它始终可见，选了「智能过渡」也没有任何
+                // 声音变化，看起来像坏了，其实是「无缝过渡」没打开。
+                visible = { isOn(it, "automix_enabled") },
             ),
             slider(
                 "crossfade_max_seconds", "淡入淡出时长", 5f, 1f, 25f, unit = "s",
                 // 自动混音固定至少 8 拍、硬切固定 30 ms，这两档下时长没有意义。
                 visible = {
-                    it["transition_mode"] != "automix" && it["transition_mode"] != "cut"
+                    isOn(it, "automix_enabled") &&
+                        it["transition_mode"] != "automix" && it["transition_mode"] != "cut"
                 },
                 subtitle = "重叠时长（自动取整拍）；整首短于这个长度的曲子不淡化，播完直接切",
             ),
             toggle(
                 "beat_match", "节拍对齐", true,
                 subtitle = "把下一首的入口对齐到它自己的小节头，两首的鼓点才不会互相踩；拍点检测失败的曲子自动跳过",
+                visible = { isOn(it, "automix_enabled") },
             ),
             toggle("transition_performance", "过渡性能模式", false),
             toggle("transition_animation_ring", "过渡环形动画", false,

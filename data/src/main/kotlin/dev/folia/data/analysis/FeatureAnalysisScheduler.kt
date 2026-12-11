@@ -93,6 +93,45 @@ class FeatureAnalysisScheduler(
     }
 
     /**
+     * 投递一首歌的**模型节拍**（P1 独立链）。
+     *
+     * 约束只留 `requiresBatteryNotLow`：这一条链不联网、只读本地文件，单首几十秒，
+     * 没有任何理由等 Wi-Fi。以前它寄生在 SCNet 的重型任务里，结果是「没连 Wi-Fi 就
+     * 永远没有拍点」，智能过渡跟着一起废掉。
+     *
+     * 输入二选一：在线曲目给 [BeatAnalysisRequest.fileName]（加密缓存），
+     * 本地曲目给 [BeatAnalysisRequest.uri]（content://）。
+     */
+    fun enqueueBeat(request: BeatAnalysisRequest) {
+        // 只有一个来源会存在：null 不写进 Data，避免下游分不清「没传」和「传了空」。
+        val builder = androidx.work.Data.Builder()
+            .putString(BeatAnalysisWorker.KEY_TRACK_ID, request.trackId)
+            .putString(BeatAnalysisWorker.KEY_TITLE, request.title)
+            .putString(BeatAnalysisWorker.KEY_ARTIST, request.artist)
+            .putString(BeatAnalysisWorker.KEY_ALBUM, request.album)
+            .putLong(BeatAnalysisWorker.KEY_DURATION_MS, request.durationMs)
+        request.fileName?.let { builder.putString(BeatAnalysisWorker.KEY_FILE_NAME, it) }
+        request.uri?.let { builder.putString(BeatAnalysisWorker.KEY_URI, it) }
+        val data = builder.build()
+        val work = OneTimeWorkRequestBuilder<BeatAnalysisWorker>()
+            .setInputData(data)
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiresBatteryNotLow(true)
+                    .build(),
+            )
+            // 失败不重试：解码不了就是解码不了，重试只是多烧几分钟电。
+            .addTag(TAG_BEAT)
+            .build()
+
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "beat-${request.trackId}",
+            ExistingWorkPolicy.KEEP,
+            work,
+        )
+    }
+
+    /**
      * 取消所有排队中与正在跑的分析。
      *
      * 用户清空分析数据时必须调：Worker 手上已经拿到 trackId，删库后它跑完仍会
@@ -102,10 +141,28 @@ class FeatureAnalysisScheduler(
         val manager = WorkManager.getInstance(context)
         manager.cancelAllWorkByTag(TAG_LIGHTWEIGHT)
         manager.cancelAllWorkByTag(TAG_HEAVY)
+        manager.cancelAllWorkByTag(TAG_BEAT)
     }
 
     companion object {
         const val TAG_LIGHTWEIGHT = "folia-lightweight-analysis"
         const val TAG_HEAVY = "folia-heavy-analysis"
+        const val TAG_BEAT = "folia-beat-analysis"
     }
 }
+
+/**
+ * 一次节拍分析请求。
+ *
+ * 两个来源二选一：在线曲目走加密缓存文件（[fileName]），本地曲目直接给 [uri]。
+ * 元信息随请求带上，是为了新曲目能一次建好骨架（否则 `updateBeat` 会更新 0 行）。
+ */
+data class BeatAnalysisRequest(
+    val trackId: String,
+    val fileName: String? = null,
+    val uri: String? = null,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val durationMs: Long = 0L,
+)

@@ -17,12 +17,17 @@ import androidx.room.RoomDatabase
  */
 @Database(
     entities = [TransitionProfileEntity::class],
-    version = 2,
+    version = 4,
     exportSchema = true,
-    // 1→2 只新增三段轻量列：交给 AutoMigration 生成 ALTER TABLE，
-    // 比手写迁移少一处「SQL 与实体脱节」的风险。新增列必须写 defaultValue，
-    // 否则生成器不知道该给已有行填什么。
-    autoMigrations = [AutoMigration(from = 1, to = 2)],
+    // 1→2 新增三段轻量列；2→3 新增模型节拍来源列（beatSource/beatMeter/beatConfidence）；
+    // 3→4 新增节拍任务自己的状态列（beatStatus）。
+    // 都交给 AutoMigration 生成 ALTER TABLE——新增列全部带 defaultValue，
+    // 生成器知道给已有行填什么，旧数据安全退化成「未分析」。
+    autoMigrations = [
+        AutoMigration(from = 1, to = 2),
+        AutoMigration(from = 2, to = 3),
+        AutoMigration(from = 3, to = 4, spec = BeatStatusMigration::class),
+    ],
 )
 abstract class FoliaFeatureDatabase : RoomDatabase() {
 

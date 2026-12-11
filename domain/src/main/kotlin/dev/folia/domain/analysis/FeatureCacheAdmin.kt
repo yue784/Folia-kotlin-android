@@ -12,6 +12,13 @@ data class FeatureCacheStats(
     val analyzed: Int = 0,
     /** 重型分离完成的数量（SCNet 四轨，最有价值也最耗电）。 */
     val separated: Int = 0,
+    /**
+     * 有**模型拍点**的数量（Beat This!，智能过渡真正用来对拍的那一层）。
+     *
+     * 单独一列而不是并进 [analyzed]：本地曲目只跑节拍、不跑轻量/重型，dspStatus
+     * 永远是 PENDING；只看 analyzed 会让用户以为「分析没动」，其实接缝早已对齐。
+     */
+    val beatReady: Int = 0,
     val bytes: Long = 0L,
 ) {
     val isEmpty: Boolean get() = tracks == 0

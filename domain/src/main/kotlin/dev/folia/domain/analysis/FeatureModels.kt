@@ -21,9 +21,15 @@ object TimelineBase {
     const val AUDIO_START_MS: String = "AUDIO_START_MS"
 }
 
-/** 契约版本号。字段增删改语义时 +1，并在读侧按版本丢弃/迁移。 */
+/**
+ * 契约版本号。字段增删改语义时 +1，并在读侧按版本丢弃/迁移。
+ *
+ * v2：引入 Beat This! 模型节拍。bpm / beatGridMs / downbeatsMs 的语义从
+ * 「轻量能量法的等间隔铺格」升级为「模型的逐拍真实检测（可能变速）」；
+ * 读侧据此丢弃 v1 的旧网格并重算，避免把等间隔格当成真拍点。
+ */
 object FeatureSchema {
-    const val CURRENT: Int = 1
+    const val CURRENT: Int = 2
 }
 
 /**
@@ -93,6 +99,15 @@ data class DspFeatures(
      * 也可能是「旧版本没测过」。前者可以放心用，后者必须退化成不裁剪。
      */
     val silenceAnalyzed: Boolean = false,
+    /**
+     * 拍网格来源（P1）：MODEL=模型逐拍检测，TRACKER_FALLBACK=轻量能量法，NONE=未分析。
+     * 消费端据此决定信任级别；默认 NONE 保证旧数据只读到「没来源」时安全退回。
+     */
+    val beatSource: String = "NONE",
+    /** 拍号：0=未知，3/4/5。默认 0 让消费端退回既有假设。 */
+    val beatMeter: Int = 0,
+    /** 网格置信度 0..1；默认 0。 */
+    val beatConfidence: Float = 0f,
 )
 
 /** 轻量段：人声活动时间线（粗粒度兜底，精度到几十毫秒即可）。 */

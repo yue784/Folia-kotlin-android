@@ -28,6 +28,16 @@ data class RealtimeFrame(
      * 而不是持续状态。
      */
     val beat: Boolean = false,
+    /** 对齐到落库网格的逐拍脉冲（P4）；无网格时与 [beat] 等价（FFT 兜底）。 */
+    val onBeat: Boolean = false,
+    /** 对齐到落库网格的重拍脉冲；无网格时常驻 false。 */
+    val onDownbeat: Boolean = false,
+    /** 拍内相位 0..1（0=刚过拍点，1=下一拍前）；无网格时为 0。 */
+    val beatPhase: Float = 0f,
+    /** 当前 BPM；无网格时为 0。 */
+    val bpm: Float = 0f,
+    /** 拍点来源：MODEL / TRACKER_FALLBACK / FFT_FALLBACK / NONE。 */
+    val beatSource: String = "NONE",
 ) {
     /** 低频主导的整体强度，视效最常用的那个数。 */
     val energy: Float get() = maxOf(bass, mid * 0.7f, treble * 0.5f)

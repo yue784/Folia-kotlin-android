@@ -27,6 +27,7 @@ class RoomFeatureCacheAdmin(
             tracks = dao.count(),
             analyzed = dao.analyzedCount(),
             separated = dao.separatedCount(),
+            beatReady = dao.beatReadyCount(),
             bytes = databaseBytes(),
         )
     }

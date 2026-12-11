@@ -158,7 +158,8 @@ fun StorageExtras(
         FoliaSettingRow(
             title = "已分析曲目",
             subtitle = buildString {
-                append("过渡靠它对齐鼓点、跳过首尾静音、判断低频厚不厚；没分析过的曲子会退化为固定时长")
+                append("过渡靠它对齐鼓点、跳过首尾静音、判断低频厚不厚；没分析过的曲子会退化为固定时长。")
+                append("拍点一首约十几秒到半分钟，播到哪首就先算哪首、顺带算后面两首")
                 val s = featureStats
                 if (s != null && s.separated > 0) append("；其中 ${s.separated} 首做过四轨分离")
             },
@@ -169,7 +170,8 @@ fun StorageExtras(
                 text = when {
                     s == null -> "统计中…"
                     s.isEmpty -> "暂无"
-                    else -> "${s.tracks} 首中 ${s.analyzed} 首 · ${formatBytes(s.bytes)}"
+                    else -> "${s.tracks} 首中 ${s.analyzed} 首 · ${formatBytes(s.bytes)}" +
+                        if (s.beatReady > 0) "（${s.beatReady} 首有模型拍点）" else ""
                 },
                 color = colors.textTertiary,
                 fontSize = FoliaType.tag,

@@ -71,6 +71,20 @@ data class TransitionProfileEntity(
     @ColumnInfo(name = "bassActive") val bassActive: Boolean,
     @ColumnInfo(name = "heavyAttempts") val heavyAttempts: Int,
     @ColumnInfo(name = "heavyLastError") val heavyLastError: String,
+
+    // ---- 模型节拍来源（v3 新增）----
+    // 带默认值：AutoMigration 2→3 给已有行填 NONE / 0，语义是「没分析过」。
+    @ColumnInfo(name = "beatSource", defaultValue = "'NONE'") val beatSource: String = "NONE",
+    @ColumnInfo(name = "beatMeter", defaultValue = "0") val beatMeter: Int = 0,
+    @ColumnInfo(name = "beatConfidence", defaultValue = "0") val beatConfidence: Float = 0f,
+    /**
+     * 模型节拍的**独立**进度（v4 新增）。
+     *
+     * 为什么不能借用 heavyStatus：节拍与 SCNet 是两条独立的链——节拍几十秒就能出结果，
+     * SCNet 要几分钟、还要 Wi-Fi。以前节拍寄生在重型 Worker 里，结果是「SCNet 已完成
+     * 的旧曲目永远不再跑节拍」，智能过渡对这些曲子永久退化成固定时长。
+     */
+    @ColumnInfo(name = "beatStatus", defaultValue = "'PENDING'") val beatStatus: String = "PENDING",
 ) {
 
     fun toDomain(): TrackFeatureProfile = TrackFeatureProfile(
@@ -93,6 +107,9 @@ data class TransitionProfileEntity(
             headSilenceMs = headSilenceMs,
             tailSilenceMs = tailSilenceMs,
             silenceAnalyzed = silenceAnalyzed,
+            beatSource = beatSource,
+            beatMeter = beatMeter,
+            beatConfidence = beatConfidence,
         ),
         vad = VadFeatures(
             status = parseStatus(vadStatus),
@@ -146,6 +163,7 @@ data class TransitionProfileEntity(
             bassActive = false,
             heavyAttempts = 0,
             heavyLastError = "",
+            beatStatus = AnalysisStatus.PENDING.name,
         )
     }
 }
