@@ -26,3 +26,10 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 -keep class dev.folia.data.online.lx.LxScriptRuntime$Bridge { *; }
+
+# ONNX Runtime 通过 JNI 回调 Java 层，R8 看不出这些调用方（调用发生在 native 代码里）。
+# 不保留会被改名/裁掉，表现为「Session 创建成功但 run() 抛 UnsatisfiedLinkError」。
+-keep class ai.onnxruntime.** { *; }
+-keepclasseswithmembernames class * {
+    native <methods>;
+}

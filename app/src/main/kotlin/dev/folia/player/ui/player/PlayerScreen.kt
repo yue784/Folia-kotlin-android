@@ -130,6 +130,14 @@ fun PlayerScreen(
     val sleepDeadline by viewModel.sleepDeadline.collectAsStateWithLifecycle()
     val scanning by viewModel.scanning.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
+    // 智能动感：实时频谱。默认开；关闭后连采样都不做（音频线程零额外开销）。
+    val realtimeFrame by viewModel.realtimeFrame.collectAsStateWithLifecycle()
+    val beatVisualizerOn = settings["beat_visualizer"] != "false"
+    // 只在播放页可见时采样：离开页面立刻停，后台不再跑 FFT。
+    DisposableEffect(beatVisualizerOn) {
+        viewModel.setBeatVisualizerActive(beatVisualizerOn)
+        onDispose { viewModel.setBeatVisualizerActive(false) }
+    }
     val accountState by accountViewModel.state.collectAsStateWithLifecycle()
     val themeMode by themeViewModel.mode.collectAsStateWithLifecycle()
     val hudActive by hudViewModel.active.collectAsStateWithLifecycle()
@@ -350,8 +358,20 @@ fun PlayerScreen(
                 .fillMaxSize()
                 .graphicsLayer { scaleX = if (hudActive) -1f else 1f },
         ) {
-            // z-0 视觉层占位（歌词 / 背景后置，契约 17 号 §0）
-            Box(modifier = Modifier.fillMaxSize())
+            // z-0 视觉层（歌词 / 背景后置，契约 17 号 §0）。
+            // 律动条放在这一层：它在 Chrome 与面板之下，不会抢控件的手势与可读性。
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (beatVisualizerOn) {
+                    BeatVisualizer(
+                        frame = realtimeFrame,
+                        color = FoliaTheme.colors.accent,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            // 让开底部胶囊：56 dp 胶囊 + 边距 + 一点呼吸空间。
+                            .padding(bottom = 132.dp, start = 24.dp, end = 24.dp),
+                    )
+                }
+            }
 
             // 点空白关闭面板（在 Chrome 之下、面板之上）
             if (panelOpen) {

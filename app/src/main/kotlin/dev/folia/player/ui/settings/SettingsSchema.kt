@@ -262,22 +262,60 @@ object SettingsSchema {
     private val playback = SettingsPage(
         id = "playback", group = "音乐", title = "播放控制",
         specs = listOf(
-            toggle("automix_enabled", "无缝过渡", false,
-            unavailable = "引擎没有交叉淡化与自动混音，过渡只能硬切"),
-            seg("transition_mode", "过渡模式", "crossfade", opts("crossfade" to "淡入淡出", "automix" to "自动混音"),
-            unavailable = "引擎没有交叉淡化与自动混音，过渡只能硬切"),
+            toggle(
+                "automix_enabled", "无缝过渡", false,
+                subtitle = "曲末提前叠入下一首，按下面的模式交接；关闭则直接切换",
+            ),
+            select(
+                "transition_mode", "过渡模式", "auto",
+                // 十一种模式一行分段控件放不下（每个只剩 30dp，两字标签都会被截），
+                // 改用下拉：菜单里能把名字写全，也能按「智能 / 基础 / 频谱 / 节奏」的顺序扫读。
+                // 下拉宽度上限 240dp，13sp 下约 18 字：标签压到 11 字内才不会截断，
+                // 详细听感交给 subtitle 和构建文档。
+                opts(
+                    "auto" to "智能过渡 · 按分析选",
+                    "crossfade" to "淡入淡出 · 等功率",
+                    "automix" to "自动混音 · 对齐 8 拍",
+                    "filter_sweep" to "滤波扫频 · 旧闷新亮",
+                    "filter_rise" to "反向扫频 · 旧薄新揭",
+                    "bass_swap" to "低频交换 · 只留一路",
+                    "echo_out" to "回声推远 · 一拍延迟",
+                    "gate" to "节奏门控 · 1/8 拍断续",
+                    "drop" to "双曲叠加 · 同响后抽走",
+                    "spin_down" to "减速刹车 · 降速降调",
+                    "cut" to "硬切 · 小节头瞬切",
+                ),
+                subtitle = "智能＝按两首的 BPM 差、拍网格、首尾静音、低频活跃度现挑手法，并避开上一次用过的；" +
+                    "其余是固定手法：频谱类改音色，节奏类改律动——拍点检测不准的曲子会退化成普通淡化",
+            ),
             slider(
                 "crossfade_max_seconds", "淡入淡出时长", 5f, 1f, 25f, unit = "s",
-                visible = { it["transition_mode"] != "automix" },
-                unavailable = "引擎没有交叉淡化，时长无处生效"),
+                // 自动混音固定至少 8 拍、硬切固定 30 ms，这两档下时长没有意义。
+                visible = {
+                    it["transition_mode"] != "automix" && it["transition_mode"] != "cut"
+                },
+                subtitle = "重叠时长（自动取整拍）；整首短于这个长度的曲子不淡化，播完直接切",
+            ),
+            toggle(
+                "beat_match", "节拍对齐", true,
+                subtitle = "把下一首的入口对齐到它自己的小节头，两首的鼓点才不会互相踩；拍点检测失败的曲子自动跳过",
+            ),
             toggle("transition_performance", "过渡性能模式", false),
             toggle("transition_animation_ring", "过渡环形动画", false,
-            unavailable = "过渡动画跟随「自动混音」，引擎未提供过渡，故不适用"),
+            unavailable = "本端没有过渡环形动画层，开关没有作用对象"),
             toggle("transition_animation_card", "过渡卡片动画", false,
-            unavailable = "过渡动画跟随「自动混音」，引擎未提供过渡，故不适用"),
+            unavailable = "本端没有过渡卡片动画层，开关没有作用对象"),
             seg("replay_gain_mode", "响度归一", "auto", opts("off" to "关", "auto" to "自动", "track" to "单曲", "album" to "专辑"),
             unavailable = "曲目没有 ReplayGain 扫描数据，响度归一无法计算"),
             toggle("playback_fade", "播放淡入淡出", true),
+            toggle(
+                "skip_silence", "跳过首尾静音", true,
+                subtitle = "自动略过歌曲开头/结尾的空白段，让过渡真正无缝；未分析过的曲子首次播放可能还不生效",
+            ),
+            toggle(
+                "beat_visualizer", "律动视效", true,
+                subtitle = "播放页底部跟随音乐跳动的频谱条；关闭后不再做实时采样，省一点电",
+            ),
             toggle(
                 "mix_with_other_audio", "与其他音源同时播放", true,
                 subtitle = "别的应用出声（导航、短视频、游戏）时不停音乐；关闭则按系统默认，对方一出声就暂停",
