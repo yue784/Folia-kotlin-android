@@ -46,11 +46,26 @@ enum class AnalysisStatus {
     FAILED,
 }
 
-/** 一次鼓点。`strength` 是 0..1 的相对强度，供视效分级（强鼓点爆发、弱鼓点脉冲）。 */
+/**
+ * 一次鼓点。`strength` 是 0..1 的相对强度，供视效分级（强鼓点爆发、弱鼓点脉冲）。
+ *
+ * [kind]：0=底鼓、1=军鼓、2=踩镲，-1=未分类（旧版本分析出来的行）。
+ * 判据与 Web 侧的 `drumHitPicking.ts` 一致：三条频带（<150 Hz / 150–4000 Hz / >6000 Hz）
+ * 里上升最强的带。消费端（律动视效的仿真鼓面、墨染、涟漪）要按类别分别驱动，
+ * 没有它就只能把每个鼓点都当军鼓处理。
+ */
 data class DrumHit(
     val tMs: Long,
     val strength: Float,
-)
+    val kind: Int = KIND_UNKNOWN,
+) {
+    companion object {
+        const val KIND_UNKNOWN = -1
+        const val KIND_KICK = 0
+        const val KIND_SNARE = 1
+        const val KIND_HAT = 2
+    }
+}
 
 /** 一段人声区间（闭开区间语义：`startMs` 有声，`endMs` 那一刻停止）。 */
 data class VocalRange(

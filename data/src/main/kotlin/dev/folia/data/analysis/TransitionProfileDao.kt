@@ -22,6 +22,56 @@ interface TransitionProfileDao {
     @Query("SELECT * FROM track_feature_profile WHERE trackId = :trackId")
     suspend fun find(trackId: String): TransitionProfileEntity?
 
+    /**
+     * 跨应用反查：对方（Folia Lite）手上只有歌名/歌手/时长，没有我们的 trackId。
+     *
+     * 走 `(title, artist)` 复合索引；album 与时长作为二次过滤，降低重名曲错配。
+     * 时长容差 ±5s：不同平台对同一首歌的时长上报常有一两秒差异，跨应用时还可能
+     * 一个是整曲时长、一个是当前媒体会话的截断值。
+     * `durationMs <= 0` 表示调用方没有时长，此时不参与过滤。
+     */
+    @Query(
+        """
+        SELECT * FROM track_feature_profile
+        WHERE title = :title AND artist = :artist
+          AND (:album = '' OR album = '' OR album = :album)
+          AND (:durationMs <= 0 OR durationMs <= 0 OR ABS(durationMs - :durationMs) <= 5000)
+        ORDER BY updatedAtMs DESC
+        LIMIT 1
+        """,
+    )
+    suspend fun findByMeta(title: String, artist: String, album: String, durationMs: Long): TransitionProfileEntity?
+
+    /**
+     * 宽松反查：同上，但 title/artist 允许包含匹配。
+     *
+     * 为什么需要：系统 MediaSession 给的字段与库里的标签常常只差一点——
+     * 播放器在标题后加 "(Live)"、歌手用 "/" 而我们存 "、"、全角括号 vs 半角、
+     * 甚至有播放器把 "歌名 - 歌手" 整串塞进 TITLE。精确匹配会一条都命中不了，
+     * Lite 那边看到的就是「智能动感一直读不到数据」。
+     *
+     * 只作为精确匹配失败后的兜底；`titleLike` / `artistLike` 由调用方拼成 `%…%`。
+     * 结果仍按时长接近程度、更新时间排序，避免同名翻唱抢在前面。
+     */
+    @Query(
+        """
+        SELECT * FROM track_feature_profile
+        WHERE (title = :title OR title LIKE :titleLike)
+          AND (:artist = '' OR artist = :artist OR artist LIKE :artistLike)
+          AND (:durationMs <= 0 OR durationMs <= 0 OR ABS(durationMs - :durationMs) <= 8000)
+        ORDER BY (album = :album) DESC, ABS(durationMs - :durationMs), updatedAtMs DESC
+        LIMIT 1
+        """,
+    )
+    suspend fun findByMetaLoose(
+        title: String,
+        titleLike: String,
+        artist: String,
+        artistLike: String,
+        album: String,
+        durationMs: Long,
+    ): TransitionProfileEntity?
+
     /** 已存在就什么都不做：`ensure` 必须幂等。 */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(entity: TransitionProfileEntity)

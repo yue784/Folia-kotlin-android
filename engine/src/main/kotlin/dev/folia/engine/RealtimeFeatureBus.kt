@@ -98,9 +98,30 @@ internal class RealtimeFeatureBus(
     private var sectionSmooth = -1f
     private var lastSectionKey = ""
 
+    /** 播放页可见 / Lite 联动请求，两个来源各自记账（见 [setExternalSampling]）。 */
+    private var pageVisible = false
+    private var externalWanted = false
+
     override fun setSamplingEnabled(enabled: Boolean) {
-        engine.setRealtimeTap(enabled)
-        if (enabled) start() else stop()
+        pageVisible = enabled
+        applySampling()
+    }
+
+    /**
+     * Lite 联动读取频谱时开的第二个开关。
+     *
+     * 不能复用 [setSamplingEnabled]：播放页每次进出都无条件写这个值，会把 Lite 正在用的
+     * 取样顺手关掉（表现就是「切一下 Folia 界面，Lite 的频谱就死了」）。
+     */
+    override fun setExternalSampling(enabled: Boolean) {
+        externalWanted = enabled
+        applySampling()
+    }
+
+    private fun applySampling() {
+        val wanted = pageVisible || externalWanted
+        engine.setRealtimeTap(wanted)
+        if (wanted) start() else stop()
     }
 
     private fun start() {

@@ -59,7 +59,7 @@ class StemFeatureMerger(
         for (placement in placements) {
             val offsetMs = placement.startSample * 1000.0 / sampleRate
             for (onset in placement.segment.onsets) {
-                raw.add(DrumHit((offsetMs + onset.tMs).toLong(), onset.strength))
+                raw.add(DrumHit((offsetMs + onset.tMs).toLong(), onset.strength, onset.kind))
             }
         }
         if (raw.isEmpty()) return emptyList()
@@ -71,9 +71,14 @@ class StemFeatureMerger(
         for (i in 1 until raw.size) {
             val next = raw[i]
             if (next.tMs - current.tMs <= MERGE_GAP_MS) {
-                // 同一击打：保留更强的强度，时间取更早的那个（起音点在前）。
-                if (next.strength > current.strength) {
-                    current = DrumHit(current.tMs, next.strength)
+                // 同一击打：保留更强的强度与它所属的类别，时间取更早的那个（起音点在前）。
+                current = when {
+                    next.strength > current.strength ->
+                        DrumHit(current.tMs, next.strength, next.kind)
+                    // 强度相同但当前还没分类（旧段算出来的），用后一段的类别补上。
+                    current.kind == DrumHit.KIND_UNKNOWN && next.kind != DrumHit.KIND_UNKNOWN ->
+                        DrumHit(current.tMs, current.strength, next.kind)
+                    else -> current
                 }
             } else {
                 merged.add(current)
