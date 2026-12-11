@@ -57,7 +57,7 @@ class AudioPcmDecoder(
         val plain = File(tempDir, "${encrypted.name}.plain")
         try {
             decryptTo(encrypted, key, plain)
-            decodeContainer(plain, onSamples)
+            decodeContainer({ MediaExtractor().apply { setDataSource(plain.absolutePath) } }, onSamples)
         } finally {
             // 明文用完即删。即使这里删失败（例如被别的进程占用），
             // 下次启动时 [purgeTemp] 还会再兜一次底。
@@ -89,14 +89,67 @@ class AudioPcmDecoder(
         }
     }
 
+    /**
+     * 直接解码一个本地/在线 URI（content:// 或 file://），不经过加密缓存。
+     *
+     * 本地曲目从来不会进 `EncryptedAudioCache`，但节拍分析必须能读到它的波形；
+     * `MediaExtractor.setDataSource(context, uri, null)` 由系统 Provider 打开，
+     * 权限沿用播放已经拿到的读媒体权限，不需要额外申请。
+     */
+    suspend fun decodeUri(
+        context: android.content.Context,
+        uri: android.net.Uri,
+        onSamples: suspend (samples: FloatArray, count: Int, sampleRate: Int) -> Unit,
+    ): Info = withContext(Dispatchers.IO) {
+        decodeContainer({ MediaExtractor().apply { setDataSource(context, uri, null) } }, onSamples)
+    }
+
+    /**
+     * 把整首歌解成一条单声道 PCM（[decode] 的「全量」版本）。
+     *
+     * 用可增长的缓冲而不是「先收集 List<FloatArray> 再拼接」：后者在最后一步
+     * 会同时持有两份完整 PCM（约 64 MB），正是最容易被系统 kill 的时刻。
+     */
+    suspend fun decodeAll(encrypted: File, key: AudioKey): Pair<FloatArray, Int>? =
+        collectSamples { sink -> decode(encrypted, key, sink) }
+
+    /** [decodeUri] 的全量版本，同上。 */
+    suspend fun decodeAllUri(
+        context: android.content.Context,
+        uri: android.net.Uri,
+    ): Pair<FloatArray, Int>? = collectSamples { sink -> decodeUri(context, uri, sink) }
+
+    /** 把流式回调收成一条 PCM：首块确定采样率，后续按需扩容。 */
+    private suspend fun collectSamples(
+        decode: suspend (sink: suspend (FloatArray, Int, Int) -> Unit) -> Unit,
+    ): Pair<FloatArray, Int>? {
+        var buffer = FloatArray(INITIAL_CAPACITY)
+        var size = 0
+        var rate = 0
+        val ok = runCatching {
+            decode { samples, count, sampleRate ->
+                rate = sampleRate
+                if (size + count > buffer.size) {
+                    var capacity = buffer.size
+                    while (capacity < size + count) capacity *= 2
+                    buffer = buffer.copyOf(capacity)
+                }
+                samples.copyInto(buffer, size, 0, count)
+                size += count
+            }
+        }.isSuccess
+        if (!ok || size == 0) return null
+        // 容量刚好吻合（4 分钟以上基本都会走到）时直接交出去，避免再复制一份几十 MB。
+        return (if (size == buffer.size) buffer else buffer.copyOf(size)) to rate
+    }
+
     private suspend fun decodeContainer(
-        file: File,
+        openExtractor: () -> MediaExtractor,
         onSamples: suspend (samples: FloatArray, count: Int, sampleRate: Int) -> Unit,
     ): Info {
-        val extractor = MediaExtractor()
+        val extractor = openExtractor()
         var codec: MediaCodec? = null
         try {
-            extractor.setDataSource(file.absolutePath)
             val trackIndex = (0 until extractor.trackCount).firstOrNull { index ->
                 extractor.getTrackFormat(index)
                     .getString(MediaFormat.KEY_MIME)
@@ -222,5 +275,8 @@ class AudioPcmDecoder(
     private companion object {
         /** 10 ms：够长，不至于空转；够短，EOS 时不会白等一秒。 */
         const val TIMEOUT_US = 10_000L
+
+        /** 全量解码的初始容量（约 1 分钟 44.1 kHz 单声道），后续按 2 倍扩容。 */
+        const val INITIAL_CAPACITY = 44_100 * 60
     }
 }

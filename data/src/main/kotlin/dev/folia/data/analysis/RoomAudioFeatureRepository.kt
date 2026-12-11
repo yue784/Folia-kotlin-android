@@ -1,5 +1,6 @@
 package dev.folia.data.analysis
 
+import dev.folia.domain.analysis.AnalysisStatus
 import dev.folia.domain.analysis.AudioFeatureRepository
 import dev.folia.domain.analysis.DspFeatures
 import dev.folia.domain.analysis.FeatureChange
@@ -28,11 +29,24 @@ class RoomAudioFeatureRepository(
 ) : AudioFeatureRepository {
 
     /**
+     * 变更事件走**进程级**总线，而不是实例级。
+     *
+     * 原因：Worker（轻量/重型）各自 new 一个本类实例，播放器用的是 DI 里的那个单例。
+     * 如果 `_changes` 是实例字段，Worker 写库后发出的事件只有它自己听得到，
+     * 播放器的 `timingCache` 就永远等不到「分析完成」——模型拍点要等下次切歌才生效。
+     * WorkManager 默认与 App 同进程，因此进程级共享是正确且最小的修法。
+     *
      * `tryEmit` 而不是 `emit`：写库已经成功，通知失败不能让调用方以为写入失败。
-     * 缓冲 32 条足够——消费端只关心「哪首变了」，重复事件本身无害。
      */
-    private val _changes = MutableSharedFlow<FeatureChange>(extraBufferCapacity = 32)
-    override val changes: SharedFlow<FeatureChange> = _changes.asSharedFlow()
+    override val changes: SharedFlow<FeatureChange> get() = ChangeBus.changes
+
+    private fun emitChange(change: FeatureChange) = ChangeBus.tryEmit(change)
+
+    private object ChangeBus {
+        private val _changes = MutableSharedFlow<FeatureChange>(extraBufferCapacity = 64)
+        val changes: SharedFlow<FeatureChange> = _changes.asSharedFlow()
+        fun tryEmit(change: FeatureChange) { _changes.tryEmit(change) }
+    }
 
     override fun observe(trackId: String): Flow<TrackFeatureProfile?> =
         dao.observe(trackId).map { it?.toDomain() }
@@ -51,9 +65,9 @@ class RoomAudioFeatureRepository(
         if (row.schemaVersion != FeatureSchema.CURRENT) {
             // 旧版本的数组语义不可用，整行退回 PENDING 等重算。
             dao.resetForSchema(meta.trackId, FeatureSchema.CURRENT, clock())
-            _changes.tryEmit(FeatureChange(meta.trackId, FeatureSection.DSP))
-            _changes.tryEmit(FeatureChange(meta.trackId, FeatureSection.VAD))
-            _changes.tryEmit(FeatureChange(meta.trackId, FeatureSection.HEAVY))
+            emitChange(FeatureChange(meta.trackId, FeatureSection.DSP))
+            emitChange(FeatureChange(meta.trackId, FeatureSection.VAD))
+            emitChange(FeatureChange(meta.trackId, FeatureSection.HEAVY))
             return dao.find(meta.trackId)?.toDomain() ?: row.toDomain()
         }
         return row.toDomain()
@@ -73,7 +87,7 @@ class RoomAudioFeatureRepository(
             silenceAnalyzed = dsp.silenceAnalyzed,
             now = clock(),
         )
-        if (updated > 0) _changes.tryEmit(FeatureChange(trackId, FeatureSection.DSP))
+        if (updated > 0) emitChange(FeatureChange(trackId, FeatureSection.DSP))
         return updated > 0
     }
 
@@ -84,7 +98,32 @@ class RoomAudioFeatureRepository(
             ranges = FeatureJson.encodeVocalRanges(vad.vocalActiveRanges),
             now = clock(),
         )
-        if (updated > 0) _changes.tryEmit(FeatureChange(trackId, FeatureSection.VAD))
+        if (updated > 0) emitChange(FeatureChange(trackId, FeatureSection.VAD))
+        return updated > 0
+    }
+
+    override suspend fun putBeat(
+        trackId: String,
+        bpm: Float,
+        beatsMs: List<Long>,
+        downbeatsMs: List<Long>,
+        source: String,
+        confidence: Float,
+        meter: Int,
+        status: AnalysisStatus,
+    ): Boolean {
+        val updated = dao.updateBeat(
+            trackId = trackId,
+            bpm = bpm,
+            beats = FeatureJson.encodeLongs(beatsMs),
+            downbeats = FeatureJson.encodeLongs(downbeatsMs),
+            source = source,
+            confidence = confidence,
+            meter = meter,
+            status = status.name,
+            now = clock(),
+        )
+        if (updated > 0) emitChange(FeatureChange(trackId, FeatureSection.DSP))
         return updated > 0
     }
 
@@ -99,12 +138,29 @@ class RoomAudioFeatureRepository(
             lastError = heavy.lastError,
             now = clock(),
         )
-        if (updated > 0) _changes.tryEmit(FeatureChange(trackId, FeatureSection.HEAVY))
+        if (updated > 0) emitChange(FeatureChange(trackId, FeatureSection.HEAVY))
         return updated > 0
     }
 
     override suspend fun claimHeavy(trackId: String): Boolean =
         dao.claimHeavy(trackId, clock()) > 0
+
+    /** 没有行 = 还没建骨架，等同于「需要节拍分析」。 */
+    override suspend fun needsBeat(trackId: String): Boolean =
+        dao.beatStatusOf(trackId)?.let { it == AnalysisStatus.PENDING.name } ?: true
+
+    override suspend fun claimBeat(trackId: String): Boolean =
+        dao.claimBeat(trackId, clock()) > 0
+
+    override suspend fun markBeatFailed(trackId: String) {
+        if (dao.markBeatFailed(trackId, clock()) > 0) {
+            emitChange(FeatureChange(trackId, FeatureSection.DSP))
+        }
+    }
+
+    override suspend fun releaseBeat(trackId: String) {
+        dao.releaseBeat(trackId, clock())
+    }
 
     override suspend fun heavyQueue(limit: Int, maxAttempts: Int): List<TrackMeta> =
         dao.heavyQueue(limit, maxAttempts).map { it.toMeta() }

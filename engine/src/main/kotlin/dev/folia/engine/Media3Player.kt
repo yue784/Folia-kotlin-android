@@ -72,6 +72,13 @@ class Media3Player(
      * 便于不含分析模块的测试环境直接构造。
      */
     private val featureRepository: AudioFeatureRepository? = null,
+    /**
+     * 「这首还没有模型拍点，需要补算」的回调。
+     *
+     * 引擎不知道 WorkManager 的存在，也分不清内容来自加密缓存还是本地文件——
+     * 那两件事由宿主（AppModule）决定。为 null 时（测试 / 极简宿主）什么都不发生。
+     */
+    private val onNeedsBeatAnalysis: ((Track) -> Unit)? = null,
 ) : PlayerController, QueueController {
 
     /**
@@ -107,6 +114,12 @@ class Media3Player(
      * 未分析过的歌写 [TrackTiming.UNKNOWN]（不裁、不对齐），补算完成后由特征变更流刷新。
      */
     private val timingCache = java.util.concurrent.ConcurrentHashMap<String, TrackTiming>()
+
+    /** 本次进程里已经请求过节拍分析（或已确认有 MODEL 拍点）的曲目，避免重复投递。 */
+    private val beatRequested: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** 上一次为哪首做过「当前 + 后几首」的投递；只有换歌时才重扫队列。 */
+    private var beatAnchor: String? = null
 
     /** 正在预取中的 stableId：同一首在队列里出现多次时只查一次库。 */
     private val pendingTiming: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -174,8 +187,31 @@ class Media3Player(
     /** 暴露给 MediaSessionService 的底层播放器：稳定门面，不是某一路 ExoPlayer。 */
     val player: Player get() = facade
 
-    /** 实时频谱：播放页的律动视效读这个。没人看时不会采样。 */
-    private val realtimeBus = RealtimeFeatureBus(engine)
+    /**
+     * 实时频谱：播放页的律动视效读这个。没人看时不会采样。
+     *
+     * P4：注入「当前曲网格」与「当前播放位置」两个来源，让律动条按落库的模型拍点
+     * 闪，而不是只靠 FFT 猜。网格从 [timingCache] 读（由特征库异步填充，无 IO），
+     * 位置从引擎快照读。空窗期网格为空，自动退回 FFT 兜底。
+     */
+    private val realtimeBus = RealtimeFeatureBus(
+        engine = engine,
+        beatGridSource = object : dev.folia.domain.analysis.BeatGridSource {
+            override fun current(): dev.folia.domain.analysis.BeatGrid {
+                val id = engine.snapshot.value.currentTrack?.stableId ?: return dev.folia.domain.analysis.BeatGrid.EMPTY
+                val t = timingCache[id] ?: return dev.folia.domain.analysis.BeatGrid.EMPTY
+                if (!t.hasBeat) return dev.folia.domain.analysis.BeatGrid.EMPTY
+                return dev.folia.domain.analysis.BeatGrid(
+                    beatsMs = t.beatGridMs,
+                    downbeatsMs = t.downbeatsMs,
+                    meter = 0,
+                    confidence = 0f,
+                    source = t.beatSource,
+                )
+            }
+        },
+        positionMs = { engine.snapshot.value.positionMs },
+    )
     val realtime: dev.folia.domain.model.RealtimeFeatureSource get() = realtimeBus
 
     private val _snapshot = MutableStateFlow(PlaybackSnapshot())
@@ -366,10 +402,25 @@ class Media3Player(
      * 宁可不动（不裁、不对齐），也不要拿一个猜出来的值去裁掉用户的前奏、
      * 或者把入口推到歌曲中间。
      */
-    private suspend fun loadTiming(trackId: String) {
+    private suspend fun loadTiming(trackId: String, track: dev.folia.domain.model.Track? = null) {
         val repo = featureRepository ?: return
-        val profile = withContext(Dispatchers.IO) {
+        var profile = withContext(Dispatchers.IO) {
             runCatching { repo.get(trackId) }.getOrNull()
+        }
+        // A2 回填（伏笔核对报告 §2）：分析骨架建表时只有 trackId、歌名歌手为空，
+        // 导致跨应用按歌名反查不到。播放时手上有完整 Track，顺手补一次元信息。
+        // ensure 幂等，只 refreshMeta，不动任何已算好的特征列。
+        if (profile != null && track != null && profile.meta.title.isBlank() && track.title.isNotBlank()) {
+            val meta = dev.folia.domain.analysis.TrackMeta(
+                trackId = trackId,
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                durationMs = if (profile.durationMs > 0) profile.durationMs else track.durationMs,
+            )
+            profile = withContext(Dispatchers.IO) {
+                runCatching { repo.ensure(meta) }.getOrNull()
+            } ?: profile
         }
         timingCache[trackId] = if (profile == null) {
             TrackTiming.UNKNOWN
@@ -388,6 +439,9 @@ class Media3Player(
                 beatGridMs = dsp.beatGridMs,
                 downbeatsMs = dsp.downbeatsMs,
                 bassActive = profile.heavy.bassActive,
+                beatSource = runCatching {
+                    dev.folia.domain.analysis.BeatSource.valueOf(dsp.beatSource)
+                }.getOrDefault(dev.folia.domain.analysis.BeatSource.NONE),
             )
         }
     }
@@ -402,7 +456,7 @@ class Media3Player(
             if (!pendingTiming.add(id)) return@forEach
             scope.launch {
                 try {
-                    loadTiming(id)
+                    loadTiming(id, track)
                 } finally {
                     pendingTiming.remove(id)
                 }
@@ -445,6 +499,43 @@ class Media3Player(
             outputRoute = route(),
             message = lastError,
         )
+        maybeRequestBeatAnalysis(base.currentTrack)
+    }
+
+    /**
+     * 当前曲还没有模型拍点 → 请宿主投一次分析。
+     *
+     * 放在 [publish] 里而不是切歌回调里：轮询本来每 50 ms 就跑一次，当前曲的生命周期
+     * （队列装载、恢复现场、切歌、过渡换边）全都会经过这里，不需要再挂五处钩子。
+     * 用 [beatRequested] 去重，同一首在一个进程里只投一次——重复投递由 Worker 的
+     * `needsBeat` 兜住，但没必要白建一堆 WorkRequest。
+     *
+     * 判据用 `beatSource` 而不是「有没有网格」：轻量层的等间隔兜底网格（TRACKER_FALLBACK）
+     * 也是网格，可它没有真实鼓点，智能过渡拿它对拍只会更糟。
+     *
+     * 顺带预取后面几首：过渡需要**两首**都有网格，只算当前曲的话，第一次听一个歌单
+     * 每条接缝都会因为「下一首还没分析」而退化。多投两首只多花一分钟 CPU，
+     * 之后整条队列就都是就绪状态。
+     */
+    private fun maybeRequestBeatAnalysis(track: dev.folia.domain.model.Track?) {
+        val callback = onNeedsBeatAnalysis ?: return
+        if (track == null) return
+        if (track.stableId == beatAnchor) return
+        // 特征还没从库里读回来时先等一轮，否则会把「已算过」的曲子重投一遍。
+        if (!timingCache.containsKey(track.stableId)) return
+        beatAnchor = track.stableId
+
+        val tracks = engine.currentTracks()
+        val start = engine.currentIndex().coerceAtLeast(0)
+        val end = minOf(start + BEAT_PREFETCH, tracks.size)
+        for (i in start until end) {
+            val candidate = tracks[i]
+            val id = candidate.stableId
+            val timing = timingCache[id] ?: continue
+            if (timing.beatSource == dev.folia.domain.analysis.BeatSource.MODEL) continue
+            if (!beatRequested.add(id)) continue
+            callback(candidate)
+        }
     }
 
     private fun latencyMs(): Int = (framesPerBurst * 1000 / SAMPLE_RATE).coerceAtLeast(0)
@@ -495,5 +586,8 @@ class Media3Player(
         const val DEFAULT_FRAMES_PER_BURST = 256
         const val MIN_SPEED = 0.25f
         const val MAX_SPEED = 4f
+
+        /** 换歌时顺带预分析的曲目数：当前 + 后两首，够覆盖一次典型的「听三首」。 */
+        const val BEAT_PREFETCH = 3
     }
 }

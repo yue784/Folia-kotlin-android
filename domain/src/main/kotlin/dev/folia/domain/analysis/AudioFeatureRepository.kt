@@ -33,6 +33,24 @@ interface AudioFeatureRepository {
 
     suspend fun putVad(trackId: String, vad: VadFeatures): Boolean
 
+    /**
+     * 写模型节拍结果（P1）：只覆盖 bpm / 拍网格 / 重拍三个既有字段，
+     * 不碰轻量层写的响度、静音、VAD。返回 false 表示没有该行（调用方应先 [ensure]）。
+     *
+     * 单独的理由：模型节拍由重型链「先拍后分」写入，轻量层可能仍在并发写同一行的其它段；
+     * 走 [putDsp] 整段覆盖会把轻量层刚写的静音/VAD 冲回旧值。
+     */
+    suspend fun putBeat(
+        trackId: String,
+        bpm: Float,
+        beatsMs: List<Long>,
+        downbeatsMs: List<Long>,
+        source: String,
+        confidence: Float,
+        meter: Int,
+        status: AnalysisStatus,
+    ): Boolean
+
     /** 写重型段（含 status / attempts / lastError）。 */
     suspend fun putHeavy(trackId: String, heavy: HeavyFeatures): Boolean
 
@@ -44,6 +62,23 @@ interface AudioFeatureRepository {
      * 同一首歌被并行分析两遍，白烧电量。
      */
     suspend fun claimHeavy(trackId: String): Boolean
+
+    /**
+     * 节拍段是否还需要算（P1 独立任务）。
+     *
+     * 判据是**节拍自己的状态**，不是 heavyStatus：SCNet 早已完成的曲目仍然可能从没跑过
+     * 节拍模型（例如从旧版本升级上来的库），那种曲目必须补跑，否则智能过渡永远没有网格。
+     */
+    suspend fun needsBeat(trackId: String): Boolean
+
+    /** 抢占节拍任务：`PENDING → PROCESSING`。true 表示这一次由你负责跑。 */
+    suspend fun claimBeat(trackId: String): Boolean
+
+    /** 节拍段失败：只把状态置 FAILED，保留轻量层的兜底网格。 */
+    suspend fun markBeatFailed(trackId: String)
+
+    /** 任务被取消：把抢占退回 PENDING（下次还能重来），同样不碰任何特征列。 */
+    suspend fun releaseBeat(trackId: String)
 
     /**
      * 待分析队列，按「最久没更新」升序。

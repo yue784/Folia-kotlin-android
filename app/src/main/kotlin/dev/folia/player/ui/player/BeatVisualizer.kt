@@ -39,9 +39,16 @@ fun BeatVisualizer(
     val bass by animateFloatAsState(frame.bass, tween(80), label = "bass")
     val mid by animateFloatAsState(frame.mid, tween(80), label = "mid")
     val treble by animateFloatAsState(frame.treble, tween(80), label = "treble")
+    // P4：模型网格命中时用 onBeat；重拍（onDownbeat）叠加强调，亮度更高、回落更慢。
+    // 没有网格时 onBeat 与 frame.beat 等价（FFT 兜底），行为与改动前一致。
+    val glowTarget = when {
+        frame.onDownbeat -> 1.35f
+        frame.onBeat -> 1f
+        else -> 0f
+    }
     val beatGlow by animateFloatAsState(
-        if (frame.beat) 1f else 0f,
-        tween(220),
+        glowTarget,
+        tween(if (frame.onDownbeat) 320 else 220),
         label = "beat",
     )
 

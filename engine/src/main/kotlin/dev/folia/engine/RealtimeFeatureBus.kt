@@ -1,5 +1,7 @@
 package dev.folia.engine
 
+import dev.folia.domain.analysis.BeatGrid
+import dev.folia.domain.analysis.BeatGridSource
 import dev.folia.domain.analysis.Fft
 import dev.folia.domain.model.RealtimeFeatureSource
 import dev.folia.domain.model.RealtimeFrame
@@ -34,6 +36,10 @@ import kotlin.math.sqrt
  */
 internal class RealtimeFeatureBus(
     private val engine: CrossfadeEngine,
+    /** 当前曲的落库网格（P4）。默认空：没有分析数据时走 FFT 兜底。 */
+    private val beatGridSource: BeatGridSource = BeatGridSource.EMPTY,
+    /** 当前播放位置（毫秒）；由宿主从 engine 快照读。 */
+    private val positionMs: () -> Long = { 0L },
 ) : RealtimeFeatureSource {
 
     /**
@@ -61,9 +67,13 @@ internal class RealtimeFeatureBus(
         (0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * i / (FFT_SIZE - 1))).toFloat()
     }
 
-    /** 低频的慢速均值，用于「相对跳起」判据。 */
+    /** 低频的慢速均值，用于「相对跳起」判据（FFT 兜底）。 */
     private var bassFloor = 0.02f
     private var lastBeatAtMs = 0L
+
+    /** 网格模式：上一次触发的拍下标，用于生成单帧脉冲并检测切歌/seek。 */
+    private var lastGridBeatIndex = -1
+    private var lastPosition = 0L
 
     override fun setSamplingEnabled(enabled: Boolean) {
         engine.setRealtimeTap(enabled)
@@ -88,6 +98,8 @@ internal class RealtimeFeatureBus(
         ringFilled = 0
         bassFloor = 0.02f
         lastBeatAtMs = 0L
+        lastGridBeatIndex = -1
+        lastPosition = 0L
         // 归零而不是停在最后一帧：否则离开播放页再回来，画面会先冻在旧值上。
         _frames.value = RealtimeFrame.SILENT
     }
@@ -119,15 +131,56 @@ internal class RealtimeFeatureBus(
         val rms = sqrt(windowed.fold(0.0) { acc, v -> acc + v * v } / FFT_SIZE).toFloat()
             .coerceIn(0f, 1f)
 
-        // 节拍：低频相对慢速均值跳起一截，且距上次至少 180 ms（约 333 BPM 的上限）。
-        // 用差值而不是比值：bass 已经是 dB 映射后的 0..1，比值在这里没有物理意义。
-        val now = System.currentTimeMillis()
-        val beat = bass > BASS_FLOOR_MIN && bass - bassFloor > BEAT_DELTA &&
-            now - lastBeatAtMs >= BEAT_MIN_GAP_MS
-        if (beat) lastBeatAtMs = now
-        bassFloor += (bass - bassFloor) * BASS_FLOOR_SMOOTH
+        // 节拍：优先用落库的模型网格（按播放位置判定），没有网格时退回 FFT 启发式。
+        val grid = beatGridSource.current()
+        val pos = positionMs().coerceAtLeast(0L)
+        // 切歌 / seek：位置大幅回退就重置网格脉冲状态，避免残留上一首的拍相位。
+        if (pos + SEEK_RESET_MS < lastPosition) {
+            lastGridBeatIndex = -1
+        }
+        lastPosition = pos
 
-        _frames.value = RealtimeFrame(rms = rms, bass = bass, mid = mid, treble = treble, beat = beat)
+        val onBeat: Boolean
+        val onDownbeat: Boolean
+        val beatPhase: Float
+        val gridBpm: Float
+        val beatSource: String
+        if (grid.beatsMs.isNotEmpty()) {
+            // 网格模式：找到当前位置所在的拍区间。
+            val idx = beatIndexAt(grid.beatsMs, pos)
+            onBeat = idx >= 0 && idx != lastGridBeatIndex
+            if (onBeat) lastGridBeatIndex = idx
+            onDownbeat = onBeat && idx >= 0 && grid.downbeatsMs.binarySearch(grid.beatsMs[idx]) >= 0
+            val period = gridPeriodMs(grid.beatsMs)
+            beatPhase = if (idx >= 0 && period > 0f) {
+                ((pos - grid.beatsMs[idx]).toFloat() / period).coerceIn(0f, 1f)
+            } else 0f
+            gridBpm = BeatGridSource.bpmOf(grid)
+            beatSource = grid.source.name
+            // 跟随网格时不再更新 FFT 的 bassFloor：两套判据互不污染。
+        } else {
+            // FFT 兜底（空窗期）：低频相对慢速均值跳起一截。
+            val nowFft = System.currentTimeMillis()
+            onBeat = bass > BASS_FLOOR_MIN && bass - bassFloor > BEAT_DELTA &&
+                nowFft - lastBeatAtMs >= BEAT_MIN_GAP_MS
+            if (onBeat) lastBeatAtMs = nowFft
+            bassFloor += (bass - bassFloor) * BASS_FLOOR_SMOOTH
+            onDownbeat = false
+            beatPhase = 0f
+            gridBpm = 0f
+            beatSource = grid.source.name // NONE → 消费端据此知道是兜底
+            lastGridBeatIndex = -1
+        }
+
+        _frames.value = RealtimeFrame(
+            rms = rms, bass = bass, mid = mid, treble = treble,
+            beat = onBeat,
+            onBeat = onBeat,
+            onDownbeat = onDownbeat,
+            beatPhase = beatPhase,
+            bpm = gridBpm,
+            beatSource = beatSource,
+        )
     }
 
     /** 把一个频段内各 bin 的幅度压成 0..1。-60 dB 映射到 0、0 dB 映射到 1。 */
@@ -149,6 +202,30 @@ internal class RealtimeFeatureBus(
         if (amp <= 1e-7) return 0f
         val db = 20.0 * log10(amp)
         return ((db + LEVEL_FLOOR_DB) / LEVEL_FLOOR_DB).toFloat().coerceIn(0f, 1f)
+    }
+
+    /** 当前位置落在第几个拍点（最后一个 <= pos 的下标）；pos 在首拍之前返回 -1。 */
+    private fun beatIndexAt(beats: List<Long>, pos: Long): Int {
+        var lo = 0
+        var hi = beats.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (beats[mid] <= pos) lo = mid + 1 else hi = mid
+        }
+        return lo - 1
+    }
+
+    /** 中位拍间隔，用于算拍内相位；抗漏检。 */
+    private fun gridPeriodMs(beats: List<Long>): Float {
+        if (beats.size < 2) return 0f
+        val gaps = ArrayList<Float>(beats.size - 1)
+        for (i in 1 until beats.size) {
+            val d = (beats[i] - beats[i - 1]).toFloat()
+            if (d > 0f) gaps.add(d)
+        }
+        if (gaps.isEmpty()) return 0f
+        gaps.sort()
+        return gaps[gaps.size / 2]
     }
 
     /** 宿主销毁时调用：停协程、关取样。 */
@@ -191,5 +268,8 @@ internal class RealtimeFeatureBus(
 
         /** 低频均值的平滑系数：约 0.5 s 跟上一次，慢到不会被单次鼓点带跑。 */
         const val BASS_FLOOR_SMOOTH = 0.08f
+
+        /** 位置回退超过 2 s 视为切歌/seek，重置网格脉冲状态。 */
+        const val SEEK_RESET_MS = 2_000L
     }
 }

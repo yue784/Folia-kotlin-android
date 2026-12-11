@@ -39,6 +39,11 @@ class HeavyAnalysisRunner(
     private val separator: ScnetSeparator,
 ) {
 
+    /** 释放 ORT session（Worker 结束时调用）。 */
+    fun close() {
+        runCatching { separator.close() }
+    }
+
     /** 分析结果的三态：跑完了 / 不需要跑 / 失败（带原因，Worker 据此决定重试）。 */
     sealed interface Outcome {
         data class Done(val drumHits: Int, val segments: Int) : Outcome
@@ -64,6 +69,7 @@ class HeavyAnalysisRunner(
             }
 
             val (pcm, sourceRate) = decoded
+
             // 模型固定 44.1 kHz；48k 源不重采样会让时间轴整体错位 8.8%。
             val samples = if (sourceRate == MODEL_SAMPLE_RATE) {
                 pcm

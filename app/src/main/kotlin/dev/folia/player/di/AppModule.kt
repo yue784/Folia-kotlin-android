@@ -21,6 +21,7 @@ import dev.folia.data.DataStoreScratchpadRepository
 import dev.folia.data.DataStoreSettingsRepository
 import dev.folia.data.DataStoreThemeRepository
 import dev.folia.data.MediaStoreMusicLibrary
+import dev.folia.data.analysis.BeatAnalysisRequest
 import dev.folia.data.analysis.FeatureAnalysisScheduler
 import dev.folia.data.analysis.FoliaFeatureDatabase
 import dev.folia.data.analysis.RoomAudioFeatureRepository
@@ -110,6 +111,7 @@ object AppModule {
         audioCache: EncryptedAudioCache,
         settings: SettingsRepository,
         featureRepository: AudioFeatureRepository,
+        analysisScheduler: FeatureAnalysisScheduler,
         @ApplicationScope scope: CoroutineScope,
     ): Media3Player {
         // 静音裁剪需要特征库：首尾静音长度由轻量分析写库，这里只负责查与缓存。
@@ -118,6 +120,28 @@ object AppModule {
             onlineResolver = onlineResolver,
             audioCache = audioCache,
             featureRepository = featureRepository,
+            /*
+             * 本地曲目不在加密缓存里，`CacheAnalysisCoordinator` 永远看不到它们——
+             * 于是它们的拍点从来没被算过，智能过渡对本地库整体退化成固定时长。
+             * 播到哪首就把哪首投给节拍链（content:// 直接解码），几十秒后网格就位，
+             * 下一首起对齐才生效。在线曲目由缓存完成事件负责，这里不重复投。
+             */
+            onNeedsBeatAnalysis = { track ->
+                val local = !track.id.startsWith("online:") &&
+                    (track.uri.startsWith("content://") || track.uri.startsWith("file://"))
+                if (local) {
+                    analysisScheduler.enqueueBeat(
+                        BeatAnalysisRequest(
+                            trackId = track.stableId,
+                            uri = track.uri,
+                            title = track.title,
+                            artist = track.artist,
+                            album = track.album,
+                            durationMs = track.durationMs,
+                        ),
+                    )
+                }
+            },
         )
         /*
          * 两条「跟着设置走」的开关在这里落地，而不是放在 Activity / 设置页：
