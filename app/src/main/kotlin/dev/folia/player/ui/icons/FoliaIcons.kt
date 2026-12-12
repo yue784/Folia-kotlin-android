@@ -11,6 +11,7 @@ import com.composables.icons.lucide.ChevronLeft
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.ChevronUp
 import com.composables.icons.lucide.BookmarkPlus
+import com.composables.icons.lucide.CircleHelp
 import com.composables.icons.lucide.Cloud
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.CornerDownLeft
@@ -38,6 +39,9 @@ import com.composables.icons.lucide.Minimize2
 import com.composables.icons.lucide.Moon
 import com.composables.icons.lucide.NotebookPen
 import com.composables.icons.lucide.Palette
+import com.composables.icons.lucide.PanelsTopLeft
+import com.composables.icons.lucide.Blinds
+import com.composables.icons.lucide.Layers3
 import com.composables.icons.lucide.Pause
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Play
@@ -46,6 +50,7 @@ import com.composables.icons.lucide.Repeat
 import com.composables.icons.lucide.Repeat1
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Settings
+import com.composables.icons.lucide.Settings2
 import com.composables.icons.lucide.Shuffle
 import com.composables.icons.lucide.SkipBack
 import com.composables.icons.lucide.SkipForward
@@ -90,6 +95,9 @@ object FoliaIcons {
 
     val Search: ImageVector get() = Lucide.Search
     val Settings: ImageVector get() = Lucide.Settings
+    val Help: ImageVector get() = Lucide.CircleHelp
+    /** 墙面工具按钮（sonnet `Settings2`：两条滑杆）。 */
+    val Settings2: ImageVector get() = Lucide.Settings2
     val Tune: ImageVector get() = Lucide.SlidersHorizontal
     val Menu: ImageVector get() = Lucide.Menu
     val GridView: ImageVector get() = Lucide.LayoutGrid
@@ -98,6 +106,12 @@ object FoliaIcons {
     val LibraryMusic: ImageVector get() = Lucide.Library
     val Album: ImageVector get() = Lucide.Disc3
     val QueueMusic: ImageVector get() = Lucide.ListMusic
+    /** 「队列拼贴 / 墙面」——sonnet 墙面工具面板的去处格（`PanelsTopLeft`）。 */
+    val PanelsTopLeft: ImageVector get() = Lucide.PanelsTopLeft
+    /** 「墙面外观 → 透光」（`Blinds`）。 */
+    val Blinds: ImageVector get() = Lucide.Blinds
+    /** 「海报聚焦叠色」（`Layers3`）。 */
+    val Layers3: ImageVector get() = Lucide.Layers3
     val PlaylistAdd: ImageVector get() = Lucide.ListPlus
     val BookmarkAdd: ImageVector get() = Lucide.BookmarkPlus
     val Star: ImageVector get() = Lucide.Star

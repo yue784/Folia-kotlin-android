@@ -71,6 +71,9 @@ import dev.folia.player.ui.insets.ProvideUiScale
 import dev.folia.domain.model.HudProjection
 import dev.folia.player.ui.player.HudProjectionViewModel
 import dev.folia.player.ui.player.PlayerScreen
+import dev.folia.player.ui.feature.chrome.AppChrome
+import dev.folia.player.ui.feature.chrome.LocalAppChrome
+import dev.folia.player.ui.theme.LocalWallLights
 import dev.folia.player.ui.feature.morph.LocalMorphFlight
 import dev.folia.player.ui.feature.morph.MorphFlightController
 import dev.folia.player.ui.feature.morph.MorphFlightOverlay
@@ -1156,6 +1159,17 @@ private fun AppNav(
 
     // 纯触摸端：不接外接键盘，没有全局键位表。所有动作都必须有一条能点的路径
     // （首页/播放页/设置里的按钮、命令面板里的条目），这也是「假按钮」检查的前提。
+    // 全应用的底部胶囊与墙面工具面板要能跳这几处：动作只有导航栈知道，放进 CompositionLocal，
+    // 任何一屏的 HomePlayerBar 都能取到（对应 sonnet `wallToolsHost` 交给面板的公共动作）。
+    val appChrome = remember {
+        AppChrome(
+            openPlayer = { navigate(Screen.Player) },
+            openSettings = { navigate(Screen.Settings) },
+            openQueue = { navigate(Screen.Lattice) },
+            openSearch = { openPalette() },
+        )
+    }
+
     CompositionLocalProvider(
         LocalMorphFlight provides morph,
         LocalGridSurface provides gridSurface,
@@ -1163,6 +1177,9 @@ private fun AppNav(
         LocalPanelSurface provides panelSurface,
         LocalScratchpadSurface provides scratchpadSurface,
         LocalDirectorySurface provides directorySurface,
+        LocalAppChrome provides appChrome,
+        // 墙面灯光（`lattice_lights_on`，默认开）：墙面的熄灯层与右下面板里的「开灯 / 关灯」共用这一份。
+        LocalWallLights provides (settingsValues[WALL_LIGHTS_KEY] != "false"),
     ) {
         // 教程的「当前页」：决定点灯泡时打开哪一个主题。用 current（含覆盖层）而不是 base，
         // 这样在搜索/设置里点灯泡，得到的是搜索/设置的教程。
@@ -1515,3 +1532,6 @@ private val PANEL_TABS: List<Triple<PanelAction, String, List<String>>> = listOf
     Triple(PanelAction.TAB_QUEUE, "播放列表", listOf("queue", "playlist", "播放列表", "队列")),
     Triple(PanelAction.TAB_ACCOUNT, "账户", listOf("account", "账户", "登录")),
 )
+
+/** 墙面灯光偏好键（sonnet `LATTICE_LIGHTS_ON_KEY`，默认开）。 */
+private const val WALL_LIGHTS_KEY = "lattice_lights_on"

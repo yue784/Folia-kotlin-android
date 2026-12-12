@@ -296,6 +296,8 @@ fun CollectionScreen(
             // 底部播放条：与首页 / 墙面主题同一个组件（设计稿那条「时间 · 细线 · 白圆键」）。
             HomePlayerBar(
                 onOpenPlayer = onOpenPlayer,
+                // 网格集合页同样没有墙。
+                showWallLook = false,
                 onOpenAccount = onOpenAccount,
                 accountAvatarUrl = accountAvatarUrl,
                 accountSignedIn = accountSignedIn,

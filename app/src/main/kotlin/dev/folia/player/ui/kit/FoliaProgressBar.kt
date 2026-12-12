@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaTheme
@@ -42,6 +43,10 @@ fun FoliaProgressBar(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     onScrubFraction: ((Float?) -> Unit)? = null,
+    /** 轨道粗细。默认 2dp（sonnet `ProgressBar` 的 line 档）；胶囊展开/收起档用 6dp。 */
+    trackHeight: Dp = TRACK_HEIGHT,
+    /** 圆点直径。默认 8dp；胶囊档用 12dp（sonnet `w-3 h-3`）。 */
+    thumbDiameter: Dp = THUMB_DIAMETER,
 ) {
     val colors = FoliaTheme.colors
     val alpha = if (enabled) 1f else 0.38f
@@ -113,7 +118,7 @@ fun FoliaProgressBar(
             Modifier
                 .align(Alignment.CenterStart)
                 .fillMaxWidth()
-                .height(TRACK_HEIGHT)
+                .height(trackHeight)
                 .clip(FoliaRadius.pill)
                 .background(colors.track.copy(alpha = alpha)),
         )
@@ -128,14 +133,14 @@ fun FoliaProgressBar(
                 Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxWidth()
-                    .height(TRACK_HEIGHT)
+                    .height(trackHeight)
                     .clip(FoliaRadius.pill)
                     .background(colors.accent.copy(alpha = alpha)),
             )
             Box(
                 Modifier
                     .align(Alignment.CenterEnd)
-                    .size(THUMB_DIAMETER)
+                    .size(thumbDiameter)
                     .clip(CircleShape)
                     .background(colors.accent.copy(alpha = alpha)),
             )

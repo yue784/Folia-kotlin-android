@@ -95,6 +95,7 @@ import dev.folia.player.ui.feature.bravais.BravaisStage
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
+import dev.folia.player.ui.screen.home.HomePlayerBar
 import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaRadius
@@ -330,13 +331,15 @@ fun LatticeScreen(
         }
 
         if (queue.isNotEmpty()) {
-            LatticeNowPlayingBar(
-                modifier = Modifier.align(Alignment.BottomCenter),
-                current = currentTrack,
-                isPlaying = snapshot.status == PlaybackStatus.PLAYING,
-                loadCover = viewModel::loadCover,
+            // 全应用同一套底部胶囊（含右端的墙面工具面板）。这里已经在队列页上，
+            // 所以面板里不画「去队列拼贴」那一格。
+            HomePlayerBar(
                 onOpenPlayer = onOpenPlayer,
-                onToggle = viewModel::togglePlayback,
+                showQueueDestination = false,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
             )
         }
     }
@@ -1710,83 +1713,6 @@ private fun IconPlate(onClick: () -> Unit, content: @Composable () -> Unit) {   
             .foliaClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
-}
-
-@Composable
-private fun LatticeNowPlayingBar(
-    modifier: Modifier = Modifier,
-    current: Track?,
-    isPlaying: Boolean,
-    loadCover: suspend (Long, Int) -> android.graphics.Bitmap?,
-    onOpenPlayer: () -> Unit,
-    onToggle: () -> Unit,
-) {
-    if (current == null) return
-    Row(
-        modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.sm)
-            .clip(RoundedCornerShape(percent = 50))
-            .background(FoliaTheme.colors.surface.copy(alpha = if (FoliaTheme.colors.isDark) 0.92f else 0.95f))
-            .border(1.dp, FoliaTheme.colors.line2, RoundedCornerShape(percent = 50))
-            .foliaTap(onClick = onOpenPlayer)
-            .padding(FoliaSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(FoliaRadius.md))
-                .background(FoliaTheme.colors.surfaceVariant),
-        ) {
-            FoliaCover(
-                key = current.albumId,
-                load = { if (current.albumId >= 0) loadCover(current.albumId, 128) else null },
-                modifier = Modifier.fillMaxSize(),
-                contentDescription = current.title,
-            )
-            if (current.albumId < 0) {
-                Icon(
-                    imageVector = FoliaIcons.Album,
-                    contentDescription = null,
-                    tint = FoliaTheme.colors.primary.copy(alpha = 0.2f),
-                    modifier = Modifier.align(Alignment.Center).size(20.dp),
-                )
-            }
-        }
-        Column(Modifier.weight(1f).padding(horizontal = FoliaSpacing.sm)) {
-            Text(
-                text = current.title,
-                color = FoliaTheme.colors.primary,
-                fontSize = FoliaType.queueTitle,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = current.artist,
-                color = FoliaTheme.colors.textTertiary,
-                fontSize = FoliaType.queueSubtitle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Box(
-            Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(FoliaTheme.colors.primary.copy(alpha = 0.1f))
-                .foliaClickable(onClick = onToggle),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (isPlaying) FoliaIcons.Pause else FoliaIcons.PlayArrow,
-                contentDescription = if (isPlaying) "暂停" else "播放",
-                tint = FoliaTheme.colors.primary,
-            )
-        }
-    }
 }
 
 /** 拼贴暗角（`lattice_vignette`）：四周压暗，中心留亮，让海报墙有"灯光打在墙上"的层次。 */
