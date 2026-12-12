@@ -1,5 +1,18 @@
 import java.util.Properties
 
+/**
+ * 版本号规范：versionCode 从 versionName 推导，避免两者脱节、手改出错。
+ *
+ * versionName 固定为 MAJOR.MINOR.PATCH 三段，versionCode = MAJOR * 10000 + MINOR * 100 + PATCH。
+ * 例：0.1.1 → 101，0.2.0 → 200，1.0.0 → 10000。PATCH 预留 0-99，MINOR 0-99。
+ * 每次发版只改下面三个数字；versionCode 会自动严格递增（只要版本号语义递增）。
+ */
+val versionMajor = 0
+val versionMinor = 1
+val versionPatch = 1
+val appVersionName = "$versionMajor.$versionMinor.$versionPatch"
+val appVersionCode = versionMajor * 10000 + versionMinor * 100 + versionPatch
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -15,8 +28,8 @@ android {
         applicationId = "dev.folia.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.1.1"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         // 只保留 arm64-v8a。32 位 armeabi-v7a 设备已基本绝迹（Google Play 2021 起强制 64 位），
         // 去掉后能省约 11 MB 的 ONNX Runtime so。x86/x86_64 只有模拟器会用，同样不打包。

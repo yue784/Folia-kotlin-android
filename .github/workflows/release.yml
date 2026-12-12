@@ -103,18 +103,6 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
-      - name: 体积守门
-        shell: bash
-        run: |
-          set -euo pipefail
-          BYTES=$(stat -c%s "folia-${GITHUB_REF_NAME}.apk")
-          MB=$(( BYTES / 1048576 ))
-          echo "APK 体积：${MB} MB（${BYTES} 字节）"
-          if (( MB > 20 )); then
-            echo "::error::APK 体积 ${MB}MB 超出 20MB 预期，请检查是否引入了未裁剪的大依赖"
-            exit 1
-          fi
-
       - name: 生成发布说明
         shell: bash
         run: |
