@@ -5,7 +5,7 @@ kotlinxCoroutines = "1.9.0"
 composeBom = "2024.10.01"
 activityCompose = "1.9.3"
 lifecycle = "2.8.7"
-hilt = "2.60.1"
+hilt = "2.61"
 hiltNavigationCompose = "1.2.0"
 ksp = "2.3.12"
 # Media3 播放栈：ExoPlayer 负责解码与输出，替换原 C++/Oboe 引擎。
