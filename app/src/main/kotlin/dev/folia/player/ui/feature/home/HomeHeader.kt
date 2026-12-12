@@ -54,6 +54,7 @@ import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.feature.ponder.ponderAnchor
 
 /**
  * 首页页头（Grid3D.tsx:408-825）：
@@ -75,6 +76,8 @@ fun HomeHeader(
     onOpenSearchEntry: () -> Unit = {},
     /** 播放队列（队列拼贴）入口；null = 不画（与 sonnet 一级页签右侧那颗队列图标同一动作）。 */
     onOpenQueue: (() -> Unit)? = null,
+    /** 探索（推荐）入口：null = 不画。 */
+    onOpenExplore: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     /** 媒体库扫描中（契约 21 号 §1.4 的进度环；原型是百分比 conic-gradient，这里用不定长弧）。 */
     scanning: Boolean = false,
@@ -112,6 +115,7 @@ fun HomeHeader(
                     contentDescription = "设置",
                     onClick = onOpenSettings,
                     tint = colors.primary.copy(alpha = 0.9f),
+                    modifier = Modifier.ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.HOME_SETTINGS),
                 )
 
                 // 扫描进度环：真正在扫时才出现，转一圈 1.1s（契约 21 号 §1.4）。
@@ -120,6 +124,16 @@ fun HomeHeader(
                 }
 
                 Spacer(Modifier.weight(1f))
+
+                if (onOpenExplore != null) {
+                    HeaderIconButton(
+                        icon = FoliaIcons.AutoAwesome,
+                        contentDescription = "探索",
+                        onClick = onOpenExplore,
+                        tint = colors.primary.copy(alpha = 0.9f),
+                        modifier = Modifier.ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.HOME_EXPLORE),
+                    )
+                }
 
                 if (onOpenQueue != null) {
                     HeaderIconButton(
@@ -137,6 +151,7 @@ fun HomeHeader(
                         contentDescription = "搜索",
                         onClick = onOpenSearchEntry,
                         tint = colors.primary.copy(alpha = 0.9f),
+                        modifier = Modifier.ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.HOME_SEARCH),
                     )
                 } else {
                     HomeSearchField(
@@ -157,7 +172,11 @@ fun HomeHeader(
                     .padding(top = FoliaSpacing.md),
                 contentAlignment = Alignment.Center,
             ) {
-                HomeTabBar(active = activeTab, onSelect = onTabSelected)
+                HomeTabBar(
+                    active = activeTab,
+                    onSelect = onTabSelected,
+                    modifier = Modifier.ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.HOME_TABS),
+                )
             }
         }
     }
@@ -176,9 +195,10 @@ private fun HeaderIconButton(
     contentDescription: String,
     onClick: () -> Unit,
     tint: Color,
+    modifier: Modifier = Modifier,
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .padding(start = FoliaSpacing.md)
             .size(40.dp)
             .clip(FoliaRadius.pill)

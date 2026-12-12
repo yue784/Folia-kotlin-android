@@ -10,7 +10,6 @@ import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.RealtimeFeatureSource
 import dev.folia.domain.model.RealtimeFrame
-import dev.folia.domain.model.Playlist
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
 import dev.folia.player.integration.OnlineCoverStore
@@ -18,7 +17,6 @@ import dev.folia.domain.repository.FavoritesRepository
 import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.domain.repository.PlaybackRestoreStore
 import dev.folia.domain.repository.PlayerController
-import dev.folia.domain.repository.PlaylistRepository
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.QueueController
 import dev.folia.domain.repository.RestoreState
@@ -63,7 +61,6 @@ class PlayerViewModel @Inject constructor(
     private val queueController: QueueController,
     private val catalog: LibraryCatalog,
     private val favorites: FavoritesRepository,
-    private val playlistRepository: PlaylistRepository,
     private val restore: PlaybackRestoreStore,
     private val coverLoader: CoverLoader,
     private val scratchpad: ScratchpadRepository,
@@ -145,10 +142,6 @@ class PlayerViewModel @Inject constructor(
     /** 全部便签（曲目 id → 文本）：列表页打「有便签」标记、播放页判断有没有内容。 */
     val scratchpadNotes: StateFlow<Map<String, String>> = scratchpad.notes.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap(),
-    )
-
-    val playlists: StateFlow<List<Playlist>> = playlistRepository.playlists.stateIn(
-        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList(),
     )
 
     /** 设置快照：本 VM 只读三处开关（自动跳过 / 启动自动播 / 扫描），不需要 UI 层参与。 */
@@ -353,7 +346,7 @@ class PlayerViewModel @Inject constructor(
         val cover = album?.coverUrl?.takeIf { it.isNotBlank() }
         return Track(
             id = "online:${ref.providerId}:${ref.mediaId}",
-            uri = OnlineTrackUri.build(ref.providerId, ref.mediaId, ref.providerData),
+            uri = OnlineTrackUri.build(this),
             title = name,
             artist = artistText.ifBlank { "未知歌手" },
             album = album?.name.orEmpty(),
@@ -588,12 +581,27 @@ class PlayerViewModel @Inject constructor(
 
     fun saveNote(trackId: String, text: String) = viewModelScope.launch { scratchpad.save(trackId, text) }
 
-    fun savePlaylist(playlist: Playlist) = viewModelScope.launch { playlistRepository.save(playlist) }
 
-    fun deletePlaylist(id: String) = viewModelScope.launch { playlistRepository.delete(id) }
 
     /** 封面加载（G4）：统一走 [CoverLoader]（在线合成 id / 本地专辑 id 都由它分流）。 */
     suspend fun loadCover(albumId: Long, sizePx: Int): Bitmap? = coverLoader.load(albumId, sizePx)
+
+    /**
+     * 给「从存档恢复回来的」在线曲目重新登记远端封面。
+     *
+     * [OnlineCoverStore] 的「合成专辑 id → 远端地址」是一张进程内的表，重启后是空的；
+     * 而存档里的 Track 带着 `coverUrl`、`albumId` 是上个进程按 URL 哈希算出来的合成 id。
+     * 不重新登记，`loadCover(albumId)` 查不到地址 —— 表现就是「冷启动后进队列拼贴，
+     * 整面墙没有封面；先进一次歌单，封面才冒出来」（歌单页会把封面再登记一遍）。
+     *
+     * 合成 id 由 URL 决定，所以这里登记完 id 不会变；仍然比较后再 copy，
+     * 是为了本地曲目（没有 coverUrl）和 id 已正确的情形不产生多余对象。
+     */
+    private fun Track.withOnlineCoverRegistered(): Track {
+        val url = coverUrl?.takeIf { it.isNotBlank() } ?: return this
+        val registered = OnlineCoverStore.albumIdFor(url)
+        return if (registered == albumId) this else copy(albumId = registered)
+    }
 
     /**
      * 诊断：先给一行"当前状态"，再附上引擎最近日志，用户可直接复制，不必连 adb。
@@ -625,7 +633,7 @@ class PlayerViewModel @Inject constructor(
         val state = runCatching { restore.load() }.getOrNull()
         // 已经有人起播（深链 / 通知栏点进来）就别抢：现场只在「还没有队列」时摆回去。
         if (state != null && queue.value.isEmpty() && state.tracks.isNotEmpty()) {
-            val tracks = state.tracks.map { it.toTrack() }
+            val tracks = state.tracks.map { it.toTrack().withOnlineCoverRegistered() }
             // `auto_play_on_launch`（契约 23 号通用组）：断点续播后是否直接出声。
             val autoPlay = settingsValues.value["auto_play_on_launch"] == "true"
             player.setQueue(

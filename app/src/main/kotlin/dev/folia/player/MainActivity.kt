@@ -53,7 +53,6 @@ import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.PlaybackEntryView
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.ThemeMode
-import dev.folia.domain.model.Playlist
 import dev.folia.domain.model.Track
 import dev.folia.domain.model.isBravaisActive
 import dev.folia.domain.sorting.describeLocalSort
@@ -76,11 +75,14 @@ import dev.folia.player.ui.feature.morph.LocalMorphFlight
 import dev.folia.player.ui.feature.morph.MorphFlightController
 import dev.folia.player.ui.feature.morph.MorphFlightOverlay
 import dev.folia.player.ui.screen.home.CollectionSurfaceHost
+import dev.folia.player.ui.screen.home.BravaisExploreScreen
+import dev.folia.player.ui.screen.home.BravaisPlaylistScreen
 import dev.folia.player.ui.screen.home.DirectoryScreen
 import dev.folia.player.ui.screen.command.CommandEntry
 import dev.folia.player.ui.screen.command.CommandPalette
 import dev.folia.player.ui.screen.command.ArtistAction
 import dev.folia.player.ui.screen.command.GridAction
+import dev.folia.player.state.home.HomeCard
 import dev.folia.player.state.home.HomeCardType
 import dev.folia.player.state.home.LocalSection
 import dev.folia.player.ui.screen.command.DirectoryAction
@@ -108,6 +110,13 @@ import dev.folia.player.ui.screen.home.HomeScreen
 import dev.folia.player.ui.screen.lattice.LatticeScreen
 import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
 import dev.folia.player.ui.search.PlaylistPickerDialog
+import dev.folia.player.ui.feature.explore.ExploreScreen
+import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
+import dev.folia.player.ui.feature.playlist.PlaylistDetailScreen
+import dev.folia.player.ui.feature.playlist.PlaylistViewModel
+import dev.folia.player.ui.feature.ponder.PonderHost
+import dev.folia.player.ui.feature.ponder.PonderViewModel
+import dev.folia.player.ui.screen.ponder.PonderLibraryScreen
 import dev.folia.player.ui.search.SearchScreen
 import dev.folia.player.ui.settings.SettingsScreen
 import dev.folia.player.ui.settings.SettingsViewModel
@@ -399,7 +408,7 @@ class MainActivity : ComponentActivity() {
 
 /** 顶层目的地：页面之间只通过回调通信，互不持有对方；返回键按栈逐层退出。 */
 // 枚举顺序即 backStack 的 ordinal 编码，**只能往末尾追加**（中间插入会让已保存的栈错位）。
-private enum class Screen { Home, Search, Collection, Player, Tone, Settings, Lattice, Directory }
+private enum class Screen { Home, Search, Collection, Player, Tone, Settings, Lattice, Directory, Ponder, Explore, Playlist }
 
 
 @Composable
@@ -434,6 +443,8 @@ private fun AppNav(
     }
     // 首页搜索框提交的词：搜索页以它起步（PC runSearch → SearchWorkspace）。
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    // 当前打开的歌单（Playlist 路由的参数）；null = 没有选中。
+    var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     // 保存快照里的 ordinal 可能来自旧版本（删过路由项），下标越界会当场崩在启动第一帧。
     val current = Screen.entries.getOrNull(backStack.last()) ?: Screen.Home
     // 命令面板（契约 01 号 command-palette）。纯触摸端：面板始终空词打开。
@@ -516,7 +527,8 @@ private fun AppNav(
     val currentTrackId by currentTrackFlow.collectAsStateWithLifecycle(initialValue = null)
     // 搜索结果的「加入歌单 / 存进速记簿」：两个弹窗的当前曲目，null = 关着。
     // 与播放页的速记簿共用同一份 note 存储，搜索里写下的备注在播放页能直接看到。
-    var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
+    // 「加入歌单」的目标既可能是本地曲目也可能是在线歌曲，统一收进 PlaylistAddTarget。
+    var playlistAddTarget by remember { mutableStateOf<PlaylistAddTarget?>(null) }
     // 账户状态：登录按钮（网格主题右下角的头像）与登录窗口共用这一份。
     val accountState by accountViewModel.state.collectAsStateWithLifecycle()
     // 已登录平台的头像 / 昵称：网格主题的账户按钮显示真人头像，未登录时显示人形图标。
@@ -524,7 +536,10 @@ private fun AppNav(
         accountState.rows.firstOrNull { it.status == AccountStatus.AUTHENTICATED }?.user
     }
     var searchScratchpadTrack by remember { mutableStateOf<Track?>(null) }
-    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    // 歌单与播放器分开：歌单读写走 Room 仓储，播放器不再持有歌单。
+    val playlistViewModel: PlaylistViewModel = hiltViewModel()
+    val ponderViewModel: PonderViewModel = hiltViewModel()
+    val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
     val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
     // 在线播放的准备状态：搜索页显示「正在准备…」与失败原因（契约 01 §9）。
     val preparingOnline by viewModel.onlinePreparing.collectAsStateWithLifecycle()
@@ -676,6 +691,27 @@ private fun AppNav(
                 { navigate(Screen.Directory) },
             ),
             CommandEntry(AppCommand("open-settings", "打开设置", "导航", "外观、播放页、主页与动画", listOf("settings", "preferences")), { navigate(Screen.Settings) }),
+            CommandEntry(
+                AppCommand("open-explore", "打开探索", "导航", "按音源推荐挑歌，可整批换一换", listOf("explore", "discover", "探索", "推荐", "发现")),
+                { navigate(Screen.Explore) },
+            ),
+            CommandEntry(
+                AppCommand("open-ponder", "打开思索目录", "帮助", "所有交互式教程，可重看", listOf("ponder", "tutorial", "guide", "思索", "教程", "引导")),
+                { navigate(Screen.Ponder) },
+            ),
+            CommandEntry(
+                AppCommand("ponder-reset", "重新显示引导", "帮助", "把「已看过」清空，下次会重新提示", listOf("ponder", "reset", "思索", "重置", "引导")),
+                { ponderViewModel.resetSeen() },
+            ),
+            CommandEntry(
+                AppCommand("new-playlist", "新建歌单", "资料库", "建一张空的 Folia 歌单并打开", listOf("playlist", "new", "歌单", "新建")),
+                {
+                    playlistViewModel.create("新建歌单") { id ->
+                        selectedPlaylistId = id
+                        navigate(Screen.Playlist)
+                    }
+                },
+            ),
             CommandEntry(
                 AppCommand(
                     "playback-equalizer",
@@ -1128,6 +1164,22 @@ private fun AppNav(
         LocalScratchpadSurface provides scratchpadSurface,
         LocalDirectorySurface provides directorySurface,
     ) {
+        // 教程的「当前页」：决定点灯泡时打开哪一个主题。用 current（含覆盖层）而不是 base，
+        // 这样在搜索/设置里点灯泡，得到的是搜索/设置的教程。
+        val ponderPageId = when (current) {
+            Screen.Home -> "home"
+            Screen.Search -> "search"
+            Screen.Player -> "player"
+            Screen.Settings -> "settings"
+            Screen.Playlist -> "playlist"
+            Screen.Explore -> "explore"
+            Screen.Ponder -> "ponder"
+            else -> current.name.lowercase()
+        }
+        PonderHost(
+            pageId = ponderPageId,
+            onOpenLibrary = { navigate(Screen.Ponder) },
+        ) {
         Box(modifier = Modifier.fillMaxSize()) {
             when (base) {
                 Screen.Home -> HomeScreen(
@@ -1156,6 +1208,11 @@ private fun AppNav(
                     accountAvatarUrl = signedInAccount?.avatarUrl,
                     accountSignedIn = signedInAccount != null,
                     onOpenDirectory = { navigate(Screen.Directory) },
+                    onOpenPlaylist = { id ->
+                        selectedPlaylistId = id
+                        navigate(Screen.Playlist)
+                    },
+                    onOpenExplore = { navigate(Screen.Explore) },
                     reducedMotion = homeReducedMotion,
                     dynamicBackground = homeDynamicBackground,
                     visibleSections = homeVisibleSections,
@@ -1179,13 +1236,9 @@ private fun AppNav(
                     },
                     onEnqueueSelection = viewModel::enqueue,
                     onCreatePlaylist = { name, list ->
-                        viewModel.savePlaylist(
-                            Playlist(
-                                id = "playlist-${System.currentTimeMillis()}",
-                                name = name,
-                                trackIds = list.map { it.id },
-                            ),
-                        )
+                        playlistViewModel.create(name) { id ->
+                            playlistViewModel.addLocalTracks(id, list.map { it.id })
+                        }
                     },
                 )
 
@@ -1254,6 +1307,91 @@ private fun AppNav(
 
                 // 设置由下方覆盖层单独画（见 settingsOpen），这里不占位。
                 Screen.Settings -> Unit
+
+                Screen.Ponder -> PonderLibraryScreen(
+                    onBack = ::back,
+                    onStart = { targetId ->
+                        // 先退回上一屏再开始：教程覆盖层要框住真实界面，停在目录上只会框住列表。
+                        back()
+                        ponderViewModel.start(targetId)
+                    },
+                )
+
+                // 探索：皮肤不切换。墙面用墙（分区 = 缝上页签），网格用横向卡片流。
+                Screen.Explore -> {
+                    val openCollection: (String, String, String) -> Unit = { providerId, playlistId, name ->
+                        collectionNav.openRoot(
+                            LocalCollections.fromHomeCard(
+                                HomeCard(
+                                    id = "online:$providerId:$playlistId",
+                                    name = name,
+                                    type = HomeCardType.ONLINE_PLAYLIST,
+                                    trackIds = emptyList<String>(),
+                                    trackCount = 0,
+                                    providerId = providerId,
+                                ),
+                            ),
+                            CollectionOrigin.HOME,
+                        )
+                        navigate(Screen.Collection)
+                    }
+                    if (isBravaisActive(activeSuite)) {
+                        BravaisExploreScreen(
+                            onBack = ::back,
+                            onOpenCollection = openCollection,
+                            onPlaySongs = { songs, index -> viewModel.playOnlineQueue(songs, index) },
+                            onOpenPlayer = { navigate(Screen.Player) },
+                            currentTrackId = currentTrackId,
+                            loadCover = viewModel::loadCover,
+                            reducedMotion = homeReducedMotion,
+                            dynamicBackground = homeDynamicBackground,
+                            reduceTransitionOverlay = reduceTransitionOverlay,
+                        )
+                    } else {
+                        ExploreScreen(
+                            onBack = ::back,
+                            onOpenCollection = openCollection,
+                            onPlaySongs = { songs, index -> viewModel.playOnlineQueue(songs, index) },
+                            onOpenPlayer = { navigate(Screen.Player) },
+                            onOpenLogin = { accountViewModel.openLogin(null) },
+                        )
+                    }
+                }
+
+                // 歌单：皮肤不切换。墙面进详情仍是墙（collection 层），网格仍是列表。
+                Screen.Playlist -> {
+                    val id = selectedPlaylistId
+                    if (id != null) {
+                        if (isBravaisActive(activeSuite)) {
+                            BravaisPlaylistScreen(
+                                playlistId = id,
+                                tracks = tracks,
+                                loadCover = viewModel::loadCover,
+                                onBack = ::back,
+                                onPlay = { list, index ->
+                                    viewModel.playQueue(list, index)
+                                    navigateAfterPlay()
+                                },
+                                onOpenPlayer = { navigate(Screen.Player) },
+                                currentTrackId = currentTrackId,
+                                reducedMotion = homeReducedMotion,
+                                dynamicBackground = homeDynamicBackground,
+                                reduceTransitionOverlay = reduceTransitionOverlay,
+                            )
+                        } else {
+                            PlaylistDetailScreen(
+                                playlistId = id,
+                                tracks = tracks,
+                                loadCover = viewModel::loadCover,
+                                onBack = ::back,
+                                onPlay = { list, index ->
+                                    viewModel.playQueue(list, index)
+                                    navigateAfterPlay()
+                                },
+                            )
+                        }
+                    }
+                }
             }
             // 搜索覆盖层（契约 12 §2.3）：盖在主界面之上，主界面保持挂载 —— 关掉搜索时
             // 首页 / 集合页 / 播放页都停在离开时的位置，不重新初始化。
@@ -1285,34 +1423,27 @@ private fun AppNav(
                         expiredProviderIds = if (accountState.navidrome.authExpired) setOf("navidrome") else emptySet(),
                         onRelogin = { accountViewModel.openLogin(null) },
                         onEnqueue = { viewModel.enqueue(listOf(it)) },
-                        onSaveToPlaylist = { playlistPickerTrack = it },
+                        onSaveToPlaylist = { playlistAddTarget = PlaylistAddTarget.Local(it) },
+                        onSaveOnlineToPlaylist = { playlistAddTarget = PlaylistAddTarget.Online(it) },
                         onCollect = { searchScratchpadTrack = it },
                     )
                 }
             }
 
-            // 搜索结果的「加入歌单」：弹在搜索层之上，选完即写回 PlaylistRepository。
-            playlistPickerTrack?.let { track ->
+            // 搜索结果的「加入歌单」：弹在搜索层之上，选完即写回 Folia 歌单（Room）。
+            playlistAddTarget?.let { target ->
                 PlaylistPickerDialog(
-                    track = track,
+                    title = target.title,
                     playlists = playlists,
-                    onAdd = { playlist ->
-                        viewModel.savePlaylist(
-                            playlist.copy(trackIds = playlist.trackIds + track.id),
-                        )
-                        playlistPickerTrack = null
+                    onAdd = { playlistId ->
+                        playlistViewModel.add(playlistId, target)
+                        playlistAddTarget = null
                     },
                     onCreate = { name ->
-                        viewModel.savePlaylist(
-                            Playlist(
-                                id = "playlist-${System.currentTimeMillis()}",
-                                name = name,
-                                trackIds = listOf(track.id),
-                            ),
-                        )
-                        playlistPickerTrack = null
+                        playlistViewModel.create(name) { id -> playlistViewModel.add(id, target) }
+                        playlistAddTarget = null
                     },
-                    onDismiss = { playlistPickerTrack = null },
+                    onDismiss = { playlistAddTarget = null },
                 )
             }
 
@@ -1345,6 +1476,7 @@ private fun AppNav(
             if (accountState.login.providerId != null) {
                 LoginWindow(accountViewModel = accountViewModel)
             }
+        }
         }
     }
 }

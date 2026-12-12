@@ -106,10 +106,9 @@ class OnlineCollectionViewModel @Inject constructor(
     private fun OnlineSong.toTrack(providerId: String): Track {
         val cover = album?.coverUrl?.takeIf { it.isNotBlank() }
         val albumId = cover?.let { OnlineCoverStore.albumIdFor(it) } ?: -1L
-        val ref = sourceRef
         return Track(
             id = trackId(providerId, id),
-            uri = OnlineTrackUri.build(ref.providerId, ref.mediaId, ref.providerData),
+            uri = OnlineTrackUri.build(this),
             title = name,
             artist = artistText.ifBlank { "未知歌手" },
             album = album?.name.orEmpty(),

@@ -48,6 +48,8 @@ import dev.folia.player.state.home.HomeTab
 import dev.folia.player.state.home.HomeViewModel
 import dev.folia.player.state.home.LocalSection
 import dev.folia.player.ui.feature.home.GridSlider
+import dev.folia.player.ui.feature.playlist.PlaylistActionsBar
+import dev.folia.player.ui.feature.ponder.ponderAnchor
 import dev.folia.player.ui.feature.home.HomeHeader
 import dev.folia.player.ui.feature.home.LocalSectionTabs
 import dev.folia.player.ui.settings.SettingsViewModel
@@ -78,6 +80,10 @@ fun HomeScreen(
     onOpenSearch: (String) -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenCollection: (HomeCard) -> Unit,
+    /** 打开 Folia 歌单详情（歌单卡不再是本地集合）。 */
+    onOpenPlaylist: (String) -> Unit = {},
+    /** 打开探索页（推荐）。 */
+    onOpenExplore: () -> Unit = {},
     /** 打开目录页（GridMap 的"地图"入口，仅 grid 分支）。 */
     onOpenDirectory: () -> Unit = {},
     /** 打开登录窗口（首页空态里的登录引导）。 */
@@ -133,6 +139,8 @@ fun HomeScreen(
             onOpenLogin = onOpenLogin,
             onOpenCommands = onOpenCommands,
             onOpenQueue = onOpenQueue,
+            onOpenExplore = onOpenExplore,
+            onOpenPlaylist = onOpenPlaylist,
             nowPlayingAlbumId = nowPlayingAlbumId,
             reducedMotion = reducedMotion,
             dynamicBackground = dynamicBackground,
@@ -147,6 +155,8 @@ fun HomeScreen(
             onOpenSearch = onOpenSearch,
             onOpenPlayer = onOpenPlayer,
             onOpenCollection = onOpenCollection,
+            onOpenPlaylist = onOpenPlaylist,
+            onOpenExplore = onOpenExplore,
             onOpenDirectory = onOpenDirectory,
             onOpenCommands = onOpenCommands,
             onOpenLogin = onOpenLogin,
@@ -171,6 +181,8 @@ private fun GridHome(
     onOpenSearch: (String) -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenCollection: (HomeCard) -> Unit,
+    onOpenPlaylist: (String) -> Unit = {},
+    onOpenExplore: () -> Unit = {},
     onOpenDirectory: () -> Unit = {},
     onOpenLogin: () -> Unit = {},
     /** 播放队列（队列拼贴）入口：sonnet 一级页签右侧那颗队列图标。 */
@@ -201,6 +213,7 @@ private fun GridHome(
                 onOpenCommands = onOpenCommands,
                 onOpenSearchEntry = { onOpenSearch("") },
                 onOpenQueue = onOpenQueue,
+                onOpenExplore = onOpenExplore,
                 scanning = scanning,
             )
 
@@ -217,6 +230,7 @@ private fun GridHome(
                         ready = state,
                         loadCover = loadCover,
                         onOpenCollection = onOpenCollection,
+                        onOpenPlaylist = onOpenPlaylist,
                         onOpenDirectory = onOpenDirectory,
                         nowPlayingAlbumId = nowPlayingAlbumId,
                         visibleSections = visibleSections,
@@ -281,6 +295,7 @@ private fun HomeBody(
     ready: HomeContent.Ready,
     loadCover: suspend (Long, Int) -> Bitmap?,
     onOpenCollection: (HomeCard) -> Unit,
+    onOpenPlaylist: (String) -> Unit = {},
     onOpenDirectory: () -> Unit = {},
     nowPlayingAlbumId: Long? = null,
     visibleSections: Set<LocalSection> = LocalSection.entries.toSet(),
@@ -331,6 +346,10 @@ private fun HomeBody(
             }
         }
 
+        if (activeTab == HomeTab.FOLIA) {
+            PlaylistActionsBar(onCreated = onOpenPlaylist)
+        }
+
         val cards: List<HomeCard> = when (activeTab) {
             HomeTab.FOLIA -> ready.foliaCards
             HomeTab.LOCAL -> when (sectionState.section) {
@@ -344,12 +363,19 @@ private fun HomeBody(
             HomeTab.LOCAL -> sectionState.section.emptyMessage
         }
 
-        Box(Modifier.weight(1f)) {
+        Box(
+            Modifier
+                .weight(1f)
+                .ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.HOME_CARDS),
+        ) {
             GridSlider(
                 cards = cards,
                 focusedIndex = sectionState.focusedIndex,
                 onFocusedIndexChange = { sectionState = sectionState.withFocused(it) },
-                onSelect = { card, _ -> onOpenCollection(card) },
+                onSelect = { card, _ ->
+                    val playlistId = card.playlistId
+                    if (playlistId != null) onOpenPlaylist(playlistId) else onOpenCollection(card)
+                },
                 loadCover = loadCover,
                 emptyMessage = emptyMessage,
                 nowPlayingAlbumId = nowPlayingAlbumId,

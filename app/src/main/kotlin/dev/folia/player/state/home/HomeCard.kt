@@ -27,6 +27,8 @@ data class HomeCard(
     val providerId: String? = null,
     /** 在线歌单的远端封面；本地卡走 [coverAlbumId]。 */
     val coverUrl: String? = null,
+    /** Folia 歌单卡的歌单 id；点开走歌单详情页而不是本地集合页。 */
+    val playlistId: String? = null,
 )
 
 enum class HomeCardType {

@@ -17,6 +17,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    testOptions {
+        // Robolectric 跑 Room 的时候要找到 library 的 manifest，否则建不上 Application。
+        unitTests.isIncludeAndroidResources = true
+    }
+
 }
 
 kotlin {
@@ -30,6 +35,7 @@ kotlin {
 dependencies {
     implementation(project(":domain"))
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
     // 单测里要用真的 org.json：android.jar 里的是桩，JSONObject() 直接抛 Stub!
     testImplementation("org.json:json:20240303")
     implementation(libs.kotlinx.coroutines.android)
@@ -53,4 +59,24 @@ dependencies {
 // 导出 schema：以后加字段时靠它做迁移校验，也便于 review「表结构到底改了什么」。
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Robolectric 跑 Room 需要 android-all jar。默认它会自己去 repo1.maven.org 下，共用
+// runner IP 时容易吃 429，所以和 app 模块一样改由 Gradle 解析到本地目录再交给它读。
+// data 侧只用一个 SDK 版本（Room 不涉及图形，不存在 app 那边多 sandbox 的 native
+// runtime 冲突），所以一个 configuration 就够。
+val robolectricSdk35 by configurations.creating
+dependencies {
+    add("robolectricSdk35", "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
+}
+val prepareRobolectricSdk by tasks.registering(org.gradle.api.tasks.Sync::class) {
+    from(configurations.named("robolectricSdk35"))
+    into(layout.buildDirectory.dir("robolectric-sdk"))
+}
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    dependsOn(prepareRobolectricSdk)
+    systemProperty(
+        "robolectric.dependency.dir",
+        layout.buildDirectory.dir("robolectric-sdk").get().asFile.absolutePath,
+    )
 }

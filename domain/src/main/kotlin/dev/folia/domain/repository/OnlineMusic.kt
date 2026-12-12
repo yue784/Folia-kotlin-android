@@ -1,5 +1,7 @@
 package dev.folia.domain.repository
 
+import dev.folia.domain.model.ExploreItemsPage
+import dev.folia.domain.model.ExplorePage
 import dev.folia.domain.model.OnlineAudioSource
 import dev.folia.domain.model.OnlineLyricsResult
 import dev.folia.domain.model.OnlinePage
@@ -7,7 +9,9 @@ import dev.folia.domain.model.OnlinePlaylist
 import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.OnlineErrorCode
+import dev.folia.domain.model.PreferenceValue
 import dev.folia.domain.model.ProviderCapabilities
+import dev.folia.domain.model.RecommendationPreferences
 import dev.folia.domain.model.Track
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -106,6 +110,44 @@ interface OnlineRecommendationProvider {
 
     /** 推荐歌单（电台页的「推荐歌单」一排）。 */
     suspend fun recommendedPlaylists(limit: Int = 12): List<OnlinePlaylist>
+
+    /**
+     * 探索页的一整页推荐（`capabilities.explore`）。
+     *
+     * [cursor] 为空表示从头读。默认不支持：大多数平台没有「首页推荐」这种整页接口，
+     * 它们的探索页由门面用「每日推荐 + 推荐歌单 + 私人 FM」组合出来（见 data 层）。
+     */
+    suspend fun exploreFeed(cursor: String? = null): ExplorePage = throw OnlineProviderError(
+        code = OnlineErrorCode.UNSUPPORTED,
+        message = "该平台没有原生探索页",
+    )
+
+    /** 某个分区往下翻（`capabilities.exploreSections`）。[cursor] 是分区自己的 cursor。 */
+    suspend fun exploreSectionItems(cursor: String): ExploreItemsPage = throw OnlineProviderError(
+        code = OnlineErrorCode.UNSUPPORTED,
+        message = "该平台不支持分区内翻页",
+    )
+
+    /**
+     * 平台声明的推荐偏好（`capabilities.recommendationPreferences`）。
+     *
+     * 没声明的平台不实现：面板会退到本端偏好，而不是显示一张空的平台偏好表。
+     */
+    suspend fun recommendationPreferences(): RecommendationPreferences = throw OnlineProviderError(
+        code = OnlineErrorCode.UNSUPPORTED,
+        message = "该平台没有推荐偏好",
+    )
+
+    /**
+     * 保存推荐偏好。返回 true = 平台确认写入；false = 写了但回读不一致。
+     *
+     * 抛错 = 写入失败。默认不支持。
+     */
+    suspend fun saveRecommendationPreferences(changes: Map<String, PreferenceValue>): Boolean =
+        throw OnlineProviderError(
+            code = OnlineErrorCode.UNSUPPORTED,
+            message = "该平台不支持保存推荐偏好",
+        )
 }
 
 /**
@@ -232,6 +274,26 @@ interface OnlineMusicFacade {
 
     /** 平台侧已收藏的曲目 id；不支持 / 未登录时返回空表（界面只是少点亮几颗心）。 */
     suspend fun likedIds(providerId: String, limit: Int = 300): Set<String>
+
+    /**
+     * 探索页的一整页。
+     *
+     * 平台原生支持就用平台的；不支持时由门面用「每日推荐 + 推荐歌单 + 私人 FM」组合，
+     * 保证探索页在任何已登录音源下都有内容，而不是一片空白。
+     */
+    suspend fun exploreFeed(providerId: String, cursor: String? = null): ExplorePage
+
+    /** 探索页某个分区往下翻；平台不支持分区翻页时返回空页。 */
+    suspend fun exploreSectionItems(providerId: String, cursor: String): ExploreItemsPage
+
+    /** 推荐偏好：平台声明了就用平台的，否则是本端偏好（真实生效）。 */
+    suspend fun recommendationPreferences(providerId: String): RecommendationPreferences
+
+    /** 保存推荐偏好；返回 true = 确认写入。 */
+    suspend fun saveRecommendationPreferences(
+        providerId: String,
+        changes: Map<String, PreferenceValue>,
+    ): Boolean
 }
 
 /**

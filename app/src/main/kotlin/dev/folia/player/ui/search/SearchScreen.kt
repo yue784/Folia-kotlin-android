@@ -62,6 +62,7 @@ import dev.folia.domain.model.Track
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.feature.ponder.ponderAnchor
 
 /**
  * 搜索工作区（契约 07 §1）：**来源 × 种类** 两排页签 + 结果区 + 历史。
@@ -92,6 +93,8 @@ fun SearchScreen(
     /** S10：结果行尾三颗动作（本地行）。null = 不画那颗。 */
     onEnqueue: ((Track) -> Unit)? = null,
     onSaveToPlaylist: ((Track) -> Unit)? = null,
+    /** 在线结果行的「加入歌单」。null = 不画那颗（没有歌单能力时）。 */
+    onSaveOnlineToPlaylist: ((OnlineSong) -> Unit)? = null,
     onCollect: ((Track) -> Unit)? = null,
     viewModel: SearchWorkspaceViewModel = hiltViewModel(),
 ) {
@@ -194,7 +197,8 @@ fun SearchScreen(
                     keyboardActions = KeyboardActions(
                         onSearch = { viewModel.submit(query.text, tracks) },
                     ),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                        .ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.SEARCH_FIELD),
                 )
             }
 
@@ -206,7 +210,10 @@ fun SearchScreen(
 
             Spacer(Modifier.height(FoliaSpacing.sm))
             // 来源排（searchSources.ts）：横向可滚，全部 → 平台 → 本地。
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs)) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+                modifier = Modifier.ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.SEARCH_SOURCES),
+            ) {
                 items(sources, key = { it.id }) { source ->
                     SourcePill(
                         label = source.label,
@@ -264,6 +271,7 @@ fun SearchScreen(
                 expiredProviderIds = expiredProviderIds,
                 onEnqueue = onEnqueue,
                 onSaveToPlaylist = onSaveToPlaylist,
+                onSaveOnlineToPlaylist = onSaveOnlineToPlaylist,
                 onCollect = onCollect,
             )
         }
@@ -363,6 +371,7 @@ private fun Results(
     expiredProviderIds: Set<String> = emptySet(),
     onEnqueue: ((Track) -> Unit)? = null,
     onSaveToPlaylist: ((Track) -> Unit)? = null,
+    onSaveOnlineToPlaylist: ((OnlineSong) -> Unit)? = null,
     onCollect: ((Track) -> Unit)? = null,
 ) {
     val colors = FoliaTheme.colors
@@ -441,6 +450,7 @@ private fun Results(
                         onPlay = onPlayOnline,
                         sourceLabel = row.song.sourceRef.providerId,
                         expired = row.song.sourceRef.providerId in expiredProviderIds,
+                        onSaveToPlaylist = onSaveOnlineToPlaylist,
                     )
                 }
             }
@@ -469,6 +479,7 @@ private fun Results(
                     onPlay = onPlayOnline,
                     sourceLabel = null,
                     expired = song.sourceRef.providerId in expiredProviderIds,
+                    onSaveToPlaylist = onSaveOnlineToPlaylist,
                 )
             }
         }
@@ -573,6 +584,7 @@ private fun OnlineRow(
     onPlay: (OnlineSong) -> Unit,
     sourceLabel: String?,
     expired: Boolean = false,
+    onSaveToPlaylist: ((OnlineSong) -> Unit)? = null,
 ) {
     val colors = FoliaTheme.colors
     Row(
@@ -617,6 +629,11 @@ private fun OnlineRow(
             )
         }
         Badge(sourceLabel)
+        RowAction(
+            FoliaIcons.Star,
+            "加入歌单",
+            onSaveToPlaylist?.let { run -> { run(song) } },
+        )
     }
 }
 

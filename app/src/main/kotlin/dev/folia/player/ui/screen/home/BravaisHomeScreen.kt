@@ -16,9 +16,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.player.state.home.HomeCard
 import dev.folia.player.state.home.HomeCardType
 import dev.folia.player.state.home.HomeContent
+import dev.folia.player.ui.feature.bravais.BravaisCardAction
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
 import dev.folia.player.ui.feature.bravais.BravaisHomeSurface
 import dev.folia.player.ui.feature.bravais.BravaisSection
+import dev.folia.player.ui.feature.playlist.PlaylistActionsHost
 import dev.folia.player.ui.kit.FoliaEmptyState
 import dev.folia.player.ui.kit.FoliaLoadingState
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
@@ -48,6 +50,10 @@ fun BravaisHomeScreen(
     onOpenCommands: () -> Unit = {},
     /** 「播放队列」= 队列拼贴（Lattice）。 */
     onOpenQueue: () -> Unit = {},
+    /** 「探索」页签的去向：探索页是独立一屏，不上墙。 */
+    onOpenExplore: () -> Unit = {},
+    /** 歌单墙「新建」成功后进详情。 */
+    onOpenPlaylist: (String) -> Unit = {},
     nowPlayingAlbumId: Long? = null,
     reducedMotion: Boolean = dev.folia.player.ui.theme.LocalReducedMotion.current,
     dynamicBackground: Boolean = true,
@@ -63,24 +69,42 @@ fun BravaisHomeScreen(
             .fillMaxSize()
             .background(FoliaTheme.colors.background),
     ) {
-        BravaisHomeSurface(
-            cardsBySection = cardsBySection,
-            radioCards = ready?.radio?.map { it.toBravaisUi() }.orEmpty(),
-            wallLook = wallLook,
-            loadCover = loadCover,
-            onSelectCard = { selected ->
-                ready?.allCards()?.firstOrNull { it.id == selected.id }?.let(onOpenCollection)
-            },
-            onOpenSearch = { onOpenSearch("") },
-            onOpenSettings = onOpenSettings,
-            onOpenPlayer = onOpenPlayer,
-            onOpenLogin = onOpenLogin,
-            onOpenCommands = onOpenCommands,
-            onOpenQueue = onOpenQueue,
-            nowPlayingAlbumId = nowPlayingAlbumId,
-            reducedMotion = reducedMotion,
-            dynamicBackground = dynamicBackground,
-        )
+        PlaylistActionsHost(onCreated = onOpenPlaylist) { playlistActions ->
+            BravaisHomeSurface(
+                cardsBySection = cardsBySection,
+                radioCards = ready?.radio?.map { it.toBravaisUi() }.orEmpty(),
+                wallLook = wallLook,
+                loadCover = loadCover,
+                onSelectCard = { selected ->
+                    when (selected.action) {
+                        BravaisCardAction.NEW_PLAYLIST -> playlistActions.create()
+                        BravaisCardAction.IMPORT_PLAYLIST -> playlistActions.importPlaylist()
+                        BravaisCardAction.OPEN -> {
+                            val card = ready?.allCards()?.firstOrNull { it.id == selected.id }
+                            // 歌单卡不是本地集合：它没有 trackIds（详情页现拉），进集合会是一片空。
+                            val playlistId = card?.playlistId
+                            when {
+                                card == null -> Unit
+                                playlistId != null -> onOpenPlaylist(playlistId)
+                                else -> onOpenCollection(card)
+                            }
+                        }
+                    }
+                },
+                onOpenSearch = { onOpenSearch("") },
+                onOpenSettings = onOpenSettings,
+                onOpenPlayer = onOpenPlayer,
+                onOpenLogin = onOpenLogin,
+                onOpenCommands = onOpenCommands,
+                onOpenQueue = onOpenQueue,
+                onOpenExplore = onOpenExplore,
+                onCreatePlaylist = playlistActions.create,
+                onImportPlaylist = playlistActions.importPlaylist,
+                nowPlayingAlbumId = nowPlayingAlbumId,
+                reducedMotion = reducedMotion,
+                dynamicBackground = dynamicBackground,
+            )
+        }
 
         when {
             content == HomeContent.Loading -> FoliaLoadingState(

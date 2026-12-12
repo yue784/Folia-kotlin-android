@@ -193,6 +193,8 @@ private fun Track.toBravaisUi(index: Int): BravaisCardUi = BravaisCardUi(
     subtitle = displaySubtitle,
     tag = formatTime(durationMs),
     coverAlbumId = albumId,
+    // 在线条目带远端封面地址：墙上优先用它，不依赖进程内登记表。
+    coverUrl = coverUrl,
     trackCount = 1,
     isTrack = true,
 )

@@ -517,6 +517,17 @@ private fun SpineSeam(
             circular = true,
         )
         Spacer(Modifier.height(FoliaSpacing.xs))
+        // 书脊态也必须够得着「更多」：手机上默认就是这一档，
+        // 少了它，歌单就只剩「播放」——加歌、移除、改名全都无处可点。
+        FoliaIconButton(
+            icon = FoliaIcons.MoreHoriz,
+            contentDescription = "更多",
+            onClick = actions.onMore,
+            size = 26.dp,
+            iconSize = 16.dp,
+            tint = colors.primary.copy(alpha = 0.5f),
+        )
+        Spacer(Modifier.height(FoliaSpacing.xs))
     }
 }
 

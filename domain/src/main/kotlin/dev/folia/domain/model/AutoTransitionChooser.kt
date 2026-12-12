@@ -64,6 +64,10 @@ object AutoTransitionChooser {
     /**
      * 当前情境下的候选池，按「最稳妥 → 最有特点」排序。
      *
+     * **只放「响度不会塌」的手法**：门控（GATE）、双曲叠加（DROP）、黑胶刹车（SPIN_DOWN）
+     * 都会让过渡中段明显变轻或变怪，收尾又突然回到满音量——听感就是「声音忽小忽大」。
+     * 这类编排感强的手法留给用户在设置里手动选，智能模式不替他们决定。
+     *
      * 暴露出来是为了单测能直接断言「哪些情境允许出现哪些手法」，
      * 而不是只能从 [choose] 的结果反推。
      */
@@ -77,21 +81,18 @@ object AutoTransitionChooser {
                 return when {
                     // 快且低频厚：两首同响时低频最容易糊，先交出低频所有权。
                     from.bpm >= UP_BPM && bassHeavy -> listOf(
-                        TransitionMode.DROP,
                         TransitionMode.BASS_SWAP,
-                        TransitionMode.GATE,
                         TransitionMode.AUTOMIX,
+                        TransitionMode.FILTER_SWEEP,
                     )
-                    // 快但低频不厚：门控/叠加加能量。
+                    // 快但低频不厚：长窗口整拍对齐，接缝最干净。
                     from.bpm >= UP_BPM -> listOf(
-                        TransitionMode.GATE,
                         TransitionMode.AUTOMIX,
-                        TransitionMode.DROP,
+                        TransitionMode.FILTER_SWEEP,
                     )
-                    // 慢歌对拍：长窗口等功率最稳，门控留作变化。
+                    // 慢歌对拍：长窗口等功率最稳，滤波扫频留作变化。
                     else -> listOf(
                         TransitionMode.AUTOMIX,
-                        TransitionMode.GATE,
                         TransitionMode.FILTER_SWEEP,
                     )
                 }
@@ -107,7 +108,7 @@ object AutoTransitionChooser {
 
             // 拍差太远：节奏类只会「各打各的」，改用换场式手法。
             return if (from.bpm < SLOW_BPM && to.bpm < SLOW_BPM) {
-                listOf(TransitionMode.ECHO_OUT, TransitionMode.SPIN_DOWN, TransitionMode.FILTER_RISE)
+                listOf(TransitionMode.ECHO_OUT, TransitionMode.FILTER_RISE, TransitionMode.CROSSFADE)
             } else {
                 listOf(TransitionMode.FILTER_SWEEP, TransitionMode.FILTER_RISE, TransitionMode.ECHO_OUT)
             }

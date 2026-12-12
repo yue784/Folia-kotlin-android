@@ -14,15 +14,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,31 +29,31 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import dev.folia.domain.model.Playlist
-import dev.folia.domain.model.Track
+import dev.folia.domain.model.FoliaPlaylistSummary
+import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaTextButton
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
-import dev.folia.player.ui.icons.FoliaIcons
 
 /**
- * 「加入歌单」选择器（契约 07 S10，对齐 sonnet `playlist.saveToPlaylist`）。
+ * 「加入歌单」选择器。
  *
- * 本端只有**本地歌单**（`PlaylistRepository` 存 id 列表），没有平台侧歌单与红心，
- * 所以这里不给「我喜欢」这类固定槽——那是在线能力，两个平台都没声明。
+ * 只负责选目标 / 起名字，不负责写入：写入走 [dev.folia.player.ui.feature.playlist.PlaylistViewModel]，
+ * 由它统一给出「已加入 / 已在歌单里」的结果。这样搜索页、集合页、播放页三个入口
+ * 不需要各自再写一遍去重逻辑。
  *
- * 已选曲目在歌单里时不重复追加：同一首歌加两次没有意义，用户看到的是「已在」而不是
- * 悄悄多出一行。
+ * 「已在」不再在列表上逐项判断：摘要不含条目，为了显示这两个字去读每张歌单的全部条目
+ * 会让弹窗卡一下。重复由仓储的唯一索引兜底，结果通过一次性提示告诉用户。
  */
 @Composable
 fun PlaylistPickerDialog(
-    track: Track,
-    playlists: List<Playlist>,
-    onAdd: (Playlist) -> Unit,
-    onCreate: (String) -> Unit,
+    title: String,
+    playlists: List<FoliaPlaylistSummary>,
+    onAdd: (playlistId: String) -> Unit,
+    onCreate: (name: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = FoliaTheme.colors
@@ -75,7 +72,7 @@ fun PlaylistPickerDialog(
         text = {
             Column {
                 Text(
-                    text = track.title,
+                    text = title,
                     color = colors.textSecondary,
                     fontSize = FoliaType.tag,
                     maxLines = 1,
@@ -100,12 +97,11 @@ fun PlaylistPickerDialog(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         items(playlists, key = { it.id }) { playlist ->
-                            val already = track.id in playlist.trackIds
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(FoliaRadius.md))
-                                    .foliaClickable(enabled = !already) { onAdd(playlist) }
+                                    .foliaClickable { onAdd(playlist.id) }
                                     .padding(horizontal = FoliaSpacing.sm, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -117,14 +113,7 @@ fun PlaylistPickerDialog(
                                         maxLines = 1,
                                     )
                                     Text(
-                                        text = "${playlist.trackIds.size} 首",
-                                        color = colors.textTertiary,
-                                        fontSize = FoliaType.tag,
-                                    )
-                                }
-                                if (already) {
-                                    Text(
-                                        text = "已在",
+                                        text = "${playlist.entryCount} 首",
                                         color = colors.textTertiary,
                                         fontSize = FoliaType.tag,
                                     )

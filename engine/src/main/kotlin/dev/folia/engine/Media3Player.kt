@@ -61,7 +61,7 @@ import kotlinx.coroutines.withContext
 @UnstableApi
 class Media3Player(
     private val context: Context,
-    onlineResolver: OnlineAudioResolver? = null,
+    private val onlineResolver: OnlineAudioResolver? = null,
     audioCache: OnlineAudioCache? = null,
     /**
      * 「与其他音源同时播放」：true = 不向系统请求音频焦点（别的应用出声时不停）。
@@ -132,6 +132,12 @@ class Media3Player(
 
     /** 在线曲连续解析失败被跳过的次数（起播成功后清零）。 */
     private var onlineSkipStreak = 0
+
+    /** 上一次为哪首预取过下一首：publish 每 50ms 跑一次，靠它只在换曲时扫队列。 */
+    private var prefetchAnchor: String? = null
+
+    /** 本进程已经发起过解析的在线占位 uri，避免同一首在队列里重复时反复打平台。 */
+    private val prefetchedUris: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     private val audioListener = object : AnalyticsListener {
         override fun onAudioUnderrun(
@@ -533,6 +539,11 @@ class Media3Player(
      */
     private fun publish() {
         val base = engine.snapshot.value
+        // 起播成功就撤掉上一次的错误：前一首是会员曲 / 版权曲被跳过时，新曲已经在放，
+        // 界面却还挂着「播放失败」，用户会以为整队都坏了。
+        if (base.status == PlaybackStatus.PLAYING || base.status == PlaybackStatus.PAUSED) {
+            lastError = ""
+        }
         _snapshot.value = base.copy(
             status = if (lastError.isNotEmpty()) PlaybackStatus.ERROR else base.status,
             xruns = xruns,
@@ -541,6 +552,7 @@ class Media3Player(
             message = lastError,
         )
         maybeRequestBeatAnalysis(base.currentTrack)
+        maybePrefetchOnline(base.currentTrack)
     }
 
     /**
@@ -576,6 +588,43 @@ class Media3Player(
             if (timing.beatSource == dev.folia.domain.analysis.BeatSource.MODEL) continue
             if (!beatRequested.add(id)) continue
             callback(candidate)
+        }
+    }
+
+    /**
+     * 在线曲的「下一首」要趁现在解析。
+     *
+     * 队列里在线曲放的是 `folia-online://` 占位地址，真正播到那一首才向平台要地址。
+     * 若等当前曲结束才开始要，换曲会停在 BUFFERING 等签名 / 重定向：短则一两秒的空白，
+     * 网络差或平台慢时就是「播完了不往下走」。这里在当前曲播放期间把后面几首的地址
+     * 先拿到——解析顺带会触发整首缓存下载，轮到它们时多半已命中本地密文，切歌接近本地曲。
+     *
+     * 只预热队列里的在线曲，且每个占位 uri 每进程只解析一次：地址有时效，过早拿会过期。
+     */
+    private fun maybePrefetchOnline(current: Track?) {
+        val resolver = onlineResolver ?: return
+        if (current == null) return
+        if (current.stableId == prefetchAnchor) return
+        prefetchAnchor = current.stableId
+        val tracks = engine.currentTracks()
+        val start = engine.currentIndex()
+        if (start !in tracks.indices) return
+        val end = minOf(start + ONLINE_PREFETCH_AHEAD, tracks.lastIndex)
+        // 顺序预热，不并发：一次只打一个平台接口。
+        // 自定义音源（洛雪脚本）的取址跑在共享的 JS 运行时里，两首同时解析会互相等；
+        // 顺带也避免两首同时下载把带宽切成两半、结果谁都没下完。
+        val pending = (start + 1)..end
+        val targets = pending.mapNotNull { i ->
+            tracks.getOrNull(i)?.takeIf { it.uri.startsWith("${OnlineTrackUri.SCHEME}:") && prefetchedUris.add(it.uri) }
+        }
+        if (targets.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            for (track in targets) {
+                // 用户已经切走就别继续预取：省流量，也省得和真正的起播抢接口。
+                if (prefetchAnchor != current.stableId) break
+                // 预取失败不提示：真播到那首还会再试一次，仍失败则按「跳过下一首」处理。
+                runCatching { resolver.resolve(track.uri) }
+            }
         }
     }
 
@@ -630,5 +679,13 @@ class Media3Player(
 
         /** 换歌时顺带预分析的曲目数：当前 + 后两首，够覆盖一次典型的「听三首」。 */
         const val BEAT_PREFETCH = 3
+
+        /**
+         * 预取地址的曲目数：下一首 + 再下一首。
+         *
+         * 不贪多：解析会连带把整首下载进加密缓存，一次预热十几首等于把整张歌单拉一遍，
+         * 流量和存储都受不了；两首足够覆盖「正常听」与「连着按两次下一首」。
+         */
+        const val ONLINE_PREFETCH_AHEAD = 2
     }
 }

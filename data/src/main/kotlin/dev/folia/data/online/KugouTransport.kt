@@ -691,12 +691,17 @@ internal object KugouTransport {
      * 注意 `imgUrl` 是**歌手头像**，不能当封面；只认 `album_img` / `album_sizable_cover`
      * / `trans_param.union_cover` 这些专辑图字段。
      */
-    suspend fun coverOfHash(
+    /**
+     * 一次详情请求，把「云歌单 / 收藏 / 榜单」里常被裁掉的三个字段一起捞回来：
+     * 封面、歌手、专辑名。三条链路（封面兜底、未知歌手、专辑空白）本来就是同一个响应，
+     * 分三次请求纯属浪费，也更容易撞平台频控。
+     */
+    suspend fun detailsOfHash(
         hash: String,
         albumAudioId: String?,
         device: KugouDevice,
         login: KugouAccount? = null,
-    ): String? {
+    ): OnlineSongDetails? {
         if (!HASH_PATTERN.matches(hash)) return null
         return runCatching {
             val query = buildString {
@@ -721,8 +726,25 @@ internal object KugouTransport {
                     if (token != null) put("Authorization", "KugooToken $token")
                 },
             )
-            coverFromSongInfo(body)
+            OnlineSongDetails(
+                coverUrl = coverFromSongInfo(body),
+                artist = artistFromSongInfo(body),
+                albumName = firstString(body, "album_name", "albumname", "AlbumName", "album"),
+            ).takeIf { !it.isEmpty() }
         }.getOrNull()
+    }
+
+    /** `playInfo` 的歌手字段：顶层是标量，部分返回里是 `authors` 数组。 */
+    private fun artistFromSongInfo(body: JSONObject): String? {
+        firstString(
+            body, "author_name", "authorName", "singername", "singer_name", "singerName", "SingerName",
+        )?.let { return it }
+        val authors = body.optJSONArray("authors") ?: body.optJSONArray("Authors") ?: return null
+        for (index in 0 until authors.length()) {
+            val entry = authors.optJSONObject(index) ?: continue
+            firstString(entry, "author_name", "authorName", "name")?.let { return it }
+        }
+        return null
     }
 
     /** 从 `getSongInfo` 响应取专辑封面；`imgUrl`（歌手头像）不在候选里。 */
@@ -1487,7 +1509,10 @@ internal object KugouTransport {
         return OnlineSong(
             id = hash,
             name = name.trim(),
-            artists = listOf(OnlineArtist(name = artist?.trim()?.takeIf { it.isNotBlank() } ?: "未知歌手")),
+            // 缺歌手就留空：写死「未知歌手」会让详情补全（按 artists.isEmpty() 判定）不再触发。
+            artists = artist?.trim()?.takeIf { it.isNotBlank() }
+                ?.let { listOf(OnlineArtist(name = it)) }
+                .orEmpty(),
             album = if (albumName.isNotBlank() || cover != null) {
                 OnlineAlbum(id = albumId, name = albumName, coverUrl = cover)
             } else {

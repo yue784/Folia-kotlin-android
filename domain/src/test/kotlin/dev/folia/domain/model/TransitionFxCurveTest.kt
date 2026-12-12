@@ -72,12 +72,12 @@ class TransitionFxCurveTest {
 
     @Test
     fun `滤波扫频从旧曲全频扫到新曲全频`() {
-        // 起点：旧曲全频（不滤波），新曲只剩 300 Hz 以上。
-        // 此时新曲增益为 0，滤波是为了让「它一开口就只有高频」，而不是等人声进来才切。
+        // 起点：旧曲全频（不滤波），新曲只剩 150 Hz 以上。
+        // 此时新曲增益为 0，滤波是为了让「它一开口就带上自己的底子」，而不是等人声进来才切。
         val start = TransitionFxCurve.at(TransitionMode.FILTER_SWEEP, 0f)
         assertFalse(start.outFilter.isActive)
         assertEquals(FilterKind.HIGH_PASS, start.inFilter.kind)
-        assertEquals(300f, start.inFilter.cutoffHz, 1f)
+        assertEquals(150f, start.inFilter.cutoffHz, 1f)
 
         val mid = TransitionFxCurve.at(TransitionMode.FILTER_SWEEP, 0.5f)
         assertEquals(FilterKind.LOW_PASS, mid.outFilter.kind)
@@ -87,10 +87,10 @@ class TransitionFxCurveTest {
         assertTrue(mid.inFilter.cutoffHz > 300f)
         assertTrue(mid.inFilter.cutoffHz < TransitionFxCurve.MAX_HZ)
 
-        // 终点：旧曲只剩低频（增益已为 0，留个收尾），新曲全频。
+        // 终点：旧曲只剩低中频（增益已为 0，留个收尾），新曲全频。
         val end = TransitionFxCurve.at(TransitionMode.FILTER_SWEEP, 1f)
         assertEquals(FilterKind.LOW_PASS, end.outFilter.kind)
-        assertEquals(300f, end.outFilter.cutoffHz, 1f)
+        assertEquals(800f, end.outFilter.cutoffHz, 1f)
         assertFalse(end.inFilter.isActive)
     }
 
@@ -159,6 +159,15 @@ class TransitionFxCurveTest {
         assertEquals(FilterKind.HIGH_PASS, fx.outFilter.kind)
         assertEquals(250f, fx.outFilter.cutoffHz, 1f)
         assertFalse(fx.inFilter.isActive)
+    }
+
+    @Test
+    fun `低频交换中点两路都还留着低频`() {
+        // 两路若在中点同时被高通到 250 Hz，低频会被一起抽走 —— 那是「过渡时突然变小」。
+        // 交接必须在时间上重叠：新曲先拿到低频，旧曲晚点交出去。
+        val mid = TransitionFxCurve.at(TransitionMode.BASS_SWAP, 0.5f)
+        assertTrue("旧曲在中点不该切掉低频", mid.outFilter.cutoffHz < 120f)
+        assertTrue("新曲在中点该已拿到低频", mid.inFilter.cutoffHz < 120f)
     }
 
     @Test

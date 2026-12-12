@@ -102,6 +102,23 @@ object TransitionFxCurve {
     /** 滤波扫频的终点：低于它的内容基本只剩低频轰鸣。 */
     private const val SWEEP_FLOOR_HZ = 300f
 
+    /**
+     * 扫频时**旧曲**低通的终点。
+     *
+     * 比 [SWEEP_FLOOR_HZ] 高：300 Hz 会把中频也一起削掉，交叉中段两路各只剩半个频段，
+     * 听感就是「过渡时音乐突然变薄、变小」。抬到 800 Hz 后旧曲仍留住人声基频与鼓身，
+     * 与新曲的高频段有足够重叠。
+     */
+    private const val SWEEP_OUT_FLOOR_HZ = 800f
+
+    /**
+     * 扫频时**新曲**高通的起点。
+     *
+     * 比 [SWEEP_FLOOR_HZ] 低：新曲一进来就带上大部分低频，中段才不会出现
+     * 「旧曲没高频、新曲没低频」的空洞。
+     */
+    private const val SWEEP_IN_START_HZ = 150f
+
     /** 反向扫频时旧曲的终点：只剩齿音与镲片，听起来「被抽薄」。 */
     private const val RISE_CEIL_HZ = 1_600f
 
@@ -111,14 +128,11 @@ object TransitionFxCurve {
     /** 低频交换的分界：250 Hz 以上算中高频。 */
     private const val BASS_SPLIT_HZ = 250f
 
-    /** 低频交换的过渡区间：中点前后各 8%，避免在 0.5 处突然跳变。 */
-    private const val BASS_SWAP_HALF_WIDTH = 0.08f
-
     /** 残响推远的湿声上限：再高会把新曲也糊掉。 */
     private const val ECHO_MAX_WET = 0.42f
 
-    /** 门控占空比的终点：0.28 ≈ 32 分音符的短促点击，再窄就成噪声了。 */
-    private const val GATE_MIN_DUTY = 0.28f
+    /** 门控占空比的终点：0.45 仍能听出通断，但不会把旧曲切成「漏气」的细条。 */
+    private const val GATE_MIN_DUTY = 0.45f
 
     /** 门沿的平滑时长。太短会「咔」，太长会变成颤音。 */
     private const val GATE_EDGE_MS = 7f
@@ -155,11 +169,13 @@ object TransitionFxCurve {
             TransitionMode.FILTER_SWEEP -> TransitionFx(
                 outGain = equalPowerOut(p),
                 inGain = equalPowerIn(p),
-                // 旧曲：全开 → 只剩低频。新曲：只剩高频 → 全开。
+                // 旧曲：全开 → 只剩低中频。新曲：中低频起步 → 全开。
+                // 两端刻意留出重叠区（见 SWEEP_OUT_FLOOR_HZ / SWEEP_IN_START_HZ）：
+                // 频谱完全互补时合成能量会掉下去，听感就是「过渡时变小」。
                 outFilter = if (p <= 0f) FilterSpec.NONE
-                else FilterSpec.lowPass(sweep(MAX_HZ, SWEEP_FLOOR_HZ, p)),
+                else FilterSpec.lowPass(sweep(MAX_HZ, SWEEP_OUT_FLOOR_HZ, p)),
                 inFilter = if (p >= 1f) FilterSpec.NONE
-                else FilterSpec.highPass(sweep(SWEEP_FLOOR_HZ, MAX_HZ, p)),
+                else FilterSpec.highPass(sweep(SWEEP_IN_START_HZ, MAX_HZ, p)),
             )
 
             TransitionMode.FILTER_RISE -> TransitionFx(
@@ -174,19 +190,19 @@ object TransitionFxCurve {
             )
 
             TransitionMode.BASS_SWAP -> {
-                // 中点附近把「谁持有低频」交出去：旧曲高通抬起、新曲高通放下。
-                val handover = smoothstep(
-                    BASS_SWAP_HALF_WIDTH,
-                    1f - BASS_SWAP_HALF_WIDTH,
-                    p,
-                )
+                // 交接必须在时间上**重叠**：旧曲晚一点交出低频、新曲早一点拿到低频，
+                // 中间才有那么一段两路都有低频。若按同一个 handover 对称升降，
+                // 中点会变成「两路都是 135 Hz 高通」——低频被一起抽掉，
+                // 听感是低音突然消失、整体变小。
+                val outHandover = smoothstep(0.40f, 1f, p)
+                val inHandover = smoothstep(0f, 0.60f, p)
                 TransitionFx(
                     outGain = equalPowerOut(p),
                     inGain = equalPowerIn(p),
-                    outFilter = if (handover <= 0f) FilterSpec.NONE
-                    else FilterSpec.highPass(MIN_HZ + (BASS_SPLIT_HZ - MIN_HZ) * handover),
-                    inFilter = if (handover >= 1f) FilterSpec.NONE
-                    else FilterSpec.highPass(BASS_SPLIT_HZ - (BASS_SPLIT_HZ - MIN_HZ) * handover),
+                    outFilter = if (outHandover <= 0f) FilterSpec.NONE
+                    else FilterSpec.highPass(MIN_HZ + (BASS_SPLIT_HZ - MIN_HZ) * outHandover),
+                    inFilter = if (inHandover >= 1f) FilterSpec.NONE
+                    else FilterSpec.highPass(BASS_SPLIT_HZ - (BASS_SPLIT_HZ - MIN_HZ) * inHandover),
                 )
             }
 

@@ -92,6 +92,7 @@ import dev.folia.player.ui.theme.FoliaMotion
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.feature.ponder.ponderAnchor
 import dev.folia.player.ui.theme.FoliaType
 import kotlinx.coroutines.launch
 import dev.folia.player.ui.icons.FoliaIcons
@@ -189,12 +190,14 @@ fun SettingsScreen(
                     .pointerInput(Unit) { detectTapGestures { } },
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    SettingsTopBar(
-                        query = query,
-                        onQueryChange = { query = it },
-                        onMenu = { drawerOpen = true },
-                        onClose = onBack,
-                    )
+                    Box(Modifier.ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.SETTINGS_SEARCH)) {
+                        SettingsTopBar(
+                            query = query,
+                            onQueryChange = { query = it },
+                            onMenu = { drawerOpen = true },
+                            onClose = onBack,
+                        )
+                    }
 
                     SettingsPageHeader(
                         title = if (query.isNotBlank()) "搜索" else page.title,
@@ -209,6 +212,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
+                            .ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.SETTINGS_CONTENT)
                             .verticalScroll(scrollState)
                             .padding(horizontal = FoliaControl.contentPaddingH)
                             .padding(bottom = FoliaControl.contentPaddingBottom),

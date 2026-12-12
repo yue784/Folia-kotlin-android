@@ -126,6 +126,14 @@ internal class CrossfadeEngine(
     private var fadeJob: Job? = null
 
     /**
+     * 过渡中「新曲那一路」最近一次的增益。
+     *
+     * 收尾要用它做平滑：过渡只走了三成时（用户手动切歌 / 暂停）如果直接把新曲拉到 1.0，
+     * 就是一次听得出来的「音量突然变大」；从这里接着往上补，才没有跳变。
+     */
+    private var lastInGain = 1f
+
+    /**
      * 上一次下发给 ExoPlayer 的减速倍率。
      *
      * 「减速刹车」每 16 ms 算一次曲线，但 `setPlaybackParameters` 会让 Sonic 重建
@@ -753,6 +761,7 @@ internal class CrossfadeEngine(
         standby.prepare()
         standby.volume = volume
         standbyDsp.setFadeGain(0f)
+        lastInGain = 0f
         standby.playWhenReady = true
 
         fadeJob = scope.launch {
@@ -770,6 +779,7 @@ internal class CrossfadeEngine(
                 // 增益与滤波都由模式曲线给出：扫频改的是截止频率，交叉改的是增益，
                 // 两者共用同一个进度 p，DSP 不需要知道是哪种模式。
                 val fx = TransitionFxCurve.at(mode, p, timing)
+                lastInGain = fx.inGain
                 activeDsp.setFadeGain(fx.outGain)
                 standbyDsp.setFadeGain(fx.inGain)
                 activeDsp.setTransitionFilter(fx.outFilter.kind, fx.outFilter.cutoffHz)
@@ -902,7 +912,7 @@ internal class CrossfadeEngine(
     }
 
     /** 交换 active/standby：新曲升为 active，旧曲降为 standby 并静音、卸载。 */
-    private fun swapRoles() {
+    private fun swapRoles(entryGain: Float = 1f) {
         val oldActive = active
         val oldActiveDsp = activeDsp
         active = standby
@@ -911,7 +921,13 @@ internal class CrossfadeEngine(
         standbyDsp = oldActiveDsp
 
         active.volume = volume
-        activeDsp.setFadeGain(1f)
+        // 自然走完时 entryGain 已是 1，直接落定；中途被打断（手动切歌、暂停）
+        // 则从当下增益补上去 —— 否则新曲会在这一帧从三成音量跳到满音量。
+        if (entryGain >= 0.999f) {
+            activeDsp.setFadeGain(1f)
+        } else {
+            fadeGain(activeDsp, from = entryGain, to = 1f, durationMs = FINISH_RAMP_MS)
+        }
         standby.volume = 0f
         standbyDsp.setFadeGain(0f)
         // 滤波状态必须清掉：接任的那一路刚才可能是「被低通到 300 Hz」的旧曲，
@@ -943,7 +959,9 @@ internal class CrossfadeEngine(
         if (pendingIndex in tracks.indices) currentIndex = pendingIndex
         pendingIndex = -1
         transitioning = false
-        swapRoles()
+        // 从新曲当下的增益接着补满，而不是一步拉到 1.0。
+        swapRoles(entryGain = lastInGain)
+        lastInGain = 1f
     }
 
     /**
@@ -1120,6 +1138,14 @@ internal class CrossfadeEngine(
 
         const val PLAYBACK_FADE_MS = 250L
         const val READY_TIMEOUT_MS = 2_000L
+
+        /**
+         * 过渡被中途走完时，把新曲从当下增益补到满音量所用的时间。
+         *
+         * 比起播淡入（250 ms）短：用户已经在听这首歌了，等太久会显得「闷着不出来」；
+         * 但不能是 0 —— 一帧跳到满音量就是那声「突然变大」。
+         */
+        const val FINISH_RAMP_MS = 120L
 
         /** 尾部静音短于它就不跳：混响、自然淡出都属于音乐本身。 */
         const val TAIL_SKIP_MIN_MS = 1_500L
