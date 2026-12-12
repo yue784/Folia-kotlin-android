@@ -72,57 +72,21 @@ object AutoTransitionChooser {
      * 而不是只能从 [choose] 的结果反推。
      */
     fun pool(from: TrackTiming, to: TrackTiming): List<TransitionMode> {
-        if (from.bpm > 0f && to.bpm > 0f) {
-            val diff = abs(from.bpm - to.bpm) / max(from.bpm, to.bpm)
-            val canAlign = diff <= ALIGN_TOLERANCE && from.hasBeat && to.hasBeat
-
-            if (canAlign) {
-                val bassHeavy = from.bassActive || to.bassActive
-                return when {
-                    // 快且低频厚：两首同响时低频最容易糊，先交出低频所有权。
-                    from.bpm >= UP_BPM && bassHeavy -> listOf(
-                        TransitionMode.BASS_SWAP,
-                        TransitionMode.AUTOMIX,
-                        TransitionMode.FILTER_SWEEP,
-                    )
-                    // 快但低频不厚：长窗口整拍对齐，接缝最干净。
-                    from.bpm >= UP_BPM -> listOf(
-                        TransitionMode.AUTOMIX,
-                        TransitionMode.FILTER_SWEEP,
-                    )
-                    // 慢歌对拍：长窗口等功率最稳，滤波扫频留作变化。
-                    else -> listOf(
-                        TransitionMode.AUTOMIX,
-                        TransitionMode.FILTER_SWEEP,
-                    )
-                }
-            }
-
-            if (diff <= NEAR_TOLERANCE) {
-                return if (from.bassActive || to.bassActive) {
-                    listOf(TransitionMode.BASS_SWAP, TransitionMode.FILTER_SWEEP, TransitionMode.AUTOMIX)
-                } else {
-                    listOf(TransitionMode.FILTER_SWEEP, TransitionMode.FILTER_RISE, TransitionMode.AUTOMIX)
-                }
-            }
-
-            // 拍差太远：节奏类只会「各打各的」，改用换场式手法。
-            return if (from.bpm < SLOW_BPM && to.bpm < SLOW_BPM) {
-                listOf(TransitionMode.ECHO_OUT, TransitionMode.FILTER_RISE, TransitionMode.CROSSFADE)
-            } else {
-                listOf(TransitionMode.FILTER_SWEEP, TransitionMode.FILTER_RISE, TransitionMode.ECHO_OUT)
-            }
-        }
-
-        // 至少一首没测出 BPM：不碰节奏类，优先利用已有的静音/低频信息。
-        val longSilence = from.trim.tailMs >= LONG_SILENCE_MS || to.trim.headMs >= LONG_SILENCE_MS
-        return when {
-            longSilence -> listOf(TransitionMode.ECHO_OUT, TransitionMode.CROSSFADE, TransitionMode.FILTER_RISE)
-            from.bassActive || to.bassActive ->
-                listOf(TransitionMode.BASS_SWAP, TransitionMode.CROSSFADE, TransitionMode.FILTER_RISE)
-            // 什么都不知道：只用最稳的等功率交叉。没有拍点、没有静音、没有低频信息时
-            // 猜一个「花样」大概率比平淡更难听，也会让用户觉得智能模式在乱来。
-            else -> listOf(TransitionMode.CROSSFADE)
+        // 智能模式只从「响度不塌」的手法里挑（见 [TransitionMode.loudnessSafe]）。
+        //
+        // 这条限制是用户反馈倒逼出来的：早先的池子里有扫频 / 低频交换 / 回声，
+        // 它们在过渡中段把一路的频段或干声让出去，能量随之下塌，收尾再一次性回到
+        // 满音量——听感就是「过渡里声音越来越小，切完突然暴涨」。手法本身没错，
+        // 但那是一次编排选择，不该由「智能」替用户决定，所以保留为手动选项。
+        //
+        // 能对上拍时给自动混音（窗口更长、对齐小节，接缝更像 DJ 混音）；
+        // 对不上就退回最稳的等功率交叉。两者功率全程守恒，响度不会忽大忽小。
+        val canAlign = from.hasBeat && to.hasBeat && from.bpm > 0f && to.bpm > 0f &&
+            abs(from.bpm - to.bpm) / max(from.bpm, to.bpm) <= ALIGN_TOLERANCE
+        return if (canAlign) {
+            listOf(TransitionMode.AUTOMIX, TransitionMode.CROSSFADE)
+        } else {
+            listOf(TransitionMode.CROSSFADE)
         }
     }
 

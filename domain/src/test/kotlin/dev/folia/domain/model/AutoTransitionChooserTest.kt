@@ -10,10 +10,12 @@ import org.junit.Test
 /**
  * 智能过渡选择器。
  *
- * 验收三件事，缺一都会在真机上变成「智能模式在乱来」：
+ * 验收四件事，缺一都会在真机上变成「智能模式在乱来」：
  *  1. 情境决定候选池——拍对不上时绝不能出现门控/叠加；
- *  2. 同一对歌结果稳定——否则用户重播同一段会听到不同的接法，问题不可复现；
- *  3. 连续两次不重复——这正是「每首都一样」的解药。
+ *  2. **池里只允许「响度不塌」的手法**——扫频 / 低频交换 / 回声 / 门控都会让过渡
+ *     中段明显变轻，收尾再一次性回满音量，用户听到的是「先变小、后暴涨」；
+ *  3. 同一对歌结果稳定——否则用户重播同一段会听到不同的接法，问题不可复现；
+ *  4. 连续两次不重复——这正是「每首都一样」的解药。
  */
 class AutoTransitionChooserTest {
 
@@ -41,7 +43,6 @@ class AutoTransitionChooserTest {
         )
         assertTrue(pool.isNotEmpty())
         pool.forEach {
-            // 低频交换也算允许：拍完全对得上但两首低频都厚时，先交出低频比硬叠更稳。
             assertTrue("$it 不该出现在对拍快歌的候选里", it in ALIGNED_ALLOWED)
         }
     }
@@ -50,7 +51,9 @@ class AutoTransitionChooserTest {
     fun `对得上拍的慢歌优先长窗口等功率`() {
         val pool = AutoTransitionChooser.pool(timing(bpm = 88f), timing(bpm = 87f))
         assertEquals(TransitionMode.AUTOMIX, pool.first())
-        pool.forEach { assertNotEquals(TransitionMode.DROP, it) }
+        pool.forEach {
+            assertTrue("$it 会让中段响度塌下去", it.loudnessSafe)
+        }
     }
 
     @Test
@@ -66,14 +69,16 @@ class AutoTransitionChooserTest {
         val pool = AutoTransitionChooser.pool(timing(bpm = 70f), timing(bpm = 92f))
         // 刹车会把旧曲拖慢降调，收尾再回到满音量，听感就是「突然变大」——智能模式不碰。
         assertFalse(TransitionMode.SPIN_DOWN in pool)
-        assertTrue(TransitionMode.FILTER_RISE in pool)
+        // 反向扫频同样会塌：旧曲被削到只剩齿音。它只该出现在手动选项里。
+        assertFalse(TransitionMode.FILTER_RISE in pool)
+        assertEquals(listOf(TransitionMode.CROSSFADE), pool)
     }
 
     /**
-     * 本次修复的核心契约：智能模式永远不选「过渡中段会明显变轻」的手法。
+     * 核心契约：智能模式**永远**不选「过渡中段会明显变轻」的手法。
      *
-     * 它每首歌都会换手法，一旦池里混进门控 / 双曲叠加 / 刹车，用户听到的就是
-     * 「过渡时声音变小、切歌时又突然变大」。这些留给手动选择。
+     * 这条断言覆盖全部情境，而不是维护一份容易漏项的黑名单——
+     * 之前漏掉扫频 / 低频交换 / 回声，正是「过渡时声音越来越小、切完突然暴涨」的根因。
      */
     @Test
     fun `任何情境下智能模式都不选音量起伏大的手法`() {
@@ -88,14 +93,9 @@ class AutoTransitionChooserTest {
             timing(bpm = 0f, beat = false, bass = true) to timing(bpm = 0f, beat = false),
             timing(bpm = 0f, beat = false) to timing(bpm = 0f, beat = false),
         )
-        val loudnessDips = setOf(
-            TransitionMode.GATE,
-            TransitionMode.DROP,
-            TransitionMode.SPIN_DOWN,
-        )
         cases.forEach { (from, to) ->
             AutoTransitionChooser.pool(from, to).forEach {
-                assertFalse("$it 会让过渡中的音量塌下去", it in loudnessDips)
+                assertTrue("$it 会让过渡中的音量塌下去，不该由智能模式选择", it.loudnessSafe)
             }
         }
     }
@@ -107,21 +107,22 @@ class AutoTransitionChooserTest {
     }
 
     @Test
-    fun `长静音会引导到回声`() {
+    fun `长静音不再引导到回声`() {
+        // 回声把干声压低换成重复，中段明显变轻；长静音交给等功率交叉 + 跳静音处理。
         val pool = AutoTransitionChooser.pool(
             timing(bpm = 0f, beat = false, tailMs = 6_000L),
             timing(bpm = 0f, beat = false),
         )
-        assertEquals(TransitionMode.ECHO_OUT, pool.first())
+        assertEquals(listOf(TransitionMode.CROSSFADE), pool)
     }
 
     @Test
-    fun `低频厚但没有 BPM 时优先交出低频`() {
+    fun `低频厚但没有 BPM 时也不交出低频`() {
         val pool = AutoTransitionChooser.pool(
             timing(bpm = 0f, beat = false, bass = true),
             timing(bpm = 0f, beat = false, bass = true),
         )
-        assertEquals(TransitionMode.BASS_SWAP, pool.first())
+        assertEquals(listOf(TransitionMode.CROSSFADE), pool)
     }
 
     @Test
@@ -144,7 +145,7 @@ class AutoTransitionChooserTest {
         val picked = ('a'..'z').map { a ->
             AutoTransitionChooser.choose(from, to, AutoTransitionChooser.seedOf("t-$a", "u-$a"))
         }.toSet()
-        // 池里有 3 项，26 个不同种子不该只落到同一个上。
+        // 对得上拍时池里有两项（自动混音 / 淡入淡出），26 个不同种子不该只落到同一个上。
         assertTrue("实际只选出了 $picked", picked.size >= 2)
     }
 
@@ -202,6 +203,25 @@ class AutoTransitionChooserTest {
         }
     }
 
+    @Test
+    fun `响度安全标记与实现约定一致`() {
+        // 等功率类与瞬切不会塌；其余手法都是「让出频谱/干声」换辨识度，必须为 false。
+        assertTrue(TransitionMode.CROSSFADE.loudnessSafe)
+        assertTrue(TransitionMode.AUTOMIX.loudnessSafe)
+        assertTrue(TransitionMode.CUT.loudnessSafe)
+        listOf(
+            TransitionMode.FILTER_SWEEP,
+            TransitionMode.FILTER_RISE,
+            TransitionMode.BASS_SWAP,
+            TransitionMode.ECHO_OUT,
+            TransitionMode.GATE,
+            TransitionMode.DROP,
+            TransitionMode.SPIN_DOWN,
+        ).forEach {
+            assertFalse("$it 应被标记为会塌响度", it.loudnessSafe)
+        }
+    }
+
     private companion object {
         /** 拍差太远时绝对不能出现的「叠拍型」手法。 */
         val RHYTHMIC = setOf(
@@ -210,11 +230,10 @@ class AutoTransitionChooserTest {
             TransitionMode.AUTOMIX,
         )
 
-        /** 对拍成功时允许的手法：等功率类 + 低频交换（低频厚时先交出所有权）。 */
+        /** 对拍成功时允许的手法：只剩等功率类（交叉 / 自动混音）。 */
         val ALIGNED_ALLOWED = setOf(
             TransitionMode.AUTOMIX,
-            TransitionMode.BASS_SWAP,
-            TransitionMode.FILTER_SWEEP,
+            TransitionMode.CROSSFADE,
         )
     }
 }

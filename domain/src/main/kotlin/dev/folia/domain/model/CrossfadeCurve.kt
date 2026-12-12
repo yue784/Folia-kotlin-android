@@ -100,6 +100,25 @@ enum class TransitionMode(val key: String, val label: String) {
     val needsBeat: Boolean get() = this == GATE || this == ECHO_OUT
 
     /**
+     * 过渡中段是否保持「响度不塌」。
+     *
+     * 这是智能模式的硬门槛。等功率交叉（[CROSSFADE] / [AUTOMIX]）在中段两路各半功率，
+     * 合成功率恒为 1，主观响度与单曲无差别；[CUT] 只有 30 ms，听不出来。
+     *
+     * 其余手法靠**让出频谱**制造辨识度，代价是中段能量明显低于单曲：
+     *  - 扫频 / 反向扫频把旧曲削到只剩低中频、新曲从半个频段起步；
+     *  - 低频交换在中段把 250 Hz 以下整体抽走；
+     *  - 回声把干声压低、换成衰减重复；
+     *  - 门控把旧曲切成通断，平均能量只剩一半多。
+     * 这些手法收尾时又一次性回到满音量，听感正是「过渡里声音越来越小、切完突然暴涨」。
+     * 它们作为手动选项很好听，但不能由智能模式替用户决定。
+     */
+    val loudnessSafe: Boolean get() = when (this) {
+        AUTO, CROSSFADE, AUTOMIX, CUT -> true
+        else -> false
+    }
+
+    /**
      * 是否是「先看分析结果再决定」的模式。
      *
      * 引擎在算计划与推曲线之前必须先把它解析成具体模式，否则下面所有

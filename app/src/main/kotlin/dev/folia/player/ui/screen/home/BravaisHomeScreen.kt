@@ -124,6 +124,7 @@ fun BravaisHomeScreen(
             )
         }
 
+        // 底部胶囊 + 墙面工具面板是全应用同一套组件，内部自己取播放器 / 墙面外观 / 叠色与导航动作。
         HomePlayerBar(
             onOpenPlayer = onOpenPlayer,
             modifier = Modifier

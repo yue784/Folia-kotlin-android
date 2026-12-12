@@ -219,6 +219,16 @@ object AppModule {
     fun provideRealtimeFeatureSource(engine: Media3Player): RealtimeFeatureSource = engine.realtime
 
     /**
+     * 全应用共用的音频时钟（地基）。
+     *
+     * 歌词逐字、背景律动、智能动感统一注入它，而不是各自读 `snapshot.positionMs`。
+     * 单例来自引擎：引擎是唯一写入者，UI 侧只读，保证「同一瞬间只有一个时间」。
+     */
+    @Provides
+    @Singleton
+    fun provideAudioClock(engine: Media3Player): dev.folia.domain.playback.AudioClock = engine.audioClock
+
+    /**
      * 分析特征库。
      *
      * 单独一个库文件、且允许破坏性重建：这些数据随时可以从音频重算，不值得为它写迁移。

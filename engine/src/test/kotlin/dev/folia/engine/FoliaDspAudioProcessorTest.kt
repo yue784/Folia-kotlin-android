@@ -2,6 +2,7 @@ package dev.folia.engine
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
+import dev.folia.domain.model.FilterKind
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -34,6 +35,17 @@ class FoliaDspAudioProcessorTest {
         val buffer = ByteBuffer.allocateDirect(values.size * channels * 2).order(ByteOrder.nativeOrder())
         values.forEach { v ->
             val s = (v.coerceIn(-1f, 1f) * 32_767f).toInt().toShort()
+            repeat(channels) { buffer.putShort(s) }
+        }
+        buffer.flip()
+        return buffer
+    }
+
+    /** 长块用：避免几千个 vararg 参数拖慢编译。 */
+    private fun pcmFrames(frames: Int, value: Float): ByteBuffer {
+        val buffer = ByteBuffer.allocateDirect(frames * channels * 2).order(ByteOrder.nativeOrder())
+        val s = (value.coerceIn(-1f, 1f) * 32_767f).toInt().toShort()
+        repeat(frames) {
             repeat(channels) { buffer.putShort(s) }
         }
         buffer.flip()
@@ -160,5 +172,105 @@ class FoliaDspAudioProcessorTest {
         val out = drain(processor)
         // 关掉之后连延迟线也不再被读取：第 480 帧必须是安静的。
         assertEquals(0f, out[480], 0.005f)
+    }
+
+    /**
+     * 起播不炸音的验收。
+     *
+     * 旧实现在 `playWhenReady = true` 之后才异步把增益拉到 0，音频线程会在归零前
+     * 吐出一整块满音量——听感就是「点播放先炸一下」。现在的契约是：`holdSilence()`
+     * 之后的**第一帧**必须已经是 0，并且当块内就开始按斜坡上升。
+     */
+    @Test
+    fun `起播压静音后第一帧不炸音`() {
+        val processor = newProcessor()
+        // 先跑一块，让增益稳定在 1（模拟正在播放的旧曲）。
+        processor.queueInput(pcm(*FloatArray(512) { 0.8f }))
+        drain(processor)
+
+        processor.holdSilence()
+        processor.setFadeGain(1f, 200)
+        val frames = 4_800 // 100 ms
+        processor.queueInput(pcm(*FloatArray(frames) { 0.8f }))
+        val out = drain(processor)
+
+        assertEquals("第一帧必须是静音", 0f, out[0], 0.002f)
+        // 200 ms 的淡入，走到 100 ms 时应约在 0.4（振幅 0.8 × 0.5）。
+        assertEquals("半程应到一半音量", 0.4f, out[frames - 1], 0.06f)
+        assertTrue("应单调上升", out[frames - 1] > out[frames / 2])
+    }
+
+    /**
+     * 线性斜坡要比旧的 8 ms 指数逼近更「到位」。
+     *
+     * 指数逼近每块只走 63%，16 ms 一次的交叉淡化永远差一点点，新曲听感上迟迟
+     * 出不来。线性斜坡应在给定帧数内精确落在目标上，且没有残余误差。
+     */
+    @Test
+    fun `增益目标在下一块内精确到达`() {
+        val processor = newProcessor()
+        processor.queueInput(pcm(*FloatArray(64) { 1f }))
+        drain(processor)
+
+        processor.setFadeGain(0.25f, 10) // 10 ms = 480 帧
+        val frames = 512
+        processor.queueInput(pcm(*FloatArray(frames) { 1f }))
+        val out = drain(processor)
+
+        assertTrue("起手应仍接近原音量", out[0] > 0.95f)
+        assertEquals("480 帧后应精确停在 0.25", 0.25f, out[frames - 1], 0.01f)
+    }
+
+    /**
+     * 关闭过渡滤波必须是「扫回全开」，不能瞬间旁路。
+     *
+     * 真机上过渡收尾时若把低通直接摘掉，被压到 800 Hz 的那一路会在一帧之内
+     * 恢复全部高频——听感就是「声音突然暴涨」。这里用 4 kHz 正弦量出三段：
+     * 滤波中（很闷）、刚关闭的第一块（应已抬起来但还没到干声）、几块之后（全开）。
+     */
+    @Test
+    fun `关闭过渡滤波时截止频率逐块扫回而不是瞬切`() {
+        val processor = newProcessor()
+        // 先用一段静音把增益稳到 1，避免淡入斜坡干扰 RMS。
+        processor.queueInput(pcm(*FloatArray(64) { 0f }))
+        drain(processor)
+
+        processor.setTransitionFilter(FilterKind.LOW_PASS, 800f)
+        processor.queueInput(sine(4_000f, 8_192))
+        val filtered = rms(drain(processor))
+
+        processor.setTransitionFilter(FilterKind.NONE, 0f)
+        processor.queueInput(sine(4_000f, 8_192))
+        val firstChunk = rms(drain(processor))
+
+        repeat(5) {
+            processor.queueInput(sine(4_000f, 8_192))
+            drain(processor)
+        }
+        processor.queueInput(sine(4_000f, 8_192))
+        val settled = rms(drain(processor))
+
+        assertTrue("滤波中应明显被压低：$filtered", filtered < 0.12f)
+        assertTrue("关闭后的第一块应仍在恢复中：$firstChunk", firstChunk > filtered)
+        assertTrue("但不该一步到位：$firstChunk vs 干声 $settled", firstChunk < settled * 0.92f)
+        assertTrue("几块之后应基本全开：$settled", settled > 0.30f)
+    }
+
+    private fun sine(hz: Float, frames: Int, amp: Float = 0.5f): ByteBuffer {
+        val buffer = ByteBuffer.allocateDirect(frames * channels * 2).order(ByteOrder.nativeOrder())
+        for (i in 0 until frames) {
+            val v = amp * kotlin.math.sin(2.0 * Math.PI * hz * i / sampleRate)
+            val s = (v.coerceIn(-1.0, 1.0) * 32_767.0).toInt().toShort()
+            repeat(channels) { buffer.putShort(s) }
+        }
+        buffer.flip()
+        return buffer
+    }
+
+    private fun rms(samples: FloatArray): Float {
+        if (samples.isEmpty()) return 0f
+        var sum = 0.0
+        for (v in samples) sum += v.toDouble() * v
+        return kotlin.math.sqrt(sum / samples.size).toFloat()
     }
 }

@@ -241,6 +241,8 @@ private fun GridHome(
 
             HomePlayerBar(
                 onOpenPlayer = onOpenPlayer,
+                // 网格主题没有墙：面板里不出现「墙面外观」那一行（快捷格 / 音量 / 叠色照旧）。
+                showWallLook = false,
                 // 网格主题的登录入口：设计稿右下角那枚圆形头像键。
                 onOpenAccount = onOpenLogin,
                 accountAvatarUrl = accountAvatarUrl,

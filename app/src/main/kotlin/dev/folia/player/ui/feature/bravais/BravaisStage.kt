@@ -99,6 +99,7 @@ import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.kit.sampleCoverFor
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.LocalWallLights
 import kotlinx.coroutines.delay
 import kotlin.math.cos
 import kotlin.math.floor
@@ -1161,6 +1162,8 @@ private fun BravaisTileFace(
 ) {
     val colors = FoliaTheme.colors
     val density = LocalDensity.current.density
+    // 墙面灯光（面板里的「开灯 / 关灯」）：关灯才盖熄灯层，正在播放的那张豁免。
+    val lightsOn = LocalWallLights.current
 
     // 翻牌（契约 18 号 §4.1）：绕 Y 轴转到 90° → 换内容 → 转回，150 + 210ms。
     // 波次让每张磁贴错开 24ms；降级档不错开、换成 180ms 淡入淡出（§4.4）。
@@ -1293,8 +1296,9 @@ private fun BravaisTileFace(
                             )
                         }
 
-                        // 熄灯（`.is-lights-out`）：非当前卡压到 opacity .82，当前卡豁免。
-                        if (currentCardId != null && card.id != currentCardId) {
+                        // 熄灯（`.is-lights-out`）：**关灯时**非当前卡压到 opacity .82，当前卡豁免
+                        // （`wall.css` 的 `.lattice-poster:not(.is-current)`）。
+                        if (!lightsOn && currentCardId != null && card.id != currentCardId) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
