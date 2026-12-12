@@ -55,6 +55,8 @@ enum class PanelTab(
             add(COVER)
             if (localTrack) add(LOCAL)
             if (navidromeSignedIn) add(NAVI)
+            // 歌词页签承载莫奈的视觉参数（字体 / 字号 / 副字幕 / 背景 / 频谱条）。
+            add(ONLINE_LYRICS)
             add(CONTROLS)
             add(QUEUE)
             add(ACCOUNT)
