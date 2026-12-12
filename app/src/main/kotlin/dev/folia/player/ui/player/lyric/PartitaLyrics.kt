@@ -191,10 +191,38 @@ private fun PartitaLine(
         return PartitaRender(layout, chunkWidths, style, sizeSp)
     }
 
-    fun columnHeightOf(r: PartitaRender): Float {
+    // 上游 `partitaOverlap.ts`：打开「避免块重叠」时，相邻两块的间距不再固定 0.6rem，
+    // 而是按两块各自朝对方伸出的旋转包围盒撑到刚好不碰。域层 `chunkReach` / `overlapGaps`
+    // 已经实现算法，这里负责测量词宽并把它接到列高与块间距上。
+    val avoidOverlap = settings.partitaAvoidOverlap
+
+    /** 每块的基础词宽（按**基准字号**测，块的 `pose.scale` 会在 `chunkReach` 里再乘一次）。 */
+    fun baseWordWidths(r: PartitaRender, chunk: PartitaLayout.PartitaChunk): List<Float> {
+        val baseStyle = styleFor(r.fontSp)
+        return chunk.words.map { w ->
+            measurer.measure(w.text, baseStyle, maxLines = 1, softWrap = false).size.width / density.density
+        }
+    }
+
+    /** 每块的竖向净空：关掉开关时照上游默认间距；打开时用旋转包围盒算出的刚好不碰。 */
+    fun gapsOf(r: PartitaRender): FloatArray {
+        val chunks = r.layout.chunks
+        if (!avoidOverlap) return FloatArray(chunks.size) { chunks[it].gapBelowPx }
+        val reaches = chunks.map { chunk ->
+            PartitaLayout.chunkReach(
+                words = chunk.words,
+                widthsPx = baseWordWidths(r, chunk),
+                fontPx = r.fontSp,
+                chunkRotate = chunk.rotate,
+            )
+        }
+        return PartitaLayout.overlapGaps(chunks) { reaches[it] }
+    }
+
+    fun columnHeightOf(r: PartitaRender, gaps: FloatArray): Float {
         var height = 0f
-        r.layout.chunks.forEach {
-            height += r.fontSp * it.scale + it.gapBelowPx + PartitaLayout.CHUNK_PAD_Y_PX * 2
+        r.layout.chunks.forEachIndexed { index, chunk ->
+            height += r.fontSp * chunk.scale + gaps[index] + PartitaLayout.CHUNK_PAD_Y_PX * 2
         }
         return height
     }
@@ -211,11 +239,13 @@ private fun PartitaLine(
     // 上游 chunk 是 `lineHeight: 1`，且每块还会被随机放大到 0.8–1.7 倍（`scale: 0.8 + random()*0.9`）。
     // 桌面 80px 字号下这点参差只是错落；手机屏小、块少，放大的词会直接压到上下块。所以列高按
     // 每块**放大后**的视觉高度排，总高仍超出歌词区就整体再收一档字号（下限 0.55，保住可读性）。
-    var columnHeight = columnHeightOf(render)
+    var gaps = gapsOf(render)
+    var columnHeight = columnHeightOf(render, gaps)
     if (columnHeight > heightDp) {
         val ratio = (heightDp / columnHeight * 0.98f).coerceIn(0.55f, 1f)
         render = layoutAt(render.fontSp * ratio)
-        columnHeight = columnHeightOf(render)
+        gaps = gapsOf(render)
+        columnHeight = columnHeightOf(render, gaps)
     }
 
     val style = render.style
@@ -291,7 +321,7 @@ private fun PartitaLine(
                 showGuideLines = settings.partitaGuideLines,
                 poseScale = poseScale,
             )
-            cursor += blockHeight + PartitaLayout.CHUNK_PAD_Y_PX * 2 + chunk.gapBelowPx
+            cursor += blockHeight + PartitaLayout.CHUNK_PAD_Y_PX * 2 + gaps[index]
         }
     }
 }
