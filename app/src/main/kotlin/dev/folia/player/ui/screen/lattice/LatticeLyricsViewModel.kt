@@ -3,6 +3,10 @@ package dev.folia.player.ui.screen.lattice
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.folia.data.lyrics.LocalLyricFileResolver
+import dev.folia.domain.lyrics.LocalLyricFileFormat
+import dev.folia.domain.lyrics.LocalLyricFormatOrder
+import dev.folia.domain.lyrics.toTimedLines
 import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlineArtist
 import dev.folia.domain.model.OnlineSong
@@ -11,14 +15,15 @@ import dev.folia.domain.model.TimedLine
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.OnlineTrackUri
+import dev.folia.domain.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import javax.inject.Inject
 
 /** 队列拼贴里当前卡要画的歌词。 */
@@ -32,14 +37,22 @@ sealed interface LatticeLyricsState {
 /**
  * 队列拼贴的歌词数据源。
  *
- * 只服务 Lattice 卡内歌词，不改播放核心：
- *  - 先找本地同名 `.lrc`（本地曲目常见做法，读不到就跳过）；
- *  - 在线曲按 `Track.uri` 里的 `folia-online://` 身份回查平台歌词；
- *  - 失败只落成一句可读提示，不阻塞墙面与播放控制。
+ * 本地识别：交给 [LocalLyricFileResolver]（支持 lrc / 增强 lrc / vtt / ttml / qrc / yrc / krc
+ * 与 `.t.lrc` 翻译，按设置的格式顺序取最优 sidecar），不再只认同名 `.lrc`。
+ * 在线曲按 `Track.uri` 里的 `folia-online://` 身份回查平台歌词。
+ *
+ * 设置联动（对齐上游歌词页能真实生效的项）：
+ *  - `local_lyric_format_order`：本地 sidecar 的首选格式（排到最前）；
+ *  - `global_lyric_timeline_offset_ms`：整段歌词时间轴偏移（毫秒）。
+ *
+ * 上游歌词页第 8 项「歌词过滤」是弹对话框填正则的工具行，本端没有这个对话框，
+ * 因此这里不读 `lyricFilterRegex`——空读一个不存在的键只会是一段永远不生效的代码。
  */
 @HiltViewModel
 class LatticeLyricsViewModel @Inject constructor(
     private val online: OnlineMusicFacade,
+    private val settings: SettingsRepository,
+    private val localLyrics: LocalLyricFileResolver,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow<LatticeLyricsState>(LatticeLyricsState.Idle)
@@ -63,9 +76,15 @@ class LatticeLyricsViewModel @Inject constructor(
         job = viewModelScope.launch {
             _state.value = LatticeLyricsState.Loading
 
-            val local = withContext(Dispatchers.IO) { track.readLocalLyrics() }
-            if (local != null) {
-                _state.value = LatticeLyricsState.Ready(local)
+            val values = settings.values.first()
+            val order = resolveFormatOrder(values)
+            val offsetMs = values[GLOBAL_OFFSET_KEY]?.toLongOrNull() ?: 0L
+
+            val local = withContext(Dispatchers.IO) {
+                localLyrics.resolve(track, order)?.toTimedLines()
+            }
+            if (!local.isNullOrEmpty()) {
+                _state.value = LatticeLyricsState.Ready(decorate(local, offsetMs))
                 return@launch
             }
 
@@ -81,7 +100,7 @@ class LatticeLyricsViewModel @Inject constructor(
                 when {
                     result.isPureMusic -> LatticeLyricsState.Empty("纯音乐，无歌词")
                     lines.isEmpty() -> LatticeLyricsState.Empty("暂无歌词")
-                    else -> LatticeLyricsState.Ready(lines)
+                    else -> LatticeLyricsState.Ready(decorate(lines, offsetMs))
                 }
             } catch (error: Exception) {
                 LatticeLyricsState.Empty(
@@ -91,18 +110,17 @@ class LatticeLyricsViewModel @Inject constructor(
         }
     }
 
-    /** 本地曲目：与音频同目录、同名的 `.lrc`。读不到不是错误，交给在线分支或空态。 */
-    private fun Track.readLocalLyrics(): List<TimedLine>? {
-        if (folderPath.isBlank() || fileName.isBlank()) return null
-        val stem = fileName.substringBeforeLast('.', fileName)
-        val file = listOf("$stem.lrc", "$stem.LRC")
-            .map { File(folderPath, it) }
-            .firstOrNull { it.isFile }
-            ?: return null
-        return runCatching { parseLrc(file.readText()) }
-            .getOrNull()
-            ?.takeIf { it.isNotEmpty() }
+    /** 设置里的首选格式排到最前，其余按默认顺序补齐。缺省时即默认顺序。 */
+    private fun resolveFormatOrder(values: Map<String, String>): List<LocalLyricFileFormat> {
+        val preferred = values[FORMAT_ORDER_KEY]
+            ?.let { ext -> LocalLyricFileFormat.entries.firstOrNull { it.extension == ext } }
+            ?: return LocalLyricFormatOrder.DEFAULT
+        return LocalLyricFormatOrder.normalize(listOf(preferred) + LocalLyricFormatOrder.DEFAULT)
     }
+
+    private fun decorate(lines: List<TimedLine>, offsetMs: Long): List<TimedLine> =
+        if (offsetMs == 0L) lines
+        else lines.map { TimedLine(timeMs = it.timeMs + offsetMs, text = it.text) }
 
     /** 队列里的 [Track] 是 UI 形状；在线歌词仍按平台侧身份回查。 */
     private fun Track.toOnlineSong(): OnlineSong? {
@@ -123,34 +141,8 @@ class LatticeLyricsViewModel @Inject constructor(
         )
     }
 
-    private fun parseLrc(text: String): List<TimedLine> {
-        val lines = ArrayList<TimedLine>()
-        text.lineSequence().forEach { raw ->
-            val stamps = LRC_TIMESTAMP.findAll(raw).toList()
-            if (stamps.isEmpty()) return@forEach
-            val content = raw.substring(stamps.last().range.last + 1).trim()
-            if (content.isEmpty()) return@forEach
-            stamps.forEach { match ->
-                val minutes = match.groupValues[1].toLongOrNull() ?: return@forEach
-                val seconds = match.groupValues[2].toLongOrNull() ?: return@forEach
-                val fraction = match.groupValues[3].let { value ->
-                    when (value.length) {
-                        0 -> 0L
-                        1 -> value.toLong() * 100
-                        2 -> value.toLong() * 10
-                        else -> value.take(3).toLong()
-                    }
-                }
-                lines += TimedLine(
-                    timeMs = minutes * 60_000 + seconds * 1_000 + fraction,
-                    text = content,
-                )
-            }
-        }
-        return lines.sortedBy { it.timeMs }
-    }
-
     private companion object {
-        val LRC_TIMESTAMP = Regex("\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?\\]")
+        const val FORMAT_ORDER_KEY = "local_lyric_format_order"
+        const val GLOBAL_OFFSET_KEY = "global_lyric_timeline_offset_ms"
     }
 }

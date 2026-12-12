@@ -26,6 +26,7 @@ import dev.folia.data.DataStoreScratchpadRepository
 import dev.folia.data.DataStoreSettingsRepository
 import dev.folia.data.DataStoreThemeRepository
 import dev.folia.data.MediaStoreMusicLibrary
+import dev.folia.data.lyrics.LocalLyricFileResolver
 import dev.folia.data.analysis.BeatAnalysisRequest
 import dev.folia.data.analysis.FeatureAnalysisScheduler
 import dev.folia.data.analysis.FoliaFeatureDatabase
@@ -335,6 +336,11 @@ object AppModule {
     @Singleton
     fun provideMusicLibrary(@ApplicationContext context: Context): MusicLibrary =
         MediaStoreMusicLibrary(context)
+
+    /** 本地 sidecar 歌词解析（多格式识别）：无状态、无会话语义，单例即可。 */
+    @Provides
+    @Singleton
+    fun provideLocalLyricFileResolver(): LocalLyricFileResolver = LocalLyricFileResolver()
 
     /**
      * 在线音乐门面（契约 01 §2）：平台清单与注册只在这一个地方发生。

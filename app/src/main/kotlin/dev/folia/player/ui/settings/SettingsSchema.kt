@@ -358,18 +358,37 @@ object SettingsSchema {
         ),
     )
 
-    // ---- 音乐 / 歌词（样式与背景视觉排除，仅保留数据/匹配类）----
+    // ---- 音乐 / 歌词 ----
+    // 与上游 LyricsPage.tsx 的 8 项对齐。本端歌词层已接入（Lattice 卡内歌词 + 本地多格式识别），
+    // 能真实生效的两项不再标 unavailable：首选本地歌词格式、整段时间轴偏移。
+    // 其余项保留但写明本端为什么不能生效——都是「本地歌曲不做在线歌词匹配 / 在线歌词只有行级时间轴 /
+    // 无逐字模型 / 无 AI」这些客观事实，不是没做。
+    // 上游第 8 项「歌词过滤」是一行打开正则对话框的工具入口，本端没有那个对话框，故不列此项。
     private val lyrics = SettingsPage(
         id = "lyrics", group = "音乐", title = "歌词",
         specs = listOf(
             toggle("auto_use_best_lyric", "自动选择最佳歌词", true,
-            unavailable = "本端未实现歌词层"),
+                unavailable = "本地歌曲不做在线歌词匹配，没有「本地/在线两份」可挑"),
+            select(
+                "lyric_match_priority", "歌词匹配优先来源", "local",
+                opts("local" to "本地", "online" to "在线"),
+                unavailable = "本端无跨音源歌词候选，来源固定为本地 sidecar 或当前音源本身",
+            ),
             toggle("keep_provider_word_timing", "保留音源逐字时序", true,
-            unavailable = "本端未实现歌词层"),
+                unavailable = "在线歌词只提供行级时间轴，没有逐字时序可保留"),
             seg("local_lyrics_priority", "本地歌词优先", "local", opts("local" to "本地", "online" to "在线"),
-            unavailable = "本端未实现歌词层"),
+                unavailable = "本地/在线二选一需本地歌同时具备在线匹配歌词，本端未做该匹配"),
+            slider(
+                "global_lyric_timeline_offset_ms", "整段歌词时间轴偏移", 0f, -3000f, 3000f, 100f, unit = "ms",
+                subtitle = "把整首歌词整体提前（负数）或延后（正数）；对本地与在线歌词同时生效",
+            ),
             toggle("auto_ai_lyric_segmentation", "AI 自动断句", false,
-            unavailable = "本端未实现歌词层"),
+                unavailable = "本端不含 AI 断句能力"),
+            select(
+                "local_lyric_format_order", "首选本地歌词格式", "lrc",
+                opts("lrc" to "LRC", "vtt" to "VTT", "ttml" to "TTML", "qrc" to "QRC", "yrc" to "YRC", "krc" to "KRC"),
+                subtitle = "同一首歌存在多个同名歌词文件时，优先用这一种；其余按默认顺序（lrc>vtt>ttml>qrc>yrc>krc）",
+            ),
         ),
     )
 

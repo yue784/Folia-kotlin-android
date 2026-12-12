@@ -1,0 +1,100 @@
+package dev.folia.data.lyrics
+
+import dev.folia.domain.lyrics.LocalLyricFileFormat
+import dev.folia.domain.lyrics.LocalLyricFormatOrder
+import dev.folia.domain.lyrics.LocalLyricSidecar
+import dev.folia.domain.lyrics.LyricFormat
+import dev.folia.domain.lyrics.LyricFormatDetection
+import dev.folia.domain.lyrics.LyricParsers
+import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.model.Track
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+
+/**
+ * 本地曲目 → sidecar 歌词文件 → 解析结果。
+ *
+ * 对应上游 `localMusicService.ts` 的 sidecar 发现 + `lyrics/adapters/LocalFileLyricAdapter` +
+ * `lyricFileDecoding.ts`。与上游一致的地方：
+ *  - 文件名匹配 `track.lrc` 与 `track.mp3.lrc` 两种写法；
+ *  - 主歌词按用户格式优先级取第一个，翻译取 `.t.lrc` / `.t.vtt`；
+ *  - 解码顺序：BOM → 严格 UTF-8 → GB18030 兜底，换行统一为 `\n`。
+ *
+ * 唯一未实现：**加密 KRC**（字节以 `krc1` 开头，需 XOR+zlib 解密，密钥来自上游库），遇到时返回 null，
+ * 不当错误处理——同名的明文歌词或在线歌词仍会兜底。纯逻辑依赖 [LocalLyricSidecar]，不做 UI 决策。
+ */
+class LocalLyricFileResolver {
+
+    /** 解析该本地曲目的 sidecar 歌词；没有可读歌词返回 null。 */
+    fun resolve(track: Track, order: List<LocalLyricFileFormat> = LocalLyricFormatOrder.DEFAULT): ParsedLyrics? {
+        if (track.folderPath.isBlank() || track.fileName.isBlank()) return null
+        val directory = File(track.folderPath)
+        if (!directory.isDirectory) return null
+        val siblingNames = directory.list()?.toList() ?: return null
+
+        val winner = LocalLyricSidecar.lyricCandidates(track.fileName, siblingNames, order).firstOrNull()
+            ?: return null
+        val lyricText = readText(File(directory, winner)) ?: return null
+
+        val translationName = LocalLyricSidecar.translationCandidate(track.fileName, siblingNames, order)
+        val translationText = translationName
+            ?.let { readText(File(directory, it)) }
+            ?: ""
+
+        val format = resolveFormat(winner, lyricText) ?: return null
+        return runCatching { LyricParsers.parse(lyricText, format, translationText) }.getOrNull()
+    }
+
+    /**
+     * 顺序：先看扩展名能否直接确定（vtt/ttml/qrc/yrc/krc），否则按内容嗅探（lrc 与增强 lrc）。
+     * `.fia` 与 `.lrc` 都走内容嗅探——增强 LRC 也用 `.lrc`。
+     */
+    private fun resolveFormat(fileName: String, text: String): LyricFormat? {
+        LyricFormatDetection.detectFromFileName(fileName)?.let { return it }
+        return when (fileName.substringAfterLast('.', "").lowercase()) {
+            "lrc", "fia" -> LyricFormatDetection.detect(text)
+            else -> null
+        }
+    }
+
+    private fun readText(file: File): String? {
+        if (!file.isFile) return null
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        // 加密 KRC（"krc1" 魔数）：本仓库没有解密库，跳过。
+        if (bytes.size >= 4 && bytes[0] == 0x6B.toByte() && bytes[1] == 0x72.toByte() &&
+            bytes[2] == 0x63.toByte() && bytes[3] == 0x31.toByte()
+        ) {
+            return null
+        }
+        return normalizeLineEndings(decode(bytes))
+    }
+
+    /** 照搬 `decodeLyricText`：BOM 优先；否则严格 UTF-8；失败退回 GB18030；再失败按 UTF-8 尽力解。 */
+    private fun decode(bytes: ByteArray): String {
+        if (startsWith(bytes, 0xEF, 0xBB, 0xBF)) return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        if (startsWith(bytes, 0xFF, 0xFE)) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        if (startsWith(bytes, 0xFE, 0xFF)) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+
+        decodeStrict(bytes, Charsets.UTF_8)?.let { return it }
+        runCatching { decodeStrict(bytes, Charset.forName("GB18030")) }.getOrNull()?.let { return it }
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    private fun decodeStrict(bytes: ByteArray, charset: Charset): String? = try {
+        val decoder = charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        decoder.decode(ByteBuffer.wrap(bytes)).toString()
+    } catch (_: CharacterCodingException) {
+        null
+    }
+
+    private fun startsWith(bytes: ByteArray, vararg prefix: Int): Boolean =
+        bytes.size >= prefix.size && prefix.indices.all { bytes[it] == prefix[it].toByte() }
+
+    private fun normalizeLineEndings(text: String): String = text.replace(Regex("\\r\\n?"), "\n")
+}

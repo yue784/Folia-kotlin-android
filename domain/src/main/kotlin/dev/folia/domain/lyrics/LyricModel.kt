@@ -1,0 +1,30 @@
+package dev.folia.domain.lyrics
+
+/**
+ * 歌词解析结果的领域模型。
+ *
+ * 对应上游 `types.ts` 的 `LyricData` / `Line` / `Word`，但时间统一用**毫秒 Long**
+ * （上游用秒 Float；本仓库既有 [dev.folia.domain.model.TimedLine] 也是毫秒）。
+ *
+ * 只保留「本地识别」需要的字段：逐字时间轴、翻译、注音。渲染层（Lattice）目前只消费
+ * 行级文本，故事后可用 [toTimedLines] 降级成交付给 UI 的 `TimedLine`。
+ */
+data class ParsedLyricWord(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long,
+)
+
+data class ParsedLyricLine(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String,
+    val translation: String? = null,
+    val romanization: String? = null,
+    val words: List<ParsedLyricWord> = emptyList(),
+)
+
+data class ParsedLyrics(
+    val lines: List<ParsedLyricLine>,
+    val isWordByWord: Boolean,
+)
