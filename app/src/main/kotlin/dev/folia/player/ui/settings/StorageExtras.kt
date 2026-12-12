@@ -1,5 +1,6 @@
 package dev.folia.player.ui.settings
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,15 +28,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.analysis.FeatureCacheStats
 import dev.folia.domain.config.ConfigCodec
 import dev.folia.player.analysis.AnalysisStage
+import dev.folia.player.platform.StorageAccess
 import dev.folia.player.ui.kit.FoliaSettingRow
 import dev.folia.player.ui.kit.FoliaSettingsGroup
 import dev.folia.player.ui.kit.FoliaTextButton
@@ -54,7 +61,9 @@ import java.util.Locale
  *    统计与删除都走 [dev.folia.domain.repository.OnlineAudioCache]，与播放共用同一实例。
  * 2. **曲库扫描**：自动扫描开关在上面的 [SpecList]（`local_library_auto_scan`），
  *    这里只补「上次扫描」与「立即重扫」——状态要看得见，否则用户不知道监听有没有在工作。
- * 3. **配置码**：把本端全部设置项编成一段可复制的文本，换机时贴回来。
+ * 3. **歌词文件访问**：同名歌词文件只能按路径读，「所有文件访问」未开时这里给一个跳系统设置的入口
+ *    （API 33 起 `READ_MEDIA_AUDIO` 只覆盖音频本身，见 [StorageAccess]）。
+ * 4. **配置码**：把本端全部设置项编成一段可复制的文本，换机时贴回来。
  *    sonnet 的 `ConfigTransferRows` 还带主题与三十组可视化参数，本端没有那套 store，
  *    所以只带真实存在的设置表；导入前先列差异，用户确认后才写。
  */
@@ -91,6 +100,18 @@ fun StorageExtras(
     val cacheEnabled = values["enable_media_cache"] != "false"
     // 模型开关默认关：关着时不要显示「N 首待算」让人以为只是还没轮到。
     val beatModelOn = values["beat_model_enabled"] == "true"
+
+    // 「所有文件访问」是跳系统设置授权的，用户回来后页面不会重建，得自己重查一次。
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var allFilesGranted by remember { mutableStateOf(StorageAccess.isAllFilesGranted()) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) allFilesGranted = StorageAccess.isAllFilesGranted()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     FoliaSettingsGroup(title = "在线缓存") {
         FoliaSettingRow(
@@ -266,6 +287,37 @@ fun StorageExtras(
                 fontSize = FoliaType.tag,
                 modifier = Modifier.padding(horizontal = FoliaSpacing.sm, vertical = 6.dp),
             )
+        }
+    }
+
+    FoliaSettingsGroup(title = "歌词文件访问") {
+        FoliaSettingRow(
+            title = "同名歌词文件",
+            subtitle = when {
+                allFilesGranted ->
+                    "已可读取歌曲同目录下的 .lrc / .vtt / .ttml / .qrc / .yrc 及 *.t.lrc 翻译文件"
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                    "系统只给读音频本身，同目录的歌词文件读不到；开「所有文件访问」后才能识别本地歌词"
+                else ->
+                    "当前系统版本按路径读文件不受限，无需额外授权"
+            },
+            first = true,
+        ) {
+            if (allFilesGranted) {
+                Text(
+                    text = "已授权",
+                    color = colors.textTertiary,
+                    fontSize = FoliaType.tag,
+                )
+            } else {
+                FoliaTextButton(
+                    text = "去授权",
+                    onClick = {
+                        StorageAccess.openAllFilesSettings(context)
+                        // 打开设置页本身失败时不改状态：用户回来时 ON_RESUME 会再查一次真值。
+                    },
+                )
+            }
         }
     }
 

@@ -3,6 +3,7 @@ package dev.folia.data
 import android.content.ContentUris
 import android.content.Context
 import android.provider.MediaStore
+import dev.folia.domain.library.LocalFileNameMetadata
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.MusicLibrary
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,10 @@ import kotlinx.coroutines.withContext
  *
  * 不返回真实路径：Android 10+ 的分区存储下路径随时会变/被拒，
  * 上层拿到的是 content:// URI，media3 的 DataSource 直接按 URI 读取，不再经过 fd。
+ *
+ * 标签缺失时用文件名兜底（[LocalFileNameMetadata]，对齐上游 `extractMetadataFromFilename`）：
+ * 媒体库对没有歌手标签的文件给的是 `<unknown>`，这种情况下按「歌手 - 标题」再认一次，
+ * 否则整个曲库会挤进一个「未知歌手」组。
  */
 class MediaStoreMusicLibrary(private val context: Context) : MusicLibrary {
 
@@ -60,18 +65,28 @@ class MediaStoreMusicLibrary(private val context: Context) : MusicLibrary {
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idColumn)
                 val trackNumber = cursor.getInt(trackNumberColumn)
+                val fileName = cursor.getString(displayNameColumn).orEmpty()
+                // 标签缺失时的兜底（上游 extractMetadataFromFilename）：媒体库给不出歌手时
+                // （null 或 "<unknown>"），按「歌手 - 标题」的文件名认一次；有标签就不动它。
+                val fromName = LocalFileNameMetadata.parse(fileName)
+                val artist = cursor.getString(artistColumn)
+                    ?.takeUnless { it.isBlank() || it == MediaStore.UNKNOWN_STRING }
+                    ?.trim()
+                    .orEmpty()
+                    .ifEmpty { fromName.artist.orEmpty() }
                 tracks += Track(
                     id = id.toString(),
                     uri = ContentUris.withAppendedId(collection, id).toString(),
-                    title = cursor.getString(titleColumn) ?: "未知曲目",
-                    artist = cursor.getString(artistColumn).orEmpty(),
+                    title = cursor.getString(titleColumn)?.takeIf { it.isNotBlank() }
+                        ?: fromName.title.ifBlank { "未知曲目" },
+                    artist = artist,
                     album = cursor.getString(albumColumn).orEmpty(),
                     durationMs = cursor.getLong(durationColumn),
                     albumId = cursor.getLong(albumIdColumn),
                     folderPath = cursor.getString(dataColumn).orEmpty()
                         .substringBeforeLast('/'),
                     dateAddedSeconds = cursor.getLong(dateAddedColumn),
-                    fileName = cursor.getString(displayNameColumn).orEmpty(),
+                    fileName = fileName,
                     // MediaStore 的 TRACK 用 0 表示「没有编号」，与 sonnet 的 `trackNumber?: number` 同义。
                     trackNumber = trackNumber.takeIf { it > 0 },
                     modifiedSeconds = cursor.getLong(dateModifiedColumn),

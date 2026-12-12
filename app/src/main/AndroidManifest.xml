@@ -7,6 +7,17 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!--
+      所有文件访问（MANAGE_EXTERNAL_STORAGE）：同名歌词文件（歌曲.lrc / 歌曲.mp3.lrc / *.t.lrc）
+      不在媒体库里，只能按绝对路径读。API 33 起 READ_MEDIA_AUDIO 只覆盖音频本身，
+      非媒体文件拿不到，因而需要这个「受限权限」。
+
+      它不能靠弹窗申请，只能跳系统设置（见 platform/StorageAccess.kt）让用户手动开；
+      未开时功能降级而不是报错：媒体库照常列歌，只是找不到 sidecar 歌词。
+      与 sonnet 的声明保持一致（那边用它做媒体库扫不到的文件系统兜底）。
+    -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+
     <!-- 后台继续播放：前台服务 + 通知 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
