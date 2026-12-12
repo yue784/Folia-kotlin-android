@@ -15,8 +15,8 @@ android {
         applicationId = "dev.folia.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.0.6"
+        versionCode = 14
+        versionName = "0.1.0"
 
         // 只保留 arm64-v8a。32 位 armeabi-v7a 设备已基本绝迹（Google Play 2021 起强制 64 位），
         // 去掉后能省约 11 MB 的 ONNX Runtime so。x86/x86_64 只有模拟器会用，同样不打包。
@@ -191,4 +191,11 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
         "robolectric.dependency.dir",
         layout.buildDirectory.dir("robolectric-sdk").get().asFile.absolutePath,
     )
+    // NATIVE 图形模式的 native runtime 是「每个 sandbox 类加载器一份」的静态状态，
+    // 而 @GraphicsMode(NATIVE) 的测试分散在 sdk 34 / sdk 35 两个 sandbox 里。同一个
+    // JVM 内两套类加载器先后加载时，第二个会在 DefaultNativeRuntimeLoader 里重复挂载
+    // 同一个 jar 的 zipfs，抛 FileSystemAlreadyExistsException，随后整个 sandbox 的
+    // RenderNode 都拿不到 nativeBinding（UnsatisfiedLinkError）。按类 fork 让每个测试
+    // 类从干净的 JVM 开始，代价是启动开销，换来的是本地与 CI 都能一次跑绿。
+    forkEvery = 1
 }

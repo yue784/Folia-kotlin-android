@@ -1,5 +1,8 @@
 package dev.folia.data.online
 
+import dev.folia.domain.model.ExploreItem
+import dev.folia.domain.model.ExploreItemsPage
+import dev.folia.domain.model.ExplorePage
 import dev.folia.domain.model.OnlineAudioSource
 import dev.folia.domain.model.OnlineErrorCode
 import dev.folia.domain.model.OnlineLyricsResult
@@ -7,7 +10,9 @@ import dev.folia.domain.model.OnlinePage
 import dev.folia.domain.model.OnlinePlaylist
 import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
+import dev.folia.domain.model.PreferenceValue
 import dev.folia.domain.model.ProviderCapabilities
+import dev.folia.domain.model.RecommendationPreferences
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.OnlineMusicProvider
 import dev.folia.domain.repository.OnlineProviderRegistry
@@ -114,8 +119,7 @@ class OnlineMusicRepository : OnlineMusicFacade {
     }
 
     /** 封面兜底（列表版）：推荐接口同样会裁封面，走同一套补图。 */
-    private suspend fun List<OnlineSong>.withFilledCovers(provider: OnlineMusicProvider): List<OnlineSong> {
-        val covers = provider.covers ?: return this
+    private suspend fun List<OnlineSong>.withFilledCovers(provider: OnlineMusicProvider): List<OnlineSong> {        val covers = provider.covers ?: return this
         if (isEmpty() || all { !it.album?.coverUrl.isNullOrBlank() }) return this
         return runCatching { covers.fillMissingCovers(this) }.getOrNull() ?: this
     }
@@ -165,5 +169,92 @@ class OnlineMusicRepository : OnlineMusicFacade {
         val likes = provider.likes ?: return emptySet()
         // 点亮红心是增强项：拉不到就当作「都没收藏」，不该让播放页报错或空白。
         return runCatching { likes.likedIds(limit) }.getOrElse { emptySet() }
+    }
+
+    // ---------------------------------------------------------------------
+    // 探索页与推荐偏好
+    // ---------------------------------------------------------------------
+
+    override suspend fun exploreFeed(providerId: String, cursor: String?): ExplorePage {
+        val provider = OnlineProviderRegistry.get(providerId) ?: return ExplorePage(emptyList())
+        val recommendations = provider.recommendations ?: return ExplorePage(emptyList())
+
+        if (provider.capabilities.explore) {
+            val native = runCatching { recommendations.exploreFeed(cursor) }.getOrNull()
+            if (native != null) return native.withFilledCovers(provider)
+        }
+        // 组合式探索页没有第二个 cursor：翻到「更多」时如实返回空页，而不是把首页再给一遍。
+        if (cursor != null) return ExplorePage(emptyList())
+        return ExploreComposer.compose(provider, recommendations).withFilledCovers(provider)
+    }
+
+    override suspend fun exploreSectionItems(providerId: String, cursor: String): ExploreItemsPage {
+        val provider = OnlineProviderRegistry.get(providerId) ?: return ExploreItemsPage(emptyList())
+        val recommendations = provider.recommendations ?: return ExploreItemsPage(emptyList())
+        if (!provider.capabilities.exploreSections) return ExploreItemsPage(emptyList())
+        return runCatching { recommendations.exploreSectionItems(cursor) }
+            .getOrElse { ExploreItemsPage(emptyList()) }
+    }
+
+    override suspend fun recommendationPreferences(providerId: String): RecommendationPreferences {
+        val provider = OnlineProviderRegistry.require(providerId)
+        val recommendations = provider.recommendations ?: throw OnlineProviderError(
+            code = OnlineErrorCode.UNSUPPORTED,
+            message = "${provider.displayName} 没有推荐",
+            providerId = providerId,
+        )
+        if (!provider.capabilities.recommendationPreferences) {
+            throw OnlineProviderError(
+                code = OnlineErrorCode.UNSUPPORTED,
+                message = "${provider.displayName} 没有推荐偏好",
+                providerId = providerId,
+            )
+        }
+        return recommendations.recommendationPreferences()
+    }
+
+    override suspend fun saveRecommendationPreferences(
+        providerId: String,
+        changes: Map<String, PreferenceValue>,
+    ): Boolean {
+        val provider = OnlineProviderRegistry.require(providerId)
+        val recommendations = provider.recommendations ?: throw OnlineProviderError(
+            code = OnlineErrorCode.UNSUPPORTED,
+            message = "${provider.displayName} 没有推荐",
+            providerId = providerId,
+        )
+        if (!provider.capabilities.recommendationPreferences) {
+            throw OnlineProviderError(
+                code = OnlineErrorCode.UNSUPPORTED,
+                message = "${provider.displayName} 不支持保存推荐偏好",
+                providerId = providerId,
+            )
+        }
+        return recommendations.saveRecommendationPreferences(changes)
+    }
+
+    /** 探索页补封面：分区里的歌逐条补，失败就原样返回。 */
+    private suspend fun ExplorePage.withFilledCovers(provider: OnlineMusicProvider): ExplorePage {
+        val covers = provider.covers ?: return this
+        val songs = sections.flatMap { section ->
+            section.items.mapNotNull { (it as? ExploreItem.Song)?.song }
+        }
+        if (songs.isEmpty() || songs.all { !it.album?.coverUrl.isNullOrBlank() }) return this
+        val filled = runCatching { covers.fillMissingCovers(songs) }.getOrNull() ?: return this
+        val byKey = filled.associateBy { "song:${it.sourceRef.providerId}:${it.sourceRef.mediaId}" }
+        return copy(
+            sections = sections.map { section ->
+                section.copy(
+                    items = section.items.map { item ->
+                        if (item is ExploreItem.Song) {
+                            byKey["song:${item.song.sourceRef.providerId}:${item.song.sourceRef.mediaId}"]
+                                ?.let { ExploreItem.Song(it) } ?: item
+                        } else {
+                            item
+                        }
+                    },
+                )
+            },
+        )
     }
 }

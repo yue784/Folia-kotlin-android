@@ -772,6 +772,9 @@ private fun LatticeBravaisWall(
                 subtitle = track.artist,
                 tag = "%02d".format(index + 1),
                 coverAlbumId = track.albumId,
+                // 在线曲目直接带远端地址：墙上优先用它，不再依赖进程内的封面登记表
+                // （冷启动恢复的队列没登记过，只给 albumId 会整面墙空白）。
+                coverUrl = track.coverUrl,
                 trackCount = 1,
                 isTrack = true,
             )

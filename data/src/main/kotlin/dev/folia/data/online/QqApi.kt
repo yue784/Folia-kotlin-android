@@ -460,7 +460,10 @@ internal object QqApi {
                             ?: OnlineSong(
                                 id = hit.mid,
                                 name = hit.name,
-                                artists = listOf(OnlineArtist(name = hit.singer.ifBlank { "未知歌手" })),
+                                // 留空交给详情补全：伪造的「未知歌手」会让补全判定失效。
+                                artists = hit.singer.takeIf { it.isNotBlank() }
+                                    ?.let { listOf(OnlineArtist(name = it)) }
+                                    .orEmpty(),
                                 sourceRef = PlaybackSourceRef.Online(
                                     providerId = PROVIDER_ID,
                                     mediaId = hit.mid,
@@ -842,7 +845,8 @@ internal object QqApi {
         return OnlineSong(
             id = mid,
             name = name,
-            artists = artists.ifEmpty { listOf(OnlineArtist(name = "未知歌手")) },
+            // 同上：缺就空着，让列表兜底的详情接口去补真名。
+            artists = artists,
             album = if (!albumName.isNullOrBlank() || albumCover != null) {
                 OnlineAlbum(id = albumMid, name = albumName.orEmpty(), coverUrl = albumCover)
             } else {

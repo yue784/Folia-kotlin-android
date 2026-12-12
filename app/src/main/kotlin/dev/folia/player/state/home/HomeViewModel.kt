@@ -3,12 +3,12 @@ package dev.folia.player.state.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dev.folia.domain.model.Playlist
+import dev.folia.domain.model.FoliaPlaylistSummary
 import dev.folia.domain.model.Track
 import dev.folia.player.integration.CoverLoader
 import dev.folia.player.integration.LibraryCatalog
 import dev.folia.domain.repository.OnlineMusicFacade
-import dev.folia.domain.repository.PlaylistRepository
+import dev.folia.domain.repository.FoliaPlaylistRepository
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +28,7 @@ import javax.inject.Inject
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val catalog: LibraryCatalog,
-    playlistRepository: PlaylistRepository,
+    playlistRepository: FoliaPlaylistRepository,
     private val coverLoader: CoverLoader,
     /** 歌单墙要问各平台「你有哪些歌单」；平台未登录时各自返回空表。 */
     private val online: OnlineMusicFacade,
@@ -56,7 +56,7 @@ class HomeViewModel @Inject constructor(
     val tracks: StateFlow<List<Track>> = catalog.tracks
     val scanning: StateFlow<Boolean> = catalog.scanning
 
-    private val playlists: StateFlow<List<Playlist>> = playlistRepository.playlists.stateIn(
+    private val playlists: StateFlow<List<FoliaPlaylistSummary>> = playlistRepository.summaries.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList(),
     )
 

@@ -1,7 +1,7 @@
 # folia-kotlin-android
 
 [![CI](https://github.com/yue784/folia-kotlin-android/actions/workflows/ci.yml/badge.svg)](https://github.com/yue784/folia-kotlin-android/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.0.1-orange)](app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-0.1.0-orange)](app/build.gradle.kts)
 [![Platform](https://img.shields.io/badge/Platform-Android%208%2B-green.svg?logo=android)](https://developer.android.com/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.0-7F52FF.svg?logo=kotlin)](https://kotlinlang.org/)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
@@ -9,13 +9,13 @@
 > **Folia 风格的 Android 原生音乐播放器。** Kotlin 2.4 + Jetpack Compose 构建界面，Media3 ExoPlayer 驱动解码与输出；以 MediaStore 本地曲库为底座，同时接入网易云、酷狗、QQ、飞牛（fnOS）与洛雪音源。调音链以 Media3 `AudioProcessor` 的形式插在音频输出路径上，不含 native 库。
 
 > [!WARNING]
-> **当前为测试版（v0.0.1），尚未正式发布。** 功能与在线接口仍在验证中，可能存在不稳定或未完成的部分，仅供测试与体验，请勿用于生产环境。正式版发布后本提示会移除。
+> **当前为测试版（v0.1.0），尚未正式发布。** 功能与在线接口仍在验证中，可能存在不稳定或未完成的部分，仅供测试与体验，请勿用于生产环境。正式版发布后本提示会移除。
 
 ---
 
 ## 项目定位
 
-> 项目目前处于**测试阶段**，当前版本 0.0.1（versionCode 1）为测试版，接口与功能持续迭代中。
+> 项目目前处于**测试阶段**，当前版本 0.1.0（versionCode 14）为测试版，接口与功能持续迭代中。
 
 本项目是 [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major)（PC 端 Folia）设计语言的 Android 原生移植。与把 Web 界面装进 WebView 的做法不同，本项目用原生 Kotlin/Compose 重写表现层，用 Media3 ExoPlayer 承接解码、输出与媒体会话。
 
@@ -56,6 +56,18 @@
 - **DSP 链**：RG / 前级 / PEQ / 交叉馈送 / 宽度 / 音调 / 响度 / 声道矩阵 / 真峰限幅 / TPDF 抖动，按信号链顺序接入，中性时结构性旁路
 - 多套命名方案，整库持久化；配方为单行文本线格式，旧数据自动迁移
 - 音频线程上无锁、无分配、无日志；参数经 `AtomicReference` 交接
+
+### 歌单、探索与引导
+
+- **私有歌单**：跨来源聚合，同一个歌单里可以混排本地曲目与网易云 / 酷狗 / QQ / 飞牛的在线曲目。条目按稳定 key 去重（`local:<id>` / `online:<provider>:<media>`），Room 存储 + 位置索引，支持改名、排序、移除；收藏歌单固定存在且不可删除。两套皮肤共用「添加曲目」与「管理曲目」两个面板：墙面书脊态也保留「更多」入口，加完歌不必切回网格就能继续加、继续删
+- **`.folia` 歌单文件**：纯文本逐行格式（首行 `#FOLIA-PLAYLIST 1`，字段 URL 编码、制表符分隔），导入导出走 SAF；另兼容 M3U / M3U8（`#EXTINF` + `folia://` 自定义 URI），导入时按文件名与 `标题|歌手` 两级匹配本地曲库，未匹配条目计数提示
+- **过渡响度**：智能过渡只在「响度不会塌」的手法里选（等功率交叉 / 长窗口对齐 / 滤波扫频 / 低频交换 / 回声），门控、双曲叠加、黑胶刹车改为手动可选——它们会让过渡中段明显变轻、收尾又突然回到满音量。滤波扫频的两端留出频谱重叠、低频交换改为时间上重叠交接，避免「中段低频被一起抽走」；过渡被中途走完时新曲从当前增益用 120 ms 补满，不再一帧跳到满音量
+- **在线取流**：队列里在线曲只放 `folia-online://` 占位地址，播到那一首才向平台换真实地址；当前曲播放时就会预解析后面两首（顺序执行，一次只打一个平台接口，顺带把整首落进加密缓存），切歌不再卡在接缝上；解析有 12 秒上限，超时或平台不给地址一律按「跳过下一首」处理，不会整队停住；跳过之后下一首起播成功会自动撤掉错误提示
+- **元数据兜底**：占位地址随身带歌名 / 歌手 / 专辑 / 时长，自定义音源取址时靠它回平台匹配；酷狗的云歌单、收藏与榜单常把歌手和专辑裁掉，详情接口一次请求同时补封面、歌手与专辑，列表里不再出现莫名的「未知歌手」
+- **探索页**：按「推荐歌单 → 每日推荐 → 私人 FM」组页，支持多音源切换与分区「更多」翻页；平台原生提供 `exploreFeed` 时直接用，否则由本地 `ExploreComposer` 拼装并把封面回填成可直接播放的条目
+- **点歌顺序**：探索页点某一首时，把它放在队列首位、其余曲目随机打乱，避免每次都从平台给的顺序听起
+- **推荐偏好**：均衡 / 更熟悉 / 多探索三档直接改变分区顺序与推荐歌单配额，每日推荐与私人 FM 的条数也在本端真实生效。平台支持写偏好时落平台，否则落本机设置
+- **思索（Ponder）引导**：7 个内建教程覆盖首页 / 播放器 / 搜索 / 歌单 / 探索 / 设置。Android 没有 DOM，因此不做上游那种合成骨架演示，改为在真实界面上用锚点挖洞高亮 + 底部分步字幕；已读记录独立落盘，可随时重置
 
 ### 架构
 
@@ -121,11 +133,11 @@ Release 开启 R8 与资源压缩：`material-icons-extended` 提供 1.1 万个�
 
 ## 项目状态
 
-当前版本 **0.0.1**（versionCode 1，测试版）。448 个单元测试在本地与 CI 配置下全过，`assembleDebug` / `assembleRelease` 均成功。
+当前版本 **0.1.0**（versionCode 14，测试版）。646 个单元测试在本地与 CI 配置下全过，`assembleDebug` / `assembleRelease` 均成功。
 
-- **已验证**：领域契约、数据层映射与编解码、Compose 关键屏出图、构建与混淆链路。
-- **需真机验证**：飞牛漫游 FM 与红心写回、洛雪自定义音源取址、各平台登录态下的推荐与私人 FM。在线接口无法在无账号的构建环境里联调。
-- **已知边界**：DSP 交叉馈送为简化版（不建模耳间延迟 / HRTF），限幅无前瞻；洛雪榜单条目没有封面，榜单页用占位块。
+- **已验证**：领域契约、数据层映射与编解码、歌单 `.folia` / M3U 往返、推荐偏好清洗与探索页排序、思索已读与门控、Compose 关键屏出图、构建与混淆链路。
+- **需真机验证**：飞牛漫游 FM 与红心写回、洛雪自定义音源取址、各平台登录态下的探索页与推荐偏好、歌单里混合本地与在线条目的连续播放。在线接口无法在无账号的构建环境里联调。
+- **已知边界**：DSP 交叉馈送为简化版（不建模耳间延迟 / HRTF），限幅无前瞻；洛雪榜单条目没有封面，榜单页用占位块；探索页翻页只支持首屏之后的单分区加载，没有无限滚动。
 
 ## 上游与致谢
 

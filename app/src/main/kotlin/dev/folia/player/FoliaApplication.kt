@@ -2,7 +2,11 @@ package dev.folia.player
 
 import android.app.Application
 import dagger.hilt.android.HiltAndroidApp
+import dev.folia.data.FoliaPlaylistMigration
 import dev.folia.domain.tone.ToneController
+import dev.folia.player.di.ApplicationScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import dev.folia.player.analysis.CacheAnalysisCoordinator
 import dev.folia.player.analysis.ForegroundAnalysis
 import dev.folia.player.integration.CrashLog
@@ -23,6 +27,14 @@ class FoliaApplication : Application() {
     @Inject
     lateinit var cacheAnalysisCoordinator: CacheAnalysisCoordinator
 
+    /** 旧歌单（只有 trackIds 的那一版）→ Folia 歌单的一次性迁移。 */
+    @Inject
+    lateinit var playlistMigration: FoliaPlaylistMigration
+
+    @Inject
+    @ApplicationScope
+    lateinit var appScope: CoroutineScope
+
     /**
      * 进程内即时分析：WorkManager 在国产 ROM 上常被长期延后，缓存下完了分析却一动不动。
      * 这一层只要进程活着就直接分析（轻量 + 节拍），WorkManager 退居「跨进程兜底」。
@@ -40,6 +52,9 @@ class FoliaApplication : Application() {
         //  - coordinator：投 WorkManager（进程被杀/重启后的兜底）。
         foregroundAnalysis.start()
         cacheAnalysisCoordinator.start()
+        // 歌单迁移放后台：它要读旧 DataStore + 写 Room，不该挡住第一帧。
+        // 幂等（迁移标记写在设置表里），中途被杀下次启动会重跑。
+        appScope.launch { runCatching { playlistMigration.run() } }
         RunLog.i("App", "进程启动")
     }
 }

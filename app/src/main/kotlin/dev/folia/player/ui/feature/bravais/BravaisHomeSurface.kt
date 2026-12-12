@@ -56,6 +56,9 @@ enum class BravaisSection(val key: String, val label: String) {
     PLAYLISTS("playlists", "歌单"),
 }
 
+/** 磁贴被点中时该做什么。墙面既有「内容」，也有几个「动作」位（新建 / 导入）。 */
+enum class BravaisCardAction { OPEN, NEW_PLAYLIST, IMPORT_PLAYLIST }
+
 /** bravais 卡片的 UI 模型（feature 不依赖 state 层类型，契约 03 号 §4）。 */
 data class BravaisCardUi(
     val id: String,
@@ -68,6 +71,8 @@ data class BravaisCardUi(
     val trackCount: Int,
     /** 曲目卡（集合页里的歌）：单击就地展开，再点播放；集合卡（歌单/专辑）单击进层。 */
     val isTrack: Boolean = false,
+    /** 默认是内容卡；动作卡不参与「正在播放」对齐，也不对应任何集合。 */
+    val action: BravaisCardAction = BravaisCardAction.OPEN,
 )
 
 /** 播放条是浮层：缝的底部工具列给它让位（约胶囊高 + 上下外边距）。 */
@@ -101,6 +106,16 @@ fun BravaisHomeSurface(
     onOpenCommands: () -> Unit = {},
     /** 「播放队列」：进 Lattice（sonnet 工具格 `queue` 的同一去向）。 */
     onOpenQueue: () -> Unit = {},
+    /**
+     * 「探索」页签的去向。
+     *
+     * 探索内容是按音源组织的分区横排，和墙的「一格一物」不是同一种结构，硬塞进墙会两边都别扭；
+     * 所以这一格当**出口**用：点它直接进探索页，墙面本身不切页签。
+     */
+    onOpenExplore: () -> Unit = {},
+    /** 歌单墙首位的动作磁贴；null = 不画（出图 / 无歌单能力时）。 */
+    onCreatePlaylist: (() -> Unit)? = null,
+    onImportPlaylist: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     /** 当前播放曲目所属专辑（-1 / null = 没有在播）：用来给对应磁贴勾「正在播放」描边。 */
     nowPlayingAlbumId: Long? = null,
@@ -115,8 +130,14 @@ fun BravaisHomeSurface(
     var levelOverride by rememberSaveable { mutableStateOf(-1) }
 
     // 一级页签 → 墙内容：本地只有歌单 / 专辑 / 文件夹 / 歌手，其余页签空墙（提示）。
+    // 歌单墙最前面是两个动作磁贴：墙面是这台设备上「歌单」的唯一入口，不在这里摆
+    // 「新建 / 导入」，用户就只能在命令面板深处找到它。
     val cards = when (tab) {
-        BravaisViewTab.PLAYLIST -> cardsBySection[BravaisSection.PLAYLISTS].orEmpty()
+        BravaisViewTab.PLAYLIST -> playlistWallCards(
+            content = cardsBySection[BravaisSection.PLAYLISTS].orEmpty(),
+            onCreate = onCreatePlaylist,
+            onImport = onImportPlaylist,
+        )
         BravaisViewTab.RADIO -> radioCards
         BravaisViewTab.LOCAL -> cardsBySection[section].orEmpty()
         BravaisViewTab.ALBUMS -> cardsBySection[BravaisSection.ALBUMS].orEmpty()
@@ -170,7 +191,13 @@ fun BravaisHomeSurface(
                             }
                         },
                         onSelectTab = { key ->
-                            BravaisViewTab.entries.firstOrNull { it.key == key }?.let { tab = it }
+                            // 「探索」是出口而不是页签：探索页自带顶部栏与偏好入口，
+                            // 和墙面并存会出现两套导航。
+                            if (key == BravaisViewTab.EXPLORE.key) {
+                                onOpenExplore()
+                            } else {
+                                BravaisViewTab.entries.firstOrNull { it.key == key }?.let { tab = it }
+                            }
                         },
                         onSelectSection = { key ->
                             BravaisSection.entries.firstOrNull { it.key == key }?.let { section = it }
@@ -208,6 +235,47 @@ fun BravaisHomeSurface(
         }
     }
 }
+
+/** 歌单墙：动作磁贴在前，用户自己的歌单在后。 */
+private fun playlistWallCards(
+    content: List<BravaisCardUi>,
+    onCreate: (() -> Unit)?,
+    onImport: (() -> Unit)?,
+): List<BravaisCardUi> {
+    val actions = buildList {
+        if (onCreate != null) {
+            add(
+                BravaisCardUi(
+                    id = ACTION_NEW_PLAYLIST_ID,
+                    name = "新建歌单",
+                    subtitle = "起个名字，之后往里加本地或在线曲目",
+                    tag = "新建",
+                    coverAlbumId = -1,
+                    trackCount = 0,
+                    action = BravaisCardAction.NEW_PLAYLIST,
+                ),
+            )
+        }
+        if (onImport != null) {
+            add(
+                BravaisCardUi(
+                    id = ACTION_IMPORT_PLAYLIST_ID,
+                    name = "导入歌单",
+                    subtitle = "支持 .folia / .m3u / .m3u8",
+                    tag = "导入",
+                    coverAlbumId = -1,
+                    trackCount = 0,
+                    action = BravaisCardAction.IMPORT_PLAYLIST,
+                ),
+            )
+        }
+    }
+    return actions + content
+}
+
+/** 动作磁贴的固定 id：不来自曲库，靠它把点击分回动作而不去查集合。 */
+const val ACTION_NEW_PLAYLIST_ID = "__action_new_playlist__"
+const val ACTION_IMPORT_PLAYLIST_ID = "__action_import_playlist__"
 
 /** 空墙说明（BravaisWallHint）：只在没有内容时出现，位置与 sonnet 一致——居中，不挡住缝。 */
 @Composable

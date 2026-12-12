@@ -95,18 +95,20 @@ class KugouProvider(
 
     /**
      * 封面兜底：云歌单 / 收藏歌单的条目常把专辑与封面裁掉，
-     * 这里按 hash 逐首问一次公开的 `getSongInfo` 补齐（并发 / 缓存由 [OnlineCoverFiller] 统一处理）。
+     * 这里按 hash 逐首问一次公开的 `getSongInfo`：同一个响应里除了封面，还带歌手与专辑。
+     * 云歌单 / 收藏 / 榜单常把这三项一起裁掉，只补封面会留下「未知歌手」，
+     * 所以走 [OnlineCoverFiller.fillDetails] 一次补齐（并发 / 缓存由它统一处理）。
      */
     override val covers: OnlineCoverProvider = object : OnlineCoverProvider {
         override suspend fun fillMissingCovers(songs: List<OnlineSong>): List<OnlineSong> {
             val deviceInfo = device.current()
             val login = account?.current()
-            return OnlineCoverFiller.fill(
+            return OnlineCoverFiller.fillDetails(
                 songs = songs,
                 cacheKey = { song -> song.sourceRef.providerData["hash"] ?: song.sourceRef.mediaId },
                 fetch = { song ->
                     val data = song.sourceRef.providerData
-                    KugouTransport.coverOfHash(
+                    KugouTransport.detailsOfHash(
                         hash = data["hash"] ?: song.sourceRef.mediaId,
                         albumAudioId = data["albumAudioId"],
                         device = deviceInfo,

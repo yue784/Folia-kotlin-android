@@ -15,8 +15,13 @@ import dev.folia.data.DataStoreHudProjectionRepository
 import dev.folia.data.DataStoreLibrarySuiteRepository
 import dev.folia.data.DataStoreLibraryWallLookRepository
 import dev.folia.data.DataStorePlaybackRestoreStore
-import dev.folia.data.DataStorePlaylistRepository
 import dev.folia.data.DataStorePresetRepository
+import dev.folia.data.DataStorePonderRepository
+import dev.folia.data.FoliaPlaylistDatabase
+import dev.folia.data.FoliaPlaylistFileStore
+import dev.folia.data.FoliaPlaylistImporter
+import dev.folia.data.FoliaPlaylistMigration
+import dev.folia.data.RoomFoliaPlaylistRepository
 import dev.folia.data.DataStoreScratchpadRepository
 import dev.folia.data.DataStoreSettingsRepository
 import dev.folia.data.DataStoreThemeRepository
@@ -58,6 +63,8 @@ import dev.folia.domain.repository.FavoritesRepository
 import dev.folia.domain.repository.LibrarySuiteRepository
 import dev.folia.domain.repository.LibraryWallLookRepository
 import dev.folia.domain.repository.MusicLibrary
+import dev.folia.domain.model.OnlineAlbum
+import dev.folia.domain.model.OnlineArtist
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSourceRef
 import dev.folia.domain.model.RealtimeFeatureSource
@@ -72,7 +79,8 @@ import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.domain.repository.ResolvedAudio
 import dev.folia.domain.repository.PlaybackRestoreStore
 import dev.folia.domain.repository.PlayerController
-import dev.folia.domain.repository.PlaylistRepository
+import dev.folia.domain.repository.FoliaPlaylistRepository
+import dev.folia.domain.repository.PonderRepository
 import dev.folia.domain.repository.PresetRepository
 import dev.folia.domain.repository.QueueController
 import dev.folia.domain.repository.ScratchpadRepository
@@ -88,6 +96,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Singleton
 
 /**
@@ -265,10 +274,42 @@ object AppModule {
     fun provideFavoritesRepository(@ApplicationContext context: Context): FavoritesRepository =
         DataStoreFavoritesRepository(context)
 
+    /** Folia 歌单库：与特征库分开一个文件，歌单的迁移节奏不跟着分析数据走。 */
     @Provides
     @Singleton
-    fun providePlaylistRepository(@ApplicationContext context: Context): PlaylistRepository =
-        DataStorePlaylistRepository(context)
+    fun provideFoliaPlaylistDatabase(@ApplicationContext context: Context): FoliaPlaylistDatabase =
+        FoliaPlaylistDatabase.get(context)
+
+    @Provides
+    @Singleton
+    fun provideFoliaPlaylistRepository(db: FoliaPlaylistDatabase): FoliaPlaylistRepository =
+        RoomFoliaPlaylistRepository(db)
+
+    @Provides
+    @Singleton
+    fun provideFoliaPlaylistMigration(
+        @ApplicationContext context: Context,
+        db: FoliaPlaylistDatabase,
+        settings: SettingsRepository,
+    ): FoliaPlaylistMigration = FoliaPlaylistMigration(context, db, settings)
+
+    @Provides
+    @Singleton
+    fun provideFoliaPlaylistFileStore(@ApplicationContext context: Context): FoliaPlaylistFileStore =
+        FoliaPlaylistFileStore(context)
+
+    @Provides
+    @Singleton
+    fun provideFoliaPlaylistImporter(
+        repository: FoliaPlaylistRepository,
+        library: MusicLibrary,
+    ): FoliaPlaylistImporter = FoliaPlaylistImporter(repository, library)
+
+    /** 思索的「已看过」记录。 */
+    @Provides
+    @Singleton
+    fun providePonderRepository(@ApplicationContext context: Context): PonderRepository =
+        DataStorePonderRepository(context)
 
     @Provides
     @Singleton
@@ -343,18 +384,30 @@ object AppModule {
             return@OnlineAudioResolver ResolvedAudio(Uri.fromFile(file).toString())
         }
 
+        // 占位 uri 里带着歌名歌手：自定义音源（洛雪脚本）取地址要拿它们回平台匹配，
+        // 只给 mediaId 它匹配不到，表现就是「这首听不了」。缺失时照旧留空，不影响内置平台。
+        val meta = ref.meta
         val song = OnlineSong(
             id = ref.mediaId,
-            name = "",
-            artists = emptyList(),
+            name = meta.title,
+            artists = meta.artist.takeIf { it.isNotBlank() }
+                ?.let { listOf(OnlineArtist(name = it)) }
+                .orEmpty(),
+            album = meta.album.takeIf { it.isNotBlank() }?.let { OnlineAlbum(name = it) },
+            durationMs = meta.durationMs,
             sourceRef = PlaybackSourceRef.Online(
                 providerId = ref.providerId,
                 mediaId = ref.mediaId,
                 providerData = ref.extra,
             ),
         )
-        val source = runBlocking { runCatching { facade.resolveAudioSource(song) }.getOrNull() }
-            ?: return@OnlineAudioResolver null
+        // 平台卡住（无响应、签名服务半死）时不能让 ExoPlayer 一直停在 BUFFERING：
+        // 超时就当「这首拿不到」，交给播放器的「跳过下一首」处理，至少队列还能往下走。
+        val source = runBlocking {
+            withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                runCatching { facade.resolveAudioSource(song) }.getOrNull()
+            }
+        } ?: return@OnlineAudioResolver null
         // 不等待：起播优先。缓存另取平台给的缓存档位（通常是 320k，飞牛这类自建源是原文件），
         // 地址与请求头**一起**交给缓存层——飞牛的串流要 Cookie，拿播放时那份会中途 401。
         // 只在非计费网络下才真正发起下载。
@@ -576,4 +629,11 @@ object AppModule {
     @ApplicationScope
     fun provideApplicationScope(): CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * 在线取址的超时：正常平台 1~3 秒回签名地址，超过这个值基本可以认定卡住。
+     * 设得比 OkHttp 默认读超时略宽，避免把「就是慢但能成功」的歌误判成不可播。
+     */
+    private const val RESOLVE_TIMEOUT_MS = 12_000L
+
 }

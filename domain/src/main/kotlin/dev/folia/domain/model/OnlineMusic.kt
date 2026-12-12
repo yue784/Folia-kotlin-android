@@ -132,6 +132,12 @@ data class ProviderCapabilities(
     val personalFm: Boolean = false,
     /** 推荐歌单（推荐页签的推荐歌单卡）。 */
     val recommendedPlaylists: Boolean = false,
+    /** 原生探索页：平台自己给整页分区。false 时探索页由门面组合已有推荐能力。 */
+    val explore: Boolean = false,
+    /** 探索页分区内可继续翻页。 */
+    val exploreSections: Boolean = false,
+    /** 平台声明了推荐偏好项。false 时面板显示本端偏好。 */
+    val recommendationPreferences: Boolean = false,
     val mutations: Boolean = false,
     val wordByWordLyrics: Boolean = false,
     val likes: Boolean = false,

@@ -384,10 +384,15 @@ object SettingsSchema {
             toggle("auto_play_on_launch", "启动时自动播放", false),
             toggle("auto_jump_to_visualizer_on_launch", "启动时进入播放页", false),
             toggle("open_player_on_launch", "启动时打开播放器", false),
-            seg("ponder_hint_visibility", "思索提示", "unseen", opts("always" to "始终", "unseen" to "未读时", "off" to "关闭"),
-            unavailable = "「思索」功能本端未实现，没有提示可显示"),
-            toggle("ponder_touch_button", "思索触控按钮", true,
-            unavailable = "「思索」功能本端未实现"),
+            seg(
+                "ponder_hint_visibility", "思索提示", "unseen",
+                opts("always" to "始终", "unseen" to "未读时", "off" to "关闭"),
+                subtitle = "控制右侧灯泡上的小圆点：始终显示 / 只在没看过时显示 / 不显示",
+            ),
+            toggle(
+                "ponder_touch_button", "思索触控按钮", true,
+                subtitle = "右侧中间那颗灯泡：点一下点亮本页可教的区域",
+            ),
             toggle("keep_screen_awake", "保持屏幕常亮", false),
             toggle(
                 "lite_link_enabled", "Folia Lite 联动", false,

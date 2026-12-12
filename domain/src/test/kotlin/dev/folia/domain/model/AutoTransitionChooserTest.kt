@@ -2,6 +2,7 @@ package dev.folia.domain.model
 
 import dev.folia.domain.analysis.SilenceTrim
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,7 +34,7 @@ class AutoTransitionChooserTest {
     )
 
     @Test
-    fun `对得上拍的快歌只在节奏类里选`() {
+    fun `对得上拍的快歌只选响度平稳的手法`() {
         val pool = AutoTransitionChooser.pool(
             timing(bpm = 128f, bass = true),
             timing(bpm = 127f, bass = true),
@@ -61,9 +62,42 @@ class AutoTransitionChooserTest {
     }
 
     @Test
-    fun `两首慢歌且拍差很远时允许刹车`() {
+    fun `两首慢歌且拍差很远时只做换场不做刹车`() {
         val pool = AutoTransitionChooser.pool(timing(bpm = 70f), timing(bpm = 92f))
-        assertTrue(TransitionMode.SPIN_DOWN in pool)
+        // 刹车会把旧曲拖慢降调，收尾再回到满音量，听感就是「突然变大」——智能模式不碰。
+        assertFalse(TransitionMode.SPIN_DOWN in pool)
+        assertTrue(TransitionMode.FILTER_RISE in pool)
+    }
+
+    /**
+     * 本次修复的核心契约：智能模式永远不选「过渡中段会明显变轻」的手法。
+     *
+     * 它每首歌都会换手法，一旦池里混进门控 / 双曲叠加 / 刹车，用户听到的就是
+     * 「过渡时声音变小、切歌时又突然变大」。这些留给手动选择。
+     */
+    @Test
+    fun `任何情境下智能模式都不选音量起伏大的手法`() {
+        val cases = listOf(
+            timing(bpm = 128f, bass = true) to timing(bpm = 127f, bass = true),
+            timing(bpm = 128f) to timing(bpm = 127f),
+            timing(bpm = 88f) to timing(bpm = 87f),
+            timing(bpm = 128f) to timing(bpm = 120f),
+            timing(bpm = 70f) to timing(bpm = 92f),
+            timing(bpm = 90f) to timing(bpm = 140f),
+            timing(bpm = 0f, beat = false, tailMs = 6_000L) to timing(bpm = 0f, beat = false),
+            timing(bpm = 0f, beat = false, bass = true) to timing(bpm = 0f, beat = false),
+            timing(bpm = 0f, beat = false) to timing(bpm = 0f, beat = false),
+        )
+        val loudnessDips = setOf(
+            TransitionMode.GATE,
+            TransitionMode.DROP,
+            TransitionMode.SPIN_DOWN,
+        )
+        cases.forEach { (from, to) ->
+            AutoTransitionChooser.pool(from, to).forEach {
+                assertFalse("$it 会让过渡中的音量塌下去", it in loudnessDips)
+            }
+        }
     }
 
     @Test
@@ -110,7 +144,7 @@ class AutoTransitionChooserTest {
         val picked = ('a'..'z').map { a ->
             AutoTransitionChooser.choose(from, to, AutoTransitionChooser.seedOf("t-$a", "u-$a"))
         }.toSet()
-        // 池里有 4 项，26 个不同种子不该只落到同一个上。
+        // 池里有 3 项，26 个不同种子不该只落到同一个上。
         assertTrue("实际只选出了 $picked", picked.size >= 2)
     }
 
@@ -176,7 +210,11 @@ class AutoTransitionChooserTest {
             TransitionMode.AUTOMIX,
         )
 
-        /** 对拍成功时允许的手法：节奏类 + 低频交换（低频厚时先交出所有权）。 */
-        val ALIGNED_ALLOWED = RHYTHMIC + TransitionMode.BASS_SWAP
+        /** 对拍成功时允许的手法：等功率类 + 低频交换（低频厚时先交出所有权）。 */
+        val ALIGNED_ALLOWED = setOf(
+            TransitionMode.AUTOMIX,
+            TransitionMode.BASS_SWAP,
+            TransitionMode.FILTER_SWEEP,
+        )
     }
 }

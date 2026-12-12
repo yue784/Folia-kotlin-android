@@ -1,6 +1,7 @@
 package dev.folia.player.state.home
 
-import dev.folia.domain.model.Playlist
+import dev.folia.domain.model.FoliaPlaylistSummary
+import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
 import java.text.Collator
 import java.util.Locale
@@ -116,21 +117,27 @@ fun buildArtistCards(tracks: List<Track>): List<HomeCard> {
  * Folia 组（聚合歌单，PC foliaHomeModel）：歌单卡。
  * 封面取歌单内第一首带封面的歌（安卓歌单无独立封面存储，见差异登记表 H1）。
  */
-fun buildPlaylistCards(playlists: List<Playlist>, tracksById: Map<String, Track>): List<HomeCard> =
-    playlists.map { playlist ->
-        val songs = playlist.trackIds.mapNotNull(tracksById::get)
-        HomeCard(
-            id = "playlist-${playlist.id}",
-            name = playlist.name,
-            type = HomeCardType.PLAYLIST,
-            trackIds = playlist.trackIds,
-            trackCount = playlist.trackIds.size,
-            coverAlbumId = songs.firstOrNull { it.albumId >= 0 }?.albumId ?: -1L,
-        )
-    }
+fun buildPlaylistCards(
+    playlists: List<FoliaPlaylistSummary>,
+    tracksById: Map<String, Track>,
+): List<HomeCard> = playlists.map { playlist ->
+    val localCover = playlist.coverLocalTrackId?.let(tracksById::get)?.albumId ?: -1L
+    HomeCard(
+        id = "playlist-${playlist.id}",
+        name = playlist.name,
+        type = HomeCardType.PLAYLIST,
+        // 歌单卡点开走详情页（可能在线上千条），这里不带曲目 id。
+        trackIds = emptyList(),
+        trackCount = playlist.entryCount,
+        description = if (playlist.isFavorite) "收藏歌单" else "歌单 · ${playlist.entryCount} 首",
+        coverAlbumId = localCover,
+        coverUrl = playlist.coverUrl,
+        playlistId = playlist.id,
+    )
+}
 
 /** 首页内容投影入口：曲库 + 歌单 → 四组卡片。 */
-fun buildHomeContent(tracks: List<Track>, playlists: List<Playlist>): HomeContent {
+fun buildHomeContent(tracks: List<Track>, playlists: List<FoliaPlaylistSummary>): HomeContent {
     if (tracks.isEmpty() && playlists.isEmpty()) return HomeContent.Empty
     val tracksById = tracks.associateBy { it.id }
     return HomeContent.Ready(
