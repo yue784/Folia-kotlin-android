@@ -217,6 +217,15 @@ class Media3Player(
     val player: Player get() = facade
 
     /**
+     * 全应用共用的音频时钟（地基）。
+     *
+     * 歌词逐字、背景律动、智能动感的拍点相位都从这里取时间，而不是各自去读
+     * `snapshot.positionMs`。后者只有 50 ms 精度、还是离散的，直接拿去驱动画面会
+     * 得到阶梯；更关键的是各处各读各的，同一个瞬间不同模块看到的时间并不一致。
+     */
+    val audioClock: dev.folia.domain.playback.AudioClock get() = engine.clock
+
+    /**
      * 实时频谱：播放页的律动视效读这个。没人看时不会采样。
      *
      * P4：注入「当前曲网格」与「当前播放位置」两个来源，让律动条按落库的模型拍点
@@ -246,7 +255,7 @@ class Media3Player(
                 )
             }
         },
-        positionMs = { engine.snapshot.value.positionMs },
+        positionMs = { engine.clock.positionMs() },
     )
     val realtime: dev.folia.domain.model.RealtimeFeatureSource get() = realtimeBus
 

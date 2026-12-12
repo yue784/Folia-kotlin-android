@@ -11,11 +11,14 @@ import dev.folia.domain.model.PeqBand
 import dev.folia.domain.model.Prescription
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sin
@@ -48,36 +51,50 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
     private val prescriptionRef = AtomicReference(Prescription())
 
     /**
-     * 交叉淡化增益，定点整数存（`Float` 非原子）。10000 = 1.0。
+     * 交叉淡化 / 起播淡入的增益目标，定点整数存（`Float` 非原子）。10000 = 1.0。
      *
-     * 独立于 [Prescription]：它是过渡期间的临时系数，由双实例引擎在音频线程之外
-     * 以 ramp 方式推进；直通时也要生效（淡出就是把它推到 0），所以不能混进配方。
+     * 主线程只写「目标 + 斜坡时长」，**推进完全在音频线程按采样帧完成**
+     * （见 [beginGainBlock] / [advanceGain]）。旧实现由主线程每 16 ms 推一次、
+     * DSP 再叠一层 8 ms 指数平滑：两个时钟互相追赶，既滞后，又会在换源瞬间
+     * 把一整块满音量吐出去。现在淡入耗时由音频帧数决定，主线程被 Compose
+     * 重组或首页动画卡住也不会停下来等。
      */
-    private val fadeGainRef = AtomicInteger(GAIN_UNITY)
+    private val gainTargetRef = AtomicInteger(GAIN_UNITY)
+
+    /** 主线程每调一次 [setFadeGain] 递增；音频线程据此判断「有新目标要执行」。 */
+    private val gainRequestSeq = AtomicInteger(0)
+
+    /** 最近一次请求的斜坡时长（ms），与 [gainRequestSeq] 配对写。0 = 立即对齐。 */
+    private val gainRampMsRef = AtomicInteger(DECLICK_MS.toInt())
 
     /**
-     * 增益的**当前实际值**（仅音频线程读写）。
+     * 「下一块的第一帧就静音」。
      *
-     * [fadeGainRef] 是目标值，可能在一瞬间从 1 跳到 0（换曲、中止过渡、暂停）。
-     * 如果直接把目标值乘上去，波形在跳变点被硬切一刀，听感就是「啪」的一声爆音
-     * ——在双实例切换、切歌时尤其明显。这里让实际增益按约 8 ms 的时间常数逐样本
-     * 逼近目标：阶跃被抹成一小段斜坡，低于人耳对瞬态的敏感度，也不会影响
-     * 秒级的交叉淡化曲线（那条曲线每 20 ms 才动一点点）。
+     * 起播前必须用它把输出压住：同一主线程消息里紧接着会下发「250 ms 淡入到 1」，
+     * 音频线程只看得到最后一个目标，中间那个 0 会被吞掉，结果就是第一块满音量
+     * 出声——那声「炸」正是这么来的。这里用一个独立的强制标志，保证音频线程
+     * 在下一块开头无条件从 0 起。
      */
-    private var fadeCurrent = 1f
+    private val gainHoldSilence = AtomicBoolean(false)
 
-    /** 逐样本逼近系数，按采样率算好（8 ms 时间常数）。 */
-    private var fadeCoef = 0.003f
+    /** 音频线程的当前增益（逐帧推进）。 */
+    private var gainNow = 1f
 
-    /**
-     * 下一块音频是否需要把增益**直接对齐**目标，而不是从当前值爬过去。
-     *
-     * 斜坡只在「连续流内部」有意义：同一段波形里增益跳变会把波形切一刀（爆音），
-     * 所以要摊成 8 ms。但 configure / flush / reset 之后波形本来就断了，此时若还从
-     * 上一段的旧增益往新目标爬，反而会把新曲开头的音量灌成全量再衰减——既不是用户
-     * 想要的淡入，也正是换源爆音的来源之一。所以换流后的第一块直接对齐。
-     */
-    private var gainNeedsSnap = true
+    /** 音频线程：剩余斜坡帧数；0 表示已到达目标。 */
+    private var gainFramesLeft = 0
+
+    /** 音频线程：每帧步进（线性斜坡）。 */
+    private var gainStep = 0f
+
+    /** 音频线程：已处理的请求序号。 */
+    private var gainSeenSeq = 0
+
+    /** 流边界（configure / flush / reset）后的第一块直接对齐目标，不爬坡。 */
+    private var gainSnapNext = true
+
+    /** 实际增益快照，供主线程读（换边时决定从哪补到满音量）。 */
+    @Volatile
+    private var gainSnapshot = 1f
 
     /** 与 [prescriptionRef] 相等的最近一次已生效配方；用于判断是否需要重算系数。 */
     private var applied: Prescription? = null
@@ -103,6 +120,22 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
     /** 过渡滤波器是否启用。音频线程每个缓冲区读一次，避免逐样本判空。 */
     @Volatile
     private var transActive = false
+
+    /**
+     * 主线程下发的滤波目标。`NONE` 表示「要求关掉」，但**不是立刻旁路**——
+     * 见 [advanceTransitionFilter]：截止频率要在一百多毫秒内扫回全开，否则
+     * 过渡收尾那一下高频会瞬间回来，听感就是「音量突然暴涨」。
+     */
+    @Volatile
+    private var transKindWanted = FilterKind.NONE
+
+    /** 与 [transKindWanted] 配对；先写它再写 kind，保证音频线程看到新 kind 时频率已就位。 */
+    @Volatile
+    private var transHzWanted = 0f
+
+    /** 音频线程自己的当前滤波状态（逐块向目标逼近）。 */
+    private var filterKind = FilterKind.NONE
+    private var filterHz = 0f
 
     // ---- 过渡回声（延迟反馈）----------------------------------------------
     // 「回声推远」需要让旧曲在淡出的同时留一串衰减重复。缓冲按帧懒分配：
@@ -160,14 +193,41 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
     }
 
     /**
-     * 设置交叉淡化增益（0..1）。供双实例引擎在过渡中逐帧推进；任意线程安全。
+     * 设置交叉淡化增益（0..1），用默认的去咔哒斜坡。任意线程安全。
      *
      * 与调音链相互独立：淡出把增益推到 0 时，调音参数照常生效，只是整体电平归零。
      */
-    fun setFadeGain(gain: Float) {
+    fun setFadeGain(gain: Float) = setFadeGain(gain, DECLICK_MS)
+
+    /**
+     * 在 [rampMs] 内线性走到 [gain]。任意线程安全。
+     *
+     * 这是唯一的增益入口：起播淡入、暂停淡出、交叉淡化都走它。时长由调用方给，
+     * 推进按音频帧数在音频线程完成，与主线程是否卡顿无关。
+     */
+    fun setFadeGain(gain: Float, rampMs: Long) {
         val clamped = gain.coerceIn(0f, 1f)
-        fadeGainRef.set((clamped * GAIN_UNITY).toInt())
+        gainRampMsRef.set(rampMs.coerceIn(0L, MAX_RAMP_MS).toInt())
+        gainTargetRef.set((clamped * GAIN_UNITY).toInt())
+        gainRequestSeq.incrementAndGet()
     }
+
+    /**
+     * 立刻把输出压到静音，并让音频线程在**下一块的第一帧**就生效。
+     *
+     * 起播必须用它，而不是「setFadeGain(0f) 后再 setFadeGain(1f, 250)」：
+     * 两次调用在同一个主线程消息里，音频线程只看得到最后一个目标，中间的 0
+     * 会被吞掉，第一块就是满音量——那声「炸」正是这么来的。
+     */
+    fun holdSilence() {
+        gainTargetRef.set(0)
+        gainRampMsRef.set(0)
+        gainHoldSilence.set(true)
+        gainRequestSeq.incrementAndGet()
+    }
+
+    /** 主线程读当前实际增益（近似，用于换边时决定补多少）。 */
+    fun currentGain(): Float = gainSnapshot
 
     // ---- BaseAudioProcessor 生命周期 ----------------------------------------
 
@@ -184,14 +244,16 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         sampleRate = inputAudioFormat.sampleRate
         channelCount = inputAudioFormat.channelCount
         encoding = inputAudioFormat.encoding
-        fadeCoef = (1f / (DECLICK_TAU_SECONDS * sampleRate)).coerceIn(0.00005f, 0.5f)
-        fadeCurrent = fadeGainRef.get() / GAIN_UNITY.toFloat()
-        gainNeedsSnap = true
+        resetGainState()
         applied = null
         resetFilterState()
         transL.reset()
         transR.reset()
         transActive = false
+        // 波形已断开：丢掉音频线程的滤波状态，下次启用时直接落到目标频率，
+        // 不要从旧频率扫过来（那会把新曲开头无谓地染一遍）。
+        filterKind = FilterKind.NONE
+        filterHz = 0f
         echoWet = 0f
         echoDelayFrames = 0
         echoWrite = 0
@@ -204,13 +266,16 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         // flush 意味着波形本来就不连续（seek / 换源），此时直接对齐目标值，
         // 不要从上一段的增益再爬一遍。
-        fadeCurrent = fadeGainRef.get() / GAIN_UNITY.toFloat()
-        gainNeedsSnap = true
+        resetGainState()
         applied = null
         resetFilterState()
         transL.reset()
         transR.reset()
         transActive = false
+        // 波形已断开：丢掉音频线程的滤波状态，下次启用时直接落到目标频率，
+        // 不要从旧频率扫过来（那会把新曲开头无谓地染一遍）。
+        filterKind = FilterKind.NONE
+        filterHz = 0f
         echoWet = 0f
         echoWrite = 0
         tapRead = 0
@@ -219,16 +284,98 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onReset() {
-        fadeCurrent = fadeGainRef.get() / GAIN_UNITY.toFloat()
-        gainNeedsSnap = true
+        resetGainState()
         applied = null
         resetFilterState()
         transL.reset()
         transR.reset()
         transActive = false
+        // 波形已断开：丢掉音频线程的滤波状态，下次启用时直接落到目标频率，
+        // 不要从旧频率扫过来（那会把新曲开头无谓地染一遍）。
+        filterKind = FilterKind.NONE
+        filterHz = 0f
         echoWet = 0f
         echoWrite = 0
         limiterGain = 1f
+    }
+
+    // ---- 增益斜坡（音频线程推进）--------------------------------------------
+
+    /**
+     * 流边界后的增益复位：直接站在目标值上，不爬坡。
+     *
+     * 调用点在 configure / flush / reset —— 这些时刻波形本来就是断的，
+     * 从旧增益爬过去只会把新流开头灌成满音量再衰减。
+     */
+    private fun resetGainState() {
+        gainNow = gainTargetRef.get() / GAIN_UNITY.toFloat()
+        gainFramesLeft = 0
+        gainStep = 0f
+        gainSeenSeq = gainRequestSeq.get()
+        gainSnapNext = true
+        gainSnapshot = gainNow
+    }
+
+    /**
+     * 每个音频块开头执行一次：消费主线程下发的目标，算好本块的线性步进。
+     *
+     * 用「请求序号」而不是直接比较目标值：主线程可能连续下发同一个目标（例如
+     * 交叉淡化每 16 ms 推一次相同的 0.98），序号能区分「新请求」与「已处理」，
+     * 避免每一块都重算斜坡。
+     */
+    private fun beginGainBlock() {
+        // 起播强制静音优先级最高：无论目标是什么，这一块都从 0 起。
+        // 但**不 return**：紧接着按新请求算斜坡，让淡入从这一块的第一帧就开始，
+        // 而不是白白多出一整个块的静音（20~80 ms 的空窗，用户会觉得「点了没反应」）。
+        if (gainHoldSilence.getAndSet(false)) {
+            gainNow = 0f
+            gainFramesLeft = 0
+            gainStep = 0f
+            gainSnapshot = 0f
+            // 必须清 snap 标志，否则下面会直接把增益对齐到「淡入到 1」的目标。
+            gainSnapNext = false
+        }
+        val target = gainTargetRef.get() / GAIN_UNITY.toFloat()
+        val seq = gainRequestSeq.get()
+        if (gainSnapNext) {
+            gainNow = target
+            gainFramesLeft = 0
+            gainStep = 0f
+            gainSnapNext = false
+            gainSeenSeq = seq
+            gainSnapshot = gainNow
+            return
+        }
+        if (seq != gainSeenSeq) {
+            gainSeenSeq = seq
+            val frames = (gainRampMsRef.get().toLong() * sampleRate / 1_000L).toInt()
+            if (frames <= 0 || abs(target - gainNow) < GAIN_SNAP) {
+                gainNow = target
+                gainFramesLeft = 0
+                gainStep = 0f
+            } else {
+                gainFramesLeft = frames
+                gainStep = (target - gainNow) / frames
+            }
+            gainSnapshot = gainNow
+        } else if (gainFramesLeft == 0) {
+            // 没有新请求、斜坡也走完了：维持目标。
+            gainNow = target
+        }
+    }
+
+    /** 逐帧推进并返回当前增益。 */
+    private fun advanceGain(): Float {
+        if (gainFramesLeft > 0) {
+            gainNow += gainStep
+            gainFramesLeft--
+            if (gainFramesLeft == 0) {
+                // 用目标值收尾，避免浮点累加的残差。
+                gainNow = gainTargetRef.get() / GAIN_UNITY.toFloat()
+                gainStep = 0f
+            }
+        }
+        return gainNow
     }
 
     /**
@@ -238,17 +385,78 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
      * 算好、整份换引用；音频线程只做 biquad 的乘加，不碰三角函数。
      */
     fun setTransitionFilter(kind: FilterKind, cutoffHz: Float) {
+        // 只下发目标，真正的系数推进在音频线程逐块完成（见 [advanceTransitionFilter]）。
+        // `NONE` 也是一条目标：它表示「扫回全开后再旁路」，而不是硬切。
+        transHzWanted = cutoffHz
+        transKindWanted = kind
+    }
+
+    /**
+     * 立刻旁路过渡滤波（不扫回）。
+     *
+     * 只给「波形本来就被切断」的路径用：换源、换队列、中止过渡。那里前后两段音频
+     * 没有连续性，再扫一遍只会让新曲开头无谓地闷一百毫秒。
+     */
+    fun clearTransitionFilter() {
+        transKindWanted = FilterKind.NONE
+        transHzWanted = 0f
+        transActive = false
+        filterKind = FilterKind.NONE
+        filterHz = 0f
+        transL.reset()
+        transR.reset()
+    }
+
+    /**
+     * 音频线程：每个缓冲区开始时把滤波截止频率向目标推进一步。
+     *
+     * 为什么不在主线程直接把系数换掉：16 ms 一次的控制率对上逐块（约 21 ms）的音频，
+     * 截止频率会一跳一跳地走；扫频结束时更是从「只剩低中频」直接跳到「全开」，
+     * 高频一整块冲回来，听起来就是音量暴涨。这里改成**对数域逐块插值**，
+     * 频率按倍频程均匀变化，人耳听到的是连续的「打开」而不是一次台阶。
+     */
+    private fun advanceTransitionFilter() {
         val fs = sampleRate
         if (fs <= 0) return
-        if (kind == FilterKind.NONE) {
-            transL.reset()
-            transR.reset()
-            transActive = false
+        val wanted = transKindWanted
+        if (wanted != FilterKind.NONE) {
+            val hz = transHzWanted.coerceIn(20f, fs * 0.45f)
+            if (!transActive || filterKind != wanted) {
+                // 首次启用或换滤波类型：直接落到目标。
+                // 换类型时从上一轮的频率扫过去没有意义（低通 800 Hz ≠ 高通 800 Hz），
+                // 而首次启用本来就该从目标开始，不然会先听到一段莫名的扫频。
+                filterKind = wanted
+                filterHz = hz
+            } else {
+                filterHz = logStep(filterHz, hz, FILTER_STEP)
+            }
+            transL.configure(fs, filterKind, filterHz)
+            transR.configure(fs, filterKind, filterHz)
+            transActive = true
             return
         }
-        transL.configure(fs, kind, cutoffHz)
-        transR.configure(fs, kind, cutoffHz)
-        transActive = true
+        if (!transActive) return
+        // 关闭：扫回「全开」。足够接近才真正旁路并复位状态。
+        val open = if (filterKind == FilterKind.LOW_PASS) 20_000f else 20f
+        filterHz = logStep(filterHz, open, FILTER_STEP)
+        val settled = if (filterKind == FilterKind.LOW_PASS) filterHz >= 18_000f else filterHz <= 24f
+        if (settled) {
+            transActive = false
+            filterKind = FilterKind.NONE
+            filterHz = 0f
+            transL.reset()
+            transR.reset()
+        } else {
+            transL.configure(fs, filterKind, filterHz)
+            transR.configure(fs, filterKind, filterHz)
+        }
+    }
+
+    /** 在对数频率轴上按 [step]（0..1）向 [to] 靠近：倍频程等距，听感才是均匀的扫频。 */
+    private fun logStep(from: Float, to: Float, step: Float): Float {
+        val a = ln(from.coerceAtLeast(1f))
+        val b = ln(to.coerceAtLeast(1f))
+        return exp(a + (b - a) * step)
     }
 
     /** 当前输出采样率；`onConfigure` 之前为 0。 */
@@ -319,15 +527,12 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         output.order(ByteOrder.nativeOrder())
 
         val p = prescriptionRef.get().sanitized()
-        // 目标增益（可能在这一瞬间发生阶跃）；实际乘上去的是逐样本逼近它的 fadeNow。
-        val fadeTarget = fadeGainRef.get() / GAIN_UNITY.toFloat()
-        val fadeCoefLocal = fadeCoef
-        // 流刚换过（或刚配置）：这一块不爬坡，直接站在目标值上。
-        if (gainNeedsSnap) {
-            fadeCurrent = fadeTarget
-            gainNeedsSnap = false
-        }
-        var fadeNow = fadeCurrent
+        // 消费主线程下发的目标：本块的线性步进在这里一次算好，循环里只做加法。
+        beginGainBlock()
+        // 滤波截止频率也按块推进：扫频与收尾「扫回全开」都在这里完成，
+        // 所以下面读到的 transActive 是本块真正生效的状态。
+        advanceTransitionFilter()
+        val fadeTarget = gainTargetRef.get() / GAIN_UNITY.toFloat()
         val filtering = transActive
         // volatile 读提到循环外：逐样本读会带内存屏障，几十万次的开销不该付。
         val tapping = tapEnabled
@@ -339,7 +544,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         if (!filtering && !echoOn && (p.passthrough || isNeutral(p))) {
             // 直通时若没有淡出（fade≈1），原样逐字节拷贝，零染色；
             // 但过渡期间 fade<1 必须逐样本缩放，否则淡出听不出来。
-            if (!tapping && fadeTarget >= 0.999f && fadeNow >= 0.999f) {
+            if (!tapping && gainFramesLeft == 0 && fadeTarget >= 0.999f && gainNow >= 0.999f) {
                 output.put(inputBuffer)
                 output.flip()
                 return
@@ -348,8 +553,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
             val floatFast = encoding == C.ENCODING_PCM_FLOAT
             val frameCountFast = size / ((if (floatFast) 4 else 2) * channelCount)
             for (frame in 0 until frameCountFast) {
-                fadeNow += (fadeTarget - fadeNow) * fadeCoefLocal
-                if (abs(fadeTarget - fadeNow) < GAIN_SNAP) fadeNow = fadeTarget
+                val fadeNow = advanceGain()
                 var l = readSample(inputBuffer) * fadeNow
                 if (stereoFast) {
                     val r = readSample(inputBuffer) * fadeNow
@@ -361,7 +565,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
                     writeSample(output, l)
                 }
             }
-            fadeCurrent = fadeNow
+            gainSnapshot = gainNow
             inputBuffer.position(inputBuffer.limit())
             output.flip()
             return
@@ -385,10 +589,8 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         val dither = p.ditherEnabled && encoding == C.ENCODING_PCM_16BIT
 
         for (frame in 0 until frameCount) {
-            // 逐样本逼近目标增益：把「1 → 0」「0.3 → 1」这类阶跃摊成 ~8 ms 的斜坡。
-            fadeNow += (fadeTarget - fadeNow) * fadeCoefLocal
-            if (abs(fadeTarget - fadeNow) < GAIN_SNAP) fadeNow = fadeTarget
-            val fade = fadeNow
+            // 线性斜坡已在块开头算好步进，这里逐帧推进即可。
+            val fade = advanceGain()
             var l = readSample(inputBuffer)
             var r = if (stereo) readSample(inputBuffer) else l
 
@@ -497,7 +699,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         }
 
         if (echoOn) echoWrite = echoW
-        fadeCurrent = fadeNow
+        gainSnapshot = gainNow
         inputBuffer.position(inputBuffer.limit())
         output.flip()
     }
@@ -786,19 +988,32 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         const val GAIN_UNITY = 10_000
 
         /**
-         * 增益去咔哒的时间常数：8 ms。
+         * 默认去咔哒斜坡长度（毫秒）。
          *
-         * 选这个长度是因为它同时满足两头——短到听不出「音量在滑」，长到足以把
-         * 一次 1→0 的阶跃摊成几百个采样点的斜坡（48 kHz 下约 380 点），
-         * 波形不再有断口。真正的交叉淡化曲线是秒级的，这个平滑完全不会改变它的形状。
+         * 旧实现用 8 ms 指数逼近：每次目标更新只走 63%，在 16 ms 一次的交叉淡化里
+         * 会稳定滞后约半拍，听感就是新曲「迟迟出不来」。改成 5 ms **线性**斜坡后，
+         * 每个目标在三个音频块内精确到达，曲线形状与算法一致；同时仍能把 1→0 的
+         * 阶跃摊成 240 个采样点（48 kHz），不会产生咔哒。
          */
-        const val DECLICK_TAU_SECONDS = 0.008f
+        const val DECLICK_MS = 5L
 
-        /** 与目标差小于万分之一时直接对齐，避免指数逼近永远差一点点。 */
+        /** 单次斜坡上限：再长就不是「去咔哒」而是淡入了。 */
+        const val MAX_RAMP_MS = 10_000L
+
+        /** 与目标差小于万分之一时直接对齐。 */
         const val GAIN_SNAP = 0.0001f
 
         /** Butterworth Q：二阶节在 -3 dB 处无峰值，扫频时不会有共振尖。 */
         const val BUTTERWORTH_Q = 0.70710678f
+
+        /**
+         * 滤波截止频率每块向目标推进的比例（对数域）。
+         *
+         * 一块约 21 ms（48 kHz / 1024 帧）。0.22 意味着每块走剩余距离的 22%，
+         * 从 800 Hz 扫回 20 kHz 约需 5~6 块、合 120 ms：足够让「高频回来」听起来
+         * 是一段打开而不是一个台阶，又不会让新曲开头一直闷着。
+         */
+        const val FILTER_STEP = 0.22f
 
         /** 取样环长度（2 的幂）：48 kHz 下约 340 ms，远超一次 FFT 窗口。 */
         const val TAP_RING_SIZE = 16_384

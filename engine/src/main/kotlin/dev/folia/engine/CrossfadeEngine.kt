@@ -1,5 +1,6 @@
 package dev.folia.engine
 
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -10,7 +11,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import dev.folia.domain.analysis.SilenceTrim
 import dev.folia.domain.model.AutoTransitionChooser
-import dev.folia.domain.model.CrossfadeCurve
 import dev.folia.domain.model.FilterKind
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
@@ -23,6 +23,7 @@ import dev.folia.domain.model.TransitionPlanner
 import dev.folia.domain.model.TransitionTiming
 import dev.folia.domain.model.Track
 import dev.folia.domain.model.TrackTiming
+import dev.folia.domain.playback.AudioClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -95,6 +96,15 @@ internal class CrossfadeEngine(
 
     private val tracks = mutableListOf<Track>()
 
+    /**
+     * 全应用共用的音频时钟（地基）。
+     *
+     * 引擎是它唯一的写入者：[publish] 每轮询一次喂采样，换曲 / seek / 暂停各补一次。
+     * 过渡曲线、播放页背景、歌词、智能动感都从这里读时间，保证同一瞬间看到同一个
+     * 位置——不再各自拿 `currentPosition` 去凑，也就没有 50 ms 阶梯与互相漂移。
+     */
+    val clock: AudioClock = AudioClock()
+
     /** 当前曲目在 [tracks] 中的下标；-1 表示空队列。 */
     private var currentIndex = -1
 
@@ -126,12 +136,23 @@ internal class CrossfadeEngine(
     private var fadeJob: Job? = null
 
     /**
-     * 过渡中「新曲那一路」最近一次的增益。
+     * 本次过渡已经推进到的最大进度。
      *
-     * 收尾要用它做平滑：过渡只走了三成时（用户手动切歌 / 暂停）如果直接把新曲拉到 1.0，
-     * 就是一次听得出来的「音量突然变大」；从这里接着往上补，才没有跳变。
+     * 曲线必须单调：`standby.currentPosition` 在 seek 落定、缓冲回退时会短暂倒退一帧，
+     * 若直接照着算，增益会被拉回去再推上来，听感是一下抖动。这里只允许前进。
      */
-    private var lastInGain = 1f
+    private var lastTransitionP = 0f
+
+    /** 上一次打过渡诊断日志时的「已播毫秒」，用来把日志压到每 500 ms 一行。 */
+    private var lastXfadeLogMs = 0L
+
+    /**
+     * 暂停时「等淡出走完再真正 pause」的任务。
+     *
+     * 单独一个 Job 而不是复用 [fadeJob]：暂停淡出与交叉淡化是两条独立的时间线，
+     * 用户在淡出中途点播放时，[play] 只需要撤掉这一个，不能误杀正在跑的过渡。
+     */
+    private var pauseJob: Job? = null
 
     /**
      * 上一次下发给 ExoPlayer 的减速倍率。
@@ -164,6 +185,16 @@ internal class CrossfadeEngine(
     private var lastPublishedPosition = 0L
 
     /**
+     * 锁定后的时长，以及它属于哪首。
+     *
+     * 过渡开始时新曲刚 prepare，`duration` 可能还是 TIME_UNSET，只能退回元信息；
+     * 过渡结束那一刻实测值才就绪——若直接用实测替换元信息，进度条的比例会在
+     * 「切歌瞬间」跳一下。所以换曲后第一次拿到的非零时长就锁定，直到换下一首。
+     */
+    private var durationLockMs = 0L
+    private var durationTrackId: String? = null
+
+    /**
      * 正在淡入的那一首在 [tracks] 里的下标；未在过渡时为 -1。
      *
      * 为什么不直接把 [currentIndex] 在淡化开始时就改掉：淡化期间「当前曲」的进度要读
@@ -172,6 +203,18 @@ internal class CrossfadeEngine(
      * （新曲已经开始响了）一致，也不会在淡化结束那一刻再跳一次。
      */
     private var pendingIndex = -1
+
+    /**
+     * standby 上已经预载好的下一首（[Track.stableId]）；空串表示没有预载。
+     *
+     * 交叉淡化最怕「到点才开始加载」：旧曲已经走到淡出点，新曲还在 prepare，
+     * 旧曲只能继续满音量往前播——几百毫秒后它可能已经播进尾部静音，而新曲才刚从 0
+     * 起来，两首根本没叠在同一段时间上，听感就是中间空了一块。
+     *
+     * 所以当前曲一旦稳定播放，就先把下一首装进 standby 并 prepare 好；到点时只需
+     * `playWhenReady = true`，二三十毫秒就能出声。这才是「两首叠在一起」的前提。
+     */
+    private var preloadedTrackId = ""
 
     /** 已经释放：释放后轮询与状态发布都要停手，避免往已释放的 ExoPlayer 上取值。 */
     private var released = false
@@ -224,6 +267,8 @@ internal class CrossfadeEngine(
         scope.launch {
             while (isActive && !released) {
                 publish()
+                // 先把下一首备在 standby 上：交叉淡化触发时它必须已经能出声。
+                preloadNext()
                 maybeTriggerCrossfade()
                 maybeSkipTailSilence()
                 // 只有真正在出声时才高频采样进度；暂停 / 曲终 / 空闲降到 1s 一次。
@@ -261,13 +306,13 @@ internal class CrossfadeEngine(
             switchingQueue = false
             loadActive(target, startPositionMs, autoPlay)
             when {
-                // 起播做一次淡入（不重叠，从 0 升到目标音量）。
+                // 起播做一次淡入（不重叠，从 0 升到目标音量）。loadActive 已经把
+                // 增益压到 0 并让音频线程对齐，这里只下发「多久到 1」。
                 autoPlay && fadeEnabled -> {
                     active.volume = volume
-                    activeDsp.setFadeGain(0f)
-                    fadeGain(activeDsp, from = 0f, to = 1f, durationMs = PLAYBACK_FADE_MS)
+                    activeDsp.setFadeGain(1f, PLAYBACK_FADE_MS)
                 }
-                else -> activeDsp.setFadeGain(1f)
+                else -> activeDsp.setFadeGain(1f, rampMs = 0)
             }
             touchQueue()
         }
@@ -275,7 +320,12 @@ internal class CrossfadeEngine(
             // 换队列（点专辑/歌单播放）与切歌一样是硬换源：先 90 ms 淡出再装新曲，
             // 否则正响着的那一路会在任意相位被 stop() 截断，听感是一声爆响。
             switchingQueue = true
-            fadeGain(activeDsp, from = 1f, to = 0f, durationMs = SWITCH_FADE_OUT_MS) { load() }
+            fadeJob?.cancel()
+            fadeJob = scope.launch {
+                activeDsp.setFadeGain(0f, SWITCH_FADE_OUT_MS)
+                delay(SWITCH_FADE_OUT_MS)
+                if (isActive) load()
+            }
         } else {
             load()
         }
@@ -291,13 +341,24 @@ internal class CrossfadeEngine(
             Player.STATE_ENDED ->
                 active.seekTo(trimOf(tracks.getOrNull(currentIndex)).headMs.coerceAtLeast(0L))
         }
+        // 上一次暂停还在等淡出走完的话，撤掉它——用户已经重新点了播放。
+        pauseJob?.cancel()
+        pauseJob = null
         if (transition.enabled && transition.playbackFade) {
             active.volume = volume
+            // 顺序是铁律：先把输出压到静音并让音频线程立即对齐，再允许出声，
+            // 最后把淡入整段交给音频线程。旧实现先 playWhenReady 再异步拉增益，
+            // 音频线程会在归零前吐出一块满音量——那就是「点播放先炸一下」。
+            activeDsp.holdSilence()
             active.playWhenReady = true
-            fadeGain(activeDsp, from = 0f, to = 1f, durationMs = PLAYBACK_FADE_MS)
+            activeDsp.setFadeGain(1f, PLAYBACK_FADE_MS)
         } else {
-            activeDsp.setFadeGain(1f)
+            activeDsp.setFadeGain(1f, rampMs = 0)
             active.playWhenReady = true
+        }
+        // 只有已经就绪时 currentPosition 才可信；缓冲/IDLE 下保持换曲时钉好的位置。
+        if (active.playbackState == Player.STATE_READY) {
+            clock.seekTo(active.currentPosition.coerceAtLeast(0L))
         }
         publish()
     }
@@ -307,23 +368,34 @@ internal class CrossfadeEngine(
         // 然后做一次短淡出。不能只是「掐掉淡入」，那样旧曲会留在半音量上无处可去。
         finishTransitionNow()
         if (!transition.enabled || !transition.playbackFade) {
+            activeDsp.setFadeGain(0f, rampMs = 0)
             active.pause()
             publish()
             return
         }
-        // 暂停做一次短淡出再真的暂停，避免硬切爆音。
-        fadeGain(activeDsp, from = 1f, to = 0f, durationMs = PLAYBACK_FADE_MS) {
-            active.pause()
-            publish()
+        // 淡出同样交给音频线程；到点再真正 pause。这期间用户点播放，[play] 会取消它。
+        activeDsp.setFadeGain(0f, PLAYBACK_FADE_MS)
+        pauseJob?.cancel()
+        pauseJob = scope.launch {
+            delay(PLAYBACK_FADE_MS + PAUSE_SETTLE_MS)
+            // cancel() 会让 delay 抛出，能走到这里就说明用户没有重新点播放。
+            if (isActive) {
+                active.pause()
+                publish()
+            }
         }
     }
 
     /** 媒体会话的 stop：回到 IDLE（通知随之收起）。再 play 时由 [play] 重新 prepare。 */
     fun stop() {
+        pauseJob?.cancel()
+        pauseJob = null
         abortTransition()
         active.stop()
         standby.stop()
         standby.clearMediaItems()
+        activeDsp.holdSilence()
+        clock.reset()
         publish()
     }
 
@@ -358,14 +430,18 @@ internal class CrossfadeEngine(
         val load = {
             currentIndex = index
             loadActive(track, positionMs, autoPlay = true)
-            activeDsp.setFadeGain(0f)
-            fadeGain(activeDsp, from = 0f, to = 1f, durationMs = SWITCH_FADE_IN_MS)
+            activeDsp.setFadeGain(1f, SWITCH_FADE_IN_MS)
             touchQueue()
         }
         val fadeEnabled = transition.enabled && transition.playbackFade
         if (fadeEnabled && active.isPlaying) {
-            // 淡出用当前音量到 0：正常播放时就是 1.0；万一是个半截增益也不会突跳。
-            fadeGain(activeDsp, from = 1f, to = 0f, durationMs = SWITCH_FADE_OUT_MS) { load() }
+            // 淡出也交给音频线程；90 ms 后换源。换源本身再压一次静音（loadActive 内）。
+            fadeJob?.cancel()
+            fadeJob = scope.launch {
+                activeDsp.setFadeGain(0f, SWITCH_FADE_OUT_MS)
+                delay(SWITCH_FADE_OUT_MS)
+                if (isActive) load()
+            }
         } else {
             load()
         }
@@ -375,7 +451,11 @@ internal class CrossfadeEngine(
         if (currentIndex < 0) return
         // 用户拖进度：先把过渡走完（当前曲变成新曲），再在新曲上定位。
         finishTransitionNow()
-        active.seekTo(positionMs.coerceAtLeast(0L))
+        val target = positionMs.coerceAtLeast(0L)
+        active.seekTo(target)
+        // 时钟立刻跟到新位置：视觉/歌词下一帧就落在用户拖到的地方，
+        // 不用等下一次轮询再「追」过来。
+        clock.seekTo(target)
         publish()
     }
 
@@ -690,6 +770,67 @@ internal class CrossfadeEngine(
     }
 
     /**
+     * 把下一首预载到 standby，等交叉淡化触发时能立刻出声。
+     *
+     * 幂等：已经在 standby 上（同一首、且媒体项还在）就直接返回，轮询每 50 ms 调一次
+     * 也只是做一次字符串比较。只在「当前曲稳定播放 + 不在过渡中 + 不在换队列」时动作，
+     * 避免和淡化抢 standby。
+     *
+     * 入口位置直接复用 [planFor] 的结果：与 [maybeTriggerCrossfade] 走的是同一套纯函数，
+     * 所以预载的起点就是过渡真正要用的起点，触发时不用再 seek（seek 会重新预缓冲）。
+     */
+    private fun preloadNext() {
+        if (!transition.enabled || transitioning || switchingQueue) return
+        if (currentIndex < 0 || tracks.isEmpty()) return
+        if (!active.isPlaying) return
+
+        val next = nextIndexForPreload()
+        if (next == null) {
+            clearPreload()
+            return
+        }
+        val track = tracks[next]
+        if (preloadedTrackId == track.stableId && standby.mediaItemCount > 0) return
+
+        val mode = resolveMode(currentIndex, next)
+        val entryMs = planFor(currentIndex, next, mode)?.inStartMs?.takeIf { it >= 0L }
+            ?: trimOf(track).headMs.coerceAtLeast(0L)
+
+        // 先压静音再换源：stop() 会 flush，DSP 会把「当前目标」直接对齐——目标还停在
+        // 1.0 的话，新流第一块就是满音量，这一路虽然 volume=0 也不该靠它兜底。
+        standbyDsp.holdSilence()
+        standby.stop()
+        standby.clearMediaItems()
+        standby.playWhenReady = false
+        standby.setMediaItem(toMediaItem(track), entryMs)
+        standby.volume = 0f
+        standbyDsp.setFadeGain(0f, rampMs = 0)
+        standby.prepare()
+        preloadedTrackId = track.stableId
+    }
+
+    /**
+     * 预载目标下标：单曲循环不做交叉（直接重播），队列已到末尾且不循环时没有下一首。
+     */
+    private fun nextIndexForPreload(): Int? = when {
+        repeatMode == RepeatMode.ONE -> null
+        repeatMode == RepeatMode.ALL && tracks.size > 1 -> (currentIndex + 1) % tracks.size
+        currentIndex + 1 < tracks.size -> currentIndex + 1
+        else -> null
+    }
+
+    /** 丢掉预载：队列 / 当前曲变了，standby 上那首已经不该再用。 */
+    private fun clearPreload() {
+        if (preloadedTrackId.isEmpty()) return
+        preloadedTrackId = ""
+        standbyDsp.holdSilence()
+        standby.stop()
+        standby.clearMediaItems()
+        standby.volume = 0f
+        standbyDsp.setFadeGain(0f, rampMs = 0)
+    }
+
+    /**
      * 曲末预判：active 播到距结尾 [TransitionConfig.effectiveCrossfadeMs] 之内时，
      * 启动到下一首的交叉淡化。只在过渡开启、有下一首、尚未在过渡中时触发。
      */
@@ -714,84 +855,174 @@ internal class CrossfadeEngine(
         // 触发判据是「到达计划里的淡出起点」，而不是「距结尾还剩几秒」。
         // 后者会在尾部静音、长前奏、非整拍时长下算出不同的起点，白做对齐。
         val remaining = plan.outStartMs - active.currentPosition
-        // 轮询间隔内进入起点就启动；已经越过起点但还没走完整个窗口，也补启动。
-        if (remaining > POSITION_POLL_MS) return
+        // 提前 [XFADE_ARM_LEAD_MS] 启动：给 standby 从「预载就绪」走到「真正出声」留余量。
+        // 曲线由旧曲位置驱动，提前启动不会让淡出提前发生（进度为负时钳在 0）。
+        if (remaining > XFADE_ARM_LEAD_MS) return
         if (remaining < -plan.fadeMs) return
-        startCrossfadeTo(target, plan, mode)
+        startCrossfadeTo(target, plan, mode, anchorMs = plan.outStartMs)
     }
 
     /**
-     * 真正的交叉淡化：standby 装载下一首并从计划里的入口淡入，active 同步淡出。
+     * 真正的交叉淡化：两路**同时出声**，旧曲从 [anchorMs] 起退场，新曲同步进场。
      *
-     * [plan] 为 null 时（手动切歌且算不出计划）退化为「配置时长 + 有效内容起点」，
-     * 行为与加节拍对齐之前一致。
+     * 三条约束决定它为什么长这样：
      *
-     * [mode] 必须与算 [plan] 时用的是同一个值；不传则现算（手动切歌路径）。
+     *  1. **必须真叠在一起**。新曲不能等「旧曲快结束了」才开始加载——那几百毫秒里
+     *     旧曲只能继续满音量往前播，等它播进尾部静音，新曲才刚从 0 起来，中间就是空的。
+     *     所以下一首由 [preloadNext] 提前备好，这里只对齐入口并 `playWhenReady = true`。
+     *  2. **进度按旧曲走**。用旧曲位置算 p，旧曲一定在计划的那一段里退完，不会因为
+     *     新曲迟到而把整个窗口推到旧曲尾巴上；新曲迟到就把锚点后移、窗口压短，
+     *     宁可短一点也不空着。
+     *  3. **等新曲真的出声**再起曲线。曲线从 p=0 走、out=1，等的这几百毫秒旧曲仍是满音量，
+     *     听不出异常；反过来（先淡旧曲再等新曲）就正好是用户听到的那段空隙。
+     *
+     * [plan] 为 null 时（手动切歌且算不出计划）退化为「配置时长 + 有效内容起点」。
+     * [anchorMs] < 0 时取 `plan.outStartMs`，再不行取当前播放位置。
      */
     private fun startCrossfadeTo(
         targetIndex: Int,
         plan: TransitionPlanner.Plan? = null,
         mode: TransitionMode = resolveMode(currentIndex, targetIndex),
+        anchorMs: Long = -1L,
     ) {
         if (targetIndex !in tracks.indices) return
         transitioning = true
         pendingIndex = targetIndex
+        // 每次过渡重新计时，进度只从这一轮算。
+        lastTransitionP = 0f
+        lastXfadeLogMs = 0L
         // 记为「上一次用过的手法」，下一次智能选择会避开它——
         // 连听十几首时，同一个接缝手法不重复出现，这是用户能直接听出来的差别。
         if (transition.mode.isDeferred) lastAutoMode = mode
-        val fadeMs = plan?.fadeMs?.takeIf { it > 0L } ?: transition.effectiveCrossfadeMs
-        // 曲线需要的上下文：门控按旧曲的拍长切、回声延迟取一拍。
-        // 拍点没检测出来时 [TransitionTiming.safeBeatMs] 会回落 120 BPM，
-        // 门控仍然规律，只是和真实鼓点对不上——这类曲目不选节奏类模式即可。
-        val timing = TransitionTiming(beatMs = beatMsOf(currentIndex), fadeMs = fadeMs)
+
+        var fadeMs = plan?.fadeMs?.takeIf { it > 0L } ?: transition.effectiveCrossfadeMs
+        // 旧曲的淡出起点：计划给的 outStartMs，或调用方指定的「此刻」。
+        var anchor = when {
+            anchorMs >= 0L -> anchorMs
+            plan != null -> plan.outStartMs
+            else -> active.currentPosition
+        }
+        // 旧曲有效内容到哪儿结束：planner 保证 outStart + fade ≤ fromEnd，反推即可。
+        // 只用于迟到裁剪，所以算不出来时（没有计划）就不裁。
+        val contentEnd = plan?.let { it.outStartMs + it.fadeMs }?.takeIf { it > 0L } ?: 0L
+        val beatMs = beatMsOf(currentIndex)
+        // 新曲从计划入场点起播：既跳过开头静音，又落在它自己的小节头上。
+        val headMs = plan?.inStartMs?.takeIf { it >= 0L }
+            ?: trimOf(tracks[targetIndex]).headMs.coerceAtLeast(0L)
+
+        // 过渡起点日志：真机反馈「过渡中声音变小 / 中间有空隙 / 切完暴涨」时，
+        // 靠这几行判断是模式、窗口、锚点，还是预载没命中。
+        // adb logcat -s FoliaXfade
+        val track = tracks[targetIndex]
+        val reuse = preloadedTrackId == track.stableId && standby.mediaItemCount > 0 &&
+            standby.playbackState != Player.STATE_IDLE
+        Log.i(
+            TAG,
+            "xfade start mode=$mode fade=${fadeMs}ms inStart=$headMs anchor=$anchor " +
+                "out=${active.currentPosition}/${active.duration} preloaded=$reuse",
+        )
+
         // 回声：先配好延迟线，湿声由淡化循环从 0 推上去（顺序保证不会先出声再配参）。
         if (mode == TransitionMode.ECHO_OUT) {
             activeDsp.setEcho(
                 enabled = true,
-                delayMs = timing.beatMs.coerceIn(ECHO_MIN_DELAY_MS, ECHO_MAX_DELAY_MS),
+                delayMs = beatMs.coerceIn(ECHO_MIN_DELAY_MS, ECHO_MAX_DELAY_MS),
                 feedback = ECHO_FEEDBACK,
             )
         }
-        // 新曲从计划入场点起播：既跳过开头静音，又落在它自己的小节头上。
-        val headMs = plan?.inStartMs?.takeIf { it >= 0L }
-            ?: trimOf(tracks[targetIndex]).headMs.coerceAtLeast(0L)
-        standby.stop()
-        standby.clearMediaItems()
-        standby.setMediaItem(toMediaItem(tracks[targetIndex]), headMs)
-        standby.prepare()
+
+        // 顺序同 loadActive：先压静音、再装载、最后才允许出声，否则第一块满音量。
+        standbyDsp.holdSilence()
+        if (reuse) {
+            // 预载命中：只对齐入口。偏差很小时不 seek —— seek 会让 ExoPlayer
+            // 重新预缓冲，预载就白做了（那正是空隙的来源）。
+            if (abs(standby.currentPosition - headMs) > PRELOAD_SEEK_TOLERANCE_MS) {
+                standby.seekTo(headMs)
+            }
+        } else {
+            standby.stop()
+            standby.clearMediaItems()
+            standby.playWhenReady = false
+            standby.setMediaItem(toMediaItem(track), headMs)
+            standby.prepare()
+        }
         standby.volume = volume
-        standbyDsp.setFadeGain(0f)
-        lastInGain = 0f
+        standbyDsp.setFadeGain(0f, rampMs = 0)
         standby.playWhenReady = true
+        preloadedTrackId = ""
+        // 共同时钟钉在新曲入场点：等它 READY 后由 publish 接着外推。
+        clock.freezeAt(headMs)
 
         fadeJob = scope.launch {
-            val startedAt = System.currentTimeMillis()
-            // 等 standby 真正就绪再开始计进度，避免「淡入已经开始但新曲还在缓冲」。
-            while (isActive && standby.playbackState != Player.STATE_READY &&
-                System.currentTimeMillis() - startedAt < READY_TIMEOUT_MS
+            // 等新曲**真的出声**。预载命中时二三十毫秒；没命中（刚换队列 / 刚切歌）
+            // 可能几百毫秒。这期间旧曲保持满音量，不会出现「旧曲先退、新曲还没来」的空隙。
+            val waitBegin = System.currentTimeMillis()
+            while (isActive && !standby.isPlaying &&
+                System.currentTimeMillis() - waitBegin < XFADE_MAX_WAIT_MS
             ) {
                 delay(POLL_STEP_MS)
             }
-            val begin = System.currentTimeMillis()
+            if (!isActive) return@launch
+
+            // 迟到裁剪：新曲出声时旧曲可能已经越过锚点。把锚点挪到当下，
+            // 并把窗口压进旧曲剩下的有效内容里——宁可短一点，也不要交叉结束时
+            // 旧曲早已播进尾部静音（那一段就是用户听到的「留白」）。
+            val drift = active.currentPosition - anchor
+            if (drift > XFADE_LATE_TOLERANCE_MS) anchor = active.currentPosition
+            if (contentEnd > 0L) {
+                val room = contentEnd - anchor - CROSSFADE_END_GUARD_MS
+                if (room <= MIN_CROSSFADE_MS) {
+                    // 旧曲有效内容已经不够叠了：压到最短，至少不是一刀切。
+                    fadeMs = MIN_CROSSFADE_MS
+                } else if (fadeMs > room) {
+                    fadeMs = room
+                }
+            }
+            val timing = TransitionTiming(beatMs = beatMs, fadeMs = fadeMs)
+            if (drift > XFADE_LATE_TOLERANCE_MS || fadeMs != plan?.fadeMs) {
+                Log.i(TAG, "xfade late drift=${drift}ms -> anchor=$anchor fade=${fadeMs}ms")
+            }
+
             while (isActive) {
-                val elapsed = System.currentTimeMillis() - begin
-                val p = CrossfadeCurve.progress(elapsed, fadeMs)
-                // 增益与滤波都由模式曲线给出：扫频改的是截止频率，交叉改的是增益，
-                // 两者共用同一个进度 p，DSP 不需要知道是哪种模式。
+                // 进度取**旧曲**的位置：旧曲一定在计划的那一段里退完，不会因为新曲迟到
+                // 而把整个窗口推到旧曲尾巴上。新曲同时也在走，两首就是真正叠在一起。
+                val played = (active.currentPosition - anchor).coerceAtLeast(0L)
+                var p = if (fadeMs <= 0L) 1f else (played.toFloat() / fadeMs).coerceIn(0f, 1f)
+                // 旧曲有效内容比计划还短、已经自然播完：直接收尾，别卡在 p<1 空转。
+                if (active.playbackState == Player.STATE_ENDED) p = 1f
+                // 曲线只许前进：缓冲回退时 currentPosition 会退一两帧，跟着算就是一次抖动。
+                if (p < lastTransitionP) p = lastTransitionP else lastTransitionP = p
                 val fx = TransitionFxCurve.at(mode, p, timing)
-                lastInGain = fx.inGain
                 activeDsp.setFadeGain(fx.outGain)
                 standbyDsp.setFadeGain(fx.inGain)
                 activeDsp.setTransitionFilter(fx.outFilter.kind, fx.outFilter.cutoffHz)
                 standbyDsp.setTransitionFilter(fx.inFilter.kind, fx.inFilter.cutoffHz)
                 if (fx.outSpeed < 1f) applySpinSpeed(fx.outSpeed)
                 if (mode == TransitionMode.ECHO_OUT) activeDsp.setEchoWet(fx.outEcho)
+                // 每 500 ms 打一行：p / 曲线给出的两路增益 / 两路 DSP 的实际增益。
+                // 三者应当同步；若 DSP 实际值长期低于曲线值，问题在增益链路而不是曲线。
+                if (played - lastXfadeLogMs >= XFADE_LOG_STEP_MS) {
+                    lastXfadeLogMs = played
+                    Log.i(
+                        TAG,
+                        "xfade p=${"%.3f".format(p)} out=${"%.3f".format(fx.outGain)}" +
+                            " in=${"%.3f".format(fx.inGain)}" +
+                            " dsp=${"%.3f".format(activeDsp.currentGain())}" +
+                            "/${"%.3f".format(standbyDsp.currentGain())} pos=$played",
+                    )
+                }
                 if (p >= 1f) break
                 delay(POLL_STEP_MS)
             }
             if (!isActive) return@launch
             // 收尾：新曲正式接任（旧曲停掉、新曲满音量、交换角色）。
             // 先把 fadeJob 置空，免得 finishTransitionNow 把这个正在跑协程取消掉。
+            Log.i(
+                TAG,
+                "xfade finish p=${"%.3f".format(lastTransitionP)}" +
+                    " dsp=${"%.3f".format(activeDsp.currentGain())}" +
+                    "/${"%.3f".format(standbyDsp.currentGain())}",
+            )
             fadeJob = null
             finishTransitionNow()
             publish()
@@ -836,7 +1067,16 @@ internal class CrossfadeEngine(
             active.playbackState == Player.STATE_READY && active.isPlaying
         if (canCrossfade) {
             val mode = resolveMode(currentIndex, target)
-            startCrossfadeTo(target, planFor(currentIndex, target, mode), mode)
+            // 手动切歌是「我现在就要听下一首」，不是「帮我把两首编排在一起」。
+            // 用完整窗口（默认 5 s，自动混音可达 12 s）会把两首混很久：旧曲一路淡出，
+            // 新曲又可能从很轻的前奏开始，主观就是「切完声音变小、过一会儿才回来」。
+            // 压到 900 ms 内：断口仍被斜坡抹掉，但听不出「混合」这件事。
+            val plan = planFor(currentIndex, target, mode)?.let { p ->
+                if (p.fadeMs > MANUAL_FADE_MS) p.copy(fadeMs = MANUAL_FADE_MS) else p
+            }
+            // 锚点必须是「旧曲此刻的位置」：计划里的 outStartMs 是按整首算出来的，
+            // 与用户点下按钮的那一刻无关。
+            startCrossfadeTo(target, plan, mode, anchorMs = active.currentPosition)
         } else {
             switchTo(target, 0L)
         }
@@ -855,15 +1095,25 @@ internal class CrossfadeEngine(
         // 从 0 起播时跳过开头静音；恢复现场（positionMs > 0）尊重用户停在的位置。
         val startMs = if (positionMs > 0L) positionMs
         else trimOf(track).headMs.coerceAtLeast(0L)
+        // 换源前先把增益压到静音。stop() 会 flush，DSP 会把「当前目标」直接对齐；
+        // 若目标还停在上一次的 1.0，新流的第一块就是满音量——这正是换歌时那声爆响。
+        activeDsp.holdSilence()
         active.playWhenReady = autoPlay
         active.stop()
         active.clearMediaItems()
         active.setMediaItem(toMediaItem(track), startMs)
         active.prepare()
         active.volume = volume
+        // flush 之后 DSP 已对齐到 0；这里再显式确认一次，避免 configure 顺序差异。
+        activeDsp.setFadeGain(0f, rampMs = 0)
         standby.volume = 0f
-        standbyDsp.setFadeGain(0f)
-        resetTransitionFilters()
+        standbyDsp.setFadeGain(0f, rampMs = 0)
+        // 当前曲换了，standby 上预载的那首（旧队列的下一首）不再可信，下一轮轮询重备。
+        preloadedTrackId = ""
+        // 换源：波形已断，滤波立即清掉（不要扫回，否则新曲开头发闷）。
+        resetTransitionFilters(immediate = true)
+        // 换曲瞬间把共同时钟钉到新曲起点（暂停外推，等真正 READY 再由采样接管）。
+        clock.freezeAt(startMs)
     }
 
     /**
@@ -884,10 +1134,22 @@ internal class CrossfadeEngine(
     /** 当前 active 的采样率；还没配置时返回 0，调用方自行兜底。 */
     fun realtimeSampleRate(): Int = activeDsp.sampleRateHz
 
-    /** 两路滤波一并旁路。过渡结束、换边、中止、装新曲时都要调。 */
-    private fun resetTransitionFilters() {
-        activeDsp.setTransitionFilter(FilterKind.NONE, 0f)
-        standbyDsp.setTransitionFilter(FilterKind.NONE, 0f)
+    /**
+     * 两路滤波一并旁路。过渡结束、换边、中止、装新曲时都要调。
+     *
+     * [immediate] 决定「怎么旁路」：
+     *  - `false`（默认）：交给 DSP 把截止频率扫回全开再关。过渡被中途走完时正需要它
+     *    ——滤波还停在 800 Hz 的旧曲突然恢复全频，就是那声「音量暴涨」；
+     *  - `true`：立刻断掉。只给换源用：波形本来就断了，再扫一遍只会让新曲开头发闷。
+     */
+    private fun resetTransitionFilters(immediate: Boolean = false) {
+        if (immediate) {
+            activeDsp.clearTransitionFilter()
+            standbyDsp.clearTransitionFilter()
+        } else {
+            activeDsp.setTransitionFilter(FilterKind.NONE, 0f)
+            standbyDsp.setTransitionFilter(FilterKind.NONE, 0f)
+        }
         // 减速刹车把旧曲留在 0.55 倍速：换边 / 中止必须复位，否则下一首一开口就是慢的。
         if (lastSpinSpeed != 1f) {
             lastSpinSpeed = 1f
@@ -912,7 +1174,7 @@ internal class CrossfadeEngine(
     }
 
     /** 交换 active/standby：新曲升为 active，旧曲降为 standby 并静音、卸载。 */
-    private fun swapRoles(entryGain: Float = 1f) {
+    private fun swapRoles() {
         val oldActive = active
         val oldActiveDsp = activeDsp
         active = standby
@@ -921,15 +1183,17 @@ internal class CrossfadeEngine(
         standbyDsp = oldActiveDsp
 
         active.volume = volume
-        // 自然走完时 entryGain 已是 1，直接落定；中途被打断（手动切歌、暂停）
-        // 则从当下增益补上去 —— 否则新曲会在这一帧从三成音量跳到满音量。
-        if (entryGain >= 0.999f) {
-            activeDsp.setFadeGain(1f)
+        // 自然走完时新曲增益已在 1，直接落定；中途被打断（手动切歌、暂停）则从
+        // **DSP 的实际增益**补上去。不能用 lastInGain：它是协程最后一次写入的值，
+        // 可能落后一整帧，甚至还是初始的 0（协程没来得及跑第一轮）——那会让新曲
+        // 从静音 120 ms 冲到满，听起来正是「音量突然暴涨」。
+        if (activeDsp.currentGain() >= 0.999f) {
+            activeDsp.setFadeGain(1f, rampMs = 0)
         } else {
-            fadeGain(activeDsp, from = entryGain, to = 1f, durationMs = FINISH_RAMP_MS)
+            activeDsp.setFadeGain(1f, FINISH_RAMP_MS)
         }
         standby.volume = 0f
-        standbyDsp.setFadeGain(0f)
+        standbyDsp.setFadeGain(0f, rampMs = 0)
         // 滤波状态必须清掉：接任的那一路刚才可能是「被低通到 300 Hz」的旧曲，
         // 不清的话新曲一开口就是闷的，要等下一次过渡才会自己恢复。
         resetTransitionFilters()
@@ -938,6 +1202,8 @@ internal class CrossfadeEngine(
         standbyDsp.setTapEnabled(false)
         standby.stop()
         standby.clearMediaItems()
+        // 换边后 standby 上什么都没有了，等下一轮轮询把新的「下一首」备进去。
+        preloadedTrackId = ""
         // 角色换了：焦点跟着走到新的 active 上（旧的那路已停，不会再来抢）。
         applyAudioFocusRoles()
     }
@@ -959,9 +1225,8 @@ internal class CrossfadeEngine(
         if (pendingIndex in tracks.indices) currentIndex = pendingIndex
         pendingIndex = -1
         transitioning = false
-        // 从新曲当下的增益接着补满，而不是一步拉到 1.0。
-        swapRoles(entryGain = lastInGain)
-        lastInGain = 1f
+        // 从新曲当下的实际增益接着补满，而不是一步拉到 1.0。
+        swapRoles()
     }
 
     /**
@@ -978,11 +1243,14 @@ internal class CrossfadeEngine(
         transitioning = false
         pendingIndex = -1
         if (wasTransitioning) {
+            standbyDsp.holdSilence()
             standby.stop()
             standby.clearMediaItems()
             standby.volume = 0f
-            standbyDsp.setFadeGain(0f)
-            activeDsp.setFadeGain(1f)
+            preloadedTrackId = ""
+            // 旧曲（也就是现在的 active）可能正被淡到 0.6，回到满音量要走一小段斜坡，
+            // 不能一步对齐——那一下就是「啪」。120 ms 与暂停淡出同量级。
+            activeDsp.setFadeGain(1f, ABORT_RAMP_MS)
         }
         resetTransitionFilters()
     }
@@ -993,29 +1261,10 @@ internal class CrossfadeEngine(
         active.clearMediaItems()
         standby.stop()
         standby.clearMediaItems()
-        standbyDsp.setFadeGain(0f)
-        activeDsp.setFadeGain(1f)
-    }
-
-    /** 在 [durationMs] 内把某路 DSP 增益从 [from] 线性推进到 [to]，完成后回调 [onDone]。 */
-    private fun fadeGain(
-        dsp: FoliaDspAudioProcessor,
-        from: Float,
-        to: Float,
-        durationMs: Long,
-        onDone: (() -> Unit)? = null,
-    ) {
-        fadeJob?.cancel()
-        fadeJob = scope.launch {
-            val begin = System.currentTimeMillis()
-            while (isActive) {
-                val p = CrossfadeCurve.progress(System.currentTimeMillis() - begin, durationMs)
-                dsp.setFadeGain(from + (to - from) * p)
-                if (p >= 1f) break
-                delay(POLL_STEP_MS)
-            }
-            if (isActive) onDone?.invoke()
-        }
+        standbyDsp.setFadeGain(0f, rampMs = 0)
+        activeDsp.setFadeGain(1f, rampMs = 0)
+        preloadedTrackId = ""
+        clock.reset()
     }
 
     private fun handleStateChange() {
@@ -1049,9 +1298,17 @@ internal class CrossfadeEngine(
         val index = if (transitioning) pendingIndex else currentIndex
         val state = source.playbackState
         val track = tracks.getOrNull(index)
-        val duration = source.duration.let {
-            if (it == C.TIME_UNSET || it <= 0L) track?.durationMs ?: 0L else it
+        val measured = source.duration.let { if (it == C.TIME_UNSET || it <= 0L) 0L else it }
+        // 时长锁定（见 [durationLockMs]）：换曲后第一次拿到的非零值就固定，
+        // 避免「过渡中只能读元信息、过渡后能读实测」造成的比例跳变。
+        if (track?.stableId != durationTrackId) {
+            durationTrackId = track?.stableId
+            durationLockMs = 0L
         }
+        if (durationLockMs <= 0L) {
+            durationLockMs = if (measured > 0L) measured else (track?.durationMs ?: 0L)
+        }
+        val duration = durationLockMs
         val position = source.currentPosition.coerceAtLeast(0L)
         val status = when {
             state == Player.STATE_IDLE -> PlaybackStatus.IDLE
@@ -1060,6 +1317,18 @@ internal class CrossfadeEngine(
                 if (source.playWhenReady) PlaybackStatus.PLAYING else PlaybackStatus.PAUSED
             state == Player.STATE_ENDED -> PlaybackStatus.ENDED
             else -> PlaybackStatus.IDLE
+        }
+        // 统一音频时钟：全应用只此一个时间源。过渡中它跟随淡入那一路，
+        // 换边后是同一个实例，位置连续，不会跳。
+        // 过渡中若新曲还没 READY，`currentPosition` 还是 0（seek 尚未落定），
+        // 不能拿它覆盖 [AudioClock.freezeAt] 设好的 headMs，否则进度会先掉到 0 再弹回。
+        if (!transitioning || state == Player.STATE_READY) {
+            clock.onSample(
+                positionMs = if (state == Player.STATE_ENDED) duration else position,
+                playing = source.playWhenReady,
+                speed = source.playbackParameters.speed,
+                advancing = state == Player.STATE_READY,
+            )
         }
         val snapshot = PlaybackSnapshot(
             status = status,
@@ -1137,15 +1406,70 @@ internal class CrossfadeEngine(
         const val SEEK_DISCONTINUITY_MS = 1_500L
 
         const val PLAYBACK_FADE_MS = 250L
-        const val READY_TIMEOUT_MS = 2_000L
+
+        /**
+         * 交叉淡化提前启动的余量。
+         *
+         * 预载命中时新曲从「就绪」到「出声」只要二三十毫秒，但 ExoPlayer 的第一块
+         * 音频要经过一次 AudioTrack 唤醒，偶发能拖到一两百毫秒。提前 250 ms 启动，
+         * 这段延迟被吃在「旧曲满音量继续播」里，用户听不到。
+         */
+        const val XFADE_ARM_LEAD_MS = 250L
+
+        /**
+         * 等新曲出声的上限。
+         *
+         * 超过它就认定「这次没法真叠」，转而裁剪窗口而不是继续等：继续等只会让旧曲
+         * 播出有效内容，留下那段空白——那正是要消灭的东西。
+         */
+        const val XFADE_MAX_WAIT_MS = 600L
+
+        /** 新曲出声时旧曲已越过锚点超过它，就把锚点挪到当下（窗口整体后移）。 */
+        const val XFADE_LATE_TOLERANCE_MS = 80L
+
+        /** 交叉结束前给旧曲有效内容留的余量：不压在最后一个混响尾巴上。 */
+        const val CROSSFADE_END_GUARD_MS = 120L
+
+        /** 兜底的最短交叉：旧曲内容已经不够叠时，至少留这么长，保证不是一刀切。 */
+        const val MIN_CROSSFADE_MS = 400L
+
+        /** 预载复用时的入口容差：偏差小于它就不 seek（seek 会重新预缓冲）。 */
+        const val PRELOAD_SEEK_TOLERANCE_MS = 60L
+
+        /**
+         * 暂停淡出结束后，再多等一小段才真正 `pause()`。
+         *
+         * 音频淡出由 DSP 按帧推进，主线程这里的 delay 只是「大致到点了」。多留 30 ms
+         * 是让最后一小段斜坡确实送进 AudioTrack，避免在还剩几个 dB 时截断。
+         */
+        const val PAUSE_SETTLE_MS = 30L
 
         /**
          * 过渡被中途走完时，把新曲从当下增益补到满音量所用的时间。
          *
-         * 比起播淡入（250 ms）短：用户已经在听这首歌了，等太久会显得「闷着不出来」；
-         * 但不能是 0 —— 一帧跳到满音量就是那声「突然变大」。
+         * 原来是 120 ms：从三成增益补到满只有 0.12 秒，等于「突然变大」——用户反馈
+         * 的「切歌时声音暴涨」有一半来自这里。250 ms 与起播淡入同量级：能听出是
+         * 「推上来」而不是「跳上来」，又不会让用户觉得新曲迟迟不出声。
          */
-        const val FINISH_RAMP_MS = 120L
+        const val FINISH_RAMP_MS = 250L
+
+        /** 过渡诊断日志的 TAG：`adb logcat -s FoliaXfade` 直接看。 */
+        const val TAG = "FoliaXfade"
+
+        /** 过渡诊断日志的间隔（按新曲已播毫秒算）：一次过渡约 5~10 行。 */
+        const val XFADE_LOG_STEP_MS = 500L
+
+        /** 中止过渡后把旧曲推回满音量的时长：不能一步对齐，那一下就是「啪」。 */
+        const val ABORT_RAMP_MS = 120L
+
+        /**
+         * 手动切歌的交叉窗口。
+         *
+         * 用户点「下一首」要的是立刻换歌，不是把两首编排在一起。用完整窗口
+         * （默认 5 s、自动混音 8 拍以上）会长时间停在「两首都半音量」的状态，
+         * 新曲若从前奏起步，主观响度还会更低。900 ms 足够抹掉断口。
+         */
+        const val MANUAL_FADE_MS = 900L
 
         /** 尾部静音短于它就不跳：混响、自然淡出都属于音乐本身。 */
         const val TAIL_SKIP_MIN_MS = 1_500L

@@ -5,6 +5,7 @@ import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 
 /**
@@ -282,8 +283,25 @@ object TransitionFxCurve {
         }
     }
 
-    private fun equalPowerOut(p: Float): Float = cos(p * PI_OVER_2)
-    private fun equalPowerIn(p: Float): Float = sin(p * PI_OVER_2)
+    /**
+     * 等功率交叉，但把「新曲接棒」的**时间**提前。
+     *
+     * 纯 `sin(p·π/2)` / `cos(p·π/2)` 在 p=0.25 时新曲只有 0.38（-8.4 dB）：旧曲还在
+     * 0.92，掩蔽效应下新曲几乎听不见，主观上就是「过渡一半了新歌才出来」——这是
+     * 用户反馈的「过渡时下一首音量很小」。但直接抬高 inGain 会破坏功率守恒
+     * （中段整体变响）。
+     *
+     * 所以弯折的是**进度**而不是幅度：θ = warp(p)·π/2，仍取 sin/cos，
+     * 于是 sin²+cos² ≡ 1 严格成立（总功率全程恒定），但交叉点从 p=0.5
+     * 提前到约 p=0.44，新曲在 p=0.25 就能到 0.45（+1.5 dB）。
+     * 端点 warp(0)=0、warp(1)=1，首尾仍然干净。
+     */
+    private fun equalPowerOut(p: Float): Float = cos(warp(p) * PI_OVER_2)
+
+    private fun equalPowerIn(p: Float): Float = sin(warp(p) * PI_OVER_2)
+
+    /** 进度弯折：<1 的指数让曲线在 0..1 上凸起，交叉点前移。 */
+    private fun warp(p: Float): Float = p.coerceIn(0f, 1f).pow(IN_CURVE_EXP)
 
     /** 对数扫频：低频段变化慢、高频段变化快，听感上更「均匀」。 */
     private fun sweep(fromHz: Float, toHz: Float, p: Float): Float {
@@ -299,4 +317,7 @@ object TransitionFxCurve {
     }
 
     private const val PI_OVER_2 = (Math.PI / 2).toFloat()
+
+    /** 新曲淡入曲线的指数（见 [equalPowerIn]）。小于 1 = 更早抬起。 */
+    private const val IN_CURVE_EXP = 0.85f
 }
