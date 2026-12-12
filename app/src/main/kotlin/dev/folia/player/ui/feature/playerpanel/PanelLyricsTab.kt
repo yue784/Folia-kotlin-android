@@ -3,7 +3,11 @@ package dev.folia.player.ui.feature.playerpanel
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,7 +24,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.model.LyricStyleKeys
 import dev.folia.domain.model.LyricStyleSettings
@@ -33,6 +40,9 @@ import dev.folia.player.ui.kit.FoliaSegmented
 import dev.folia.player.ui.kit.FoliaSlider
 import dev.folia.player.ui.kit.FoliaTextButton
 import dev.folia.player.ui.kit.FoliaToggle
+import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.theme.FoliaControl
+import dev.folia.player.ui.theme.FoliaMotion
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
@@ -52,14 +62,22 @@ fun PanelLyricsTab(
     modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
+    // 共享底部字幕档位（上游 `subtitleOverlayLayout`）。只给用共享字幕的样式；
+    // off 是本端补的关闭档（LyricStage 拦截后不渲染字幕层）。
+    val subtitlePresets = listOf(
+        "off" to "关闭",
+        "translation" to "翻译",
+        "romanization" to "罗马音",
+        "current+translation" to "原词+译",
+        "current+romanization+translation" to "原词+音+译",
+    )
     Column(modifier = modifier.fillMaxWidth()) {
         // ---- 歌词样式 ----
         PanelSectionLabel("歌词样式")
-        FoliaSegmented(
-            options = LyricVisualStyle.entries,
+        // 样式一多一行就放不下（13 个挤爆溢出），改成 4 列九宫格。
+        LyricStyleGrid(
             selected = style,
             onSelect = { visual -> onSetting(LyricStyleKeys.STYLE, visual.key) },
-            label = { visual -> visual.label },
         )
         Text(
             text = style.hint,
@@ -203,6 +221,31 @@ fun PanelLyricsTab(
             onCheckedChange = { onSetting(MonetKeys.SHOW_TRANSLATION, it.toString()) },
         )
 
+        // 共享底部字幕的行档位：原词 / 翻译 / 罗马音组合。莫奈、静止与时计不走这里
+        //（时计把翻译排在弧线自己那一行）。
+        if (style == LyricVisualStyle.CLASSIC ||
+            style == LyricVisualStyle.TILT ||
+            style == LyricVisualStyle.PARTITA ||
+            style == LyricVisualStyle.CADENZA ||
+            style == LyricVisualStyle.CLADDAGH ||
+            style == LyricVisualStyle.CAPPELLA ||
+            style == LyricVisualStyle.FUME
+        ) {
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            Text(
+                text = "字幕内容",
+                color = colors.primary,
+                fontSize = FoliaType.row,
+            )
+            Spacer(Modifier.height(4.dp))
+            FoliaSegmented(
+                options = subtitlePresets.map { it.first },
+                selected = styleSettings.subtitleOverlayLayout,
+                onSelect = { key -> onSetting(LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT, key) },
+                label = { key -> subtitlePresets.firstOrNull { it.first == key }?.second ?: key },
+            )
+        }
+
         // ---- 智能动感 ----
         Spacer(Modifier.height(FoliaSpacing.md))
         PanelSectionLabel("智能动感")
@@ -342,6 +385,7 @@ fun PanelLyricsTab(
                     onSetting(LyricStyleKeys.PARTITA_STAGGER_MIN, "20")
                     onSetting(LyricStyleKeys.PARTITA_STAGGER_MAX, "100")
                     onSetting(LyricStyleKeys.PARTITA_AVOID_OVERLAP, "false")
+                    onSetting(LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT, "translation")
                     onSetting(MonetKeys.LYRIC_FONT_STYLE, MonetLyricFontStyle.SERIF.key)
                     onSetting(MonetKeys.LYRIC_FONT_SCALE, MonetVisuals.DEFAULT.fontScale.toString())
                     onSetting(MonetKeys.SHOW_ROMANIZATION, "true")
@@ -415,5 +459,55 @@ private fun ToggleRow(
         )
         Spacer(Modifier.width(FoliaSpacing.sm))
         FoliaToggle(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/**
+ * 歌词样式九宫格（4 列）。视觉沿用 `FoliaSegmented`：选中 `raise` 底 + 主色字，
+ * 未选 `fill` 底 + 次要字；补空位让每行等宽。
+ */
+@Composable
+private fun LyricStyleGrid(
+    selected: LyricVisualStyle,
+    onSelect: (LyricVisualStyle) -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    val columns = 4
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LyricVisualStyle.entries.chunked(columns).forEach { rowItems ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                rowItems.forEach { visual ->
+                    val active = visual == selected
+                    val background by animateColorAsState(
+                        targetValue = if (active) colors.raise else colors.fill,
+                        animationSpec = tween(FoliaMotion.fastMs),
+                        label = "styleGridBackground",
+                    )
+                    val foreground by animateColorAsState(
+                        targetValue = if (active) colors.primary else colors.textSecondary,
+                        animationSpec = tween(FoliaMotion.fastMs),
+                        label = "styleGridForeground",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(FoliaControl.segmentItemRadius))
+                            .background(background)
+                            .foliaClickable { onSelect(visual) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = visual.label,
+                            color = foreground,
+                            fontSize = FoliaType.row,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                repeat(columns - rowItems.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
     }
 }

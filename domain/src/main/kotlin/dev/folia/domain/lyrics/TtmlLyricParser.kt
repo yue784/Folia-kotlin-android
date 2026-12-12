@@ -51,11 +51,26 @@ internal object TtmlLyricParser {
             }
 
             val lineEnd = maxOf(endMs ?: words.lastOrNull()?.endMs ?: (startMs + 5_000), startMs + 1)
+            // 段落标记（上游 `ttmlConversion.ts:145-192`）：songPart == "chorus" 置 isChorus。
+            // 属性按 localName 匹配（itunes:songPart / folia:songPart 等命名空间变体都认）。
+            val songPart = p.attributes?.let { attrs ->
+                var found: String? = null
+                for (k in 0 until attrs.length) {
+                    val attr = attrs.item(k) as? org.w3c.dom.Attr ?: continue
+                    if (attr.localName.equals("songPart", ignoreCase = true)) {
+                        found = attr.value
+                        break
+                    }
+                }
+                found?.trim()?.takeIf { it.isNotEmpty() }
+            }
             ParsedLyricLine(
                 startMs = startMs,
                 endMs = lineEnd,
                 text = text,
                 words = words.ifEmpty { LyricTiming.buildTimedWords(text, startMs, lineEnd) },
+                songPart = songPart,
+                isChorus = songPart?.trim()?.lowercase() == "chorus",
             )
         }.sortedBy { it.startMs }
 

@@ -1,0 +1,537 @@
+package dev.folia.player.ui.player.lyric
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.folia.domain.lyrics.ParsedLyricLine
+import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.style.LyricStyleMath
+import dev.folia.domain.lyrics.style.SemanticLayout
+import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.model.LyricStyleSettings
+import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.WordColor
+import dev.folia.player.ui.player.lyrics.findLineIndex
+import dev.folia.player.ui.theme.FoliaColors
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * 心象（上游 `cadenza/VisualizerCadenza.tsx` + `cadenzaPlacements.ts` + `cadenzaEnvelopes.ts`）。
+ *
+ * 上游把整行交给 pretext 换行、切成按词的 fragment，再给每个 fragment 算一个**落点**：
+ *  - 先按「语义权重 × 中心偏置」选出唯一一个 hero 词，强调系数 1.46；
+ *  - hero 放正中（`preferredX = -width/2`），其余词从自己的基准排版位置出发；
+ *  - 离 hero 太近的，沿「远离 hero」的方向推出去，最小间距
+ *    `heroWidth*0.34 + wordWidth*0.52 + padding*2`（`cadenzaPlacements.ts:235`）；
+ *  - 再以 `fontPx*0.14` 为步长做极坐标搜索，找第一个与已落点矩形不相交、且不出界的位置
+ *    （`cadenzaPlacements.ts:262-311`）；
+ *  - 每个词记一条「向外」的 passed 漂移向量（`cadenzaPlacements.ts:319-332`）。
+ *
+ * 三态与包络（`VisualizerCadenza.tsx:320-477`）：
+ *  - waiting：正文 alpha 0、blur 10、scale 0.5、多转 20°；
+ *  - active：alpha 1、scale 1.3 × 呼吸脉冲、glow 包络（`getClassicGlowEnvelope`）；
+ *  - passed：alpha 0.82（chaotic 0.9）、沿漂移向量在 5 秒里 ease-in-out 散开。
+ *
+ * 上游当前行容器以 `transformOrigin: 50% 42%` 缩放，焦点 y 是 `height*0.42 + sin(t*2.3)*(3+energy*8)`；
+ * 这里保留 0.42 的焦点位置（无音频能量时取 3px 的呼吸）。
+ */
+@Composable
+internal fun CadenzaLyrics(
+    lyrics: ParsedLyrics?,
+    clock: State<Long>,
+    widthPx: Int,
+    heightPx: Int,
+    visuals: MonetVisuals,
+    settings: LyricStyleSettings,
+    intensity: AnimationIntensity,
+    colors: FoliaColors,
+    fontFamily: FontFamily,
+    wordColors: List<WordColor> = emptyList(),
+) {
+    if (lyrics == null || lyrics.lines.isEmpty()) {
+        LyricWaiting(colors, widthPx)
+        return
+    }
+    val lines = lyrics.lines
+    val index by remember(lines) { derivedStateOf { findLineIndex(lines, clock.value) } }
+
+    AnimatedContent(
+        targetState = index,
+        transitionSpec = {
+            // 上游 `getClassicLineEnvelope` normal 档：进场 opacity 0→1、scale 0.9→1、blur 10→0。
+            (fadeIn(tween(300)) + scaleIn(initialScale = 0.9f, animationSpec = tween(300))) togetherWith
+                (fadeOut(tween(300)) + scaleOut(targetScale = 1.1f, animationSpec = tween(300)))
+        },
+        label = "cadenzaLine",
+        modifier = Modifier.fillMaxSize(),
+    ) { shownIndex ->
+        val shown = lines.getOrNull(shownIndex)
+        if (shown == null) {
+            LyricWaiting(colors, widthPx)
+        } else {
+            CadenzaLine(
+                line = shown,
+                clock = clock,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                visuals = visuals,
+                intensity = intensity,
+                colors = colors,
+                fontFamily = fontFamily,
+                wordColors = wordColors,
+            )
+        }
+    }
+}
+
+private data class CadPlacement(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long,
+    val baseX: Float,
+    val baseY: Float,
+    val width: Float,
+    val height: Float,
+    val scale: Float,
+    val emphasis: Float,
+    val passedRotate: Float,
+    val driftX: Float,
+    val driftY: Float,
+    var x: Float = 0f,
+    var y: Float = 0f,
+)
+
+private data class CadRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    fun intersects(o: CadRect): Boolean =
+        left < o.right && right > o.left && top < o.bottom && bottom > o.top
+}
+
+@Composable
+private fun CadenzaLine(
+    line: ParsedLyricLine,
+    clock: State<Long>,
+    widthPx: Int,
+    heightPx: Int,
+    visuals: MonetVisuals,
+    intensity: AnimationIntensity,
+    colors: FoliaColors,
+    fontFamily: FontFamily,
+    wordColors: List<WordColor>,
+) {
+    if (widthPx <= 0 || heightPx <= 0) return
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer(cacheSize = 48)
+
+    val widthDp = widthPx / density.density
+    val heightDp = heightPx / density.density
+
+    // `cadenzaPreparedState.ts:12-19`：fontPx = clamp(width*0.086, 34, 94)，减去长度/密度惩罚，
+    // 再乘 tuning.fontScale（默认 1.12），最后 clamp 24..132。
+    val graphemeCount = remember(line.text) { SemanticLayout.splitGraphemes(line.text).size }
+    val wordCount = line.words.size.coerceAtLeast(1)
+    val widthBase = (widthDp * 0.086f).coerceIn(34f, 94f)
+    val lengthPenalty = if (graphemeCount > 12) min((graphemeCount - 12) * 1.8f, 34f) else 0f
+    val densityPenalty = if (wordCount > 7) min((wordCount - 7) * 1.5f, 18f) else 0f
+    val fontPx = ((widthBase - lengthPenalty - densityPenalty).coerceIn(28f, 104f) * 1.12f)
+        .coerceIn(24f, 132f)
+    val isCjk = remember(line.text) { line.text.any { it in '\u4e00'..'\u9fa5' || it in '\u3040'..'\u30ff' || it in '\uac00'..'\ud7af' } }
+    val lineHeight = fontPx * if (isCjk) 1.22f else 1.10f
+    // `cadenzaPreparedState.ts:41-47`：可用宽 = 视口宽-48，wrapCompression 按字数收，maxWidth 上限 820。
+    val availableWidth = max(widthDp - 48f, 120f)
+    val wrapCompression = if (graphemeCount > 12) {
+        (0.92f - (graphemeCount - 12) * 0.018f).coerceIn(0.62f, 0.92f)
+    } else 0.92f
+    val maxWidth = (min(widthDp * 0.72f * wrapCompression, 820f)).coerceIn(min(220f, availableWidth), availableWidth)
+
+    val style = remember(fontPx, fontFamily) {
+        TextStyle(
+            fontFamily = fontFamily,
+            fontSize = fontPx.sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = (fontPx * 1.18f).sp,
+        )
+    }
+
+    // 词单元：有词表就按词，否则整行一个；间奏（"......"）不选 hero。
+    val units = remember(line) {
+        if (line.words.isNotEmpty()) line.words.map { it.text to (it.startMs to it.endMs) }
+        else listOf(line.text to (line.startMs to line.endMs))
+    }.filter { it.first.trim().isNotEmpty() }
+    val isInterlude = line.text.trim() == "......"
+
+    val widths = remember(units, style, maxWidth) {
+        units.map { (text, _) ->
+            measurer.measure(text, style, maxLines = 1, softWrap = false).size.width / density.density
+        }
+    }
+
+    // 换行：上游在字素级折行；这里按词折行（不拆词），行宽上限 maxWidth。
+    val linesOfWords = remember(units, widths, maxWidth) {
+        if (units.isEmpty()) return@remember emptyList()
+        val rows = mutableListOf<MutableList<Int>>()
+        var row = mutableListOf<Int>()
+        var used = 0f
+        units.indices.forEach { i ->
+            val w = widths[i]
+            if (row.isNotEmpty() && used + w > maxWidth) {
+                rows.add(row)
+                row = mutableListOf()
+                used = 0f
+            }
+            row.add(i)
+            used += w + fontPx * 0.06f
+        }
+        if (row.isNotEmpty()) rows.add(row)
+        rows
+    }
+
+    val totalHeight = max(linesOfWords.size, 1) * lineHeight
+    val animationIntensity = intensity
+    val baseScale = when (animationIntensity) {
+        AnimationIntensity.CHAOTIC -> 1.02f
+        AnimationIntensity.CALM -> 1.00f
+        else -> 1.01f
+    }
+    val baseMargin = if (animationIntensity == AnimationIntensity.CALM) 4f else 6f
+
+    // 每行水平居中：`lineLeft = -rowWidth/2`；`baselineY = -totalHeight/2 + fontPx + lineIndex*lineHeight`。
+    // 落点语义与上游一致：`x` 是词的**左边缘**，`y` 是**基线**（`cadenzaPlacements.ts:143-180`）。
+    val placements = remember(units, widths, linesOfWords, totalHeight, maxWidth, fontPx, isInterlude, animationIntensity) {
+        if (units.isEmpty()) return@remember emptyList<CadPlacement>()
+        val list = mutableListOf<CadPlacement>()
+        val seed = line.startMs / 1000.0
+        val rowWidths = linesOfWords.map { row ->
+            row.sumOf { widths[it].toDouble() }.toFloat() + fontPx * 0.06f * (row.size - 1)
+        }
+        linesOfWords.forEachIndexed { lineIndex, row ->
+            val lineLeft = -rowWidths[lineIndex] / 2f
+            val baselineY = -totalHeight / 2f + fontPx + lineIndex * lineHeight
+            var cursor = 0f
+            row.forEach { wi ->
+                val (text, times) = units[wi]
+                val r = { offset: Int -> LyricStyleMath.classicRandom(seed, wi * 17 + lineIndex * 31, offset) }
+                list.add(
+                    CadPlacement(
+                        text = text,
+                        startMs = times.first,
+                        endMs = times.second,
+                        baseX = lineLeft + cursor,
+                        baseY = baselineY,
+                        width = widths[wi].coerceAtLeast(fontPx * 0.18f),
+                        height = fontPx * baseScale * 0.95f,
+                        scale = baseScale,
+                        emphasis = 1f,
+                        passedRotate = (r(3) - 0.5f) * if (animationIntensity == AnimationIntensity.CHAOTIC) 20f else 12f,
+                        driftX = 0f,
+                        driftY = 0f,
+                    ),
+                )
+                cursor += widths[wi] + fontPx * 0.06f
+            }
+        }
+
+        // hero：`buildEmphasisMap`，CJK 语义权重 0.18、非 CJK min(graphemes*0.08, 0.36)，加中心偏置。
+        if (!isInterlude && list.isNotEmpty()) {
+            var heroIdx = 0
+            var heroScore = -1f
+            list.forEachIndexed { i, p ->
+                val gCount = SemanticLayout.splitGraphemes(p.text).size.coerceAtLeast(1)
+                val semanticWeight = if (isCjk) 0.18f else min(gCount * 0.08f, 0.36f)
+                val centerBias = 1f - abs(i - (list.size - 1) / 2f) / max(list.size, 1).toFloat()
+                val s = semanticWeight + centerBias * 0.18f
+                if (s > heroScore) {
+                    heroScore = s
+                    heroIdx = i
+                }
+            }
+            val boost = 1f + (heroScore - 0.48f).coerceIn(0f, 0.52f)
+            val e = 1.46f * boost
+            list[heroIdx] = list[heroIdx].copy(emphasis = e)
+        }
+
+        // `const scale = emphasis > 1 ? baseScale*emphasis : baseScale; height = fontPx*scale*0.95`
+        // ——高度必须带 emphasis，否则 hero 的碰撞盒只有实际的一半。
+        for (i in list.indices) {
+            val e = list[i].emphasis
+            val s = if (e > 1f) baseScale * e else baseScale
+            list[i] = list[i].copy(scale = s, height = fontPx * s * 0.95f)
+        }
+
+        val hero = list.maxByOrNull { it.emphasis }
+        val heroWidth = hero?.let { it.width * it.scale } ?: 0f
+        val heroCenterX = hero?.let { (it.width * it.scale) / 2f } ?: 0f
+        val heroCenterY = hero?.let { -it.height * 0.46f } ?: 0f
+
+        val placed = mutableListOf<CadRect>()
+        // 先放 hero，再按强调从大到小放其余词。
+        val order = list.indices.sortedByDescending { list[it].emphasis }
+        order.forEach { i ->
+            val p = list[i]
+            val isHero = p.emphasis > 1.4f
+            val collisionW = p.width * p.scale * if (isHero) 1.48f else 1.26f
+            val collisionH = p.height * if (isHero) 1.36f else 1.24f
+            var px = if (isHero) -p.width / 2f else p.baseX
+            var py = if (isHero) 0f else p.baseY
+            val padding = baseMargin + if (isHero) 10f else 2f
+
+            if (!isHero && hero != null) {
+                val wordCenterX = px + p.width / 2f
+                val wordCenterY = py - p.height * 0.46f
+                var dx = wordCenterX - heroCenterX
+                var dy = wordCenterY - heroCenterY
+                val dist = hypot(dx, dy)
+                if (dist < 1f) {
+                    dx = if (px >= 0f) 1f else -1f
+                    dy = if (i % 2 == 0) -0.65f else 0.65f
+                }
+                val minSep = heroWidth * 0.34f + p.width * 0.52f + padding * 2f
+                if (dist < minSep) {
+                    val norm = max(hypot(dx, dy), 1f)
+                    val push = minSep - dist
+                    px += dx / norm * push
+                    py += dy / norm * push * 0.92f
+                }
+            }
+
+            // 极坐标搜索：步长 max(10, fontPx*0.14)；外圈采样数随周长增加，hero 固定 8 个方向。
+            val step = max(10f, fontPx * 0.14f)
+            val maxRadius = if (isHero) {
+                max(20f, lineHeight * 0.5f)
+            } else {
+                max(maxOf(lineHeight * 2.2f, collisionW * 0.75f), 56f)
+            }
+            val horizMin = -maxWidth / 2f - 72f
+            val horizMax = maxWidth / 2f + 72f
+            val vertMin = -max(totalHeight * 0.9f, lineHeight * 1.6f)
+            val vertMax = max(totalHeight * 0.9f, lineHeight * 1.45f)
+            val baseAngle = if (hero != null && !isHero) atan2(py, px + p.width / 2f) else 0f
+            var chosenX = px
+            var chosenY = py
+            var found = false
+            var radius = 0f
+            while (radius <= maxRadius && !found) {
+                val samples = when {
+                    radius == 0f -> 1
+                    isHero -> 8
+                    else -> max(12, Math.round((Math.PI * 2 * radius) / max(step * 1.1f, 10f)).toInt())
+                }
+                for (k in 0 until samples) {
+                    val angle = if (radius == 0f) 0f else baseAngle + (k.toFloat() / samples) * (Math.PI * 2).toFloat()
+                    val dx = if (radius == 0f) 0f else cos(angle) * radius
+                    val dy = if (radius == 0f) 0f else sin(angle) * radius * (if (isHero) 0.8f else 0.92f)
+                    val left = px + dx - padding
+                    val top = py + dy - collisionH - padding
+                    val right = left + collisionW + padding * 2f
+                    val bottom = top + collisionH + padding * 2f
+                    if (left < horizMin || right > horizMax || top < vertMin || bottom > vertMax) continue
+                    if (placed.none { it.intersects(CadRect(left, top, right, bottom)) }) {
+                        chosenX = px + dx
+                        chosenY = py + dy
+                        placed.add(CadRect(left, top, right, bottom))
+                        found = true
+                        break
+                    }
+                }
+                radius += step
+            }
+            if (!found) {
+                placed.add(
+                    CadRect(
+                        chosenX - padding,
+                        chosenY - collisionH - padding,
+                        chosenX + collisionW + padding,
+                        chosenY + padding,
+                    ),
+                )
+            }
+            // 向外漂移：从中心指向该词的单位向量 × 3~11px（chaotic 8~17，间奏 3~6）。
+            val outwardX = chosenX + p.width / 2f
+            val outwardY = chosenY - p.height * 0.46f
+            val outLen = max(hypot(outwardX, outwardY), 1f)
+            val driftAmount = when {
+                isInterlude -> 3f + LyricStyleMath.classicRandom(seed, i * 17, 6) * 3f
+                isHero -> 4f + LyricStyleMath.classicRandom(seed, i * 17, 6) * 4f
+                animationIntensity == AnimationIntensity.CHAOTIC -> 8f + LyricStyleMath.classicRandom(seed, i * 17, 6) * 9f
+                else -> 5f + LyricStyleMath.classicRandom(seed, i * 17, 6) * 6f
+            }
+            list[i] = p.copy(
+                x = chosenX,
+                y = chosenY,
+                driftX = outwardX / outLen * driftAmount,
+                driftY = outwardY / outLen * driftAmount * 0.72f,
+            )
+        }
+        list
+    }
+
+    // 焦点位置：`height*0.42 + sin(t*2.3)*(3 + energy*8)`；无能量时取 3px。
+    val glowRadiusPx = with(density) { 18.dp.toPx() }
+    val focusY = heightDp * 0.42f
+    val densityScale = density.density
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val now = clock.value
+        val tSec = now / 1000f
+        val pause = sin(tSec * 2.3f) * 3f
+        val drawFocusY = focusY + pause
+
+        val lookahead = 180L
+        // 绘制顺序：passed → waiting → active，焦点词永远压在最上层（上游 `STATUS_DRAW_ORDER`）。
+        val statuses = IntArray(placements.size) { i ->
+            val p = placements[i]
+            when {
+                now < p.startMs - lookahead -> 0 // waiting
+                now <= p.endMs -> 1              // active
+                else -> 2                         // passed
+            }
+        }
+        val drawOrder = placements.indices.sortedBy {
+            when (statuses[it]) {
+                2 -> 0
+                0 -> 1
+                else -> 2
+            }
+        }
+        drawOrder.forEach { i ->
+            val p = placements[i]
+            val status = statuses[i]
+            // 入场弹簧：源码 `glowWordVariants` 的 stiffness 200 / damping 20 / mass 1，
+            // 这里用同一组参数的解析解，任何一帧都能直接算出进度，不依赖逐帧积分。
+            val enterElapsed = (now - (p.startMs - lookahead)).coerceAtLeast(0L)
+            val enter = LyricStyleMath.springProgress(enterElapsed)
+            val pulse = if (status == 1) 1f + sin(tSec * 10f + p.startMs / 1000f * 5f) * 0.04f else 1f
+            val activeScale = p.scale * 1.3f * pulse
+            val waitingScale = max(p.scale * 0.5f, 0.5f)
+            val scale = when (status) {
+                0 -> waitingScale
+                1 -> LyricStyleMath.lerp(waitingScale, activeScale, enter)
+                else -> p.scale
+            }
+            val driftProgress = if (status == 2) easeInOutQuad(((now - p.endMs) / 5000f).coerceIn(0f, 1f)) else 0f
+            val rotation = when (status) {
+                0 -> 20f
+                1 -> LyricStyleMath.lerp(20f, 0f, enter)
+                else -> p.passedRotate * driftProgress
+            }
+            val driftX = if (status == 2) p.driftX * driftProgress else 0f
+            val driftY = if (status == 2) p.driftY * driftProgress else 0f
+            val x = widthDp / 2f + p.x + driftX
+            val y = drawFocusY + p.y + driftY
+            val alpha = when (status) {
+                0 -> 0f
+                1 -> enter
+                else -> 0.82f
+            }
+            val glow = if (status == 1) {
+                LyricStyleMath.glowAlpha(now, p.startMs, p.endMs) * enter
+            } else 0f
+
+            if (alpha < 0.015f && glow < 0.015f) return@forEach
+
+            val accent = keywordColorOf(p.text, wordColors, colors.accent, visuals.keywordColoringEnabled)
+            val textColor = if (status == 1) lerpColor(colors.primary, accent, enter) else colors.primary
+            drawCadWord(
+                measurer = measurer,
+                style = style,
+                text = p.text,
+                x = x,
+                y = y,
+                width = p.width,
+                height = p.height,
+                rotation = rotation,
+                scale = scale,
+                alpha = alpha,
+                glow = glow,
+                glowColor = accent,
+                glowRadiusPx = glowRadiusPx,
+                color = textColor,
+                densityScale = densityScale,
+            )
+        }
+    }
+}
+
+/**
+ * 画一个词。`x` 是左边缘、`y` 是基线（与上游落点语义一致）。
+ *
+ * 上游把词包进一层 `translate(anchor) rotate() scale()` 的容器，锚点取
+ * `(x + width/2, y - height*0.42)`，内层再把文字挪到 `(-width/2, height*0.42 - ascent)`
+ * （`VisualizerCadenza.tsx:417-446`）。这里用同样的锚点 + 同样的内层偏移，
+ * 所以缩放、旋转的视觉中心与上游一致。
+ */
+private fun DrawScope.drawCadWord(
+    measurer: TextMeasurer,
+    style: TextStyle,
+    text: String,
+    x: Float,
+    y: Float,
+    width: Float,
+    height: Float,
+    rotation: Float,
+    scale: Float,
+    alpha: Float,
+    glow: Float,
+    glowColor: Color,
+    glowRadiusPx: Float,
+    color: Color,
+    densityScale: Float,
+) {
+    val shadowStyle = if (glow > 0.01f) {
+        style.copy(shadow = Shadow(color = glowColor.copy(alpha = 0.55f * glow), blurRadius = glowRadiusPx))
+    } else style
+    val layout = measurer.measure(text, shadowStyle, maxLines = 1, softWrap = false)
+    val ascent = layout.getLineBaseline(0).toFloat()
+    val anchorX = (x + width / 2f) * densityScale
+    val anchorY = (y - height * 0.42f) * densityScale
+    val textLeft = -width / 2f * densityScale
+    val textTop = height * 0.42f * densityScale - ascent
+    withTransform({
+        translate(anchorX, anchorY)
+        rotate(rotation, Offset.Zero)
+        scale(scale, scale, Offset.Zero)
+    }) {
+        drawText(
+            textLayoutResult = layout,
+            topLeft = Offset(textLeft, textTop),
+            color = color.copy(alpha = alpha),
+        )
+    }
+}
+
+private fun easeInOutQuad(t: Float): Float {
+    val v = t.coerceIn(0f, 1f)
+    return if (v < 0.5f) 2f * v * v else 1f - (-2f * v + 2f) * (-2f * v + 2f) / 2f
+}

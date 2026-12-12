@@ -390,6 +390,43 @@ object LyricStyleMath {
         return 1f - fade
     }
 
+    /**
+     * 逐字素发光包络（上游 `wordGlow.ts` 的 `total > 1` 分支）。
+     *
+     * 当一个词有多个字素时，每个字素各自错开：
+     *  - `delay = charStart - wordStart`；
+     *  - `duration = charDuration * 6`（把一次淡入拉长到几个字）；
+     *  - 关键帧 `times [0, 0.3, 1]`、`peaks [0, 1, 0]`——前 30% 冲到 1，之后淡回 0。
+     *
+     * 返回 0..1，乘到该字素 `Shadow` 的 alpha 上。单字素（单汉字 / CJK）不走这里，
+     * 用 [glowAlpha] 的持续包络。
+     */
+    fun graphemeGlowAlpha(
+        nowMs: Long,
+        charStartMs: Long,
+        charEndMs: Long,
+        wordStartMs: Long,
+    ): Float {
+        val charDuration = (charEndMs - charStartMs).coerceAtLeast(1L).toFloat()
+        val delay = (charStartMs - wordStartMs).coerceAtLeast(0L)
+        val duration = charDuration * 6f
+        val t = ((nowMs - wordStartMs - delay) / duration).coerceIn(0f, 1f)
+        // times [0, 0.3, 1] peaks [0, 1, 0]：0→0.3 线性升，0.3→1 线性降。
+        return if (t <= 0.3f) t / 0.3f else 1f - (t - 0.3f) / 0.7f
+    }
+
+    /**
+     * 上游 `buildWordGraphemeTimings` 在无音节数据时的退化：把一个词的时长按字素均分。
+     * 返回每个字素的 `(startMs, endMs)`。
+     */
+    fun graphemeTimings(startMs: Long, endMs: Long, count: Int): List<Pair<Long, Long>> {
+        if (count <= 0) return emptyList()
+        val span = (endMs - startMs).coerceAtLeast(1L)
+        return (0 until count).map { i ->
+            (startMs + span * i / count) to (startMs + span * (i + 1) / count)
+        }
+    }
+
     /** 一帧里某个词的绘制参数，全部相对它的排版盒（`baseX / baseY`）。 */
     data class ClassicWordFrame(
         val alpha: Float,

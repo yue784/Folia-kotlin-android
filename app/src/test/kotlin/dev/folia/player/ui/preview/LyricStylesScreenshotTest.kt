@@ -65,11 +65,43 @@ class LyricStylesPortraitScreenshotTest {
     @Test
     fun partitaFlyIn() = shot("lyric-partita-flyin", LyricVisualStyle.PARTITA, 4_700L, advanceMs = 120)
 
+    /** 英文多字母词：验证逐字素错开发光（`wordGlow.ts` 的 `total > 1` 分支）。 */
+    @Test
+    fun classicLatin() = shot(
+        "lyric-classic-latin",
+        LyricVisualStyle.CLASSIC,
+        positionMs = 1_650L,
+        advanceMs = 500,
+        lyrics = sampleLatinLyrics(),
+    )
+
+    // ---- 第二批：心象 / 回环 / 群唱 / 浮名 / 时计 ----
+
+    @Test
+    fun cadenza() = shot("lyric-cadenza-portrait", LyricVisualStyle.CADENZA, 5_400L, advanceMs = 900)
+
+    @Test
+    fun claddagh() = shot("lyric-claddagh-portrait", LyricVisualStyle.CLADDAGH, 5_400L, advanceMs = 900)
+
+    @Test
+    fun cappella() = shot("lyric-cappella-portrait", LyricVisualStyle.CAPPELLA, 5_400L, advanceMs = 900)
+
+    @Test
+    fun fume() = shot("lyric-fume-portrait", LyricVisualStyle.FUME, 5_400L, advanceMs = 900)
+
+    @Test
+    fun pendolo() = shot("lyric-pendolo-portrait", LyricVisualStyle.PENDOLO, 5_400L, advanceMs = 900)
+
+    /** 时计的棘轮转动中途：换行后 120ms，轨道还没走到位。 */
+    @Test
+    fun pendoloTick() = shot("lyric-pendolo-tick", LyricVisualStyle.PENDOLO, 7_080L, advanceMs = 120)
+
     private fun shot(
         name: String,
         style: LyricVisualStyle,
         positionMs: Long = 5_200L,
         advanceMs: Long = 1_200L,
+        lyrics: ParsedLyrics = sampleLyrics(),
     ) {
         val colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT)
         compose.mainClock.autoAdvance = false
@@ -78,7 +110,7 @@ class LyricStylesPortraitScreenshotTest {
                 MaterialTheme {
                     Box(Modifier.fillMaxSize().background(colors.background)) {
                         LyricStage(
-                            lyrics = sampleLyrics(),
+                            lyrics = lyrics,
                             positionMs = positionMs,
                             playing = advanceMs != 1_200L,
                             style = style,
@@ -131,6 +163,21 @@ class LyricStylesLandscapeScreenshotTest {
     @Test
     fun partita() = shot("lyric-partita-landscape", LyricVisualStyle.PARTITA, 6_850L)
 
+    @Test
+    fun cadenza() = shot("lyric-cadenza-landscape", LyricVisualStyle.CADENZA, 5_400L, advanceMs = 900)
+
+    @Test
+    fun claddagh() = shot("lyric-claddagh-landscape", LyricVisualStyle.CLADDAGH, 5_400L, advanceMs = 900)
+
+    @Test
+    fun cappella() = shot("lyric-cappella-landscape", LyricVisualStyle.CAPPELLA, 5_400L, advanceMs = 900)
+
+    @Test
+    fun fume() = shot("lyric-fume-landscape", LyricVisualStyle.FUME, 5_400L, advanceMs = 900)
+
+    @Test
+    fun pendolo() = shot("lyric-pendolo-landscape", LyricVisualStyle.PENDOLO, 5_400L, advanceMs = 900)
+
     private fun shot(
         name: String,
         style: LyricVisualStyle,
@@ -175,7 +222,33 @@ class LyricStylesLandscapeScreenshotTest {
     }
 }
 
-/** 四行示例歌词，逐字时间按 90% 行时长均分（与 `LyricTiming` 的退化规则一致）。 */
+/** 英文逐词歌词：每个词都是多字母，用来验证逐字素发光路径。 */
+internal fun sampleLatinLyrics(): ParsedLyrics {
+    val words = listOf("Lights", "come", "on", "one", "by", "one")
+    val start = 0L
+    val end = 3_000L
+    val per = (end - start) / words.size
+    val parsedWords = words.mapIndexed { index, word ->
+        ParsedLyricWord(
+            text = word,
+            startMs = start + per * index,
+            endMs = start + per * (index + 1),
+        )
+    }
+    return ParsedLyrics(
+        lines = listOf(
+            ParsedLyricLine(
+                startMs = start,
+                endMs = end,
+                text = "Lights come on one by one",
+                translation = "一盏一盏亮起",
+                words = parsedWords,
+            ),
+        ),
+        isWordByWord = true,
+    )
+}
+
 internal fun sampleLyrics(): ParsedLyrics {
     val rows = listOf(
         Triple(0L, 3_000L, "夜色落在窗台上"),

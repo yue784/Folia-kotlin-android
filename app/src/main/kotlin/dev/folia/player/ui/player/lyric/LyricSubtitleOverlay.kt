@@ -8,7 +8,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
@@ -25,22 +27,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.style.SubtitleLayout
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
 
 /**
- * 共享底部字幕（上游 `VisualizerSubtitleOverlay.tsx`，默认布局 `translation`）。
+ * 共享底部字幕（上游 `VisualizerSubtitleOverlay.tsx`）。
  *
- * 只画当前行（行间空档沿用上一行）的翻译：字号 `clamp(1.125rem, 2.6vw, 1.25rem)`，
- * 不透明度 .6，进场 opacity 0 + y 20 → 1 / 0，240ms easeOut；文字后有主题底色的柔光。
+ * 行档位由设置里的 [layout] 决定（[SubtitleLayout]）：
+ *  - 默认 `translation`：只画当前行的翻译，与既有行为一致；
+ *  - 其余档位可叠 `current`（原词）/ `romanization`（罗马音）/ `next`（下一句）。
  *
- * 上游的「即将到来」行、罗马音行属于 `subtitleOverlayLayout` 的其他档位，本端默认档
- * 不显示，因此没有搬。莫奈样式自带行内副字幕，不经过这里。
+ * 第一行用主字号；后续行按上游 `SECONDARY_TRACK_*` 降一档（×0.88 字号、×0.82 不透明度、
+ * 上留 0.25em）。当某行没有可显示内容时，若布局允许（未带 `|only`），回退预览下一句。
+ *
+ * 莫奈样式自带行内副字幕，不经过这里。
  */
 @Composable
 internal fun LyricSubtitleOverlay(
@@ -50,13 +58,86 @@ internal fun LyricSubtitleOverlay(
     colors: FoliaColors,
     fontFamily: FontFamily,
     widthPx: Int,
+    layout: String = SubtitleLayout.DEFAULT,
     modifier: Modifier = Modifier,
 ) {
     val lines = lyrics?.lines.orEmpty()
+    if (lines.isEmpty()) return
     val index by remember(lines) { derivedStateOf { findLineIndex(lines, clock.value) } }
     val line = lines.getOrNull(index) ?: return
-    if (!visuals.showTranslation) return
-    val translation = line.translation?.takeIf { it.isNotBlank() } ?: return
+    val parsed = remember(layout) { SubtitleLayout.parse(layout) }
+
+    // 一行字幕：text + 是否「下一句」预览行（预览行用更小的字号、带轻模糊）。
+    data class SubtitleRow(val key: String, val text: String, val isUpcoming: Boolean)
+
+    val rows = remember(line, index, lines, parsed, visuals.showTranslation, visuals.showRomanization) {
+        val out = ArrayList<SubtitleRow>()
+        var nextOffset = 1
+        parsed.rows.forEachIndexed { rowIndex, source ->
+            when (source) {
+                SubtitleLayout.Row.NEXT -> {
+                    // 'next' 按顺序取后续行；一行对不上就跳过、continue 取下一行。
+                    var candidate: ParsedLyricLine? = null
+                    while (index + nextOffset < lines.size) {
+                        val l = lines[index + nextOffset]
+                        nextOffset += 1
+                        if (l.text.any { it.isLetterOrDigit() }) {
+                            candidate = l
+                            break
+                        }
+                    }
+                    if (candidate != null) {
+                        out += SubtitleRow("next-$rowIndex", candidate.text.trim(), isUpcoming = true)
+                    }
+                }
+
+                SubtitleLayout.Row.CURRENT ->
+                    line.text.trim().takeIf { it.isNotEmpty() }?.let {
+                        out += SubtitleRow("current", it, isUpcoming = false)
+                    }
+
+                SubtitleLayout.Row.TRANSLATION -> {
+                    if (visuals.showTranslation) {
+                        line.translation?.trim()?.takeIf { it.isNotEmpty() }?.let { text ->
+                            // 翻译与原词完全相同（已是拉丁歌词）时不重复显示。
+                            if (out.none { !it.isUpcoming && it.text == text }) {
+                                out += SubtitleRow("translation", text, isUpcoming = false)
+                            }
+                        }
+                    }
+                }
+
+                SubtitleLayout.Row.ROMANIZATION -> {
+                    if (visuals.showRomanization) {
+                        line.romanization?.trim()?.takeIf { it.isNotEmpty() }?.let { text ->
+                            if (out.none { !it.isUpcoming && it.text == text }) {
+                                out += SubtitleRow("romanization", text, isUpcoming = false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 全是 'next' 而没有本行内容时，不显示（上游：这时候不该让下一句顶替本行）。
+        if (out.isNotEmpty() && out.all { it.isUpcoming }) out.clear()
+
+        // 本行没有任何可显示行、且布局允许时，预览下一句（上游 subtitleOverlayPreviewsUpcoming）。
+        if (out.isEmpty() && parsed.previewsUpcoming && line.text.isNotBlank()) {
+            var offset = 1
+            var count = 0
+            while (index + offset < lines.size && count < 2) {
+                val l = lines[index + offset]
+                offset += 1
+                if (l.text.any { it.isLetterOrDigit() }) {
+                    out += SubtitleRow("upcoming-$count", l.text.trim(), isUpcoming = true)
+                    count += 1
+                }
+            }
+        }
+        out
+    }
+
+    if (rows.isEmpty()) return
 
     val density = LocalDensity.current
     val widthDp = widthPx / density.density
@@ -65,6 +146,11 @@ internal fun LyricSubtitleOverlay(
     val vwSp = 2.6f * widthDp / 100f * visuals.fontScale
     val maxSp = 1.25f * 16f * visuals.fontScale
     val fontSizeSp = maxOf(minSp, minOf(vwSp, maxSp))
+
+    // 上游 SECONDARY_TRACK_* 常量。
+    val secondarySizeFactor = 0.88f
+    val secondaryOpacity = 0.82f
+    val secondaryGapEm = 0.25f
 
     AnimatedContent(
         targetState = line.startMs,
@@ -95,21 +181,47 @@ internal fun LyricSubtitleOverlay(
                     )
                     .padding(horizontal = 24.dp, vertical = 8.dp),
             ) {
-                Text(
-                    text = translation,
-                    color = colors.secondary.copy(alpha = 0.60f),
-                    fontFamily = fontFamily,
-                    fontSize = fontSizeSp.sp,
-                    lineHeight = (fontSizeSp * 1.35f).sp,
-                    textAlign = TextAlign.Center,
-                    style = androidx.compose.ui.text.TextStyle(
-                        shadow = Shadow(
-                            color = colors.background.copy(alpha = 0.24f),
-                            blurRadius = with(density) { 2.dp.toPx() },
-                        ),
-                    ),
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    rows.forEachIndexed { rowIndex, row ->
+                        val secondary = rowIndex > 0
+                        val rowSizeSp = if (row.isUpcoming) {
+                            fontSizeSp * 0.9f
+                        } else if (secondary) {
+                            fontSizeSp * secondarySizeFactor
+                        } else {
+                            fontSizeSp
+                        }
+                        val rowAlpha = when {
+                            row.isUpcoming -> 0.45f
+                            secondary -> 0.60f * secondaryOpacity
+                            else -> 0.60f
+                        }
+                        Text(
+                            text = row.text,
+                            color = colors.secondary.copy(alpha = rowAlpha),
+                            fontFamily = fontFamily,
+                            fontSize = rowSizeSp.sp,
+                            lineHeight = (rowSizeSp * 1.35f).sp,
+                            fontWeight = if (rowIndex == 0) FontWeight.Medium else FontWeight.Normal,
+                            textAlign = TextAlign.Center,
+                            maxLines = if (row.isUpcoming) 1 else Int.MAX_VALUE,
+                            softWrap = !row.isUpcoming,
+                            style = androidx.compose.ui.text.TextStyle(
+                                shadow = Shadow(
+                                    color = colors.background.copy(alpha = 0.24f),
+                                    blurRadius = with(density) { 2.dp.toPx() },
+                                ),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = if (secondary) (rowSizeSp * secondaryGapEm).dp else 0.dp),
+                        )
+                    }
+                }
             }
         }
     }

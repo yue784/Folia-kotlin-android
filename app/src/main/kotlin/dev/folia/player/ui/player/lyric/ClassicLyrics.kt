@@ -12,6 +12,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.style.LyricStyleMath
+import dev.folia.domain.lyrics.style.SemanticLayout
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
@@ -329,17 +331,7 @@ internal fun ClassicWord(
     // 透明度折进颜色通道，而不是 graphicsLayer 的 alpha：少一层离屏缓冲，
     // 也让文字阴影（发光）跟正文在同一次绘制里出，不会被图层边界切成方块。
     val color = lerpColor(baseColor, activeColor, frame.activeMix).copy(alpha = frame.alpha)
-    // 上游 `wordGlowVariants`：halo 是一条独立包络——唱到冲到满，唱过 0.9s 淡干。
-    val glow = LyricStyleMath.glowAlpha(now, word.startMs, word.endMs)
     val glowRadiusPx = with(LocalDensity.current) { 20.dp.toPx() }
-    // 不套 remember：halo 的 alpha 逐帧变，缓存反而要求 key 带上浮点数。
-    val wordStyle = if (glow > 0.01f) {
-        style.copy(
-            shadow = Shadow(color = activeColor.copy(alpha = 0.55f * glow), blurRadius = glowRadiusPx),
-        )
-    } else {
-        style
-    }
 
     // 位移走 layout offset 而不是 graphicsLayer 的 translationX/Y：
     // 后者在 Robolectric 的 Skia 下会把字形按图层边界裁掉（真机正常），
@@ -364,14 +356,53 @@ internal fun ClassicWord(
             if (frame.blurPx > 0.5f && frame.alpha > 0.01f) Modifier.blur(frame.blurPx.dp) else Modifier,
         )
 
-    Text(
-        text = text,
-        style = wordStyle,
-        color = color,
-        maxLines = 1,
-        softWrap = false,
-        modifier = modifier,
-    )
+    val graphemes = remember(text) { SemanticLayout.splitGraphemes(text) }
+    if (graphemes.size <= 1) {
+        // 单字素（典型的中文逐字词）：整词一条持续包络，与上游 `total === 1` 分支一致。
+        val glow = LyricStyleMath.glowAlpha(now, word.startMs, word.endMs)
+        val wordStyle = if (glow > 0.01f) {
+            style.copy(
+                shadow = Shadow(color = activeColor.copy(alpha = 0.55f * glow), blurRadius = glowRadiusPx),
+            )
+        } else {
+            style
+        }
+        Text(
+            text = text,
+            style = wordStyle,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            modifier = modifier,
+        )
+    } else {
+        // 多字素（如英文 `It's`）：按上游 `wordGlow.ts` 的 `total > 1` 分支逐字素错开发光。
+        // 逐字素渲染（同一 style、无字距）与整词排版等宽，正文色由整词统一给出，
+        // 每个字素只叠一条自己的 Shadow 包络——所以视觉上仍是一个词，只是光从左到右扫过去。
+        val timings = remember(text, word.startMs, word.endMs) {
+            LyricStyleMath.graphemeTimings(word.startMs, word.endMs, graphemes.size)
+        }
+        Row(modifier = modifier) {
+            graphemes.forEachIndexed { i, grapheme ->
+                val (charStart, charEnd) = timings.getOrElse(i) { word.startMs to word.endMs }
+                val glow = LyricStyleMath.graphemeGlowAlpha(now, charStart, charEnd, word.startMs)
+                val graphemeStyle = if (glow > 0.01f) {
+                    style.copy(
+                        shadow = Shadow(color = activeColor.copy(alpha = 0.55f * glow), blurRadius = glowRadiusPx),
+                    )
+                } else {
+                    style
+                }
+                Text(
+                    text = grapheme,
+                    style = graphemeStyle,
+                    color = color,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
 }
 
 private const val CLASSIC_PADDING_DP = 32f
@@ -383,7 +414,7 @@ private const val MIN_FIT = 0.5f
 /** 为了不折行而收字号时的下限：再小就宁可折行（0.62 × 29.5dp ≈ 18dp，仍可读）。 */
 private const val MIN_READABLE_FIT = 0.62f
 
-private fun lerpColor(
+internal fun lerpColor(
     from: androidx.compose.ui.graphics.Color,
     to: androidx.compose.ui.graphics.Color,
     t: Float,

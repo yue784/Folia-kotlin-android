@@ -4,10 +4,11 @@ package dev.folia.domain.model
  * 播放页歌词样式。id 与上游 `src/types/visualizerModes.ts` 的 mode 字符串一致，
  * 设置里存 id，跨端配置可以对得上。
  *
- * 本轮收录**纯 2D 文本**的五种：`monet`（已有）、`classic`、`still`、`tilt`、`partita`。
- * 上游剩下的 cappella（聊天气泡）/ claddagh（环形排字）/ cadenza、fume（Canvas 绘制）/
- * diorama、hanabi、lumiere、machi、metaphor、nebbia、pendolo、sonnet、tempera（WebGL / Pixi）
- * 都不是「纯 Compose 文本」，不在本批。
+ * 第一批是**纯 Compose 文本**五种：`monet`（已有）、`classic`、`still`、`tilt`、`partita`。
+ * 第二批是纯 Canvas / 离屏文本实现的五种：`cadenza`（心象）、`claddagh`（回环）、
+ * `cappella`（群唱）、`fume`（浮名）、`pendolo`（时计，取上游 Canvas2D 回退路径）。
+ * 上游剩下的 diorama、hanabi、lumiere、machi、metaphor、nebbia、sonnet、tempera
+ * 依赖 WebGL / 3D / Pixi 滤镜，不在本批。
  */
 enum class LyricVisualStyle(val key: String, val label: String, val hint: String) {
     /** 莫奈：左侧歌词列 + 左上曲目块，逐字点亮 + 脉冲（本仓库既有实现）。 */
@@ -24,6 +25,21 @@ enum class LyricVisualStyle(val key: String, val label: String, val hint: String
 
     /** 云阶：一行切成若干块，竖向码成一列、左右交错（上游 `partita`）。 */
     PARTITA("partita", "云阶", "分块竖排，左右错落"),
+
+    /** 心象：整行散成云，焦点词被放大居中、光圈套住（上游 `cadenza`）。 */
+    CADENZA("cadenza", "心象", "字散成云，焦点词套光圈"),
+
+    /** 回环：一行字沿倾斜椭圆环排开，换行时整环转半圈（上游 `claddagh`）。 */
+    CLADDAGH("claddagh", "回环", "椭圆环排字，整环转动"),
+
+    /** 群唱：歌词变成左右交替的聊天气泡，逐字浮现（上游 `cappella`）。 */
+    CAPPELLA("cappella", "群唱", "歌词排成聊天气泡"),
+
+    /** 浮名：全曲排成一篇文章，相机在字里行间推移（上游 `fume`）。 */
+    FUME("fume", "浮名", "全曲成文，相机穿行"),
+
+    /** 时计：表盘齿轮 + 沿弧线排布的歌词，换行棘轮式转动（上游 `pendolo`）。 */
+    PENDOLO("pendolo", "时计", "表盘齿轮，弧线排词"),
 
     ;
 
@@ -56,6 +72,9 @@ object LyricStyleKeys {
     const val PARTITA_STAGGER_MIN = "partita_stagger_min"
     const val PARTITA_STAGGER_MAX = "partita_stagger_max"
     const val PARTITA_AVOID_OVERLAP = "partita_avoid_overlap"
+
+    /** 底部共享字幕的档位（上游 `subtitleOverlayLayout`），默认 `translation`。 */
+    const val SUBTITLE_OVERLAY_LAYOUT = "subtitle_overlay_layout"
 }
 
 /** tilt 的四种配色（上游 `TiltColorScheme`），取值与上游一致。 */
@@ -101,6 +120,9 @@ data class LyricStyleSettings(
     val partitaStaggerMax: Float = 100f,
     /** 打开后块与块之间按词的旋转包围盒补间距（上游 `avoidOverlap`，默认关）。 */
     val partitaAvoidOverlap: Boolean = false,
+
+    /** 底部共享字幕的档位字符串（见 `SubtitleLayout`），默认 `translation`。 */
+    val subtitleOverlayLayout: String = "translation",
 ) {
     companion object {
         val DEFAULT = LyricStyleSettings()
@@ -144,6 +166,8 @@ data class LyricStyleSettings(
                     LyricStyleKeys.PARTITA_AVOID_OVERLAP,
                     base.partitaAvoidOverlap,
                 ),
+                subtitleOverlayLayout = settings[LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT]
+                    ?.takeIf { it.isNotBlank() } ?: base.subtitleOverlayLayout,
             )
         }
     }

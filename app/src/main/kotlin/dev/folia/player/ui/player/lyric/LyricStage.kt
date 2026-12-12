@@ -168,16 +168,120 @@ fun LyricStage(
                     )
                 }
 
+                LyricVisualStyle.CADENZA -> Box(
+                    Modifier
+                        .width(columnWidth)
+                        .height(contentHeight),
+                ) {
+                    CadenzaLyrics(
+                        lyrics = lyrics,
+                        clock = clock,
+                        widthPx = columnPx,
+                        heightPx = contentPx,
+                        visuals = visuals,
+                        settings = styleSettings,
+                        intensity = intensity,
+                        colors = colors,
+                        fontFamily = fontFamily,
+                        wordColors = wordColors,
+                    )
+                }
+
+                LyricVisualStyle.CLADDAGH -> Box(
+                    Modifier
+                        .width(columnWidth)
+                        .height(contentHeight),
+                ) {
+                    CladdaghLyrics(
+                        lyrics = lyrics,
+                        clock = clock,
+                        widthPx = columnPx,
+                        heightPx = contentPx,
+                        visuals = visuals,
+                        settings = styleSettings,
+                        intensity = intensity,
+                        colors = colors,
+                        fontFamily = fontFamily,
+                        wordColors = wordColors,
+                    )
+                }
+
+                LyricVisualStyle.CAPPELLA -> Box(
+                    Modifier
+                        .width(columnWidth)
+                        .height(contentHeight),
+                ) {
+                    CappellaLyrics(
+                        lyrics = lyrics,
+                        clock = clock,
+                        widthPx = columnPx,
+                        heightPx = contentPx,
+                        visuals = visuals,
+                        settings = styleSettings,
+                        intensity = intensity,
+                        colors = colors,
+                        fontFamily = fontFamily,
+                        wordColors = wordColors,
+                        title = title,
+                    )
+                }
+
+                LyricVisualStyle.FUME -> Box(
+                    Modifier
+                        .width(columnWidth)
+                        .height(contentHeight),
+                ) {
+                    FumeLyrics(
+                        lyrics = lyrics,
+                        clock = clock,
+                        widthPx = columnPx,
+                        heightPx = contentPx,
+                        visuals = visuals,
+                        settings = styleSettings,
+                        intensity = intensity,
+                        colors = colors,
+                        fontFamily = fontFamily,
+                        wordColors = wordColors,
+                    )
+                }
+
+                LyricVisualStyle.PENDOLO -> Box(
+                    Modifier
+                        .width(columnWidth)
+                        .height(contentHeight),
+                ) {
+                    PendoloLyrics(
+                        lyrics = lyrics,
+                        clock = clock,
+                        widthPx = columnPx,
+                        heightPx = contentPx,
+                        visuals = visuals,
+                        settings = styleSettings,
+                        intensity = intensity,
+                        colors = colors,
+                        fontFamily = fontFamily,
+                        wordColors = wordColors,
+                    )
+                }
+
                 // 莫奈与静止在进入这里之前已经 return。
                 LyricVisualStyle.MONET, LyricVisualStyle.STILL -> Unit
             }
         }
 
-        // 共享底部字幕：流光 / 倾诉 / 云阶都用上游默认的 translation 档（当前行翻译）。
-        // 三种样式横屏都是整幅宽度，字幕也居中占满，不再往左栏里收。
-        if (style == LyricVisualStyle.CLASSIC ||
-            style == LyricVisualStyle.TILT ||
-            style == LyricVisualStyle.PARTITA
+        // 共享底部字幕：流光 / 倾诉 / 云阶 / 心象 / 回环 / 群唱 / 浮名都用上游的
+        // VisualizerSubtitleOverlay；时计（pendolo）自己在弧线上排翻译行，不再叠这一层。
+        // `off` 是本端补的关闭档（上游无此值），直接不渲染字幕层。
+        val subtitleOff = styleSettings.subtitleOverlayLayout == "off"
+        if (!subtitleOff && (
+            style == LyricVisualStyle.CLASSIC ||
+                style == LyricVisualStyle.TILT ||
+                style == LyricVisualStyle.PARTITA ||
+                style == LyricVisualStyle.CADENZA ||
+                style == LyricVisualStyle.CLADDAGH ||
+                style == LyricVisualStyle.CAPPELLA ||
+                style == LyricVisualStyle.FUME
+            )
         ) {
             LyricSubtitleOverlay(
                 lyrics = lyrics,
@@ -186,6 +290,7 @@ fun LyricStage(
                 colors = colors,
                 fontFamily = fontFamily,
                 widthPx = with(density) { columnWidth.toPx().toInt() },
+                layout = styleSettings.subtitleOverlayLayout,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .width(columnWidth)

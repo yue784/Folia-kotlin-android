@@ -22,6 +22,10 @@ data class ParsedLyricLine(
     val translation: String? = null,
     val romanization: String? = null,
     val words: List<ParsedLyricWord> = emptyList(),
+    /** 段落标记（上游 `Line.songPart`，TTML 的 `songPart` 属性），如 "chorus"。 */
+    val songPart: String? = null,
+    /** 副歌标记（上游 `Line.isChorus`）：songPart == "chorus"（chorusOrigin='source' 分支）。 */
+    val isChorus: Boolean = false,
 )
 
 data class ParsedLyrics(
