@@ -40,7 +40,7 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
 
       - name: 缓存 Gradle 依赖
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: 运行 domain 单测
         run: ./gradlew :domain:test --no-daemon
@@ -91,7 +91,7 @@ jobs:
             "platform-tools"
 
       - name: 缓存 Gradle 依赖
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       # 一次 Gradle 调用完成编译与单测：no-daemon 下每次调用都要重新配置。
       # :app 的测试依赖 prepareRobolectricSdk（见 app/build.gradle.kts），
