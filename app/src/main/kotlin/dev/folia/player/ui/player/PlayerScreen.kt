@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.ThemeMode
@@ -68,6 +70,7 @@ import dev.folia.player.ui.feature.playerpanel.PanelAccountTab
 import dev.folia.player.ui.feature.playerpanel.PanelControlsTab
 import dev.folia.player.ui.feature.playerpanel.PanelCoverTab
 import dev.folia.player.ui.feature.playerpanel.PanelLocalTab
+import dev.folia.player.ui.feature.playerpanel.PanelLyricsTab
 import dev.folia.player.ui.feature.playerpanel.PanelMetrics
 import dev.folia.player.ui.feature.playerpanel.PanelNaviTab
 import dev.folia.player.ui.feature.playerpanel.PanelPlaceholderTab
@@ -90,6 +93,13 @@ import dev.folia.player.ui.settings.ThemeViewModel
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.player.monet.MonetBackdrop
+import dev.folia.player.ui.player.monet.MonetCoverCard
+import dev.folia.player.ui.player.monet.rememberCustomBackground
+import dev.folia.player.ui.player.monet.MonetLyricsRail
+import dev.folia.player.ui.player.monet.MonetLyricsViewModel
+import dev.folia.player.ui.player.monet.rememberMonetCover
+import dev.folia.domain.model.PlaybackStatus
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.resolveTheme
 import kotlinx.coroutines.delay
@@ -253,6 +263,13 @@ fun PlayerScreen(
     }
 
     val track = snapshot.currentTrack
+    // 莫奈歌词轨：复用既有本地/在线歌词数据源，加载带逐字时间轴的 ParsedLyrics。
+    val monetLyricsViewModel: MonetLyricsViewModel = hiltViewModel()
+    val monetLyricsState by monetLyricsViewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(track?.id) { monetLyricsViewModel.load(track) }
+    // 实时频谱只拿 State 对象、不在组合阶段读值：背景 / 封面卡 / 歌词各自在绘制或图层阶段读，
+    // 这样 50fps 的频谱不会把整个播放页重组一遍。
+    val realtimeFrames = viewModel.realtimeFrame.collectAsState()
     // 条件页签（契约 06 §2.1）：本地曲目给「文件夹」，Navidrome 已登录给「在线」。
     val isLocalTrack = track != null && !track.uri.startsWith("http")
     val tabs = remember(accountState.navidrome.signedIn, isLocalTrack) {
@@ -306,6 +323,7 @@ fun PlayerScreen(
     val widthDp = configuration.screenWidthDp.toFloat()
     val heightDp = configuration.screenHeightDp.toFloat()
     val docked = PanelGeometry.isDock(widthDp)
+    val isLandscape = widthDp > heightDp
     val layout = remember(widthDp, heightDp, docked) {
         PanelGeometry.resolve(widthDp, heightDp, hasHandle = true, docked = docked)
     }
@@ -318,6 +336,8 @@ fun PlayerScreen(
     // AI 来源需要在线服务，按范围不做，同样置灰占位而不是隐藏（宽度不跳变）。
     val themeSource = if (settings["theme_preset"] == "custom") ThemeSource.CUSTOM else ThemeSource.DEFAULT
     val transparentBackground = settings["transparent_player_background"] == "true"
+    // 莫奈视觉参数：歌词页签写、这里读，键与解析规则集中在 MonetVisuals.fromSettings。
+    val monetVisuals = remember(settings) { MonetVisuals.fromSettings(settings) }
 
     // 控制页静音：静音前记住原音量，取消静音时还原（sonnet `toggleMute` 同语义）。
     var preMuteVolume by rememberSaveable { mutableStateOf(0.6f) }
@@ -358,17 +378,63 @@ fun PlayerScreen(
                 .fillMaxSize()
                 .graphicsLayer { scaleX = if (hudActive) -1f else 1f },
         ) {
-            // z-0 视觉层（歌词 / 背景后置，契约 17 号 §0）。
-            // 律动条放在这一层：它在 Chrome 与面板之下，不会抢控件的手势与可读性。
+            // z-0 视觉层（契约 17 号 §0）：莫奈背景 + 律动条，都在 Chrome 与面板之下。
             Box(modifier = Modifier.fillMaxSize()) {
-                if (beatVisualizerOn) {
+                // 莫奈背景：透明背景开关打开时让开窗口，交给桌面壁纸。
+                if (!transparentBackground) {
+                    val monetCover = rememberMonetCover(track, viewModel::loadCover)
+                    // 自定义背景图（设置里挑的相册图）；未设置时为 null，回落到封面。
+                    val customBackground = rememberCustomBackground(monetVisuals.customBackgroundUri)
+                    MonetBackdrop(
+                        cover = monetCover,
+                        customImage = customBackground,
+                        visuals = monetVisuals,
+                        frames = realtimeFrames,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    // 横屏是「左词右封」：右侧悬一张圆角封面卡，与整幅背景区分开。
+                    if (isLandscape) {
+                        val cardHeight = heightDp * 0.78f
+                        MonetCoverCard(
+                            cover = monetCover,
+                            placeholder = FoliaTheme.colors.coverPlaceholder,
+                            visuals = monetVisuals,
+                            frames = realtimeFrames,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                // 让开右下角的面板圆钮（40dp）+ 边距。
+                                .padding(end = 64.dp)
+                                .size(width = (cardHeight * 0.86f).dp, height = cardHeight.dp),
+                        )
+                    }
+                }
+                // 莫奈歌词轨：叠加在背景之上、控件之下。
+                MonetLyricsRail(
+                    lyrics = (monetLyricsState as? MonetLyricsViewModel.State.Ready)?.lyrics,
+                    positionMs = snapshot.positionMs,
+                    playing = snapshot.status == PlaybackStatus.PLAYING,
+                    visuals = monetVisuals,
+                    title = track?.title.orEmpty(),
+                    artist = track?.artist.orEmpty(),
+                    onSeek = { viewModel.seekTo(it) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (beatVisualizerOn && monetVisuals.showAudioVisualization) {
                     LiveBeatVisualizer(
                         frames = viewModel.realtimeFrame,
                         color = FoliaTheme.colors.accent,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            // 让开底部胶囊：56 dp 胶囊 + 边距 + 一点呼吸空间。
-                            .padding(bottom = 132.dp, start = 24.dp, end = 24.dp),
+                        modifier = if (isLandscape) {
+                            // 横屏：贴左下，与歌词同一条视觉轴，宽度收到半屏。
+                            Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 28.dp, bottom = 96.dp)
+                                .fillMaxWidth(0.42f)
+                        } else {
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                // 让开底部胶囊：56 dp 胶囊 + 边距 + 一点呼吸空间。
+                                .padding(bottom = 132.dp, start = 24.dp, end = 24.dp)
+                        },
                     )
                 }
             }
@@ -521,9 +587,14 @@ fun PlayerScreen(
 
                         // 歌词与 AI 导演两个条件页签在本端恒不可见（PanelTab.visible），
                         // 分支保留只是为了让 when 穷尽：真接上内容时不用再改结构。
-                        PanelTab.ONLINE_LYRICS, PanelTab.AI_DIRECTOR -> PanelPlaceholderTab(
+                        PanelTab.ONLINE_LYRICS -> PanelLyricsTab(
+                            visuals = monetVisuals,
+                            onSetting = { key, value -> settingsViewModel.set(key, value) },
+                        )
+
+                        PanelTab.AI_DIRECTOR -> PanelPlaceholderTab(
                             title = tab.label,
-                            gap = "能力未接入（歌词层按范围后置 / 无 AI 服务）",
+                            gap = "无 AI 服务",
                         )
                     }
                 },
