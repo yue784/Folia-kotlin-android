@@ -599,7 +599,18 @@ internal fun stampOrnament(kit: HanabiKit): (HanabiPainter, Double) -> Unit {
             (if (x > 0.6) (if (floor(x * 20).toInt() % 2 == 0) 1.0 else 0.3) else 1.0)
         painter.circle(x0, y0, radius * scale, radius * 0.1 * scale, color0, alpha)
         painter.circle(x0, y0, radius * 0.8 * scale, radius * 0.035 * scale, color0, alpha)
-        painter.glyph(char, max(8.0, radius * 1.02) * scale, x0, y0, rotation, color0, alpha)
+        // 印章字走衬线（明朝体）：上游 `STAMP_FONT` + `anchor.set(0.5, 0.54)`。
+        // 锚点在字高 54% 处，等于字心比落点高 4% 字高，这里把这 4% 补回去。
+        val stampSize = max(8.0, radius * 1.02) * scale
+        painter.glyphSerif(
+            char,
+            stampSize,
+            x0,
+            y0 - stampSize * 0.04,
+            rotation,
+            color0,
+            alpha,
+        )
         val impact = local - slam
         val k = HanabiEase.clamp01(impact / 0.45)
         if (impact >= 0 && k < 1) {

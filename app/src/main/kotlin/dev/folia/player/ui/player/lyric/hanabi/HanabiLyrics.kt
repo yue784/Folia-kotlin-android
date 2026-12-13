@@ -55,9 +55,12 @@ fun HanabiLyrics(
 ) {
     val fontFamily = visuals.lyricFontStyle.toFontFamily()
     val resolver = LocalFontFamilyResolver.current
+    // 字重对齐上游 `text/lyricText.ts` 的 `resolveThemeFontWeight(theme, 800)`：
+    // 花火的字形是「粗体 + 深描边 + 光晕」三层叠出来的，600 会让笔画明显偏细——
+    // 发光面积小、描边占比高，整屏看起来就「薄、素、像普通贴字」。
     val typeface = remember(fontFamily) {
         runCatching {
-            resolver.resolve(fontFamily, FontWeight(600), FontStyle.Normal).value as? Typeface ?: Typeface.DEFAULT_BOLD
+            resolver.resolve(fontFamily, FontWeight(800), FontStyle.Normal).value as? Typeface ?: Typeface.DEFAULT_BOLD
         }.getOrElse { Typeface.DEFAULT_BOLD }
     }
     val theme = remember(colors) { themeColorsOf(colors) }

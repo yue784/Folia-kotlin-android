@@ -839,6 +839,14 @@ class HanabiGlyphs(
     private val atlas: GlTextAtlas,
     val typeface: android.graphics.Typeface,
     private val density: Float,
+    /**
+     * 印章专用衬线字体。
+     *
+     * 上游 `STAMP_FONT` 是明朝体（Hiragino Mincho / Noto Serif JP / Songti）900 字重，
+     * 印章那种「方框里一个瘦硬的字」全靠它；用歌词的同一套黑体栅格，印章会变成一块圆胖的色块。
+     * Android 的系统 serif 就是 Noto Serif，字形结构对得上。
+     */
+    val serifTypeface: android.graphics.Typeface = hanabiSerifTypeface(),
 ) {
 
     class Entry(
@@ -856,13 +864,14 @@ class HanabiGlyphs(
     var generation: Int = -1
         private set
 
-    fun entry(char: String, sizePx: Double, variant: Int): Entry? {
+    fun entry(char: String, sizePx: Double, variant: Int, serif: Boolean = false): Entry? {
         val px = Math.ceil(sizePx * 1.12)
-        val key = "$char|${px.toInt()}|$variant"
+        val key = "$char|${px.toInt()}|$variant|${if (serif) "s" else "n"}"
         cache[key]?.let { return it }
         val cell = cellSide(px, variant)
+        val face = if (serif) serifTypeface else typeface
         val e = atlas.obtain(key, cell, cell) { canvas, rect ->
-            paintGlyph(canvas, rect, char, px.toFloat(), variant)
+            paintGlyph(canvas, rect, char, px.toFloat(), variant, face)
         } ?: return null
         val entry = Entry(e.u0, e.v0, e.u1, e.v1, px, cell.toDouble())
         cache[key] = entry
@@ -917,9 +926,17 @@ class HanabiGlyphs(
 
     fun cellSide(px: Double, variant: Int): Int = hanabiCellSide(px, variant)
 
-    private fun paintGlyph(canvas: Canvas, rect: RectF, char: String, px: Float, variant: Int) =
-        hanabiPaintGlyph(canvas, rect, char, px, variant, typeface)
+    private fun paintGlyph(canvas: Canvas, rect: RectF, char: String, px: Float, variant: Int, face: Typeface) =
+        hanabiPaintGlyph(canvas, rect, char, px, variant, face)
 }
+
+/** 印章字体：系统 serif，API 28 起能直接要 900 字重。 */
+internal fun hanabiSerifTypeface(): Typeface =
+    if (android.os.Build.VERSION.SDK_INT >= 28) {
+        Typeface.create(Typeface.SERIF, 900, false)
+    } else {
+        Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    }
 
 /** 一个字形格子的边长（像素）：字身 + 描边 / 辉光的余量 + 过滤留边。 */
 internal fun hanabiCellSide(px: Double, variant: Int): Int {

@@ -364,10 +364,14 @@ object HanabiTextLayout {
         when (layout) {
             TextLayout.CENTER, TextLayout.LEFT, TextLayout.RIGHT, TextLayout.STAGGER, TextLayout.DIAGONAL -> {
                 var kMin = 1
-                val kMax = if (layout == TextLayout.DIAGONAL) 2 else 3
+                var kMax = if (layout == TextLayout.DIAGONAL) 2 else 3
                 if (layout == TextLayout.STAGGER) {
+                    // 上游 text/layout.ts:377-381：kMax 也要按字数收敛，
+                    // 否则三四个字的短句会多分一行，阶梯的左右交错就散了。
                     kMin = min(solidUnits, if (solidUnits >= 5) 3 else 2)
+                    kMax = min(solidUnits, 3)
                     kMin = max(1, kMin)
+                    kMax = max(kMin, kMax)
                 }
                 val slope = if (layout == TextLayout.DIAGONAL) {
                     -min(0.42, max(0.2, atan2(h * 0.7, w)))

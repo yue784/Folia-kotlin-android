@@ -62,8 +62,31 @@ class HanabiPainter(
 
     /** 一个字（印章里的花 / 火 / 夏…）：直接从字形图集取，尺寸与文字引擎同一套换算。 */
     fun glyph(char: String, sizePx: Double, x: Double, y: Double, rotation: Double, color: Int, alpha: Double) {
+        glyph(char, sizePx, x, y, rotation, color, alpha, serif = false)
+    }
+
+    /**
+     * 印章用的衬线字（上游 `STAMP_FONT`：明朝体 900）。
+     *
+     * 印章是整个装饰库里唯一一处**不跟歌词同字体**的字——它要的是印章的硬边，
+     * 不是歌词的圆润。两者共用图集，但各自一栏，UV 不冲突。
+     */
+    fun glyphSerif(char: String, sizePx: Double, x: Double, y: Double, rotation: Double, color: Int, alpha: Double) {
+        glyph(char, sizePx, x, y, rotation, color, alpha, serif = true)
+    }
+
+    private fun glyph(
+        char: String,
+        sizePx: Double,
+        x: Double,
+        y: Double,
+        rotation: Double,
+        color: Int,
+        alpha: Double,
+        serif: Boolean,
+    ) {
         if (alpha <= 0.004 || sizePx <= 1) return
-        val entry = glyphs.entry(char, sizePx, 0) ?: return
+        val entry = glyphs.entry(char, sizePx, 0, serif) ?: return
         val halfW = entry.cell / 2 * (sizePx / entry.px) * matrix.scale
         val halfH = halfW
         val c = Math.cos(rotation + matrix.rotation)

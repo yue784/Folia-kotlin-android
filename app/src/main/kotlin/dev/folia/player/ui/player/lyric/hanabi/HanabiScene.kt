@@ -59,6 +59,8 @@ class HanabiScene private constructor(
     private val graphicsEnabled: Boolean,
     /** tuning.glow（0..2）：烟花层的辉光强度，0 = 不挂。 */
     private val glowAmount: Double,
+    /** tuning.sparkAmount（0..2）：烟花粒子数量倍率，对齐上游 `fireworks.ts` 的 `options.amount`。 */
+    private val sparkAmount: Double,
 ) {
 
     private class BuiltShot(
@@ -144,7 +146,9 @@ class HanabiScene private constructor(
                 if (item.fireworks == null) {
                     item.fireworks = HanabiFireworks(
                         textures, min(width, height), item.palette,
-                        amount = 1.0, maxParticles = SHOT_PARTICLES,
+                        // 上游 `fireworks.ts` 用 `Math.max(0, tuning.sparkAmount)`；之前写死 1.0，
+                        // 「烟花数量」这一档调参等于没接上。
+                        amount = sparkAmount, maxParticles = SHOT_PARTICLES,
                     )
                 }
                 item.fireworks?.draw(time, item.bursts, item.launches, batch, stage.shot(item))
@@ -152,12 +156,16 @@ class HanabiScene private constructor(
             if (glowLayer != null) {
                 batch.flushNow()
                 val glowTexture = glowLayer.end(GLOW_THRESHOLD, GLOW_KNEE)
+                // 走 combine（原图 + 辉光 + 峰值压缩 + 预乘叠回），与上游 `mg/glow.ts` 挂 filter 的
+                // 结果等价：烟花层的原图与光晕在**同一次**合成里处理，超过 1 的亮部按最大通道整体缩回，
+                // 只让一小部分转白。之前这里用纯加色叠回，亮部全被硬截断成白块——颜色层次没了，
+                // 看起来就是「白花花的卡通光斑」。
                 glowLayer.composite(
                     glowTexture,
                     strength = GLOW_STRENGTH * glowAmount,
                     tint = GLOW_TINT,
                     frameBuffer = glowFbo,
-                    opaqueSource = false,
+                    opaqueSource = true,
                 )
                 batch.blend(false)
             }
@@ -504,7 +512,7 @@ class HanabiScene private constructor(
 
         private fun empty(width: Double, height: Double): HanabiScene {
             val timeline = HanabiTimeline.build(emptyList(), HanabiTimeline.Options(0.0, 0.0, height, 1.0, 1.0))
-            return HanabiScene(width, height, timeline, emptyList(), null, null, true, 0.0)
+            return HanabiScene(width, height, timeline, emptyList(), null, null, true, 0.0, 1.0)
         }
 
         @Suppress("LongParameterList")
@@ -711,7 +719,11 @@ class HanabiScene private constructor(
                 null
             }
 
-            return HanabiScene(width, height, timeline, built, ambient, unitCollage, graphicsOn, min(2.0, tuning.glow))
+            return HanabiScene(
+                width, height, timeline, built, ambient, unitCollage, graphicsOn,
+                glowAmount = min(2.0, tuning.glow),
+                sparkAmount = min(2.0, max(0.0, tuning.sparkAmount)),
+            )
         }
 
         private val emptyAnchors: List<HanabiText.Anchor> = emptyList()
