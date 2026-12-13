@@ -53,6 +53,17 @@ class MonetLyricsViewModel @Inject constructor(
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
 
+    /**
+     * 提前解析好的下一首。雾笺的排版要几十到几百毫秒，切歌那一瞬间再去解析就只能先空着；
+     * 这里只做旁路缓存，不影响当前 [state]。
+     */
+    private val prefetchedMap = object : LinkedHashMap<String, ParsedLyrics>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedLyrics>?): Boolean = size > 4
+    }
+    private val _prefetched = MutableStateFlow<Map<String, ParsedLyrics>>(emptyMap())
+    val prefetched: StateFlow<Map<String, ParsedLyrics>> = _prefetched.asStateFlow()
+    private val prefetching = mutableSetOf<String>()
+
     private var job: Job? = null
     private var loadedTrackId: String? = null
 
@@ -68,37 +79,60 @@ class MonetLyricsViewModel @Inject constructor(
         job?.cancel()
 
         job = viewModelScope.launch {
+            prefetchedMap[track.id]?.let {
+                _state.value = State.Ready(it)
+                return@launch
+            }
             _state.value = State.Loading
-
-            val values = settings.values.first()
-            val order = resolveFormatOrder(values)
-            val offsetMs = values[GLOBAL_OFFSET_KEY]?.toLongOrNull() ?: 0L
-
-            val local = withContext(Dispatchers.IO) {
-                localLyrics.resolve(track, order)
+            _state.value = when (val loaded = loadLyrics(track)) {
+                is LyricLoad.Ready -> State.Ready(loaded.lyrics)
+                is LyricLoad.None -> State.Empty(loaded.message)
             }
-            if (local != null && local.lines.isNotEmpty()) {
-                _state.value = State.Ready(assembleLocal(local, offsetMs))
-                return@launch
-            }
+        }
+    }
 
-            val song = track.toOnlineSong()
-            if (song == null) {
-                _state.value = State.Empty("本地歌曲暂无歌词")
-                return@launch
+    /** 后台预解析下一首，只成功时入缓存；失败留给真正切过去时重试。 */
+    fun prefetch(track: Track?) {
+        if (track == null || track.id == loadedTrackId) return
+        if (prefetchedMap.containsKey(track.id) || !prefetching.add(track.id)) return
+        viewModelScope.launch {
+            val loaded = runCatching { loadLyrics(track) }.getOrNull()
+            prefetching.remove(track.id)
+            if (loaded is LyricLoad.Ready) {
+                prefetchedMap[track.id] = loaded.lyrics
+                _prefetched.value = HashMap(prefetchedMap)
             }
+        }
+    }
 
-            _state.value = try {
-                val result = online.getLyrics(song)
-                val lines = result.lyrics.orEmpty()
-                when {
-                    result.isPureMusic -> State.Empty("纯音乐，无歌词")
-                    lines.isEmpty() -> State.Empty("暂无歌词")
-                    else -> State.Ready(LyricAssembler.fromTimedLines(lines, offsetMs))
-                }
-            } catch (error: Exception) {
-                State.Empty(error.message?.takeIf { it.isNotBlank() } ?: "歌词加载失败")
+    private sealed interface LyricLoad {
+        data class Ready(val lyrics: ParsedLyrics) : LyricLoad
+        data class None(val message: String) : LyricLoad
+    }
+
+    private suspend fun loadLyrics(track: Track): LyricLoad {
+        val values = settings.values.first()
+        val order = resolveFormatOrder(values)
+        val offsetMs = values[GLOBAL_OFFSET_KEY]?.toLongOrNull() ?: 0L
+
+        val local = withContext(Dispatchers.IO) {
+            localLyrics.resolve(track, order)
+        }
+        if (local != null && local.lines.isNotEmpty()) {
+            return LyricLoad.Ready(assembleLocal(local, offsetMs))
+        }
+
+        val song = track.toOnlineSong() ?: return LyricLoad.None("本地歌曲暂无歌词")
+        return try {
+            val result = online.getLyrics(song)
+            val lines = result.lyrics.orEmpty()
+            when {
+                result.isPureMusic -> LyricLoad.None("纯音乐，无歌词")
+                lines.isEmpty() -> LyricLoad.None("暂无歌词")
+                else -> LyricLoad.Ready(LyricAssembler.fromTimedLines(lines, offsetMs))
             }
+        } catch (error: Exception) {
+            LyricLoad.None(error.message?.takeIf { it.isNotBlank() } ?: "歌词加载失败")
         }
     }
 

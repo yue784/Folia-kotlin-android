@@ -173,6 +173,87 @@ fun PanelLyricsTab(
                 )
             }
 
+            LyricVisualStyle.LUMIERE -> {
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                SliderRow(
+                    label = "光强",
+                    valueText = "${(styleSettings.lumiereLightIntensity * 100).toInt()}%",
+                    value = styleSettings.lumiereLightIntensity,
+                    range = 0.4f..1.8f,
+                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_LIGHT_INTENSITY, it.toString()) },
+                )
+                SliderRow(
+                    label = "随低频变亮",
+                    valueText = "${(styleSettings.lumiereAudioResponse * 100).toInt()}%",
+                    value = styleSettings.lumiereAudioResponse,
+                    range = 0f..2f,
+                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_AUDIO_RESPONSE, it.toString()) },
+                )
+                SliderRow(
+                    label = "烟雾浓度",
+                    valueText = "${(styleSettings.lumiereFogDensity * 100).toInt()}%",
+                    value = styleSettings.lumiereFogDensity,
+                    range = 0f..1.8f,
+                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_FOG_DENSITY, it.toString()) },
+                )
+                SliderRow(
+                    label = "暗场强度",
+                    valueText = "${(styleSettings.lumiereDarkField * 100).toInt()}%",
+                    value = styleSettings.lumiereDarkField,
+                    range = 0f..1f,
+                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_DARK_FIELD, it.toString()) },
+                )
+                SliderRow(
+                    label = "主题色占比",
+                    valueText = "${(styleSettings.lumiereThemeColorMix * 100).toInt()}%",
+                    value = styleSettings.lumiereThemeColorMix,
+                    range = 0f..1f,
+                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_THEME_COLOR_MIX, it.toString()) },
+                )
+                SliderRow(
+                    label = "未唱字透明",
+                    valueText = "${(styleSettings.lumiereUnlitOpacity * 100).toInt()}%",
+                    value = styleSettings.lumiereUnlitOpacity,
+                    range = 0f..0.8f,
+                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_UNLIT_OPACITY, it.toString()) },
+                )
+                SliderRow(
+                    label = "崩解强度",
+                    valueText = "${(styleSettings.lumiereDecay * 100).toInt()}%",
+                    value = styleSettings.lumiereDecay,
+                    range = 0f..1.6f,
+                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_DECAY, it.toString()) },
+                )
+                SliderRow(
+                    label = "背景字碎片",
+                    valueText = "${(styleSettings.lumiereEcho * 100).toInt()}%",
+                    value = styleSettings.lumiereEcho,
+                    range = 0f..1.6f,
+                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_ECHO, it.toString()) },
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                ToggleRow(
+                    label = "线稿",
+                    checked = styleSettings.lumiereLineArt,
+                    onCheckedChange = { onSetting(LyricStyleKeys.LUMIERE_LINE_ART, it.toString()) },
+                )
+                ToggleRow(
+                    label = "前景散景",
+                    checked = styleSettings.lumiereFrontBokeh,
+                    onCheckedChange = { onSetting(LyricStyleKeys.LUMIERE_FRONT_BOKEH, it.toString()) },
+                )
+                ToggleRow(
+                    label = "取景框",
+                    checked = styleSettings.lumiereOverlayFrame,
+                    onCheckedChange = { onSetting(LyricStyleKeys.LUMIERE_OVERLAY_FRAME, it.toString()) },
+                )
+                ToggleRow(
+                    label = "仅显示歌词",
+                    checked = styleSettings.lumiereTextOnly,
+                    onCheckedChange = { onSetting(LyricStyleKeys.LUMIERE_TEXT_ONLY, it.toString()) },
+                )
+            }
+
             else -> Unit
         }
 
@@ -229,7 +310,8 @@ fun PanelLyricsTab(
             style == LyricVisualStyle.CADENZA ||
             style == LyricVisualStyle.CLADDAGH ||
             style == LyricVisualStyle.CAPPELLA ||
-            style == LyricVisualStyle.FUME
+            style == LyricVisualStyle.FUME ||
+            style == LyricVisualStyle.LUMIERE
         ) {
             Spacer(Modifier.height(FoliaSpacing.sm))
             Text(

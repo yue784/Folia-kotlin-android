@@ -1,14 +1,18 @@
 package dev.folia.player.ui.player.lyric
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.lyrics.ParsedLyrics
@@ -16,9 +20,13 @@ import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyrics.rememberLyricClock
 import dev.folia.player.ui.player.monet.MonetLyricsRail
+import dev.folia.player.ui.player.lyric.hanabi.HanabiLyrics
+import dev.folia.player.ui.player.lyric.lumiere.LumiereLyrics
+import dev.folia.player.ui.player.lyric.nebbia.NebbiaLyrics
 import dev.folia.player.ui.player.monet.toFontFamily
 import dev.folia.player.ui.theme.FoliaColors
 
@@ -44,9 +52,21 @@ fun LyricStage(
     intensity: AnimationIntensity,
     title: String,
     artist: String,
+    album: String = "",
     colors: FoliaColors,
     wordColors: List<WordColor> = emptyList(),
     onSeek: (Long) -> Unit = {},
+    /** 曲目 id：雾笺的版面缓存以它为种子，避免同一首歌换了个歌词对象就重排。 */
+    songKey: String = "",
+    /** 下一首（歌词已提前解析）：雾笺与花火会在后台把它也烤好，切歌瞬间直接上字。 */
+    nextSong: NextSong? = null,
+    /** 花火：整曲节拍表（毫秒），随拍烟花用；没有分析结果时为空。 */
+    beatsMs: List<Long> = emptyList(),
+    downbeatsMs: List<Long> = emptyList(),
+    /** 歌曲总时长（毫秒）：绘光的尾奏与纯音乐间奏镜头按它铺满，0 表示未知。 */
+    durationMs: Long = 0L,
+    /** 实时频谱：绘光的低频抬亮光柱。用 State 传，避免每帧把整棵歌词层重组。 */
+    realtime: State<RealtimeFrame>? = null,
     modifier: Modifier = Modifier,
 ) {
     if (style == LyricVisualStyle.MONET) {
@@ -86,6 +106,89 @@ fun LyricStage(
                         bottom = if (landscape) 16.dp else 96.dp,
                     ),
             )
+            return@BoxWithConstraints
+        }
+
+        if (style == LyricVisualStyle.NEBBIA || style == LyricVisualStyle.HANABI ||
+            style == LyricVisualStyle.LUMIERE
+        ) {
+            // 在 Box 之外取值：进入 content lambda 后隐式接收者变成 BoxScope，取不到 maxWidth/maxHeight。
+            val stageWidth = maxWidth
+            val stageHeight = maxHeight
+            // 雾笺是一整幅车窗、花火是一整片夜空：不占歌词列，不套左右留白；字幕仍按共享层叠在底部。
+            // 绘光的暗场是「主题背景色压到 6%」，所以它底下至少要铺主题背景，不能垫雾笺 / 花火的夜空蓝。
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (style == LyricVisualStyle.LUMIERE) colors.background else Color(0xFF05070A),
+                    ),
+            ) {
+                when (style) {
+                    LyricVisualStyle.NEBBIA -> NebbiaLyrics(
+                        lyrics = lyrics,
+                        positionMs = positionMs,
+                        playing = playing,
+                        visuals = visuals,
+                        title = title,
+                        artist = artist,
+                        colors = colors,
+                        wordColors = wordColors,
+                        fontScale = 1f,
+                        widthDp = stageWidth.value,
+                        heightDp = stageHeight.value,
+                        songKey = songKey,
+                        next = nextSong,
+                    )
+
+                    LyricVisualStyle.HANABI -> HanabiLyrics(
+                        lyrics = lyrics,
+                        positionMs = positionMs,
+                        playing = playing,
+                        visuals = visuals,
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        colors = colors,
+                        fontScale = 1f,
+                        songKey = songKey,
+                        next = nextSong,
+                        beatsMs = beatsMs,
+                        downbeatsMs = downbeatsMs,
+                    )
+
+                    else -> LumiereLyrics(
+                        lyrics = lyrics,
+                        songKey = songKey,
+                        positionMs = positionMs,
+                        playing = playing,
+                        colors = colors,
+                        intensity = intensity,
+                        settings = styleSettings,
+                        durationMs = durationMs,
+                        realtime = realtime,
+                    )
+                }
+                if (styleSettings.subtitleOverlayLayout != "off") {
+                    LyricSubtitleOverlay(
+                        lyrics = lyrics,
+                        clock = clock,
+                        visuals = visuals,
+                        colors = colors,
+                        fontFamily = fontFamily,
+                        widthPx = with(density) { stageWidth.toPx().toInt() },
+                        layout = styleSettings.subtitleOverlayLayout,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(
+                                start = if (landscape) 32.dp else 24.dp,
+                                end = if (landscape) 32.dp else 24.dp,
+                                bottom = if (landscape) 76.dp else 124.dp,
+                            ),
+                    )
+                }
+            }
             return@BoxWithConstraints
         }
 
@@ -264,8 +367,9 @@ fun LyricStage(
                     )
                 }
 
-                // 莫奈与静止在进入这里之前已经 return。
-                LyricVisualStyle.MONET, LyricVisualStyle.STILL -> Unit
+                // 莫奈、静止、雾笺、花火与绘光在进入这里之前已经 return。
+                LyricVisualStyle.MONET, LyricVisualStyle.STILL, LyricVisualStyle.NEBBIA,
+                LyricVisualStyle.HANABI, LyricVisualStyle.LUMIERE -> Unit
             }
         }
 

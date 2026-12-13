@@ -38,6 +38,12 @@ android {
         }
     }
 
+    androidResources {
+        // 笔顺表要 mmap（AssetManager.openFd），必须 STORED 存放；压成 deflate 就只能整读进堆。
+        // 代价是 APK 多约 0.6 MB，换来零堆分配、按字二分定位，值。
+        noCompress += "bin"
+    }
+
     packaging {
         jniLibs {
             // 压缩 so 以控制下载体积，保留 useLegacyPackaging 以维持既有安装行为。
@@ -149,6 +155,7 @@ dependencies {
     implementation(project(":domain"))
     implementation(project(":data"))
     implementation(project(":engine"))
+    implementation(project(":gl"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

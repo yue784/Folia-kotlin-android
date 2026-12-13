@@ -1,0 +1,12 @@
+雾笺笔顺数据（strokes.bin）与雨滴精灵（raindrop.png）
+
+strokes.bin 由 Folia 项目从 AnimCJK <https://github.com/parsimonhi/animCJK>（固定 commit
+99dba566b92daf45ae20d05e6c91d3f68d8619f2，graphicsJaKana.txt / graphicsZhHans.txt /
+graphicsJa.txt）改写而来：只保留每个字的笔画中线（medians），丢弃轮廓等其余字段；y 轴翻转为
+向下（y' = 900 - y，1024 方格）；删除方格外的笔画；同一个字出现在多个文件中时取先出现的。
+相对上游 JSON 只改了封装格式（紧凑二进制，坐标取整到 1024 方格），数据本身未改。
+分发遵循 Arphic Public License，原文见同目录 ARPHICPL.TXT，AnimCJK 的 COPYING 见
+ANIMCJK-COPYING.txt。
+
+raindrop.png 来自 raindrop-fx 1.0.8（MIT，Copyright (c) 2021 SardineFish），
+原文见同目录 RAINDROP-MIT.txt。用在雾笺的水珠实例化绘制。

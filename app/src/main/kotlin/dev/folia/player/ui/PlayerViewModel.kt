@@ -8,6 +8,7 @@ import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
+import dev.folia.domain.analysis.AudioFeatureRepository
 import dev.folia.domain.model.RealtimeFeatureSource
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.RepeatMode
@@ -69,12 +70,23 @@ class PlayerViewModel @Inject constructor(
     private val online: OnlineMusicFacade,
     /** 实时频谱（智能动感）：只在播放页可见时采样。 */
     private val realtime: RealtimeFeatureSource,
+    /** 曲目分析档案：花火读整曲节拍表做随拍烟花。 */
+    private val featureRepo: AudioFeatureRepository,
 ) : ViewModel() {
 
     val snapshot: StateFlow<PlaybackSnapshot> = player.snapshot
 
     /** 律动视效的输入；没在看播放页时恒为静音。 */
     val realtimeFrame: StateFlow<RealtimeFrame> = realtime.frames
+
+    /**
+     * 花火的随拍节拍表（毫秒）。按当前曲目从分析档案读，分析结果落库后自动更新；
+     * 没分析过 / 在线歌 / 空拍都发空表——花火会退化成不随拍，画面照常。
+     */
+    data class BeatGrid(val beatsMs: List<Long> = emptyList(), val downbeatsMs: List<Long> = emptyList())
+
+    private val _hanabiBeats = MutableStateFlow(BeatGrid())
+    val hanabiBeats: StateFlow<BeatGrid> = _hanabiBeats.asStateFlow()
 
     /**
      * 播放页进入/离开时调用。
@@ -160,6 +172,27 @@ class PlayerViewModel @Inject constructor(
 
     /** 每次起播 +1，用来判断「这条提示还是不是当前这次的」。 */
     private var prepareToken = 0L
+
+
+    init {
+        // 花火随拍：当前曲目的拍点落库后推给歌词层。用 flatMapLatest 语义的手动 collect，
+        // 换歌时取消上一首的观察，避免旧档案覆盖新曲。
+        var beatJob: kotlinx.coroutines.Job? = null
+        viewModelScope.launch {
+            snapshot.map { it.currentTrack?.id }.distinctUntilChanged().collect { id ->
+                beatJob?.cancel()
+                _hanabiBeats.value = BeatGrid()
+                if (id == null) return@collect
+                beatJob = launch {
+                    featureRepo.observe(id).distinctUntilChanged().collect { profile ->
+                        val dsp = profile?.dsp
+                        _hanabiBeats.value = if (dsp == null) BeatGrid() else
+                            BeatGrid(dsp.beatGridMs, dsp.downbeatsMs)
+                    }
+                }
+            }
+        }
+    }
 
     init {
         // `auto_skip_unplayable`：引擎报错时自动跳下一首（只读状态、不改播放核心）。
