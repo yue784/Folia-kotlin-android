@@ -8,6 +8,8 @@ lifecycle = "2.8.7"
 hilt = "2.60.1"
 hiltNavigationCompose = "1.2.0"
 ksp = "2.3.12"
+# vendor 自 Egloo 的 GL 底座只用到 RequiresApi / ColorInt 注解，1.7.x 是当前的稳定线。
+androidxAnnotation = "1.7.1"
 # Media3 播放栈：ExoPlayer 负责解码与输出，替换原 C++/Oboe 引擎。
 # 1.5.x 与 compileSdk 35 对齐；若日后把 compileSdk 提到 36，可一并升级到最新的 1.11.x。
 media3 = "1.5.1"
@@ -52,6 +54,7 @@ androidx-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", versi
 androidx-media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 androidx-media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+androidx-annotation = { module = "androidx.annotation:annotation", version.ref = "androidxAnnotation" }
 androidx-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 androidx-room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }

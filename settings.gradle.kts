@@ -41,6 +41,7 @@ dependencyResolutionManagement {
 rootProject.name = "folia-native"
 
 include(":app")
+include(":gl")
 include(":domain")
 include(":data")
 include(":engine")

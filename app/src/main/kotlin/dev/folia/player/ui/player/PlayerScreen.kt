@@ -100,6 +100,7 @@ import dev.folia.player.ui.player.monet.MonetBackdrop
 import dev.folia.player.ui.player.monet.MonetCoverCard
 import dev.folia.player.ui.player.monet.rememberCustomBackground
 import dev.folia.player.ui.player.lyric.LyricStage
+import dev.folia.player.ui.player.lyric.NextSong
 import dev.folia.player.ui.player.monet.MonetLyricsViewModel
 import dev.folia.player.ui.player.monet.rememberMonetCover
 import dev.folia.domain.model.PlaybackStatus
@@ -141,6 +142,7 @@ fun PlayerScreen(
     val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
     val sleepDeadline by viewModel.sleepDeadline.collectAsStateWithLifecycle()
+    val hanabiBeats by viewModel.hanabiBeats.collectAsStateWithLifecycle()
     val scanning by viewModel.scanning.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
     // 智能动感：实时频谱。默认开；关闭后连采样都不做（音频线程零额外开销）。
@@ -343,6 +345,24 @@ fun PlayerScreen(
     val monetVisuals = remember(settings) { MonetVisuals.fromSettings(settings) }
     // 歌词样式：莫奈 / 流光 / 静止 / 倾诉。样式自己的调参在 LyricStyleSettings。
     val lyricStyle = remember(settings) { LyricVisualStyle.fromKey(settings[LyricStyleKeys.STYLE]) }
+
+    // 雾笺与花火的版面要几十到几百毫秒：下一首的歌词先解析好，程序 / 版面再提前烤好，
+    // 混合过渡切过去时就不用先空一屏等排版。
+    val nextTrack = remember(queue, track) {
+        val i = if (track == null) -1 else queue.indexOfFirst { it.id == track.id }
+        if (i >= 0 && i + 1 < queue.size) queue[i + 1] else null
+    }
+    val prefetchedLyrics by monetLyricsViewModel.prefetched.collectAsStateWithLifecycle()
+    LaunchedEffect(nextTrack?.id, lyricStyle) {
+        if ((lyricStyle == LyricVisualStyle.NEBBIA || lyricStyle == LyricVisualStyle.HANABI) && nextTrack != null) {
+            monetLyricsViewModel.prefetch(nextTrack)
+        }
+    }
+    val nextSong = remember(nextTrack, prefetchedLyrics) {
+        val nt = nextTrack
+        val ly = nt?.let { prefetchedLyrics[it.id] }
+        if (nt != null && ly != null) NextSong(nt.id, ly, nt.title, nt.artist, nt.album) else null
+    }
     val lyricStyleSettings = remember(settings) { LyricStyleSettings.fromSettings(settings) }
 
     // 控制页静音：静音前记住原音量，取消静音时还原（sonnet `toggleMute` 同语义）。
@@ -427,9 +447,14 @@ fun PlayerScreen(
                     intensity = activeTheme.animationIntensity,
                     title = track?.title.orEmpty(),
                     artist = track?.artist.orEmpty(),
+                    album = track?.album.orEmpty(),
                     colors = FoliaTheme.colors,
                     wordColors = activeTheme.wordColors,
                     onSeek = { viewModel.seekTo(it) },
+                    songKey = track?.id.orEmpty(),
+                    nextSong = nextSong,
+                    beatsMs = hanabiBeats.beatsMs,
+                    downbeatsMs = hanabiBeats.downbeatsMs,
                     modifier = Modifier.fillMaxSize(),
                 )
                 // 频谱条是莫奈版式的一部分，其余样式不挂——它们要的是整幅画面。

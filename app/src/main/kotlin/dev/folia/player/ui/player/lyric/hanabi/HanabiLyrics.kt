@@ -1,0 +1,182 @@
+package dev.folia.player.ui.player.lyric.hanabi
+
+import android.graphics.Typeface
+import android.util.Log
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.hanabi.HanabiColor
+import dev.folia.domain.lyrics.hanabi.HanabiProgram
+import dev.folia.domain.lyrics.hanabi.HanabiProgramCompiler
+import dev.folia.domain.lyrics.hanabi.HanabiTuning
+import dev.folia.domain.lyrics.hanabi.toHanabiLines
+import dev.folia.player.integration.RunLog
+import dev.folia.player.ui.player.lyric.NextSong
+import dev.folia.player.ui.player.monet.toFontFamily
+import dev.folia.player.ui.theme.FoliaColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * 花火（hanabi）的 Compose 外壳：一个 GLES 3.0 视图铺满整幅，字幕由 [LyricStage] 另叠。
+ *
+ * 换歌、换主题、拖进度都只推给视图，不重建 GL 上下文。程序（段落 / 镜头 / 事件）在后台线程
+ * 编译好再交给渲染器——渲染器按段落建场景、按镜头备字形，一帧只做一件贵的事，
+ * 所以进播放页立刻就有夜空与烟花，不会先黑一屏。
+ */
+@Composable
+fun HanabiLyrics(
+    lyrics: ParsedLyrics?,
+    songKey: String,
+    next: NextSong?,
+    positionMs: Long,
+    playing: Boolean,
+    visuals: dev.folia.domain.model.MonetVisuals,
+    title: String,
+    artist: String,
+    album: String,
+    colors: FoliaColors,
+    fontScale: Float,
+    beatsMs: List<Long> = emptyList(),
+    downbeatsMs: List<Long> = emptyList(),
+    modifier: Modifier = Modifier,
+) {
+    val fontFamily = visuals.lyricFontStyle.toFontFamily()
+    val resolver = LocalFontFamilyResolver.current
+    val typeface = remember(fontFamily) {
+        runCatching {
+            resolver.resolve(fontFamily, FontWeight(600), FontStyle.Normal).value as? Typeface ?: Typeface.DEFAULT_BOLD
+        }.getOrElse { Typeface.DEFAULT_BOLD }
+    }
+    val theme = remember(colors) { themeColorsOf(colors) }
+    // 调参：本版先按上游默认值出画面（设置面板尚未逐项接入），重建时整份换掉。
+    val tuning = remember { HanabiTuning() }
+
+    var view by remember { mutableStateOf<HanabiView?>(null) }
+    var prepared by remember { mutableStateOf<HanabiPrepared?>(null) }
+
+    // 编译只需要歌、配色、字体这些「内容」参数——排版与画布尺寸由渲染器在 GL 线程按
+    // onSurfaceChanged 的真值来做。这里不再掺一份 Compose 侧的 dp→px 尺寸，
+    // 也就没有「两份尺寸对不上导致整幅不画」的可能，进播放页更是第一帧就开始编译。
+    LaunchedEffect(lyrics, songKey, title, artist, album, typeface, theme, tuning, fontScale, beatsMs, downbeatsMs) {
+        val source = lyrics ?: EMPTY_LYRICS
+        // 先把旧程序撤掉，避免用上一首的段落硬画一帧。
+        prepared = null
+        view?.prepared = null
+        val seed = seedOf(songKey, title, artist)
+        val built = withContext(Dispatchers.Default) {
+            try {
+                val program = HanabiProgramCache.get(seed, source)
+                HanabiPrepared(
+                    program = program,
+                    theme = theme,
+                    tuning = tuning,
+                    title = title.trim(),
+                    artist = artist.trim(),
+                    album = album.trim(),
+                    fontScale = fontScale.toDouble(),
+                    typeface = typeface,
+                    beatsMs = beatsMs,
+                    downbeatsMs = downbeatsMs,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                // 编译失败会让整幅只剩夜空；留一条日志，否则这种问题只能靠猜。
+                Log.e("HanabiLyrics", "程序编译失败：$title / ${source.lines.size} 行", t)
+                RunLog.e("Hanabi", "程序编译失败：${source.lines.size} 行", t)
+                null
+            }
+        }
+        prepared = built
+        view?.prepared = built
+        if (built != null) {
+            RunLog.i("Hanabi", "程序就绪：${built.program.paragraphs.size} 段，${source.lines.size} 行")
+        }
+    }
+
+    // 下一首：只填程序缓存，不参与当前画面。切歌时 get 直接命中，省掉编译的那一下。
+    LaunchedEffect(next?.songKey) {
+        val n = next ?: return@LaunchedEffect
+        withContext(Dispatchers.Default) {
+            try {
+                HanabiProgramCache.get(seedOf(n.songKey, n.title, n.artist), n.lyrics)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Log.w("HanabiLyrics", "下一首预编译失败", t)
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            HanabiView(ctx).also {
+                view = it
+                prepared?.let { p -> it.prepared = p }
+            }
+        },
+        update = { v ->
+            v.update(positionMs, playing)
+            prepared?.let { v.prepared = it }
+        },
+        modifier = modifier.fillMaxSize(),
+    )
+}
+
+/**
+ * 一个程序的缓存键：曲目 id（没有时用标题 + 歌手）+ 歌词指纹。
+ *
+ * 歌词指纹必须进 key，否则「歌词还没加载出来的纯间奏程序」会挡住「歌词到齐后的完整程序」。
+ */
+private fun seedOf(songKey: String, title: String, artist: String): String =
+    if (songKey.isNotEmpty()) songKey else "${title.trim()}\u0000${artist.trim()}"
+
+/** 没有歌词（加载中 / 纯音乐 / 加载失败）时也编译：整首都是间奏镜头，夜空照常放烟花。 */
+private val EMPTY_LYRICS = ParsedLyrics(emptyList(), isWordByWord = false)
+
+/**
+ * 编译好的程序（段落 / 镜头 / 事件）按歌曲缓存：切歌回来、拖进度都不必重算。
+ * 只存 [HanabiProgram]——它不含任何 GL 资源，可以跨线程传。
+ */
+private object HanabiProgramCache {
+
+    private const val CAPACITY = 4
+    private val entries = object : LinkedHashMap<String, HanabiProgram>(CAPACITY, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, HanabiProgram>?): Boolean =
+            size > CAPACITY
+    }
+
+    fun get(seed: String, lyrics: ParsedLyrics): HanabiProgram {
+        val key = "$seed|${lyrics.hashCode()}"
+        synchronized(entries) { entries[key]?.let { return it } }
+        // 编译放在锁外：几毫秒的纯计算，别让并发的预编译互相等。
+        val program = HanabiProgramCompiler.compile(
+            lines = lyrics.lines.toHanabiLines(),
+            seed = seed,
+        )
+        synchronized(entries) { entries[key] = program }
+        return program
+    }
+}
+
+/** 主题 → 花火的四种颜色（纯数据，与 Compose 解耦）。 */
+private fun themeColorsOf(colors: FoliaColors): HanabiColor.ThemeColors = HanabiColor.ThemeColors(
+    primary = colors.primary.toArgb(),
+    accent = colors.accent.toArgb(),
+    secondary = colors.secondary.toArgb(),
+    background = colors.background.toArgb(),
+)
+

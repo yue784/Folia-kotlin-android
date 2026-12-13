@@ -100,4 +100,64 @@ class LyricParsersTest {
         assertEquals(3000L, parsed.lines[0].endMs)
         assertEquals(2, parsed.lines[0].words.size)
     }
+
+    /** Apple 的 TTML 几乎只给 span 写 begin：结束时间必须由下一个字 / 行尾补出来。 */
+    @Test
+    fun `ttml span without end infers end from next span`() {
+        val ttml = """
+            <tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+              <p begin="1s" end="4s">
+                <span begin="1s">人们</span><span begin="2s">都在</span><span begin="3s">沉醉</span>
+              </p>
+            </div></body></tt>
+        """.trimIndent()
+        val line = LyricParsers.parse(ttml, LyricFormat.TTML).lines.single()
+        assertEquals(4000L, line.endMs)
+        assertEquals(listOf(2000L, 3000L, 4000L), line.words.map { it.endMs })
+        // 每个字都要有非零窗口，否则逐字高亮只闪一下。
+        val timeline = LyricGraphemeTiming.buildLineGraphemeTimeline(line)
+        assertTrue(timeline.all { it.endMs > it.startMs })
+    }
+
+    @Test
+    fun `ttml paragraph without end infers end from next paragraph`() {
+        val ttml = """
+            <tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+              <p begin="1s"><span begin="1s">人们</span><span begin="2s">沉醉</span></p>
+              <p begin="5s"><span begin="5s">下一句</span></p>
+            </div></body></tt>
+        """.trimIndent()
+        val parsed = LyricParsers.parse(ttml, LyricFormat.TTML)
+        assertEquals(5000L, parsed.lines[0].endMs)
+        assertEquals(2000L, parsed.lines[0].words[0].endMs)
+        assertEquals(5000L, parsed.lines[0].words[1].endMs)
+    }
+
+    /** 只有一个 <p>、且没写 end：行尾跟着最后一个字走，不要凭空多停 5 秒。 */
+    @Test
+    fun `ttml single paragraph without end uses last span end`() {
+        val ttml = """
+            <tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+              <p begin="1s"><span begin="1s" end="1.8s">人们</span><span begin="2s" end="3.2s">沉醉</span></p>
+            </div></body></tt>
+        """.trimIndent()
+        val line = LyricParsers.parse(ttml, LyricFormat.TTML).lines.single()
+        assertEquals(3200L, line.endMs)
+    }
+
+    /** 同一个 <p> 里混了翻译时，逐字对不上正文就退回整行均分，不能把时间轴切歪。 */
+    @Test
+    fun `ttml words not matching text fall back to even timing`() {
+        val ttml = """
+            <tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+              <p begin="1s" end="3s">原文<span begin="2s">译文</span></p>
+            </div></body></tt>
+        """.trimIndent()
+        val line = LyricParsers.parse(ttml, LyricFormat.TTML).lines.single()
+        assertEquals("原文译文", line.text)
+        // 词表只覆盖到后半句，对不上正文 → 整行四字均分。
+        assertEquals(4, line.words.size)
+        assertTrue(line.words.all { it.endMs > it.startMs })
+        assertTrue(line.words.last().endMs >= 2500L)
+    }
 }

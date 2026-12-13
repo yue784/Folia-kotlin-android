@@ -41,6 +41,12 @@ enum class LyricVisualStyle(val key: String, val label: String, val hint: String
     /** 时计：表盘齿轮 + 沿弧线排布的歌词，换行棘轮式转动（上游 `pendolo`）。 */
     PENDOLO("pendolo", "时计", "表盘齿轮，弧线排词"),
 
+    /** 雾笺：雨夜车窗，歌词按笔顺一笔一笔写在起雾的玻璃上（上游 `nebbia`，GLES 3.0）。 */
+    NEBBIA("nebbia", "雾笺", "雨夜车窗，手写歌词起雾"),
+
+    /** 花火：夜空里放烟花，歌词逐字炸开成色带，MG 装饰件跟着字跑（上游 `hanabi`，GLES 3.0）。 */
+    HANABI("hanabi", "花火", "夜空烟花，逐字炸开"),
+
     ;
 
     companion object {
