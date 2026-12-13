@@ -152,7 +152,15 @@ class LumiereSceneGl(
             heightPx = heightPx.toDouble(),
             lines = paragraph.lines,
             heroPx = lead.heroSize * heightPx,
-            region = lead.region,
+            // 上游 `scene.ts` 的窗口区域是 `cx * aspect / w * aspect`：光位里的 region 以
+            // **高度** 为单位（画框 band 也是），而画布横向要按宽高比铺开。
+            // 漏掉这一步时，横屏（aspect≈2.2）文字区只剩左侧 1/aspect 宽——整块字挤在左边。
+            region = dev.folia.domain.lyrics.lumiere.Region(
+                cx = lead.region.cx * aspect,
+                cy = lead.region.cy,
+                w = lead.region.w * aspect,
+                h = lead.region.h,
+            ),
             typography = lead.typography,
             typographyOfLine = lumiereTypographyOfLine(
                 shots.mapIndexed { index, shot -> dev.folia.domain.lyrics.lumiere.LumiereLayoutShot(LumiereCatalog.profileOf(shot.kind), shotLines[index]) },
