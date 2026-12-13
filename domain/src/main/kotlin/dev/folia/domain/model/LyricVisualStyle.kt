@@ -7,8 +7,8 @@ package dev.folia.domain.model
  * 第一批是**纯 Compose 文本**五种：`monet`（已有）、`classic`、`still`、`tilt`、`partita`。
  * 第二批是纯 Canvas / 离屏文本实现的五种：`cadenza`（心象）、`claddagh`（回环）、
  * `cappella`（群唱）、`fume`（浮名）、`pendolo`（时计，取上游 Canvas2D 回退路径）。
- * 上游剩下的 diorama、hanabi、lumiere、machi、metaphor、nebbia、sonnet、tempera
- * 依赖 WebGL / 3D / Pixi 滤镜，不在本批。
+ * 上游剩下的 diorama、machi、metaphor、sonnet、tempera 依赖 WebGL 3D / Pixi 滤镜，
+ * 尚未移植。
  */
 enum class LyricVisualStyle(val key: String, val label: String, val hint: String) {
     /** 莫奈：左侧歌词列 + 左上曲目块，逐字点亮 + 脉冲（本仓库既有实现）。 */
@@ -47,6 +47,12 @@ enum class LyricVisualStyle(val key: String, val label: String, val hint: String
     /** 花火：夜空里放烟花，歌词逐字炸开成色带，MG 装饰件跟着字跑（上游 `hanabi`，GLES 3.0）。 */
     HANABI("hanabi", "花火", "夜空烟花，逐字炸开"),
 
+    /**
+     * 绘光：体积光柱穿过烟雾，歌词落在光束里，唱到哪个字就被哪束光照亮
+     * （上游 `lumiere`，GLES 3.0 双组 bloom + 全屏光场 pass）。
+     */
+    LUMIERE("lumiere", "绘光", "光柱穿雾，逐字被照亮"),
+
     ;
 
     companion object {
@@ -78,6 +84,22 @@ object LyricStyleKeys {
     const val PARTITA_STAGGER_MIN = "partita_stagger_min"
     const val PARTITA_STAGGER_MAX = "partita_stagger_max"
     const val PARTITA_AVOID_OVERLAP = "partita_avoid_overlap"
+
+    // ---- lumiere（上游 `lumiere_tuning`）----
+    const val LUMIERE_LIGHT_INTENSITY = "lumiere_light_intensity"
+    const val LUMIERE_AUDIO_RESPONSE = "lumiere_audio_response"
+    const val LUMIERE_FOG_DENSITY = "lumiere_fog_density"
+    const val LUMIERE_DARK_FIELD = "lumiere_dark_field"
+    const val LUMIERE_BLOOM = "lumiere_bloom"
+    const val LUMIERE_TEXT_BLOOM = "lumiere_text_bloom"
+    const val LUMIERE_UNLIT_OPACITY = "lumiere_unlit_opacity"
+    const val LUMIERE_DECAY = "lumiere_decay"
+    const val LUMIERE_ECHO = "lumiere_echo"
+    const val LUMIERE_LINE_ART = "lumiere_line_art"
+    const val LUMIERE_FRONT_BOKEH = "lumiere_front_bokeh"
+    const val LUMIERE_OVERLAY_FRAME = "lumiere_overlay_frame"
+    const val LUMIERE_TEXT_ONLY = "lumiere_text_only"
+    const val LUMIERE_THEME_COLOR_MIX = "lumiere_theme_color_mix"
 
     /** 底部共享字幕的档位（上游 `subtitleOverlayLayout`），默认 `translation`。 */
     const val SUBTITLE_OVERLAY_LAYOUT = "subtitle_overlay_layout"
@@ -127,6 +149,36 @@ data class LyricStyleSettings(
     /** 打开后块与块之间按词的旋转包围盒补间距（上游 `avoidOverlap`，默认关）。 */
     val partitaAvoidOverlap: Boolean = false,
 
+    // ---- lumiere ----
+    /** 光强倍率（上游默认 1）。 */
+    val lumiereLightIntensity: Float = 1f,
+    /** 光束随低频变亮的程度（1 = 低频打满时亮 15%，0 = 不随音乐变）。 */
+    val lumiereAudioResponse: Float = 1f,
+    /** 烟雾浓度倍率。 */
+    val lumiereFogDensity: Float = 1f,
+    /** 暗场强度 0..1（浅色主题保底 0.94）。 */
+    val lumiereDarkField: Float = 0.75f,
+    /** 图形组 bloom 强度倍率。 */
+    val lumiereBloom: Float = 1f,
+    /** 文字组 bloom 强度倍率。 */
+    val lumiereTextBloom: Float = 1f,
+    /** 未唱字的不透明度。 */
+    val lumiereUnlitOpacity: Float = 0.22f,
+    /** 崩解强度倍率（0 = 字一直待在排版位置上）。 */
+    val lumiereDecay: Float = 1f,
+    /** 背景歌词（巨大碎片字）的亮度倍率（0 = 关）。 */
+    val lumiereEcho: Float = 1f,
+    /** 线稿。 */
+    val lumiereLineArt: Boolean = true,
+    /** 前景散景。 */
+    val lumiereFrontBokeh: Boolean = true,
+    /** 画框装饰（四角、刻度与对位十字）。 */
+    val lumiereOverlayFrame: Boolean = true,
+    /** 仅显示歌词文字：只画字与字上的效果。 */
+    val lumiereTextOnly: Boolean = false,
+    /** 主题色占比 0..1：0 = 香槟金光，越高光色越接近强调色、字色越接近主色 / 次色。 */
+    val lumiereThemeColorMix: Float = 0.3f,
+
     /** 底部共享字幕的档位字符串（见 `SubtitleLayout`），默认 `translation`。 */
     val subtitleOverlayLayout: String = "translation",
 ) {
@@ -138,6 +190,8 @@ data class LyricStyleSettings(
             fun flag(key: String, fallback: Boolean) = settings[key]?.let { it == "true" } ?: fallback
             fun range(key: String, fallback: Float) =
                 settings[key]?.toFloatOrNull()?.coerceIn(0f, 2f) ?: fallback
+            fun rangeIn(key: String, fallback: Float, min: Float, max: Float) =
+                settings[key]?.toFloatOrNull()?.coerceIn(min, max) ?: fallback
             return LyricStyleSettings(
                 classicWordRotation = flag(LyricStyleKeys.CLASSIC_WORD_ROTATION, base.classicWordRotation),
                 classicBreathingFloat = range(
@@ -171,6 +225,40 @@ data class LyricStyleSettings(
                 partitaAvoidOverlap = flag(
                     LyricStyleKeys.PARTITA_AVOID_OVERLAP,
                     base.partitaAvoidOverlap,
+                ),
+                lumiereLightIntensity = rangeIn(
+                    LyricStyleKeys.LUMIERE_LIGHT_INTENSITY,
+                    base.lumiereLightIntensity,
+                    0.4f,
+                    1.8f,
+                ),
+                lumiereAudioResponse = range(LyricStyleKeys.LUMIERE_AUDIO_RESPONSE, base.lumiereAudioResponse),
+                lumiereFogDensity = range(LyricStyleKeys.LUMIERE_FOG_DENSITY, base.lumiereFogDensity),
+                lumiereDarkField = rangeIn(
+                    LyricStyleKeys.LUMIERE_DARK_FIELD,
+                    base.lumiereDarkField,
+                    0f,
+                    1f,
+                ),
+                lumiereBloom = rangeIn(LyricStyleKeys.LUMIERE_BLOOM, base.lumiereBloom, 0f, 2f),
+                lumiereTextBloom = rangeIn(LyricStyleKeys.LUMIERE_TEXT_BLOOM, base.lumiereTextBloom, 0f, 2f),
+                lumiereUnlitOpacity = rangeIn(
+                    LyricStyleKeys.LUMIERE_UNLIT_OPACITY,
+                    base.lumiereUnlitOpacity,
+                    0f,
+                    0.8f,
+                ),
+                lumiereDecay = rangeIn(LyricStyleKeys.LUMIERE_DECAY, base.lumiereDecay, 0f, 1.6f),
+                lumiereEcho = rangeIn(LyricStyleKeys.LUMIERE_ECHO, base.lumiereEcho, 0f, 1.6f),
+                lumiereLineArt = flag(LyricStyleKeys.LUMIERE_LINE_ART, base.lumiereLineArt),
+                lumiereFrontBokeh = flag(LyricStyleKeys.LUMIERE_FRONT_BOKEH, base.lumiereFrontBokeh),
+                lumiereOverlayFrame = flag(LyricStyleKeys.LUMIERE_OVERLAY_FRAME, base.lumiereOverlayFrame),
+                lumiereTextOnly = flag(LyricStyleKeys.LUMIERE_TEXT_ONLY, base.lumiereTextOnly),
+                lumiereThemeColorMix = rangeIn(
+                    LyricStyleKeys.LUMIERE_THEME_COLOR_MIX,
+                    base.lumiereThemeColorMix,
+                    0f,
+                    1f,
                 ),
                 subtitleOverlayLayout = settings[LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT]
                     ?.takeIf { it.isNotBlank() } ?: base.subtitleOverlayLayout,

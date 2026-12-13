@@ -87,10 +87,15 @@ class GlFullscreenPass(fragmentShader: String) {
 
     private companion object {
         /** 全屏三角形：三个顶点直接由顶点序号算出，覆盖 (-1,-1)..(1,1)。 */
+        // 全屏三角形：三个顶点交出 (0,0) (2,0) (0,2)，屏幕内插值正好覆盖 0..1。
+        // 不能用 `gl_VertexID << 1` / `& 2` 那套写法——GLSL ES 3.00 没有位运算符
+        // （3.10 才加入），部分驱动会放过，真机按 3.00 严格判定直接编译失败。
         const val VERTEX_SHADER = """#version 300 es
 out vec2 vUv;
 void main() {
-    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    float x = gl_VertexID == 1 ? 2.0 : 0.0;
+    float y = gl_VertexID == 2 ? 2.0 : 0.0;
+    vec2 p = vec2(x, y);
     vUv = p;
     gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }

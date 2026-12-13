@@ -347,14 +347,16 @@ fun PlayerScreen(
     val lyricStyle = remember(settings) { LyricVisualStyle.fromKey(settings[LyricStyleKeys.STYLE]) }
 
     // 雾笺与花火的版面要几十到几百毫秒：下一首的歌词先解析好，程序 / 版面再提前烤好，
-    // 混合过渡切过去时就不用先空一屏等排版。
+    // 混合过渡切过去时就不用先空一屏等排版。绘光的程序编译便宜，但歌词同样要提前到。
     val nextTrack = remember(queue, track) {
         val i = if (track == null) -1 else queue.indexOfFirst { it.id == track.id }
         if (i >= 0 && i + 1 < queue.size) queue[i + 1] else null
     }
     val prefetchedLyrics by monetLyricsViewModel.prefetched.collectAsStateWithLifecycle()
     LaunchedEffect(nextTrack?.id, lyricStyle) {
-        if ((lyricStyle == LyricVisualStyle.NEBBIA || lyricStyle == LyricVisualStyle.HANABI) && nextTrack != null) {
+        val staged = lyricStyle == LyricVisualStyle.NEBBIA || lyricStyle == LyricVisualStyle.HANABI ||
+            lyricStyle == LyricVisualStyle.LUMIERE
+        if (staged && nextTrack != null) {
             monetLyricsViewModel.prefetch(nextTrack)
         }
     }
@@ -455,6 +457,8 @@ fun PlayerScreen(
                     nextSong = nextSong,
                     beatsMs = hanabiBeats.beatsMs,
                     downbeatsMs = hanabiBeats.downbeatsMs,
+                    durationMs = track?.durationMs ?: 0L,
+                    realtime = realtimeFrames,
                     modifier = Modifier.fillMaxSize(),
                 )
                 // 频谱条是莫奈版式的一部分，其余样式不挂——它们要的是整幅画面。
