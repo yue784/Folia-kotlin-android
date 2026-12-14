@@ -176,16 +176,12 @@ internal fun CladdaghLyrics(
         drawCladdaghAxis(cx * densityScale, cy * densityScale, densityScale, 90f - tiltDeg, baseColor)
 
         // 活动行的逐字状态（`CladdaghRingLine.tsx:283-326`，renderBaseIndex 即当前行）：
-        // renderEnd 用 renderHints.renderEndTime（含退场窗口），再延续到下一行 start-340ms，
-        // 器乐段整环继续缓慢漂移。
+        // renderEnd 用 renderHints.renderEndTime（含退场窗口），**不**再延续到下一行起点。
+        // 上游把间奏交给独立的 `"......"` 行；把它并进上一行会让环在整段间奏里继续慢转，
+        // 观感就是「间奏越长，歌词动画越拖」。本端没有间奏行，就该在行尾停住。
         val activeIdx = index.coerceIn(0, lines.size - 1)
-        val activeLine = lines[activeIdx]
         val activePer = perLine[activeIdx]
-        val activeNext = lines.getOrNull(activeIdx + 1)
-        val activeRenderEnd = max(
-            activePer.hints.renderEndMs,
-            activeNext?.startMs?.minus(340L) ?: (activeLine.endMs + 10_000L),
-        )
+        val activeRenderEnd = activePer.hints.renderEndMs
         val activeWordOffset = claddaghWordOffset(activePer.angles, activePer.timeline, now, activeRenderEnd)
         val activeProgress = claddaghPlaybackProgress(activePer.timeline, now, activeRenderEnd)
         // backOrbitFollow（`BACK_ORBIT_FOLLOW_RATIO = 0.52`）：随活动行播放进度推进的轨道跟随。
@@ -205,11 +201,7 @@ internal fun CladdaghLyrics(
             // wordOffset 组合（`CladdaghRingLine.tsx:300-326`）：已过行只保留自己的
             // 完成偏移；当前行与未来行再叠加活动行偏移 ×0.28（BACK_FOLLOW_RATIO）与
             // 轨道跟随，随 spring 转角渐入（backFollowFactor）避免跳变。
-            val next = lines.getOrNull(li + 1)
-            val ownRenderEnd = max(
-                per.hints.renderEndMs,
-                next?.startMs?.minus(340L) ?: (line.endMs + 10_000L),
-            )
+            val ownRenderEnd = per.hints.renderEndMs
             var wordOffset = claddaghWordOffset(angles, per.timeline, now, ownRenderEnd)
             if (li >= index) {
                 val backFollow = if (li > index) 1f else lineDiff.coerceIn(0f, 1f)

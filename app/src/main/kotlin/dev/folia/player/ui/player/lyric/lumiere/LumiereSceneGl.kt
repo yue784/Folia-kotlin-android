@@ -29,8 +29,10 @@ import dev.folia.domain.lyrics.lumiere.resolveBeams
 import dev.folia.domain.lyrics.lumiere.resolveLumiereLeadShot
 import dev.folia.gl.GlFlexBatch
 import dev.folia.gl.GlTextAtlas
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * 一个场景单元（一个段落里的连续镜头）的画面。移植自上游 `lumiere/scene.ts`。
@@ -301,6 +303,35 @@ class LumiereSceneGl(
             fogScale = tuning.fogDensity * (1 + boost * 0.5) * (1 + 0.2 * min(1.0, power) * response),
             glareScale = intensity * tuning.lightIntensity * (1 + boost * 1.5 + ignite),
         )
+    }
+
+    private val cameraAffineBuffer = FloatArray(6)
+
+    /**
+     * 当前帧的舞台变换（上游 `scene.ts:398-402` 把整个 stage 容器套一个 pivot/pos/scale/rotation）。
+     *
+     * 光场着色器自己做逆变换，精灵批则用这个正变换：两者必须同源，否则「雾在动、字不动」。
+     */
+    fun cameraAffine(): FloatArray {
+        val camera = frame?.camera ?: run {
+            cameraAffineBuffer.fill(0f)
+            cameraAffineBuffer[0] = 1f
+            cameraAffineBuffer[3] = 1f
+            return cameraAffineBuffer
+        }
+        val c = cos(camera.rotation)
+        val s = sin(camera.rotation)
+        val a = camera.scale * c
+        val b = camera.scale * s
+        val cc = -camera.scale * s
+        val d = camera.scale * c
+        cameraAffineBuffer[0] = a.toFloat()
+        cameraAffineBuffer[1] = b.toFloat()
+        cameraAffineBuffer[2] = cc.toFloat()
+        cameraAffineBuffer[3] = d.toFloat()
+        cameraAffineBuffer[4] = (camera.x - (camera.pivotX * a + camera.pivotY * cc)).toFloat()
+        cameraAffineBuffer[5] = (camera.y - (camera.pivotX * b + camera.pivotY * d)).toFloat()
+        return cameraAffineBuffer
     }
 
     /** 光场（单独一个全屏 pass，不经过精灵批）。 */

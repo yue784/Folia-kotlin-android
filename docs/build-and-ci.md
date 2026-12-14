@@ -104,3 +104,61 @@ Caused by: java.io.IOException: Server returned HTTP response code: 429
 - R8 + 资源压缩必须开：`material-icons-extended` 有约 1.1 万个图标类，本应用只用 51 个。
 - WebView 的 JS 桥（`LxScriptRuntime.Bridge`）由 R8 从 JS 侧调用，静态分析认不出来，`proguard-rules.pro` 里有对应的 `-keep`；改桥方法名时别把规则删了。
 - Release 缺省用 debug 签名也只是「能安装」，正式分发要在仓库 secrets 配 keystore。
+
+---
+
+## 5. 本机（ARM64 手机 proot）构建环境
+
+本仓库可以在无 Root 的 Android 手机 Ubuntu（arm64 proot）里构建，但与常规 x86_64 桌面不同：
+Android SDK 自带的 `aapt2` / `zipalign` 是 **x86_64 ELF**，arm64 不能直接执行。本机验证通过的做法：
+
+```bash
+# 1) JDK 17（Android Gradle Plugin 9 要求；JDK 20+ 会因 toolchain 解析失败中断）
+sudo apt-get install -y openjdk-17-jdk-headless
+
+# 2) SDK：直接用 Google 的组件包（sdkmanager 在本机偶发清单下载失败，可绕过）
+#    platform-35_r02.zip / build-tools_r36_linux.zip / platform-tools_r37.0.4-linux.zip
+#    解压到 $ANDROID_HOME/{platforms/android-35, build-tools/36.0.0, platform-tools}
+
+# 3) x86_64 运行库给 qemu（libc6 / libgcc-s1 / libstdc++6），解到 /opt/x86root 并补 merged-usr 链接
+dpkg --add-architecture amd64
+apt-get download libc6:amd64 libgcc-s1:amd64 libstdc++6:amd64
+for f in *.deb; do dpkg-deb -x "$f" /opt/x86root; done
+ln -sfn usr/lib /opt/x86root/lib; ln -sfn usr/lib64 /opt/x86root/lib64
+
+# 4) aapt2 包装脚本（名字必须以 aapt2 结尾，AGP 会检查）
+mkdir -p toolchain toolchain-bin
+cp $ANDROID_HOME/build-tools/36.0.0/aapt2 toolchain/aapt2-real
+cat > toolchain-bin/aapt2 <<'SH'
+#!/bin/sh
+exec /usr/bin/qemu-x86_64-static -L /opt/x86root /path/to/toolchain/aapt2-real "$@"
+SH
+chmod +x toolchain-bin/aapt2
+```
+
+构建时传入 override（`$ANDROID_HOME` 为 SDK 路径，`repo` 为该仓库根）：
+
+```bash
+./gradlew :app:assembleDebug \
+  -Dorg.gradle.jvmargs="-Xmx2g -Dfile.encoding=UTF-8" \
+  -Dkotlin.compiler.execution.strategy=in-process \
+  -Pandroid.aapt2FromMavenOverride="$repo/toolchain-bin/aapt2"
+```
+
+注意：
+
+- 内存较小时把 `-Xmx2g` 调低、加 `--no-parallel --max-workers=2`；`org.gradle.jvmargs` 在
+  `gradle.properties` 里是 3g，命令行 `-D` 可覆盖。
+- `:app:generateDebugRFile` / `assembleDebug` 会经过 qemu 跑 aapt2，首次比桌面慢数倍，属正常。
+- 若 `sdkmanager` 报 `IO exception while downloading manifest`，直接下组件 zip 即可；许可证用
+  `yes | sdkmanager --licenses` 一次接受。
+- 签名：`keystore.properties`（仓库根，已 gitignore）或环境变量 `FOLIA_KEYSTORE_*`；
+  找不到时 release 回退 debug 签名。**不要**把 keystore 与密码提交进仓库。
+
+验证环境的最小命令：
+
+```bash
+./gradlew :domain:test
+./gradlew :app:compileDebugKotlin
+./gradlew :app:assembleDebug
+```

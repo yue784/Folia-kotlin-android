@@ -53,7 +53,14 @@ class GlFlexBatch(private val maxQuads: Int = 4096) {
         whiteTexture = makeWhite()
     }
 
-    fun begin(width: Int, height: Int) {
+    /**
+     * 开始一帧。
+     *
+     * [affine] 是可选的二维世界变换 `[a, b, c, d, tx, ty]`（列主序的 2×3）：
+     * `x' = a*x + c*y + tx`，`y' = b*x + d*y + ty`。绘光的镜头变换就挂在这里，
+     * 这样字、线稿、浮尘、爆闪、散景与光场用的是同一个相机，而不是只有光在动。
+     */
+    fun begin(width: Int, height: Int, affine: FloatArray? = null) {
         check(!released) { "GlFlexBatch 已释放" }
         drawing = true
         count = 0
@@ -61,7 +68,11 @@ class GlFlexBatch(private val maxQuads: Int = 4096) {
         additive = false
         alpha = 1f
         buffer.clear()
-        ortho(width.toFloat(), height.toFloat(), mvp)
+        if (affine == null) {
+            ortho(width.toFloat(), height.toFloat(), mvp)
+        } else {
+            orthoAffine(width.toFloat(), height.toFloat(), affine, mvp)
+        }
     }
 
     fun end() {
@@ -360,6 +371,27 @@ class GlFlexBatch(private val maxQuads: Int = 4096) {
     }
 
     private companion object {
+        /** `投影(ortho) × 二维仿射`，一步算出最终 MVP。 */
+        fun orthoAffine(width: Float, height: Float, affine: FloatArray, out: FloatArray) {
+            val w = if (width > 0) width else 1f
+            val h = if (height > 0) height else 1f
+            val a = affine[0]
+            val b = affine[1]
+            val c = affine[2]
+            val d = affine[3]
+            val tx = affine[4]
+            val ty = affine[5]
+            out.fill(0f)
+            out[0] = 2f / w * a
+            out[1] = -2f / h * b
+            out[4] = 2f / w * c
+            out[5] = -2f / h * d
+            out[10] = 1f
+            out[12] = 2f / w * tx - 1f
+            out[13] = -2f / h * ty + 1f
+            out[15] = 1f
+        }
+
         fun ortho(width: Float, height: Float, out: FloatArray) {
             val w = if (width > 0) width else 1f
             val h = if (height > 0) height else 1f

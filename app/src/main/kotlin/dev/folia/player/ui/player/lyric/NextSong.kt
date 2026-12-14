@@ -14,4 +14,6 @@ class NextSong(
     val title: String,
     val artist: String,
     val album: String,
+    /** 歌曲时长（毫秒）：绘光的程序按它铺尾奏镜头，预编译时必须有同一份值才能命中缓存。 */
+    val durationMs: Long = 0L,
 )

@@ -140,18 +140,79 @@ class OnlineMusicRepository : OnlineMusicFacade {
         return copy(items = filled)
     }
 
+    /**
+     * 歌词：先取歌曲所属平台，取不到再跨源回退。
+     *
+     * 上游有独立的歌词源链与自动匹配（`sourcePriority.ts` / `autoMatchBestLyric.ts`）；
+     * 本端至少要做到「主源失败时，用同名同歌手的候选去其他平台再取一次」，
+     * 否则 QQ / Navidrome 这类不提供歌词的来源会永远显示暂无歌词。
+     *
+     * 回退只在主源**没有歌词**时发生；纯音乐标记直接返回，不去别的平台找一首同名歌。
+     */
     override suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult {
-        val provider = OnlineProviderRegistry.forSong(song) ?: throw OnlineProviderError(
+        val primary = OnlineProviderRegistry.forSong(song) ?: throw OnlineProviderError(
             code = OnlineErrorCode.UNAVAILABLE,
             message = "未注册的平台：${song.sourceRef.providerId}",
             providerId = song.sourceRef.providerId,
         )
-        val lyrics = provider.lyrics ?: throw OnlineProviderError(
-            code = OnlineErrorCode.UNSUPPORTED,
-            message = "${provider.displayName} 不提供歌词",
-            providerId = provider.id,
-        )
-        return lyrics.getLyrics(song)
+        val primaryLyrics = primary.lyrics
+        val first = runCatching { primaryLyrics?.getLyrics(song) }.getOrNull()
+        if (first?.isPureMusic == true) return first
+        first?.let { if (!it.lyrics.isNullOrEmpty()) return it }
+
+        val query = listOf(song.name, song.artists.firstOrNull()?.name.orEmpty())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (query.isBlank()) return first ?: OnlineLyricsResult()
+
+        for (candidate in OnlineProviderRegistry.list()) {
+            if (candidate.id == primary.id) continue
+            val search = candidate.search ?: continue
+            val lyrics = candidate.lyrics ?: continue
+            if (!candidate.isReadyForUse) continue
+            val matches = runCatching { search.searchSongs(query, FALLBACK_SEARCH_LIMIT, 0).items }
+                .getOrNull()
+                .orEmpty()
+            val best = matches
+                .map { it to lyricMatchScore(song, it) }
+                .filter { it.second >= FALLBACK_SCORE_THRESHOLD }
+                .maxByOrNull { it.second }
+                ?.first
+                ?: continue
+            val result = runCatching { lyrics.getLyrics(best) }.getOrNull() ?: continue
+            if (!result.lyrics.isNullOrEmpty()) {
+                return result.copy(sourceProviderId = candidate.id)
+            }
+        }
+        return first ?: OnlineLyricsResult()
+    }
+
+    /**
+     * 同名同歌手的粗匹配（0..1）：标题完全一致 0.6，包含 0.4；
+     * 歌手名出现在候选里再 +0.4。低于 0.7 不接受，避免把翻唱/同名片当成歌词。
+     */
+    private fun lyricMatchScore(target: OnlineSong, candidate: OnlineSong): Double {
+        val want = normalizeLyricText(target.name)
+        val got = normalizeLyricText(candidate.name)
+        if (want.isBlank() || got.isBlank()) return 0.0
+        var score = when {
+            want == got -> 0.6
+            got.contains(want) || want.contains(got) -> 0.4
+            else -> 0.0
+        }
+        if (score == 0.0) return 0.0
+        val artist = normalizeLyricText(target.artists.firstOrNull()?.name.orEmpty())
+        val candidateArtists = candidate.artists.joinToString(" ") { normalizeLyricText(it.name) }
+        if (artist.isNotBlank() && candidateArtists.contains(artist)) score += 0.4
+        return score
+    }
+
+    private fun normalizeLyricText(value: String): String =
+        value.lowercase().replace(Regex("[\\s\\p{Punct}·・]+"), "")
+
+    private companion object {
+        const val FALLBACK_SEARCH_LIMIT = 5
+        const val FALLBACK_SCORE_THRESHOLD = 0.7
     }
 
     override suspend fun setLiked(providerId: String, mediaId: String, liked: Boolean) {

@@ -602,7 +602,7 @@ class HanabiScene private constructor(
                         height = height,
                         regionWidth = region.w * width,
                         regionHeight = region.h * height,
-                        spec = shot.profile.text.copy(heroSize = shot.profile.text.heroSize * fontScale),
+                        spec = shot.profile.text.copy(heroSize = shot.profile.text.heroSize),
                         palette = palette,
                         line = shot.line,
                         seed = "$seed:${shot.id}:text",

@@ -60,6 +60,21 @@ object SemanticLayout {
     }
 
     /**
+     * 用调用方给的分词结果（例如 Android ICU 的 `BreakIterator`）生成排版单元。
+     *
+     * 上游商籁的 `segmentLyricWords` 就是 ICU 词粒度；桌面 JVM 的 BreakIterator 不分中文，
+     * 调用方拿不到多段时会退回自己的分段。返回 null 表示分词结果与逐词时间对不上。
+     */
+    fun buildSegmentedUnits(line: ParsedLyricLine, segmentTexts: List<String>): List<LyricLayoutUnit>? {
+        if (line.words.isEmpty()) return null
+        val segments = segmentTexts.map { text ->
+            Segment(text, text.any { it.isLetterOrDigit() })
+        }
+        val mapped = mapSegmentsToWords(segments, line.words) ?: return null
+        return applyStickyPunctuation(mapped)
+    }
+
+    /**
      * 上游 `buildPostLyricLayoutUnits(line, { semantic, sticky })`。
      *
      * 顺序是刻意的：先按语义合词，再贴标点。反过来的话标点会先粘到错误的词上。
