@@ -36,6 +36,17 @@ import dev.folia.domain.model.MonetKeys
 import dev.folia.domain.model.TiltColorScheme
 import dev.folia.domain.model.MonetLyricFontStyle
 import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.TemperaStyleCodec
+import dev.folia.domain.lyrics.tempera.TemperaColorMode
+import dev.folia.domain.lyrics.tempera.TemperaLayerImage
+import dev.folia.domain.lyrics.tempera.TemperaLayerImageAlign
+import dev.folia.domain.lyrics.tempera.TemperaLayerImageDepth
+import dev.folia.domain.lyrics.tempera.TemperaLayerImageVerticalAlign
+import dev.folia.player.ui.player.lyric.tempera.TemperaImageStore
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import dev.folia.player.ui.kit.FoliaSegmented
 import dev.folia.player.ui.kit.FoliaSlider
 import dev.folia.player.ui.kit.FoliaTextButton
@@ -254,6 +265,297 @@ fun PanelLyricsTab(
                 )
             }
 
+            LyricVisualStyle.TEMPERA -> {
+                val ctx = LocalContext.current
+                val scope = rememberCoroutineScope()
+                val images = styleSettings.temperaLayerImages
+                fun setImages(next: List<TemperaLayerImage>) {
+                    onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGES, TemperaStyleCodec.encodeLayerImages(next))
+                }
+                val tPickImage = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument(),
+                ) { uri ->
+                    if (uri != null) {
+                        val id = "img_${System.currentTimeMillis()}"
+                        val name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "图片"
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                TemperaImageStore.importFromUri(ctx, uri, id)
+                            }
+                            if (ok) {
+                                val next = images + TemperaLayerImage(id = id, name = name)
+                                setImages(next)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                Text(
+                    text = "图片池（${images.size}/16）",
+                    color = colors.primary,
+                    fontSize = FoliaType.row,
+                )
+                images.forEach { image ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = image.name,
+                                color = colors.primary,
+                                fontSize = FoliaType.row,
+                                modifier = Modifier.weight(1f),
+                            )
+                            FoliaTextButton(
+                                text = "移除",
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) { TemperaImageStore.delete(ctx, image.id) }
+                                    setImages(images.filter { it.id != image.id })
+                                },
+                                color = colors.textSecondary,
+                            )
+                        }
+                        FoliaSegmented(
+                            options = TemperaLayerImageAlign.entries,
+                            selected = image.align,
+                            onSelect = { align ->
+                                setImages(images.map { if (it.id == image.id) it.copy(align = align) else it })
+                            },
+                            label = { align ->
+                                when (align) {
+                                    TemperaLayerImageAlign.LEFT -> "左"
+                                    TemperaLayerImageAlign.CENTER -> "中"
+                                    TemperaLayerImageAlign.RIGHT -> "右"
+                                    TemperaLayerImageAlign.FREE -> "自由"
+                                }
+                            },
+                        )
+                        FoliaSegmented(
+                            options = TemperaLayerImageVerticalAlign.entries,
+                            selected = image.verticalAlign,
+                            onSelect = { v ->
+                                setImages(images.map { if (it.id == image.id) it.copy(verticalAlign = v) else it })
+                            },
+                            label = { v ->
+                                when (v) {
+                                    TemperaLayerImageVerticalAlign.TOP -> "上"
+                                    TemperaLayerImageVerticalAlign.CENTER -> "中"
+                                    TemperaLayerImageVerticalAlign.BOTTOM -> "下"
+                                    TemperaLayerImageVerticalAlign.FREE -> "自由"
+                                }
+                            },
+                        )
+                        SliderRow(
+                            label = "图片大小",
+                            valueText = String.format("%.2f", image.scale),
+                            value = image.scale,
+                            range = 0.05f..2f,
+                            onCommit = { value ->
+                                setImages(images.map { if (it.id == image.id) it.copy(scale = value) else it })
+                            },
+                        )
+                        SliderRow(
+                            label = "图片不透明度",
+                            valueText = "${(image.opacity * 100).toInt()}%",
+                            value = image.opacity,
+                            range = 0f..1f,
+                            onCommit = { value ->
+                                setImages(images.map { if (it.id == image.id) it.copy(opacity = value) else it })
+                            },
+                        )
+                    }
+                }
+                if (images.size < 16) {
+                    Row {
+                        FoliaTextButton(
+                            text = "添加图片",
+                            onClick = { tPickImage.launch(arrayOf("image/*")) },
+                            color = colors.accent,
+                        )
+                    }
+                }
+                FoliaSegmented(
+                    options = TemperaLayerImageDepth.entries,
+                    selected = styleSettings.temperaLayerImageDepth,
+                    onSelect = { depth ->
+                        onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGE_DEPTH, depth.key)
+                    },
+                    label = { depth -> if (depth == TemperaLayerImageDepth.BACK) "后景" else "前景" },
+                )
+                SliderRow(
+                    label = "图片出现频率",
+                    valueText = "${(styleSettings.temperaLayerImageFrequency * 100).toInt()}%",
+                    value = styleSettings.temperaLayerImageFrequency,
+                    range = 0f..1f,
+                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGE_FREQUENCY, it.toString()) },
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                SliderRow(
+                    label = "纹理分辨率",
+                    valueText = String.format("%.2f×", styleSettings.temperaTextureResolution),
+                    value = styleSettings.temperaTextureResolution,
+                    range = 0.5f..4f,
+                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_TEXTURE_RESOLUTION, it.toString()) },
+                )
+                Text(
+                    text = "分辨率与抗锯齿覆盖",
+                    color = colors.primary,
+                    fontSize = FoliaType.row,
+                )
+                FoliaSegmented(
+                    options = listOf("global", "0.5", "0.75", "1", "1.5", "2"),
+                    selected = styleSettings.temperaRenderScale,
+                    onSelect = { onSetting(LyricStyleKeys.TEMPERA_RENDER_SCALE, it) },
+                    label = { if (it == "global") "跟随全局" else "${it}×" },
+                )
+                FoliaSegmented(
+                    options = listOf("global", "on", "off"),
+                    selected = styleSettings.temperaRenderAntialias,
+                    onSelect = { onSetting(LyricStyleKeys.TEMPERA_RENDER_ANTIALIAS, it) },
+                    label = { when (it) {
+                        "on" -> "抗锯齿开"
+                        "off" -> "抗锯齿关"
+                        else -> "跟随全局"
+                    } },
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                SliderRow(
+                    label = "运镜强度",
+                    valueText = String.format("%.2f", styleSettings.temperaCameraIntensity),
+                    value = styleSettings.temperaCameraIntensity,
+                    range = 0f..2f,
+                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_CAMERA_INTENSITY, it.toString()) },
+                )
+                SliderRow(
+                    label = "字形动势",
+                    valueText = String.format("%.2f", styleSettings.temperaGlyphMotion),
+                    value = styleSettings.temperaGlyphMotion,
+                    range = 0f..2f,
+                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_GLYPH_MOTION, it.toString()) },
+                )
+                SliderRow(
+                    label = "字形停顿拉伸",
+                    valueText = String.format("%.2f", styleSettings.temperaGlyphSettleStretch),
+                    value = styleSettings.temperaGlyphSettleStretch,
+                    range = 0f..1f,
+                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_GLYPH_SETTLE_STRETCH, it.toString()) },
+                )
+                Text(
+                    text = "墨染奥行",
+                    color = colors.primary,
+                    fontSize = FoliaType.row,
+                )
+                SliderRow(
+                    label = "景深",
+                    valueText = String.format("%.2f", styleSettings.temperaDepthOfField),
+                    value = styleSettings.temperaDepthOfField,
+                    range = 0f..2f,
+                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_DEPTH_OF_FIELD, it.toString()) },
+                )
+                SliderRow(
+                    label = "镜头位移",
+                    valueText = String.format("%.2f", styleSettings.temperaDepthPan),
+                    value = styleSettings.temperaDepthPan,
+                    range = 0f..2f,
+                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_DEPTH_PAN, it.toString()) },
+                )
+                SliderRow(
+                    label = "字形远近",
+                    valueText = String.format("%.2f", styleSettings.temperaGlyphDepth),
+                    value = styleSettings.temperaGlyphDepth,
+                    range = 0f..2f,
+                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_GLYPH_DEPTH, it.toString()) },
+                )
+                FoliaSegmented(
+                    options = TemperaColorMode.entries,
+                    selected = styleSettings.temperaColorMode,
+                    onSelect = { mode -> onSetting(LyricStyleKeys.TEMPERA_COLOR_MODE, mode.key) },
+                    label = { it.label },
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                ToggleRow(
+                    label = "后处理",
+                    checked = styleSettings.temperaPostProcessEnabled,
+                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_ENABLED, it.toString()) },
+                )
+                if (styleSettings.temperaPostProcessEnabled) {
+                    ToggleRow(
+                        label = "后处理纹理压缩",
+                        checked = styleSettings.temperaPostProcessTextureCompression,
+                        onCheckedChange = {
+                            onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_TEXTURE_COMPRESSION, it.toString())
+                        },
+                    )
+                    SliderRow(
+                        label = "颗粒",
+                        valueText = String.format("%.2f", styleSettings.temperaPostProcessGrain),
+                        value = styleSettings.temperaPostProcessGrain,
+                        range = 0f..1f,
+                        onCommit = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_GRAIN, it.toString()) },
+                    )
+                    SliderRow(
+                        label = "对比度",
+                        valueText = String.format("%.2f", styleSettings.temperaPostProcessContrast),
+                        value = styleSettings.temperaPostProcessContrast,
+                        range = 0f..1f,
+                        onCommit = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_CONTRAST, it.toString()) },
+                    )
+                    SliderRow(
+                        label = "色散",
+                        valueText = String.format("%.2f", styleSettings.temperaPostProcessRgbShift),
+                        value = styleSettings.temperaPostProcessRgbShift,
+                        range = 0f..1f,
+                        onCommit = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_RGB_SHIFT, it.toString()) },
+                    )
+                    SliderRow(
+                        label = "暗角",
+                        valueText = String.format("%.2f", styleSettings.temperaPostProcessVignette),
+                        value = styleSettings.temperaPostProcessVignette,
+                        range = 0f..2f,
+                        onCommit = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_VIGNETTE, it.toString()) },
+                    )
+                    SliderRow(
+                        label = "镜头畸变",
+                        valueText = String.format("%.2f", styleSettings.temperaPostProcessLensDistortion),
+                        value = styleSettings.temperaPostProcessLensDistortion,
+                        range = 0f..2f,
+                        onCommit = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_LENS_DISTORTION, it.toString()) },
+                    )
+                }
+                ToggleRow(
+                    label = "整行歌词",
+                    checked = styleSettings.temperaWholeLineLyrics,
+                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_WHOLE_LINE_LYRICS, it.toString()) },
+                )
+                ToggleRow(
+                    label = "色块构图",
+                    checked = styleSettings.temperaShowBlocks,
+                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_SHOW_BLOCKS, it.toString()) },
+                )
+                ToggleRow(
+                    label = "装饰碎片",
+                    checked = styleSettings.temperaShowDecor,
+                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_SHOW_DECOR, it.toString()) },
+                )
+                ToggleRow(
+                    label = "四角角标",
+                    checked = styleSettings.temperaShowCornerMarks,
+                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_SHOW_CORNER_MARKS, it.toString()) },
+                )
+                ToggleRow(
+                    label = "文字反色",
+                    checked = styleSettings.temperaTextInversion,
+                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_TEXT_INVERSION, it.toString()) },
+                )
+                ToggleRow(
+                    label = "段落转场",
+                    checked = styleSettings.temperaEnableTransitions,
+                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_ENABLE_TRANSITIONS, it.toString()) },
+                )
+            }
+
             else -> Unit
         }
 
@@ -312,7 +614,8 @@ fun PanelLyricsTab(
             style == LyricVisualStyle.CAPPELLA ||
             style == LyricVisualStyle.FUME ||
             style == LyricVisualStyle.LUMIERE ||
-            style == LyricVisualStyle.SONNET
+            style == LyricVisualStyle.SONNET ||
+            style == LyricVisualStyle.TEMPERA
         ) {
             Spacer(Modifier.height(FoliaSpacing.sm))
             Text(
@@ -482,6 +785,32 @@ fun PanelLyricsTab(
                     onSetting(MonetKeys.BACKGROUND_DRIFT_STRENGTH, MonetVisuals.DEFAULT.backgroundDriftStrength.toString())
                     onSetting(MonetKeys.BACKGROUND_STREAKS, "true")
                     onSetting(MonetKeys.SHOW_AUDIO_VISUALIZATION, "true")
+                    onSetting(LyricStyleKeys.TEMPERA_RENDER_SCALE, "global")
+                    onSetting(LyricStyleKeys.TEMPERA_RENDER_ANTIALIAS, "global")
+                    onSetting(LyricStyleKeys.TEMPERA_CAMERA_INTENSITY, "1")
+                    onSetting(LyricStyleKeys.TEMPERA_GLYPH_MOTION, "1")
+                    onSetting(LyricStyleKeys.TEMPERA_WHOLE_LINE_LYRICS, "false")
+                    onSetting(LyricStyleKeys.TEMPERA_GLYPH_SETTLE_STRETCH, "0.5")
+                    onSetting(LyricStyleKeys.TEMPERA_DEPTH_OF_FIELD, "1")
+                    onSetting(LyricStyleKeys.TEMPERA_DEPTH_PAN, "1")
+                    onSetting(LyricStyleKeys.TEMPERA_GLYPH_DEPTH, "1")
+                    onSetting(LyricStyleKeys.TEMPERA_COLOR_MODE, "duo")
+                    onSetting(LyricStyleKeys.TEMPERA_SHOW_BLOCKS, "true")
+                    onSetting(LyricStyleKeys.TEMPERA_SHOW_DECOR, "true")
+                    onSetting(LyricStyleKeys.TEMPERA_SHOW_CORNER_MARKS, "true")
+                    onSetting(LyricStyleKeys.TEMPERA_TEXT_INVERSION, "true")
+                    onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGES, "")
+                    onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGE_DEPTH, "back")
+                    onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGE_FREQUENCY, "0.6")
+                    onSetting(LyricStyleKeys.TEMPERA_ENABLE_TRANSITIONS, "true")
+                    onSetting(LyricStyleKeys.TEMPERA_TEXTURE_RESOLUTION, "1.5")
+                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_ENABLED, "true")
+                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_TEXTURE_COMPRESSION, "false")
+                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_GRAIN, "0.2")
+                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_CONTRAST, "0")
+                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_RGB_SHIFT, "0")
+                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_VIGNETTE, "0.85")
+                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_LENS_DISTORTION, "0.3")
                 },
                 color = colors.textSecondary,
             )

@@ -8,8 +8,8 @@ import java.util.Properties
  * 每次发版只改下面三个数字；versionCode 会自动严格递增（只要版本号语义递增）。
  */
 val versionMajor = 0
-val versionMinor = 1
-val versionPatch = 3
+val versionMinor = 2
+val versionPatch = 0
 val appVersionName = "$versionMajor.$versionMinor.$versionPatch"
 val appVersionCode = versionMajor * 10000 + versionMinor * 100 + versionPatch
 

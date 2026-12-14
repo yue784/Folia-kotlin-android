@@ -1,5 +1,16 @@
 package dev.folia.domain.model
 
+import dev.folia.domain.lyrics.tempera.TemperaColorMode
+import dev.folia.domain.lyrics.tempera.TemperaLayerImage
+import dev.folia.domain.lyrics.tempera.TemperaLayerImageAlign
+import dev.folia.domain.lyrics.tempera.TemperaLayerImageDepth
+import dev.folia.domain.lyrics.tempera.TemperaLayerImageVerticalAlign
+import dev.folia.domain.lyrics.tempera.TemperaRenderOverride
+import dev.folia.domain.lyrics.tempera.TemperaTuning
+import dev.folia.domain.lyrics.tempera.TEMPERA_MAX_LAYER_IMAGES
+import java.net.URLDecoder
+import java.net.URLEncoder
+
 /**
  * 播放页歌词样式。id 与上游 `src/types/visualizerModes.ts` 的 mode 字符串一致，
  * 设置里存 id，跨端配置可以对得上。
@@ -59,6 +70,13 @@ enum class LyricVisualStyle(val key: String, val label: String, val hint: String
      */
     SONNET("sonnet", "商籁", "海报排版，镜头推近"),
 
+    /**
+     * 凝彩：色块构图导演 —— 每段歌词按种子确定性切分成若干镜头，
+     * 每个镜头从 121 种构图里挑一种拼贴色块/网点/排线/文字，歌词逐字入场；
+     * 支持墨染奥行（鼓点墨斑 + 景深视差）与电影后处理（上游 `tempera`，GLES 3.0）。
+     */
+    TEMPERA("tempera", "凝彩", "色块构图，逐字拼贴"),
+
     ;
 
     companion object {
@@ -107,8 +125,109 @@ object LyricStyleKeys {
     const val LUMIERE_TEXT_ONLY = "lumiere_text_only"
     const val LUMIERE_THEME_COLOR_MIX = "lumiere_theme_color_mix"
 
+    // ---- tempera（上游 `tempera_tuning` 的扁平化键）----
+    const val TEMPERA_RENDER_SCALE = "tempera_render_scale"
+    const val TEMPERA_RENDER_ANTIALIAS = "tempera_render_antialias"
+    const val TEMPERA_CAMERA_INTENSITY = "tempera_camera_intensity"
+    const val TEMPERA_GLYPH_MOTION = "tempera_glyph_motion"
+    const val TEMPERA_WHOLE_LINE_LYRICS = "tempera_whole_line_lyrics"
+    const val TEMPERA_GLYPH_SETTLE_STRETCH = "tempera_glyph_settle_stretch"
+    const val TEMPERA_DEPTH_OF_FIELD = "tempera_depth_of_field"
+    const val TEMPERA_DEPTH_PAN = "tempera_depth_pan"
+    const val TEMPERA_GLYPH_DEPTH = "tempera_glyph_depth"
+    const val TEMPERA_COLOR_MODE = "tempera_color_mode"
+    const val TEMPERA_SHOW_BLOCKS = "tempera_show_blocks"
+    const val TEMPERA_SHOW_DECOR = "tempera_show_decor"
+    const val TEMPERA_SHOW_CORNER_MARKS = "tempera_show_corner_marks"
+    const val TEMPERA_TEXT_INVERSION = "tempera_text_inversion"
+    const val TEMPERA_LAYER_IMAGES = "tempera_layer_images"
+    const val TEMPERA_LAYER_IMAGE_DEPTH = "tempera_layer_image_depth"
+    const val TEMPERA_LAYER_IMAGE_FREQUENCY = "tempera_layer_image_frequency"
+    const val TEMPERA_ENABLE_TRANSITIONS = "tempera_enable_transitions"
+    const val TEMPERA_TEXTURE_RESOLUTION = "tempera_texture_resolution"
+    const val TEMPERA_POST_PROCESS_ENABLED = "tempera_post_process_enabled"
+    const val TEMPERA_POST_PROCESS_TEXTURE_COMPRESSION = "tempera_post_process_texture_compression"
+    const val TEMPERA_POST_PROCESS_GRAIN = "tempera_post_process_grain"
+    const val TEMPERA_POST_PROCESS_CONTRAST = "tempera_post_process_contrast"
+    const val TEMPERA_POST_PROCESS_RGB_SHIFT = "tempera_post_process_rgb_shift"
+    const val TEMPERA_POST_PROCESS_VIGNETTE = "tempera_post_process_vignette"
+    const val TEMPERA_POST_PROCESS_LENS_DISTORTION = "tempera_post_process_lens_distortion"
+
     /** 底部共享字幕的档位（上游 `subtitleOverlayLayout`），默认 `translation`。 */
     const val SUBTITLE_OVERLAY_LAYOUT = "subtitle_overlay_layout"
+}
+
+/**
+ * 凝彩图片池（`TEMPERA_LAYER_IMAGES`）的字符串编解码。
+ *
+ * 上游把图片池存成 JSON 数组；本端 domain 不依赖 JSON 库，用
+ * 「URL 编码字段 + `|` 分隔字段 + `\n` 分隔条目」的等价格式，
+ * 字段顺序固定为 `id|name|align|verticalAlign|scale|opacity`。
+ * 解析规则与上游 `sanitizeLayerImages` 对齐：非法条目丢弃、id 为空的丢弃、
+ * 枚举回退默认值、数值夹范围、最多 16 项。
+ */
+object TemperaStyleCodec {
+
+    private val RENDER_SCALES = setOf(0.5f, 0.75f, 1f, 1.5f, 2f)
+
+    fun encodeLayerImages(images: List<TemperaLayerImage>): String =
+        images.take(TEMPERA_MAX_LAYER_IMAGES).joinToString("\n") { image ->
+            listOf(
+                URLEncoder.encode(image.id, "UTF-8"),
+                URLEncoder.encode(image.name, "UTF-8"),
+                image.align.key,
+                image.verticalAlign.key,
+                image.scale.toString(),
+                image.opacity.toString(),
+            ).joinToString("|")
+        }
+
+    fun decodeLayerImages(raw: String?): List<TemperaLayerImage> {
+        if (raw.isNullOrEmpty()) return emptyList()
+        val result = ArrayList<TemperaLayerImage>()
+        for (entry in raw.split('\n')) {
+            if (result.size >= TEMPERA_MAX_LAYER_IMAGES) break
+            val parts = entry.split('|')
+            if (parts.size < 6) continue
+            val id = runCatching { URLDecoder.decode(parts[0], "UTF-8") }.getOrNull().orEmpty()
+            if (id.isEmpty()) continue
+            val name = runCatching { URLDecoder.decode(parts[1], "UTF-8") }.getOrNull()?.takeIf { it.isNotEmpty() } ?: id
+            val align = TemperaLayerImageAlign.fromKey(parts[2])
+            val verticalAlign = TemperaLayerImageVerticalAlign.fromKey(parts[3])
+            val scale = parts[4].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0.05f, 2f) ?: 0.7f
+            val opacity = parts[5].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
+            result += TemperaLayerImage(
+                id = id,
+                name = name,
+                align = align,
+                verticalAlign = verticalAlign,
+                scale = scale,
+                opacity = opacity,
+            )
+        }
+        return result
+    }
+
+    /** 对应上游 `normalizeLyricRenderOverride` 的 scale 字段。 */
+    fun normalizeRenderScale(raw: String?): String =
+        if (raw != null && raw.toFloatOrNull()?.let { value -> RENDER_SCALES.any { it == value } } == true) {
+            raw.toFloatOrNull()!!.let { value ->
+                when (value) {
+                    0.5f -> "0.5"
+                    0.75f -> "0.75"
+                    1f -> "1"
+                    1.5f -> "1.5"
+                    2f -> "2"
+                    else -> "global"
+                }
+            }
+        } else {
+            "global"
+        }
+
+    /** 对应上游 `normalizeLyricRenderOverride` 的 antialias 字段（只接受 on/off）。 */
+    fun normalizeRenderAntialias(raw: String?): String =
+        if (raw == "on" || raw == "off") raw else "global"
 }
 
 /** tilt 的四种配色（上游 `TiltColorScheme`），取值与上游一致。 */
@@ -185,19 +304,87 @@ data class LyricStyleSettings(
     /** 主题色占比 0..1：0 = 香槟金光，越高光色越接近强调色、字色越接近主色 / 次色。 */
     val lumiereThemeColorMix: Float = 0.3f,
 
+    // ---- tempera（默认值逐项取自上游 `DEFAULT_TEMPERA_TUNING`）----
+    val temperaRenderScale: String = "global",
+    val temperaRenderAntialias: String = "global",
+    val temperaCameraIntensity: Float = 1f,
+    val temperaGlyphMotion: Float = 1f,
+    val temperaWholeLineLyrics: Boolean = false,
+    val temperaGlyphSettleStretch: Float = 0.5f,
+    val temperaDepthOfField: Float = 1f,
+    val temperaDepthPan: Float = 1f,
+    val temperaGlyphDepth: Float = 1f,
+    val temperaColorMode: TemperaColorMode = TemperaColorMode.DUO,
+    val temperaShowBlocks: Boolean = true,
+    val temperaShowDecor: Boolean = true,
+    val temperaShowCornerMarks: Boolean = true,
+    val temperaTextInversion: Boolean = true,
+    val temperaLayerImages: List<TemperaLayerImage> = emptyList(),
+    val temperaLayerImageDepth: TemperaLayerImageDepth = TemperaLayerImageDepth.BACK,
+    val temperaLayerImageFrequency: Float = 0.6f,
+    val temperaEnableTransitions: Boolean = true,
+    val temperaTextureResolution: Float = 1.5f,
+    val temperaPostProcessEnabled: Boolean = true,
+    val temperaPostProcessTextureCompression: Boolean = false,
+    val temperaPostProcessGrain: Float = 0.2f,
+    val temperaPostProcessContrast: Float = 0f,
+    val temperaPostProcessRgbShift: Float = 0f,
+    val temperaPostProcessVignette: Float = 0.85f,
+    val temperaPostProcessLensDistortion: Float = 0.3f,
+
     /** 底部共享字幕的档位字符串（见 `SubtitleLayout`），默认 `translation`。 */
     val subtitleOverlayLayout: String = "translation",
 ) {
+    /** 转成凝彩渲染用的 [TemperaTuning]。 */
+    fun toTemperaTuning(): TemperaTuning = TemperaTuning(
+        render = TemperaRenderOverride(
+            scale = temperaRenderScale,
+            antialias = temperaRenderAntialias,
+        ),
+        cameraIntensity = temperaCameraIntensity,
+        glyphMotion = temperaGlyphMotion,
+        wholeLineLyrics = temperaWholeLineLyrics,
+        glyphSettleStretch = temperaGlyphSettleStretch,
+        depthOfField = temperaDepthOfField,
+        depthPan = temperaDepthPan,
+        glyphDepth = temperaGlyphDepth,
+        colorMode = temperaColorMode,
+        showBlocks = temperaShowBlocks,
+        showDecor = temperaShowDecor,
+        showCornerMarks = temperaShowCornerMarks,
+        textInversion = temperaTextInversion,
+        layerImages = temperaLayerImages,
+        layerImageDepth = temperaLayerImageDepth,
+        layerImageFrequency = temperaLayerImageFrequency,
+        enableTransitions = temperaEnableTransitions,
+        textureResolution = temperaTextureResolution,
+        postProcessEnabled = temperaPostProcessEnabled,
+        postProcessTextureCompression = temperaPostProcessTextureCompression,
+        postProcessGrain = temperaPostProcessGrain,
+        postProcessContrast = temperaPostProcessContrast,
+        postProcessRgbShift = temperaPostProcessRgbShift,
+        postProcessVignette = temperaPostProcessVignette,
+        postProcessLensDistortion = temperaPostProcessLensDistortion,
+    )
+
     companion object {
         val DEFAULT = LyricStyleSettings()
 
         fun fromSettings(settings: Map<String, String>): LyricStyleSettings {
             val base = DEFAULT
-            fun flag(key: String, fallback: Boolean) = settings[key]?.let { it == "true" } ?: fallback
-            fun range(key: String, fallback: Float) =
-                settings[key]?.toFloatOrNull()?.coerceIn(0f, 2f) ?: fallback
+            fun flag(key: String, fallback: Boolean) = when (settings[key]) {
+                "true" -> true
+                "false" -> false
+                else -> fallback
+            }
+            fun boolOr(key: String, fallback: Boolean) = flag(key, fallback)
+            fun numberOr(key: String, fallback: Float, min: Float, max: Float): Float {
+                val value = settings[key]?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() } ?: return fallback
+                return value.coerceIn(min, max)
+            }
+            fun range(key: String, fallback: Float) = numberOr(key, fallback, 0f, 2f)
             fun rangeIn(key: String, fallback: Float, min: Float, max: Float) =
-                settings[key]?.toFloatOrNull()?.coerceIn(min, max) ?: fallback
+                numberOr(key, fallback, min, max)
             return LyricStyleSettings(
                 classicWordRotation = flag(LyricStyleKeys.CLASSIC_WORD_ROTATION, base.classicWordRotation),
                 classicBreathingFloat = range(
@@ -265,6 +452,100 @@ data class LyricStyleSettings(
                     base.lumiereThemeColorMix,
                     0f,
                     1f,
+                ),
+                temperaRenderScale = TemperaStyleCodec.normalizeRenderScale(settings[LyricStyleKeys.TEMPERA_RENDER_SCALE]),
+                temperaRenderAntialias = TemperaStyleCodec.normalizeRenderAntialias(
+                    settings[LyricStyleKeys.TEMPERA_RENDER_ANTIALIAS],
+                ),
+                temperaCameraIntensity = range(
+                    LyricStyleKeys.TEMPERA_CAMERA_INTENSITY,
+                    base.temperaCameraIntensity,
+                ),
+                temperaGlyphMotion = range(LyricStyleKeys.TEMPERA_GLYPH_MOTION, base.temperaGlyphMotion),
+                temperaWholeLineLyrics = boolOr(
+                    LyricStyleKeys.TEMPERA_WHOLE_LINE_LYRICS,
+                    base.temperaWholeLineLyrics,
+                ),
+                temperaGlyphSettleStretch = rangeIn(
+                    LyricStyleKeys.TEMPERA_GLYPH_SETTLE_STRETCH,
+                    base.temperaGlyphSettleStretch,
+                    0f,
+                    1f,
+                ),
+                temperaDepthOfField = range(LyricStyleKeys.TEMPERA_DEPTH_OF_FIELD, base.temperaDepthOfField),
+                temperaDepthPan = range(LyricStyleKeys.TEMPERA_DEPTH_PAN, base.temperaDepthPan),
+                temperaGlyphDepth = range(LyricStyleKeys.TEMPERA_GLYPH_DEPTH, base.temperaGlyphDepth),
+                temperaColorMode = settings[LyricStyleKeys.TEMPERA_COLOR_MODE]
+                    ?.let { key -> TemperaColorMode.entries.firstOrNull { it.key == key } }
+                    ?: base.temperaColorMode,
+                temperaShowBlocks = boolOr(LyricStyleKeys.TEMPERA_SHOW_BLOCKS, base.temperaShowBlocks),
+                temperaShowDecor = boolOr(LyricStyleKeys.TEMPERA_SHOW_DECOR, base.temperaShowDecor),
+                temperaShowCornerMarks = boolOr(
+                    LyricStyleKeys.TEMPERA_SHOW_CORNER_MARKS,
+                    base.temperaShowCornerMarks,
+                ),
+                temperaTextInversion = boolOr(LyricStyleKeys.TEMPERA_TEXT_INVERSION, base.temperaTextInversion),
+                temperaLayerImages = if (settings.containsKey(LyricStyleKeys.TEMPERA_LAYER_IMAGES)) {
+                    TemperaStyleCodec.decodeLayerImages(settings[LyricStyleKeys.TEMPERA_LAYER_IMAGES])
+                } else {
+                    base.temperaLayerImages
+                },
+                temperaLayerImageDepth = settings[LyricStyleKeys.TEMPERA_LAYER_IMAGE_DEPTH]
+                    ?.let { key -> TemperaLayerImageDepth.entries.firstOrNull { it.key == key } }
+                    ?: base.temperaLayerImageDepth,
+                temperaLayerImageFrequency = rangeIn(
+                    LyricStyleKeys.TEMPERA_LAYER_IMAGE_FREQUENCY,
+                    base.temperaLayerImageFrequency,
+                    0f,
+                    1f,
+                ),
+                temperaEnableTransitions = boolOr(
+                    LyricStyleKeys.TEMPERA_ENABLE_TRANSITIONS,
+                    base.temperaEnableTransitions,
+                ),
+                temperaTextureResolution = rangeIn(
+                    LyricStyleKeys.TEMPERA_TEXTURE_RESOLUTION,
+                    base.temperaTextureResolution,
+                    0.5f,
+                    4f,
+                ),
+                temperaPostProcessEnabled = boolOr(
+                    LyricStyleKeys.TEMPERA_POST_PROCESS_ENABLED,
+                    base.temperaPostProcessEnabled,
+                ),
+                temperaPostProcessTextureCompression = boolOr(
+                    LyricStyleKeys.TEMPERA_POST_PROCESS_TEXTURE_COMPRESSION,
+                    base.temperaPostProcessTextureCompression,
+                ),
+                temperaPostProcessGrain = rangeIn(
+                    LyricStyleKeys.TEMPERA_POST_PROCESS_GRAIN,
+                    base.temperaPostProcessGrain,
+                    0f,
+                    1f,
+                ),
+                temperaPostProcessContrast = rangeIn(
+                    LyricStyleKeys.TEMPERA_POST_PROCESS_CONTRAST,
+                    base.temperaPostProcessContrast,
+                    0f,
+                    1f,
+                ),
+                temperaPostProcessRgbShift = rangeIn(
+                    LyricStyleKeys.TEMPERA_POST_PROCESS_RGB_SHIFT,
+                    base.temperaPostProcessRgbShift,
+                    0f,
+                    1f,
+                ),
+                temperaPostProcessVignette = rangeIn(
+                    LyricStyleKeys.TEMPERA_POST_PROCESS_VIGNETTE,
+                    base.temperaPostProcessVignette,
+                    0f,
+                    2f,
+                ),
+                temperaPostProcessLensDistortion = rangeIn(
+                    LyricStyleKeys.TEMPERA_POST_PROCESS_LENS_DISTORTION,
+                    base.temperaPostProcessLensDistortion,
+                    0f,
+                    2f,
                 ),
                 subtitleOverlayLayout = settings[LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT]
                     ?.takeIf { it.isNotBlank() } ?: base.subtitleOverlayLayout,

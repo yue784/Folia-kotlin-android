@@ -9,6 +9,7 @@ import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.analysis.AudioFeatureRepository
+import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.domain.model.RealtimeFeatureSource
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.RepeatMode
@@ -87,6 +88,10 @@ class PlayerViewModel @Inject constructor(
 
     private val _hanabiBeats = MutableStateFlow(BeatGrid())
     val hanabiBeats: StateFlow<BeatGrid> = _hanabiBeats.asStateFlow()
+
+    /** 凝彩「墨染奥行」的鼓点时间线（秒）；没有分析结果时为 null。 */
+    private val _temperaDrumHits = MutableStateFlow<TemperaDrumHits?>(null)
+    val temperaDrumHits: StateFlow<TemperaDrumHits?> = _temperaDrumHits.asStateFlow()
 
     /**
      * 播放页进入/离开时调用。
@@ -182,12 +187,19 @@ class PlayerViewModel @Inject constructor(
             snapshot.map { it.currentTrack?.id }.distinctUntilChanged().collect { id ->
                 beatJob?.cancel()
                 _hanabiBeats.value = BeatGrid()
+                _temperaDrumHits.value = null
                 if (id == null) return@collect
                 beatJob = launch {
                     featureRepo.observe(id).distinctUntilChanged().collect { profile ->
                         val dsp = profile?.dsp
                         _hanabiBeats.value = if (dsp == null) BeatGrid() else
                             BeatGrid(dsp.beatGridMs, dsp.downbeatsMs)
+                        val hits = profile?.heavy?.drumHits.orEmpty()
+                        _temperaDrumHits.value = if (hits.isEmpty()) null else TemperaDrumHits(
+                            times = DoubleArray(hits.size) { hits[it].tMs / 1000.0 },
+                            strengths = DoubleArray(hits.size) { hits[it].strength.toDouble() },
+                            kinds = IntArray(hits.size) { hits[it].kind },
+                        )
                     }
                 }
             }
