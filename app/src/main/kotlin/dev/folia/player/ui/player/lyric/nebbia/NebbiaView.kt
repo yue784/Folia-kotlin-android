@@ -2,13 +2,11 @@ package dev.folia.player.ui.player.lyric.nebbia
 
 import android.content.Context
 import android.opengl.GLES30
-import android.opengl.GLSurfaceView
 import dev.folia.domain.lyrics.nebbia.NebbiaLaidLine
 import dev.folia.domain.lyrics.nebbia.NebbiaScene
 import dev.folia.domain.lyrics.nebbia.NebbiaSceneParams
 import dev.folia.gl.GlCapabilities
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.opengles.GL10
+import dev.folia.gl.GlTextureView
 import kotlin.math.max
 import kotlin.math.min
 
@@ -17,7 +15,7 @@ import kotlin.math.min
  * 与上游 `createNebbiaRuntime.ts` 的分工一致——Compose 只推歌、主题、播放进度与预烘焙好的场景，
  * 每帧的时间只在渲染器里读，不进 Compose 状态。
  */
-class NebbiaView(context: Context) : GLSurfaceView(context) {
+class NebbiaView(context: Context) : GlTextureView(context) {
 
     @Volatile
     var positionMs: Long = 0L
@@ -42,12 +40,10 @@ class NebbiaView(context: Context) : GLSurfaceView(context) {
     @Volatile
     var onSurfaceSize: ((Double, Double) -> Unit)? = null
 
-    private val renderer = NebbiaRenderer(context.applicationContext, this)
+    private val glRenderer = NebbiaRenderer(context.applicationContext, this)
 
     init {
-        setEGLContextClientVersion(3)
-        setEGLConfigChooser(8, 8, 8, 8, 0, 0)
-        setRenderer(renderer)
+        renderer = glRenderer
         renderMode = RENDERMODE_CONTINUOUSLY
         preserveEGLContextOnPause = true
     }
@@ -63,15 +59,15 @@ class NebbiaView(context: Context) : GLSurfaceView(context) {
     }
 
     override fun onDetachedFromWindow() {
-        renderer.destroy()
         super.onDetachedFromWindow()
+        glRenderer.destroy()
     }
 }
 
 private class NebbiaRenderer(
     private val context: Context,
     private val view: NebbiaView,
-) : GLSurfaceView.Renderer {
+) : GlTextureView.Renderer {
 
     private var gl: NebbiaGl? = null
     private var mask: NebbiaMask? = null
@@ -92,7 +88,7 @@ private class NebbiaRenderer(
     private val fieldInst = ArrayList<Float>(4096)
     private val params = NebbiaSceneParams()
 
-    override fun onSurfaceCreated(glUnused: GL10?, config: EGLConfig?) {
+    override fun onSurfaceCreated() {
         val caps = GlCapabilities.detect()
         val renderer = NebbiaGl(context)
         renderer.create(caps)
@@ -100,7 +96,7 @@ private class NebbiaRenderer(
         mask = null
     }
 
-    override fun onSurfaceChanged(glUnused: GL10?, width: Int, height: Int) {
+    override fun onSurfaceChanged(width: Int, height: Int) {
         // 用视图自己的 resources（Activity 的），不要用 applicationContext：
         // 系统「显示大小」或分屏时两者的 density 会不一致，dp ↔ px 就换错比例。
         density = view.context.resources.displayMetrics.density
@@ -114,7 +110,7 @@ private class NebbiaRenderer(
         view.onSurfaceSize?.invoke(widthDp, heightDp)
     }
 
-    override fun onDrawFrame(glUnused: GL10?) {
+    override fun onDrawFrame() {
         val renderer = gl ?: return
         val m = mask ?: return
         val palette = view.palette ?: DEFAULT_PALETTE

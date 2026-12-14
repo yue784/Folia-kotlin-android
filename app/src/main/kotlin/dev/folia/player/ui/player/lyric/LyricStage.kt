@@ -1,6 +1,5 @@
 package dev.folia.player.ui.player.lyric
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,7 +11,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.lyrics.ParsedLyrics
@@ -27,6 +25,7 @@ import dev.folia.player.ui.player.monet.MonetLyricsRail
 import dev.folia.player.ui.player.lyric.hanabi.HanabiLyrics
 import dev.folia.player.ui.player.lyric.lumiere.LumiereLyrics
 import dev.folia.player.ui.player.lyric.nebbia.NebbiaLyrics
+import dev.folia.player.ui.player.lyric.sonnet.SonnetLyrics
 import dev.folia.player.ui.player.monet.toFontFamily
 import dev.folia.player.ui.theme.FoliaColors
 
@@ -110,20 +109,16 @@ fun LyricStage(
         }
 
         if (style == LyricVisualStyle.NEBBIA || style == LyricVisualStyle.HANABI ||
-            style == LyricVisualStyle.LUMIERE
+            style == LyricVisualStyle.LUMIERE || style == LyricVisualStyle.SONNET
         ) {
             // 在 Box 之外取值：进入 content lambda 后隐式接收者变成 BoxScope，取不到 maxWidth/maxHeight。
             val stageWidth = maxWidth
             val stageHeight = maxHeight
-            // 雾笺是一整幅车窗、花火是一整片夜空：不占歌词列，不套左右留白；字幕仍按共享层叠在底部。
-            // 绘光的暗场是「主题背景色压到 6%」，所以它底下至少要铺主题背景，不能垫雾笺 / 花火的夜空蓝。
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        if (style == LyricVisualStyle.LUMIERE) colors.background else Color(0xFF05070A),
-                    ),
-            ) {
+            // 雾笺是一整幅车窗、花火是一整片夜空、绘光是「透明画布 + 暗场」：都不占歌词列、不套左右留白。
+            // 这里**不能**铺不透明底色：上游三款样式都画在共享背景层之上
+            // （`VisualizerShell.tsx` 的容器是 transparent，绘光再叠 6% 主题色暗场、花火夜空按 tuning.sky 给 alpha）。
+            // 铺一块纯色会把封面/壁纸背景整块盖掉，绘光的暗场也会变成「叠在黑上」。
+            Box(modifier = Modifier.fillMaxSize()) {
                 when (style) {
                     LyricVisualStyle.NEBBIA -> NebbiaLyrics(
                         lyrics = lyrics,
@@ -157,9 +152,22 @@ fun LyricStage(
                         downbeatsMs = downbeatsMs,
                     )
 
+                    LyricVisualStyle.SONNET -> SonnetLyrics(
+                        lyrics = lyrics,
+                        clock = clock,
+                        widthPx = with(density) { stageWidth.toPx().toInt() },
+                        heightPx = with(density) { stageHeight.toPx().toInt() },
+                        colors = colors,
+                        visuals = visuals,
+                        settings = styleSettings,
+                        songKey = songKey,
+                        intensity = intensity,
+                    )
+
                     else -> LumiereLyrics(
                         lyrics = lyrics,
                         songKey = songKey,
+                        next = nextSong,
                         positionMs = positionMs,
                         playing = playing,
                         colors = colors,
@@ -369,7 +377,7 @@ fun LyricStage(
 
                 // 莫奈、静止、雾笺、花火与绘光在进入这里之前已经 return。
                 LyricVisualStyle.MONET, LyricVisualStyle.STILL, LyricVisualStyle.NEBBIA,
-                LyricVisualStyle.HANABI, LyricVisualStyle.LUMIERE -> Unit
+                LyricVisualStyle.HANABI, LyricVisualStyle.LUMIERE, LyricVisualStyle.SONNET -> Unit
             }
         }
 

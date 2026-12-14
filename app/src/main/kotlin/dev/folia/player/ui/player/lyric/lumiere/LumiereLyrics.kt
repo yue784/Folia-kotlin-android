@@ -26,6 +26,7 @@ import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.player.integration.RunLog
+import dev.folia.player.ui.player.lyric.NextSong
 import dev.folia.player.ui.theme.FoliaColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,8 @@ import kotlinx.coroutines.withContext
 fun LumiereLyrics(
     lyrics: ParsedLyrics?,
     songKey: String,
+    /** 下一首：只预编译程序，切歌时缓存直接命中。 */
+    next: NextSong? = null,
     positionMs: Long,
     playing: Boolean,
     colors: FoliaColors,
@@ -105,6 +108,20 @@ fun LumiereLyrics(
         }
     }
 
+    // 下一首：只填程序缓存，不参与当前画面。切歌时 get 直接命中，省掉编译。
+    LaunchedEffect(next?.songKey, next?.lyrics) {
+        val n = next ?: return@LaunchedEffect
+        withContext(Dispatchers.Default) {
+            runCatching {
+                LumiereProgramCache.get(
+                    seed = n.songKey.ifEmpty { "lumiere" },
+                    lyrics = n.lyrics,
+                    duration = if (n.durationMs > 0) n.durationMs / 1000.0 else null,
+                )
+            }
+        }
+    }
+
     // 频谱：在组合之外读状态，只写进 GL 视图的 volatile 字段。
     LaunchedEffect(view, realtime) {
         val source = realtime ?: return@LaunchedEffect
@@ -153,6 +170,9 @@ private fun LyricStyleSettings.toLumiereTuning(): LumiereSceneTuning = LumiereSc
     overlayFrame = lumiereOverlayFrame,
     textOnly = lumiereTextOnly,
     themeColorMix = lumiereThemeColorMix.toDouble(),
+    // 上游用户层默认 trails = true（`src/types.ts:990`）；本端场景默认 false，
+    // 但设置面板未暴露这一项，按上游默认接上，字换位时才有径迹。
+    trails = true,
 )
 
 /** Compose 颜色 → `#AARRGGBB`（`rgbOf` 认这个格式，取其中的 RGB）。 */

@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Typeface
 import android.opengl.GLES20
 import android.opengl.GLES30
-import android.opengl.GLSurfaceView
 import dev.folia.domain.lyrics.hanabi.HanabiColor
 import dev.folia.domain.lyrics.hanabi.HanabiPalette
 import dev.folia.domain.lyrics.hanabi.HanabiProgram
@@ -16,11 +15,10 @@ import dev.folia.domain.lyrics.hanabi.PaletteRole
 import dev.folia.domain.lyrics.hanabi.hanabiChorusWeight
 import dev.folia.domain.lyrics.hanabi.hanabiScreenBloomStrength
 import dev.folia.gl.GlRenderTarget
+import dev.folia.gl.GlTextureView
 import dev.folia.gl.GlTextAtlas
 import dev.folia.player.integration.RunLog
 import dev.folia.player.ui.player.lyric.LyricPlaybackClock
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -56,7 +54,7 @@ class HanabiPrepared(
  * 与上游 `createHanabiPixiRuntime.ts` 的分工一致——Compose 只推歌、配色、调参与播放进度，
  * 每帧的时间只在渲染器里读；层级是 夜空底 → 段落场景（可带转场模糊）→ 片尾卡 → 画框。
  */
-class HanabiView(context: Context) : GLSurfaceView(context) {
+class HanabiView(context: Context) : GlTextureView(context) {
 
     @Volatile
     var positionMs: Long = 0L
@@ -68,12 +66,10 @@ class HanabiView(context: Context) : GLSurfaceView(context) {
     @Volatile
     var prepared: HanabiPrepared? = null
 
-    private val renderer = HanabiRenderer(context.applicationContext, this)
+    private val glRenderer = HanabiRenderer(context.applicationContext, this)
 
     init {
-        setEGLContextClientVersion(3)
-        setEGLConfigChooser(8, 8, 8, 8, 0, 0)
-        setRenderer(renderer)
+        renderer = glRenderer
         renderMode = RENDERMODE_CONTINUOUSLY
         preserveEGLContextOnPause = true
     }
@@ -84,15 +80,16 @@ class HanabiView(context: Context) : GLSurfaceView(context) {
     }
 
     override fun onDetachedFromWindow() {
-        renderer.destroy()
+        // 先停 GL 线程（super），再丢 CPU 侧引用；GL 资源随上下文销毁回收。
         super.onDetachedFromWindow()
+        glRenderer.destroy()
     }
 }
 
 private class HanabiRenderer(
     private val context: Context,
     private val view: HanabiView,
-) : GLSurfaceView.Renderer {
+) : GlTextureView.Renderer {
 
     // 这几个由 GL 线程建立、由主线程的 destroy() 置空，所以要 volatile：
     // 保证渲染循环能看到「视图已经走了」这件事，不会拿旧对象继续画。
@@ -148,7 +145,7 @@ private class HanabiRenderer(
     private val screenXs = DoubleArray(4)
     private val screenYs = DoubleArray(4)
 
-    override fun onSurfaceCreated(unused: GL10?, config: EGLConfig?) {
+    override fun onSurfaceCreated() {
         // 上下文重建：所有 GL 对象作废，场景缓存也一起丢（字形 UV、纹理 id 都变了）。
         batch?.release()
         sky?.release()
@@ -170,7 +167,7 @@ private class HanabiRenderer(
         current = null
     }
 
-    override fun onSurfaceChanged(unused: GL10?, w: Int, h: Int) {
+    override fun onSurfaceChanged(w: Int, h: Int) {
         // 用视图自己的 resources（Activity 的），不要用 applicationContext：
         // 系统「显示大小」或分屏时两者的 density 会不一致，dp ↔ px 就换错比例。
         density = view.context.resources.displayMetrics.density
@@ -191,7 +188,7 @@ private class HanabiRenderer(
      * 只要异常逃出 `onDrawFrame`，GLSurfaceView 的渲染线程就会直接退出，画面永久冻在最后一帧——
      * 表现为「只有背景」。所以这里整帧兜住：记一次限流日志，丢掉这一帧，下一帧照常继续。
      */
-    override fun onDrawFrame(unused: GL10?) {
+    override fun onDrawFrame() {
         try {
             drawFrame()
         } catch (t: Throwable) {
@@ -217,7 +214,7 @@ private class HanabiRenderer(
         if (p == null) {
             GLES20.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, width, height)
-            GLES20.glClearColor(red(background), green(background), blue(background), 1f)
+            GLES20.glClearColor(0f, 0f, 0f, 0f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             resolveSky(theme, skyStops, skyColors)
             s.draw(skyStops, skyColors, tuningSky(null), width, height)
@@ -237,7 +234,9 @@ private class HanabiRenderer(
         // 程序还没编译好、字形还没栅格时，屏幕上也得先有夜幕与烟花底子，不能是一块黑。
         GLES20.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, width, height)
-        GLES20.glClearColor(red(background), green(background), blue(background), 1f)
+        // 清成透明：夜空自己按 tuning.sky 给 alpha，余下的部分透出播放页背景
+        // （上游 createHanabiPixiRuntime.ts 的 sky 层同样叠在共享背景上）。
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         resolveSky(theme, skyStops, skyColors)
         s.draw(skyStops, skyColors, tuningSky(p.tuning), width, height)
@@ -299,6 +298,10 @@ private class HanabiRenderer(
         val lyricBlur = if (afterEnd) (1.0 - lyricAlpha) * 6 else 0.0
 
         val spinTurn = if (p.tuning.textOnly) 0.0 else p.tuning.spin * HanabiScene.spinDirection(p.program.seed)
+        // 随拍推镜（上游 `hanabi.beatPulse`）：每拍整层轻推一下，小节第一拍推得更深。
+        val beatPulse = beatPulseOf(time, p.beatsMs, p.downbeatsMs)
+        val beatScale = 1.0 + 0.03 * beatPulse
+        val beatTilt = 0.003 * beatPulse * (if (isDownbeat(time, p.downbeatsMs)) -1.0 else 1.0)
         var probedScene: HanabiScene? = null
         var probedFrame: HanabiTransitions.Frame? = null
         for (layer in frames.layers) {
@@ -307,10 +310,12 @@ private class HanabiRenderer(
             if (alpha <= 0.002) continue
             val frame = HanabiTransitions.Frame(
                 alpha = alpha,
-                scale = layer.scale,
+                // 推镜作用在 sceneLayer 整层（上游 createHanabiPixiRuntime.ts），不与镜头变换重复：
+                // scene.draw 里 frame 是外层容器变换，镜头容器在它内部。
+                scale = layer.scale * beatScale,
                 blur = max(layer.blur, lyricBlur),
                 y = layer.y,
-                rotation = layer.rotation * spinTurn,
+                rotation = layer.rotation * spinTurn + beatTilt,
             )
             if (layer.index == frames.activeIndex) {
                 probedScene = scene
@@ -503,6 +508,32 @@ private class HanabiRenderer(
         batch.end()
     }
 
+    /** 最近一拍之后随时间衰减的冲击（0..1）；没有节拍表时为 0。 */
+    private fun beatPulseOf(time: Double, beatsMs: List<Long>, downbeatsMs: List<Long>): Double {
+        if (beatsMs.isEmpty()) return 0.0
+        var low = 0
+        var high = beatsMs.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (beatsMs[mid] <= time * 1000.0) low = mid + 1 else high = mid
+        }
+        if (low == 0) return 0.0
+        val beat = beatsMs[low - 1] / 1000.0
+        val dt = time - beat
+        if (dt < 0.0 || dt > 0.6) return 0.0
+        val gain = if (downbeatsMs.contains(beatsMs[low - 1])) 1.0 else 0.55
+        return gain * StrictMath.exp(-dt * 7.0)
+    }
+
+    private fun isDownbeat(time: Double, downbeatsMs: List<Long>): Boolean {
+        if (downbeatsMs.isEmpty()) return false
+        var best = -1L
+        for (ms in downbeatsMs) {
+            if (ms <= time * 1000.0) best = ms else break
+        }
+        return best >= (time - 0.35) * 1000.0
+    }
+
     private fun buildScene(p: HanabiPrepared, index: Int, textures: IntArray): HanabiScene? =
         try {
             HanabiScene.build(
@@ -620,7 +651,11 @@ private class HanabiRenderer(
             background = NIGHT_BACKGROUND,
         )
 
-        fun tuningSky(tuning: HanabiTuning?): Double = (tuning?.sky ?: 0.85).coerceIn(0.0, 1.0)
+        fun tuningSky(tuning: HanabiTuning?): Double {
+            // 上游 `textOnly ? 0 : tuning.sky`：只显示文字时连夜空都不要。
+            if (tuning?.textOnly == true) return 0.0
+            return (tuning?.sky ?: 0.85).coerceIn(0.0, 1.0)
+        }
 
         fun red(color: Int) = ((color shr 16) and 255) / 255f
 

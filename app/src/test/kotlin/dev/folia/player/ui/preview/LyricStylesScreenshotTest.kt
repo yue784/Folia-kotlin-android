@@ -96,6 +96,11 @@ class LyricStylesPortraitScreenshotTest {
     @Test
     fun pendoloTick() = shot("lyric-pendolo-tick", LyricVisualStyle.PENDOLO, 7_080L, advanceMs = 120)
 
+    // ---- 商籁 M1：海报排版 + 镜头 ----
+
+    @Test
+    fun sonnet() = shot("lyric-sonnet-portrait", LyricVisualStyle.SONNET, 5_400L, advanceMs = 900)
+
     private fun shot(
         name: String,
         style: LyricVisualStyle,
@@ -177,6 +182,9 @@ class LyricStylesLandscapeScreenshotTest {
 
     @Test
     fun pendolo() = shot("lyric-pendolo-landscape", LyricVisualStyle.PENDOLO, 5_400L, advanceMs = 900)
+
+    @Test
+    fun sonnet() = shot("lyric-sonnet-landscape", LyricVisualStyle.SONNET, 5_400L, advanceMs = 900)
 
     private fun shot(
         name: String,

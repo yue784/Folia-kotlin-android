@@ -21,8 +21,17 @@ class GlFullscreenPass(fragmentShader: String) {
     private val inputLocation = GLES20.glGetUniformLocation(program.handle, "uTexture")
     private var released = false
 
+    /**
+     * uniform 位置缓存：`glGetUniformLocation` 在驱动里是一次名字查找，
+     * bloom 链每帧几十次，低端机上能占掉零点几毫秒。名字集合在 program 生命周期内固定，
+     * 缓存不会失效（同一个 GL 线程使用）。
+     */
+    private val uniformLocations = HashMap<String, Int>(8)
+
     /** 取 uniform 位置；不存在时返回 -1（与 GL 语义一致，调用方自行判断）。 */
-    fun uniform(name: String): Int = GLES20.glGetUniformLocation(program.handle, name)
+    fun uniform(name: String): Int = uniformLocations.getOrPut(name) {
+        GLES20.glGetUniformLocation(program.handle, name)
+    }
 
     /**
      * 绘制到当前绑定的帧缓冲。

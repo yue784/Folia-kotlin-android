@@ -3,7 +3,6 @@ package dev.folia.player.ui.player.lyric.lumiere
 import android.content.Context
 import android.opengl.GLES20
 import android.opengl.GLES30
-import android.opengl.GLSurfaceView
 import android.util.Log
 import dev.folia.domain.lyrics.lumiere.LumiereParagraph
 import dev.folia.domain.lyrics.lumiere.LumiereProgram
@@ -15,10 +14,9 @@ import dev.folia.gl.GlBloom
 import dev.folia.gl.GlFlexBatch
 import dev.folia.gl.GlFullscreenPass
 import dev.folia.gl.GlRenderTarget
+import dev.folia.gl.GlTextureView
 import dev.folia.gl.GlTextAtlas
 import dev.folia.player.ui.player.lyric.LyricPlaybackClock
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.opengles.GL10
 import kotlin.math.max
 import kotlin.math.min
 
@@ -28,7 +26,7 @@ import kotlin.math.min
  * 与上游 `createLumierePixiRuntime.ts` 的分工一致——Compose 只推歌、主题、播放进度与预编译好的程序，
  * 每帧的时间只在渲染器里读，不进 Compose 状态。
  */
-class LumiereView(context: Context) : GLSurfaceView(context) {
+class LumiereView(context: Context) : GlTextureView(context) {
 
     @Volatile
     var positionMs: Long = 0L
@@ -54,12 +52,10 @@ class LumiereView(context: Context) : GLSurfaceView(context) {
     @Volatile
     var onSurfaceSize: ((Int, Int) -> Unit)? = null
 
-    private val renderer = LumiereRenderer(context.applicationContext, this)
+    private val glRenderer = LumiereRenderer(context.applicationContext, this)
 
     init {
-        setEGLContextClientVersion(3)
-        setEGLConfigChooser(8, 8, 8, 8, 0, 0)
-        setRenderer(renderer)
+        renderer = glRenderer
         renderMode = RENDERMODE_CONTINUOUSLY
         preserveEGLContextOnPause = true
     }
@@ -93,8 +89,8 @@ class LumiereView(context: Context) : GLSurfaceView(context) {
     }
 
     override fun onDetachedFromWindow() {
-        renderer.destroy()
         super.onDetachedFromWindow()
+        glRenderer.destroy()
     }
 }
 
@@ -118,7 +114,7 @@ class LumierePrepared(
 private class LumiereRenderer(
     private val context: Context,
     private val view: LumiereView,
-) : GLSurfaceView.Renderer {
+) : GlTextureView.Renderer {
 
     private var sprites: LumiereSprites? = null
     private var atlas: GlTextAtlas? = null
@@ -154,7 +150,7 @@ private class LumiereRenderer(
     private var lastNow = 0.0
     private var sceneTime = 0.0
 
-    override fun onSurfaceCreated(glUnused: GL10?, config: EGLConfig?) {
+    override fun onSurfaceCreated() {
         try {
             setup()
         } catch (t: Throwable) {
@@ -168,7 +164,7 @@ private class LumiereRenderer(
         broken = false
         val s = LumiereSprites().also { it.create(view.context.resources.displayMetrics.density) }
         sprites = s
-        atlas = GlTextAtlas(3072).also { it.create() }
+        atlas = GlTextAtlas(2048).also { it.create() }
         val typeface = lumiereTypeface(500)
         measurer = LumierePaintMeasurer(typeface, LETTER_SPACING)
         raster = LumiereGlyphRaster(atlas!!, typeface, LETTER_SPACING)
@@ -187,7 +183,7 @@ private class LumiereRenderer(
         lastNow = 0.0
     }
 
-    override fun onSurfaceChanged(glUnused: GL10?, width: Int, height: Int) {
+    override fun onSurfaceChanged(width: Int, height: Int) {
         try {
             resize(width, height)
         } catch (t: Throwable) {
@@ -215,7 +211,7 @@ private class LumiereRenderer(
         sceneKey = null
     }
 
-    override fun onDrawFrame(glUnused: GL10?) {
+    override fun onDrawFrame() {
         if (broken) {
             clearScreen()
             return
@@ -238,7 +234,11 @@ private class LumiereRenderer(
     }
 
     private fun drawFrame() {
-        val prepared = view.prepared ?: return
+        val prepared = view.prepared ?: run {
+            // 程序未就绪时也要提交一帧透明清屏：否则 TextureView 会保留上一首/上一帧的内容。
+            clearScreen()
+            return
+        }
         val g = gTarget ?: return
         val t = tTarget ?: return
         val gc = gComposite ?: return
@@ -283,7 +283,7 @@ private class LumiereRenderer(
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         current.drawField(lightField)
-        b.begin(widthPx, heightPx)
+        b.begin(widthPx, heightPx, current.cameraAffine())
         current.drawGraphics(b, treble = view.treble.toDouble())
         b.end()
 
@@ -304,7 +304,7 @@ private class LumiereRenderer(
         t.bind()
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        b.begin(widthPx, heightPx)
+        b.begin(widthPx, heightPx, current.cameraAffine())
         current.drawText(b)
         b.end()
 
@@ -347,7 +347,7 @@ private class LumiereRenderer(
         composite.drawAlpha(gc.textureId)
         composite.drawAlpha(tc.textureId)
 
-        b.begin(widthPx, heightPx)
+        b.begin(widthPx, heightPx, current.cameraAffine())
         current.drawFront(b)
         b.end()
     }
@@ -382,21 +382,23 @@ private class LumiereRenderer(
         )
     }
 
+    /**
+     * 视图被移除时调用（主线程）：只丢 CPU 侧引用，不碰 GL。
+     *
+     * GL 资源只能在没有当前上下文的线程上安全释放，而这里既不是 GL 线程、上下文也可能已失效；
+     * 真正的显存随 EGL 上下文销毁一起回收。下一轮 onSurfaceCreated 会重建全部对象。
+     */
     fun destroy() {
-        releaseTargets()
-        graphicsBloom?.release()
+        gTarget = null
+        tTarget = null
+        gComposite = null
+        tComposite = null
         graphicsBloom = null
-        textBloom?.release()
         textBloom = null
-        compositePass?.release()
         compositePass = null
-        batch?.release()
         batch = null
-        field?.release()
         field = null
-        sprites?.release()
         sprites = null
-        atlas?.release()
         atlas = null
         raster = null
         measurer = null

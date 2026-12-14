@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricStyleKeys
 import dev.folia.domain.model.LyricVisualStyle
+import dev.folia.domain.model.MonetBackgroundLayout
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.RepeatMode
@@ -353,17 +354,18 @@ fun PlayerScreen(
         if (i >= 0 && i + 1 < queue.size) queue[i + 1] else null
     }
     val prefetchedLyrics by monetLyricsViewModel.prefetched.collectAsStateWithLifecycle()
-    LaunchedEffect(nextTrack?.id, lyricStyle) {
-        val staged = lyricStyle == LyricVisualStyle.NEBBIA || lyricStyle == LyricVisualStyle.HANABI ||
-            lyricStyle == LyricVisualStyle.LUMIERE
-        if (staged && nextTrack != null) {
-            monetLyricsViewModel.prefetch(nextTrack)
-        }
+    // 所有样式都预取下一首：解析成本远低于切歌时现取，且不会占主线程。
+    LaunchedEffect(nextTrack?.id) {
+        nextTrack?.let { monetLyricsViewModel.prefetch(it) }
     }
     val nextSong = remember(nextTrack, prefetchedLyrics) {
         val nt = nextTrack
         val ly = nt?.let { prefetchedLyrics[it.id] }
-        if (nt != null && ly != null) NextSong(nt.id, ly, nt.title, nt.artist, nt.album) else null
+        if (nt != null && ly != null) {
+            NextSong(nt.id, ly, nt.title, nt.artist, nt.album, nt.durationMs)
+        } else {
+            null
+        }
     }
     val lyricStyleSettings = remember(settings) { LyricStyleSettings.fromSettings(settings) }
 
@@ -414,10 +416,17 @@ fun PlayerScreen(
                     val monetCover = rememberMonetCover(track, viewModel::loadCover)
                     // 自定义背景图（设置里挑的相册图）；未设置时为 null，回落到封面。
                     val customBackground = rememberCustomBackground(monetVisuals.customBackgroundUri)
+                    // 商籁在上游叠在共享背景上（默认为整幅封面取色背景），不是莫奈默认的
+                    // 「左半图右渐变」。这里只给商籁切换背景布局，其余样式保持用户设置。
+                    val stageVisuals = if (lyricStyle == LyricVisualStyle.SONNET) {
+                        monetVisuals.copy(backgroundLayout = MonetBackgroundLayout.FULL_OVERLAY)
+                    } else {
+                        monetVisuals
+                    }
                     MonetBackdrop(
                         cover = monetCover,
                         customImage = customBackground,
-                        visuals = monetVisuals,
+                        visuals = stageVisuals,
                         frames = realtimeFrames,
                         modifier = Modifier.fillMaxSize(),
                     )

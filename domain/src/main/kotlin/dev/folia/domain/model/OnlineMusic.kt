@@ -109,6 +109,8 @@ data class TimedLine(
 data class OnlineLyricsResult(
     val lyrics: List<TimedLine>? = null,
     val isPureMusic: Boolean = false,
+    /** 实际给出歌词的平台 id；跨源回退时与歌曲自身平台不同。null 表示就是歌曲所属平台。 */
+    val sourceProviderId: String? = null,
 )
 
 /**

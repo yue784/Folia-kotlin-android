@@ -311,7 +311,8 @@ fun PanelLyricsTab(
             style == LyricVisualStyle.CLADDAGH ||
             style == LyricVisualStyle.CAPPELLA ||
             style == LyricVisualStyle.FUME ||
-            style == LyricVisualStyle.LUMIERE
+            style == LyricVisualStyle.LUMIERE ||
+            style == LyricVisualStyle.SONNET
         ) {
             Spacer(Modifier.height(FoliaSpacing.sm))
             Text(

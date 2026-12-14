@@ -53,6 +53,12 @@ enum class LyricVisualStyle(val key: String, val label: String, val hint: String
      */
     LUMIERE("lumiere", "绘光", "光柱穿雾，逐字被照亮"),
 
+    /**
+     * 商籁：海报式排版 —— 每段选一个主词放大、其余按编辑栏/冲击/拼贴等版式落位，
+     * 镜头缓慢推近，画框是四角的非对称角标（上游 `sonnet`）。
+     */
+    SONNET("sonnet", "商籁", "海报排版，镜头推近"),
+
     ;
 
     companion object {

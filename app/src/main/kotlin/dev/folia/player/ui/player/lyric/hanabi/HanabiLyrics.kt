@@ -63,9 +63,11 @@ fun HanabiLyrics(
             resolver.resolve(fontFamily, FontWeight(800), FontStyle.Normal).value as? Typeface ?: Typeface.DEFAULT_BOLD
         }.getOrElse { Typeface.DEFAULT_BOLD }
     }
-    val theme = remember(colors) { themeColorsOf(colors) }
     // 调参：本版先按上游默认值出画面（设置面板尚未逐项接入），重建时整份换掉。
     val tuning = remember { HanabiTuning() }
+    // 夜空不透明度 ≥ 0.5 时，上游把交给场景的主题背景替换成固定暗底 #0b0d24，
+    // 于是字/描边/片尾的 paper/ink 分支按暗底取；否则浅色主题会走成相反的分支。
+    val theme = remember(colors, tuning.sky) { themeColorsOf(colors, tuning.sky >= 0.5) }
 
     var view by remember { mutableStateOf<HanabiView?>(null) }
     var prepared by remember { mutableStateOf<HanabiPrepared?>(null) }
@@ -176,10 +178,11 @@ private object HanabiProgramCache {
 }
 
 /** 主题 → 花火的四种颜色（纯数据，与 Compose 解耦）。 */
-private fun themeColorsOf(colors: FoliaColors): HanabiColor.ThemeColors = HanabiColor.ThemeColors(
+private fun themeColorsOf(colors: FoliaColors, nightStage: Boolean): HanabiColor.ThemeColors = HanabiColor.ThemeColors(
     primary = colors.primary.toArgb(),
     accent = colors.accent.toArgb(),
     secondary = colors.secondary.toArgb(),
-    background = colors.background.toArgb(),
+    // 0x0B0D24 = 上游 createHanabiPixiRuntime.ts 的 NIGHT_BACKGROUND。
+    background = if (nightStage) 0x0B0D24 else colors.background.toArgb(),
 )
 
