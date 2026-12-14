@@ -144,6 +144,7 @@ fun PlayerScreen(
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
     val sleepDeadline by viewModel.sleepDeadline.collectAsStateWithLifecycle()
     val hanabiBeats by viewModel.hanabiBeats.collectAsStateWithLifecycle()
+    val temperaDrumHits by viewModel.temperaDrumHits.collectAsStateWithLifecycle()
     val scanning by viewModel.scanning.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
     // 智能动感：实时频谱。默认开；关闭后连采样都不做（音频线程零额外开销）。
@@ -418,7 +419,9 @@ fun PlayerScreen(
                     val customBackground = rememberCustomBackground(monetVisuals.customBackgroundUri)
                     // 商籁在上游叠在共享背景上（默认为整幅封面取色背景），不是莫奈默认的
                     // 「左半图右渐变」。这里只给商籁切换背景布局，其余样式保持用户设置。
-                    val stageVisuals = if (lyricStyle == LyricVisualStyle.SONNET) {
+                    val stageVisuals = if (lyricStyle == LyricVisualStyle.SONNET ||
+                        lyricStyle == LyricVisualStyle.TEMPERA
+                    ) {
                         monetVisuals.copy(backgroundLayout = MonetBackgroundLayout.FULL_OVERLAY)
                     } else {
                         monetVisuals
@@ -468,6 +471,10 @@ fun PlayerScreen(
                     downbeatsMs = hanabiBeats.downbeatsMs,
                     durationMs = track?.durationMs ?: 0L,
                     realtime = realtimeFrames,
+                    coverUrl = track?.coverUrl,
+                    albumId = track?.albumId ?: -1L,
+                    loadCover = viewModel::loadCover,
+                    drumHits = temperaDrumHits,
                     modifier = Modifier.fillMaxSize(),
                 )
                 // 频谱条是莫奈版式的一部分，其余样式不挂——它们要的是整幅画面。

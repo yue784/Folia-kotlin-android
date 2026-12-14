@@ -26,6 +26,8 @@ import dev.folia.player.ui.player.lyric.hanabi.HanabiLyrics
 import dev.folia.player.ui.player.lyric.lumiere.LumiereLyrics
 import dev.folia.player.ui.player.lyric.nebbia.NebbiaLyrics
 import dev.folia.player.ui.player.lyric.sonnet.SonnetLyrics
+import dev.folia.player.ui.player.lyric.tempera.TemperaLyrics
+import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.player.ui.player.monet.toFontFamily
 import dev.folia.player.ui.theme.FoliaColors
 
@@ -66,6 +68,12 @@ fun LyricStage(
     durationMs: Long = 0L,
     /** 实时频谱：绘光的低频抬亮光柱。用 State 传，避免每帧把整棵歌词层重组。 */
     realtime: State<RealtimeFrame>? = null,
+    /** 当前曲目封面地址与专辑 id：凝彩渐变取色用。 */
+    coverUrl: String? = null,
+    albumId: Long = -1L,
+    loadCover: (suspend (Long, Int) -> android.graphics.Bitmap?)? = null,
+    /** 当前曲目的鼓点时间线（凝彩墨染用）。 */
+    drumHits: TemperaDrumHits? = null,
     modifier: Modifier = Modifier,
 ) {
     if (style == LyricVisualStyle.MONET) {
@@ -109,7 +117,8 @@ fun LyricStage(
         }
 
         if (style == LyricVisualStyle.NEBBIA || style == LyricVisualStyle.HANABI ||
-            style == LyricVisualStyle.LUMIERE || style == LyricVisualStyle.SONNET
+            style == LyricVisualStyle.LUMIERE || style == LyricVisualStyle.SONNET ||
+            style == LyricVisualStyle.TEMPERA
         ) {
             // 在 Box 之外取值：进入 content lambda 后隐式接收者变成 BoxScope，取不到 maxWidth/maxHeight。
             val stageWidth = maxWidth
@@ -162,6 +171,28 @@ fun LyricStage(
                         settings = styleSettings,
                         songKey = songKey,
                         intensity = intensity,
+                    )
+
+                    LyricVisualStyle.TEMPERA -> TemperaLyrics(
+                        lyrics = lyrics,
+                        positionMs = positionMs,
+                        playing = playing,
+                        visuals = visuals,
+                        colors = colors,
+                        wordColors = wordColors,
+                        intensity = intensity,
+                        settings = styleSettings,
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        songKey = songKey,
+                        next = nextSong,
+                        widthDp = stageWidth.value,
+                        heightDp = stageHeight.value,
+                        coverUrl = coverUrl,
+                        albumId = albumId,
+                        loadCover = loadCover,
+                        drumHits = drumHits,
                     )
 
                     else -> LumiereLyrics(
@@ -377,7 +408,8 @@ fun LyricStage(
 
                 // 莫奈、静止、雾笺、花火与绘光在进入这里之前已经 return。
                 LyricVisualStyle.MONET, LyricVisualStyle.STILL, LyricVisualStyle.NEBBIA,
-                LyricVisualStyle.HANABI, LyricVisualStyle.LUMIERE, LyricVisualStyle.SONNET -> Unit
+                LyricVisualStyle.HANABI, LyricVisualStyle.LUMIERE, LyricVisualStyle.SONNET,
+                LyricVisualStyle.TEMPERA -> Unit
             }
         }
 
