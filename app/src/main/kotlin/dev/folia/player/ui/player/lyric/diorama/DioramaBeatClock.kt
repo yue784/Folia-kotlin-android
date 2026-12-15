@@ -117,7 +117,9 @@ internal class DioramaBeatClock {
         if (key != trackKey) return
         events = mergeEvents(beatsMs, downbeatsMs)
         trackScale = 1.0
-        holdUntilMs = 0L
+        // 空表（新歌节拍尚未读库）不清切歌保持期：与上游只在拿到拍点时才 setBeatFxEvents 一致，
+        // 否则切歌瞬间会从节拍帧掉回频段帧。真正的无拍曲目等 hold 到期后自然回到未就绪。
+        if (events.isNotEmpty()) holdUntilMs = 0L
         lastTime = null
     }
 

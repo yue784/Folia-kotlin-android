@@ -539,4 +539,36 @@ class DioramaDomainTest {
         assertEquals(motion.weaveScale, resolveProfileWeave(motion, DioramaLayoutProfile.PORTRAIT), 1e-9)
         assertEquals(motion.weaveScale * 0.8, resolveProfileWeave(motion, DioramaLayoutProfile.LANDSCAPE), 1e-9)
     }
+
+    @Test
+    fun `竖屏最坏场景整行不出框 按最近镜头距离兜底`() {
+        // 6 个汉字整行（LINE_FONT_SIZE=0.62 → 3.72 世界宽），竖屏 aspect 0.45；
+        // 上游 fit 再乘 placement.scale(1.28) 与默认字号 1.2：raw 会让整行超过 100% 视宽。
+        val w = 3.72
+        val aspect = 0.45
+        val p = DioramaLayoutProfile.PORTRAIT
+        val raw = resolveProfileFrameFitScale(w, p.heroDistance, p, aspect) * 1.28 * 1.2
+        val maxFit = resolveProfileMaxFitScale(w, p, aspect)
+        val finalFit = minOf(raw, maxFit)
+        assertTrue(finalFit < raw)
+        // 最近镜头距离（hero * guard）处的可视宽度：整行占比不得超过 lineMaxFrameFraction。
+        val nearestFrameWidth = 2.0 * p.heroDistance * p.fitApproachGuard *
+            kotlin.math.tan(p.fovDeg * DioramaConst.DEG_TO_RAD / 2.0) * aspect
+        assertTrue(w * finalFit <= nearestFrameWidth * p.lineMaxFrameFraction + 1e-9)
+        // hero 距离处的占比会按 guard 缩小，仍保持明显的字高（> 55% 视宽）。
+        val heroFrameWidth = 2.0 * p.heroDistance *
+            kotlin.math.tan(p.fovDeg * DioramaConst.DEG_TO_RAD / 2.0) * aspect
+        assertTrue(w * finalFit / heroFrameWidth > 0.55)
+    }
+
+    @Test
+    fun `横屏兜底上限不生效 仍由 fitScaleCap 决定`() {
+        val w = 3.72
+        val aspect = 2.22
+        val p = DioramaLayoutProfile.LANDSCAPE
+        val raw = resolveProfileFrameFitScale(w, p.heroDistance, p, aspect) * 1.28 * 1.2
+        val maxFit = resolveProfileMaxFitScale(w, p, aspect)
+        assertTrue(maxFit > raw)
+        assertEquals(raw, minOf(raw, maxFit), 1e-9)
+    }
 }
