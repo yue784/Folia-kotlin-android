@@ -22,6 +22,7 @@ import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyrics.rememberLyricClock
 import dev.folia.player.ui.player.monet.MonetLyricsRail
+import dev.folia.player.ui.player.lyric.diorama.DioramaLyrics
 import dev.folia.player.ui.player.lyric.hanabi.HanabiLyrics
 import dev.folia.player.ui.player.lyric.lumiere.LumiereLyrics
 import dev.folia.player.ui.player.lyric.nebbia.NebbiaLyrics
@@ -118,7 +119,7 @@ fun LyricStage(
 
         if (style == LyricVisualStyle.NEBBIA || style == LyricVisualStyle.HANABI ||
             style == LyricVisualStyle.LUMIERE || style == LyricVisualStyle.SONNET ||
-            style == LyricVisualStyle.TEMPERA
+            style == LyricVisualStyle.TEMPERA || style == LyricVisualStyle.DIORAMA
         ) {
             // 在 Box 之外取值：进入 content lambda 后隐式接收者变成 BoxScope，取不到 maxWidth/maxHeight。
             val stageWidth = maxWidth
@@ -193,6 +194,23 @@ fun LyricStage(
                         albumId = albumId,
                         loadCover = loadCover,
                         drumHits = drumHits,
+                    )
+
+                    LyricVisualStyle.DIORAMA -> DioramaLyrics(
+                        lyrics = lyrics,
+                        positionMs = positionMs,
+                        playing = playing,
+                        visuals = visuals,
+                        styleSettings = styleSettings,
+                        intensity = intensity,
+                        colors = colors,
+                        wordColors = wordColors,
+                        songKey = songKey,
+                        nextSong = nextSong,
+                        beatsMs = beatsMs,
+                        downbeatsMs = downbeatsMs,
+                        durationMs = durationMs,
+                        realtime = realtime,
                     )
 
                     else -> LumiereLyrics(
@@ -409,7 +427,7 @@ fun LyricStage(
                 // 莫奈、静止、雾笺、花火与绘光在进入这里之前已经 return。
                 LyricVisualStyle.MONET, LyricVisualStyle.STILL, LyricVisualStyle.NEBBIA,
                 LyricVisualStyle.HANABI, LyricVisualStyle.LUMIERE, LyricVisualStyle.SONNET,
-                LyricVisualStyle.TEMPERA -> Unit
+                LyricVisualStyle.TEMPERA, LyricVisualStyle.DIORAMA -> Unit
             }
         }
 

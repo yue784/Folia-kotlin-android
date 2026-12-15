@@ -9,13 +9,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,10 +27,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.domain.model.LyricStyleKeys
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
@@ -37,12 +43,16 @@ import dev.folia.domain.model.TiltColorScheme
 import dev.folia.domain.model.MonetLyricFontStyle
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.TemperaStyleCodec
+import dev.folia.domain.lyrics.diorama.DioramaConst
+import dev.folia.domain.lyrics.diorama.DioramaGeometryMode
 import dev.folia.domain.lyrics.tempera.TemperaColorMode
 import dev.folia.domain.lyrics.tempera.TemperaLayerImage
 import dev.folia.domain.lyrics.tempera.TemperaLayerImageAlign
 import dev.folia.domain.lyrics.tempera.TemperaLayerImageDepth
 import dev.folia.domain.lyrics.tempera.TemperaLayerImageVerticalAlign
 import dev.folia.player.ui.player.lyric.tempera.TemperaImageStore
+import kotlin.math.round
+import kotlin.math.roundToInt
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -556,6 +566,198 @@ fun PanelLyricsTab(
                 )
             }
 
+            LyricVisualStyle.DIORAMA -> {
+                // 顺序严格对齐上游 settingsPanels.tsx 的 DIORAMA_GROUP（vis-diorama）。
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                SliderRow(
+                    label = "镜头速度",
+                    valueText = String.format("%.2fx", styleSettings.dioramaCameraSpeed),
+                    value = styleSettings.dioramaCameraSpeed,
+                    range = 0.55f..1.85f,
+                    steps = 26,
+                    onCommit = { onSetting(LyricStyleKeys.DIORAMA_CAMERA_SPEED, it.toString()) },
+                )
+                SliderRow(
+                    label = "运动幅度",
+                    valueText = String.format("%.2fx", styleSettings.dioramaMotionAmount),
+                    value = styleSettings.dioramaMotionAmount,
+                    range = 0.4f..1.6f,
+                    steps = 24,
+                    onCommit = { onSetting(LyricStyleKeys.DIORAMA_MOTION_AMOUNT, it.toString()) },
+                )
+                SliderRow(
+                    label = "点云音频响应",
+                    valueText = "${(styleSettings.dioramaAudioReactivity * 100).toInt()}%",
+                    value = styleSettings.dioramaAudioReactivity,
+                    range = 0f..1.5f,
+                    steps = 30,
+                    onCommit = { onSetting(LyricStyleKeys.DIORAMA_AUDIO_REACTIVITY, it.toString()) },
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                // 三个相互独立、可叠加的跟唱效果，各自「开关 + 强度」；灵魂出窍多一个「当前字出窍」子开关。
+                DioramaEffectRow(
+                    label = "普通辉光跟唱",
+                    enabled = styleSettings.dioramaGlowEnabled,
+                    intensity = styleSettings.dioramaGlowIntensity,
+                    onEnabledChange = { onSetting(LyricStyleKeys.DIORAMA_GLOW_ENABLED, it.toString()) },
+                    onIntensityChange = { onSetting(LyricStyleKeys.DIORAMA_GLOW_INTENSITY, it.toString()) },
+                )
+                DioramaEffectRow(
+                    label = "灵魂出窍跟唱",
+                    enabled = styleSettings.dioramaSoulEnabled,
+                    intensity = styleSettings.dioramaSoulIntensity,
+                    onEnabledChange = { onSetting(LyricStyleKeys.DIORAMA_SOUL_ENABLED, it.toString()) },
+                    onIntensityChange = { onSetting(LyricStyleKeys.DIORAMA_SOUL_INTENSITY, it.toString()) },
+                    subEffect = Triple(
+                        "当前字出窍",
+                        styleSettings.dioramaSoulActiveEnabled,
+                    ) { onSetting(LyricStyleKeys.DIORAMA_SOUL_ACTIVE_ENABLED, it.toString()) },
+                )
+                DioramaEffectRow(
+                    label = "渐变跟唱",
+                    enabled = styleSettings.dioramaGradientEnabled,
+                    intensity = styleSettings.dioramaGradientIntensity,
+                    onEnabledChange = { onSetting(LyricStyleKeys.DIORAMA_GRADIENT_ENABLED, it.toString()) },
+                    onIntensityChange = { onSetting(LyricStyleKeys.DIORAMA_GRADIENT_INTENSITY, it.toString()) },
+                )
+                ToggleRow(
+                    label = "关键字着色",
+                    checked = styleSettings.dioramaKeywordColoringEnabled,
+                    onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED, it.toString()) },
+                )
+
+                DioramaFoldRow(
+                    label = "点云几何",
+                    checked = styleSettings.dioramaGeometryEnabled,
+                    onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_ENABLED, it.toString()) },
+                ) {
+                    // 整体互斥的形态：每行点云 / 一条长廊通道。
+                    Text(
+                        text = "几何形态",
+                        color = colors.primary,
+                        fontSize = FoliaType.row,
+                    )
+                    FoliaSegmented(
+                        options = DioramaGeometryMode.entries.toList(),
+                        selected = styleSettings.dioramaGeometryMode,
+                        onSelect = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_MODE, it.key) },
+                        label = { it.label },
+                        enabled = styleSettings.dioramaGeometryEnabled,
+                    )
+                    // 四族只在「点云」形态下生效（上游 Reveal when mode === 'clouds'）。
+                    if (styleSettings.dioramaGeometryMode == DioramaGeometryMode.CLOUDS) {
+                        ToggleRow(
+                            label = "点云立方体",
+                            checked = styleSettings.dioramaGeometryStrands,
+                            onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_STRANDS, it.toString()) },
+                            enabled = styleSettings.dioramaGeometryEnabled,
+                        )
+                        ToggleRow(
+                            label = "点云圆柱体",
+                            checked = styleSettings.dioramaGeometryBlobs,
+                            onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_BLOBS, it.toString()) },
+                            enabled = styleSettings.dioramaGeometryEnabled,
+                        )
+                        ToggleRow(
+                            label = "三角晶体",
+                            checked = styleSettings.dioramaGeometryRibbons,
+                            onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RIBBONS, it.toString()) },
+                            enabled = styleSettings.dioramaGeometryEnabled,
+                        )
+                        ToggleRow(
+                            label = "点云圆环",
+                            checked = styleSettings.dioramaGeometryRings,
+                            onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RINGS, it.toString()) },
+                            enabled = styleSettings.dioramaGeometryEnabled,
+                        )
+                    }
+                    SliderRow(
+                        label = "点云密度",
+                        valueText = "${styleSettings.dioramaParticleDensity}",
+                        value = styleSettings.dioramaParticleDensity.toFloat(),
+                        range = DioramaConst.PARTICLE_DENSITY_MIN.toFloat()..DioramaConst.PARTICLE_DENSITY_MAX.toFloat(),
+                        steps = (DioramaConst.PARTICLE_DENSITY_MAX - DioramaConst.PARTICLE_DENSITY_MIN) / DioramaConst.PARTICLE_DENSITY_STEP - 1,
+                        enabled = styleSettings.dioramaGeometryEnabled,
+                        onCommit = { onSetting(LyricStyleKeys.DIORAMA_PARTICLE_DENSITY, it.roundToInt().toString()) },
+                    )
+                    SliderRow(
+                        label = "点云整体体积",
+                        valueText = String.format("%.2fx", styleSettings.dioramaParticleScale),
+                        value = styleSettings.dioramaParticleScale,
+                        range = DioramaConst.PARTICLE_SCALE_MIN.toFloat()..DioramaConst.PARTICLE_SCALE_MAX.toFloat(),
+                        steps = round((DioramaConst.PARTICLE_SCALE_MAX - DioramaConst.PARTICLE_SCALE_MIN) / DioramaConst.PARTICLE_SCALE_STEP).toInt() - 1,
+                        enabled = styleSettings.dioramaGeometryEnabled,
+                        onCommit = { onSetting(LyricStyleKeys.DIORAMA_PARTICLE_SCALE, it.toString()) },
+                    )
+                    ToggleRow(
+                        label = "点云整体辉光",
+                        checked = styleSettings.dioramaParticleGlowEnabled,
+                        onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_PARTICLE_GLOW_ENABLED, it.toString()) },
+                        enabled = styleSettings.dioramaGeometryEnabled,
+                    )
+                    if (styleSettings.dioramaParticleGlowEnabled) {
+                        SliderRow(
+                            label = "辉光强度",
+                            valueText = "${(styleSettings.dioramaParticleGlowIntensity * 100).toInt()}%",
+                            value = styleSettings.dioramaParticleGlowIntensity,
+                            range = DioramaConst.PARTICLE_GLOW_INTENSITY_MIN.toFloat()..DioramaConst.PARTICLE_GLOW_INTENSITY_MAX.toFloat(),
+                            steps = round((DioramaConst.PARTICLE_GLOW_INTENSITY_MAX - DioramaConst.PARTICLE_GLOW_INTENSITY_MIN) / DioramaConst.PARTICLE_GLOW_INTENSITY_STEP).toInt() - 1,
+                            enabled = styleSettings.dioramaGeometryEnabled,
+                            onCommit = { onSetting(LyricStyleKeys.DIORAMA_PARTICLE_GLOW_INTENSITY, it.toString()) },
+                        )
+                    }
+                }
+
+                DioramaFoldRow(
+                    label = "背景粒子",
+                    checked = styleSettings.dioramaShowParticles,
+                    onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_SHOW_PARTICLES, it.toString()) },
+                ) {
+                    SliderRow(
+                        label = "圆周密度",
+                        valueText = "${styleSettings.dioramaBackgroundParticleCircumference}",
+                        value = styleSettings.dioramaBackgroundParticleCircumference.toFloat(),
+                        range = DioramaConst.MOTE_CIRCUMFERENCE_MIN.toFloat()..DioramaConst.MOTE_CIRCUMFERENCE_MAX.toFloat(),
+                        steps = (DioramaConst.MOTE_CIRCUMFERENCE_MAX - DioramaConst.MOTE_CIRCUMFERENCE_MIN) / DioramaConst.MOTE_CIRCUMFERENCE_STEP - 1,
+                        enabled = styleSettings.dioramaShowParticles,
+                        onCommit = { onSetting(LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_CIRCUMFERENCE, it.roundToInt().toString()) },
+                    )
+                    SliderRow(
+                        label = "径向密度",
+                        valueText = "${styleSettings.dioramaBackgroundParticleRadial}",
+                        value = styleSettings.dioramaBackgroundParticleRadial.toFloat(),
+                        range = DioramaConst.MOTE_RADIAL_MIN.toFloat()..DioramaConst.MOTE_RADIAL_MAX.toFloat(),
+                        steps = DioramaConst.MOTE_RADIAL_MAX - DioramaConst.MOTE_RADIAL_MIN - 1,
+                        enabled = styleSettings.dioramaShowParticles,
+                        onCommit = { onSetting(LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_RADIAL, it.roundToInt().toString()) },
+                    )
+                }
+
+                // 上游 DIORAMA_RENDER_GROUP：分辨率与抗锯齿覆盖（与 TEMPERA 同构）。
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                Text(
+                    text = "分辨率与抗锯齿覆盖",
+                    color = colors.primary,
+                    fontSize = FoliaType.row,
+                )
+                FoliaSegmented(
+                    options = listOf("global", "0.5", "0.75", "1", "1.5", "2"),
+                    selected = styleSettings.dioramaRenderScale,
+                    onSelect = { onSetting(LyricStyleKeys.DIORAMA_RENDER_SCALE, it) },
+                    label = { if (it == "global") "跟随全局" else "${it}×" },
+                )
+                FoliaSegmented(
+                    options = listOf("global", "on", "off"),
+                    selected = styleSettings.dioramaRenderAntialias,
+                    onSelect = { onSetting(LyricStyleKeys.DIORAMA_RENDER_ANTIALIAS, it) },
+                    label = { when (it) {
+                        "on" -> "抗锯齿开"
+                        "off" -> "抗锯齿关"
+                        else -> "跟随全局"
+                    } },
+                )
+            }
+
             else -> Unit
         }
 
@@ -615,7 +817,8 @@ fun PanelLyricsTab(
             style == LyricVisualStyle.FUME ||
             style == LyricVisualStyle.LUMIERE ||
             style == LyricVisualStyle.SONNET ||
-            style == LyricVisualStyle.TEMPERA
+            style == LyricVisualStyle.TEMPERA ||
+            style == LyricVisualStyle.DIORAMA
         ) {
             Spacer(Modifier.height(FoliaSpacing.sm))
             Text(
@@ -811,6 +1014,33 @@ fun PanelLyricsTab(
                     onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_RGB_SHIFT, "0")
                     onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_VIGNETTE, "0.85")
                     onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_LENS_DISTORTION, "0.3")
+                    // 镜台：逐项对齐上游 DEFAULT_DIORAMA_TUNING。
+                    onSetting(LyricStyleKeys.DIORAMA_RENDER_SCALE, "global")
+                    onSetting(LyricStyleKeys.DIORAMA_RENDER_ANTIALIAS, "global")
+                    onSetting(LyricStyleKeys.DIORAMA_CAMERA_SPEED, "1")
+                    onSetting(LyricStyleKeys.DIORAMA_MOTION_AMOUNT, "1")
+                    onSetting(LyricStyleKeys.DIORAMA_AUDIO_REACTIVITY, "1")
+                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_ENABLED, "true")
+                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_MODE, DioramaGeometryMode.CLOUDS.key)
+                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_STRANDS, "true")
+                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_BLOBS, "true")
+                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RIBBONS, "true")
+                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RINGS, "true")
+                    onSetting(LyricStyleKeys.DIORAMA_PARTICLE_DENSITY, "576")
+                    onSetting(LyricStyleKeys.DIORAMA_PARTICLE_SCALE, "1")
+                    onSetting(LyricStyleKeys.DIORAMA_PARTICLE_GLOW_ENABLED, "true")
+                    onSetting(LyricStyleKeys.DIORAMA_PARTICLE_GLOW_INTENSITY, "0.65")
+                    onSetting(LyricStyleKeys.DIORAMA_SHOW_PARTICLES, "true")
+                    onSetting(LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_CIRCUMFERENCE, "28")
+                    onSetting(LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_RADIAL, "2")
+                    onSetting(LyricStyleKeys.DIORAMA_GLOW_ENABLED, "true")
+                    onSetting(LyricStyleKeys.DIORAMA_GLOW_INTENSITY, "1")
+                    onSetting(LyricStyleKeys.DIORAMA_SOUL_ENABLED, "true")
+                    onSetting(LyricStyleKeys.DIORAMA_SOUL_INTENSITY, "1")
+                    onSetting(LyricStyleKeys.DIORAMA_SOUL_ACTIVE_ENABLED, "false")
+                    onSetting(LyricStyleKeys.DIORAMA_GRADIENT_ENABLED, "false")
+                    onSetting(LyricStyleKeys.DIORAMA_GRADIENT_INTENSITY, "1")
+                    onSetting(LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED, "true")
                 },
                 color = colors.textSecondary,
             )
@@ -829,21 +1059,27 @@ private fun SliderRow(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     onCommit: (Float) -> Unit,
+    enabled: Boolean = true,
+    steps: Int = 0,
+    /** 滑条下方的刻度标注（上游 `SliderRow.marks`，如效果强度的 弱/中/强）。 */
+    marks: List<Pair<Float, String>> = emptyList(),
 ) {
     val colors = FoliaTheme.colors
     var draft by remember(value) { mutableStateOf(value) }
+    val contentAlpha = if (enabled) 1f else 0.38f
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = label,
                 color = colors.primary,
                 fontSize = FoliaType.row,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).alpha(contentAlpha),
             )
             Text(
                 text = valueText,
                 color = colors.textSecondary,
                 fontSize = FoliaType.tag,
+                modifier = Modifier.alpha(contentAlpha),
             )
         }
         FoliaSlider(
@@ -851,8 +1087,20 @@ private fun SliderRow(
             onValueChange = { draft = it },
             onValueChangeFinished = { onCommit(draft) },
             valueRange = range,
-            modifier = Modifier.height(32.dp),
+            steps = steps,
+            enabled = enabled,
+            modifier = Modifier.height(32.dp).alpha(contentAlpha),
         )
+        if (marks.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().alpha(contentAlpha),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                marks.forEach { (_, name) ->
+                    Text(text = name, color = colors.textSecondary, fontSize = FoliaType.tag)
+                }
+            }
+        }
     }
 }
 
@@ -861,16 +1109,104 @@ private fun ToggleRow(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = label,
             color = FoliaTheme.colors.primary,
             fontSize = FoliaType.row,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).alpha(if (enabled) 1f else 0.38f),
         )
         Spacer(Modifier.width(FoliaSpacing.sm))
-        FoliaToggle(checked = checked, onCheckedChange = onCheckedChange)
+        FoliaToggle(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+    }
+}
+
+/**
+ * 镜台折叠行头（逐行对齐上游 `DioramaFoldRow.tsx`）：左侧 chevron + 标题构成折叠按钮，
+ * 右侧独立 Toggle 开关。两者互不联动——组关闭时子行仍可展开阅读，只是置灰不可操作。
+ * 初始收起。
+ */
+@Composable
+private fun DioramaFoldRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .weight(1f)
+                    .foliaClickable { expanded = !expanded },
+            ) {
+                Icon(
+                    imageVector = FoliaIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(if (expanded) 90f else 0f),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(text = label, color = colors.primary, fontSize = FoliaType.row)
+            }
+            Spacer(Modifier.width(FoliaSpacing.sm))
+            FoliaToggle(checked = checked, onCheckedChange = onCheckedChange)
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, top = 4.dp),
+                content = content,
+            )
+        }
+    }
+}
+
+/**
+ * 镜台单项跟唱效果（逐行对齐上游 `DioramaEffectSettings.tsx`）：一个 [DioramaFoldRow]
+ * 承载开关，展开后是「强度」滑条（0.1..1.5，步长 0.05，弱=0.5/中=1/强=1.5），
+ * 可选一个同属该效果的子开关（灵魂出窍的「当前字出窍」，无独立强度）。
+ */
+@Composable
+private fun DioramaEffectRow(
+    label: String,
+    enabled: Boolean,
+    intensity: Float,
+    onEnabledChange: (Boolean) -> Unit,
+    onIntensityChange: (Float) -> Unit,
+    subEffect: Triple<String, Boolean, (Boolean) -> Unit>? = null,
+) {
+    DioramaFoldRow(
+        label = label,
+        checked = enabled,
+        onCheckedChange = onEnabledChange,
+    ) {
+        SliderRow(
+            label = "强度",
+            valueText = "${(intensity * 100).toInt()}%",
+            value = intensity,
+            range = 0.1f..1.5f,
+            steps = round((1.5f - 0.1f) / 0.05f).toInt() - 1,
+            marks = listOf(0.5f to "弱", 1f to "中", 1.5f to "强"),
+            enabled = enabled,
+            onCommit = onIntensityChange,
+        )
+        if (subEffect != null) {
+            ToggleRow(
+                label = subEffect.first,
+                checked = subEffect.second,
+                onCheckedChange = subEffect.third,
+                enabled = enabled,
+            )
+        }
     }
 }
 

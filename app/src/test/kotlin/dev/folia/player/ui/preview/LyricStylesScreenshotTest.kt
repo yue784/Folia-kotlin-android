@@ -101,6 +101,46 @@ class LyricStylesPortraitScreenshotTest {
     @Test
     fun sonnet() = shot("lyric-sonnet-portrait", LyricVisualStyle.SONNET, 5_400L, advanceMs = 900)
 
+    /**
+     * 镜台：GLES 3.0 场景走 `GlTextureView`(TextureView)。Robolectric 无硬件渲染器，
+     * `TextureView.draw` 会抛「deferredUpdater invalid」，故只做挂载冒烟（setContent + 推进时钟），
+     * 不调用 view.draw 截图；横竖屏 aspect 投影由真实设备验证。其余 Compose 样式仍走 [shot] 出图。
+     */
+    @Test
+    fun diorama() = mountOnly(LyricVisualStyle.DIORAMA, 5_400L, advanceMs = 900)
+
+    /** TextureView / GL 样式：只验证 Compose 装配与时钟推进不崩，不做像素捕获。 */
+    private fun mountOnly(
+        style: LyricVisualStyle,
+        positionMs: Long = 5_200L,
+        advanceMs: Long = 1_200L,
+    ) {
+        val colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(LocalFoliaColors provides colors) {
+                MaterialTheme {
+                    Box(Modifier.fillMaxSize().background(colors.background)) {
+                        LyricStage(
+                            lyrics = sampleLyrics(),
+                            positionMs = positionMs,
+                            playing = advanceMs != 1_200L,
+                            style = style,
+                            visuals = MonetVisuals.DEFAULT.copy(lyricFontStyle = MonetLyricFontStyle.SANS),
+                            styleSettings = LyricStyleSettings.DEFAULT,
+                            intensity = dev.folia.domain.model.AnimationIntensity.NORMAL,
+                            title = "夜行",
+                            artist = "Folia",
+                            colors = colors,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(advanceMs)
+    }
+
     private fun shot(
         name: String,
         style: LyricVisualStyle,
@@ -185,6 +225,45 @@ class LyricStylesLandscapeScreenshotTest {
 
     @Test
     fun sonnet() = shot("lyric-sonnet-landscape", LyricVisualStyle.SONNET, 5_400L, advanceMs = 900)
+
+    /**
+     * 镜台横屏：TextureView 无法在 Robolectric 下捕获像素（见竖屏类说明），
+     * 只做挂载冒烟，验证宽幅 aspect 下 Compose 装配与时钟推进不崩。
+     */
+    @Test
+    fun diorama() = mountOnly(LyricVisualStyle.DIORAMA, 5_400L, advanceMs = 900)
+
+    /** TextureView / GL 样式：只验证 Compose 装配与时钟推进不崩，不做像素捕获。 */
+    private fun mountOnly(
+        style: LyricVisualStyle,
+        positionMs: Long = 5_200L,
+        advanceMs: Long = 1_200L,
+    ) {
+        val colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(LocalFoliaColors provides colors) {
+                MaterialTheme {
+                    Box(Modifier.fillMaxSize().background(colors.background)) {
+                        LyricStage(
+                            lyrics = sampleLyrics(),
+                            positionMs = positionMs,
+                            playing = advanceMs != 1_200L,
+                            style = style,
+                            visuals = MonetVisuals.DEFAULT.copy(lyricFontStyle = MonetLyricFontStyle.SANS),
+                            styleSettings = LyricStyleSettings.DEFAULT,
+                            intensity = dev.folia.domain.model.AnimationIntensity.NORMAL,
+                            title = "夜行",
+                            artist = "Folia",
+                            colors = colors,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(advanceMs)
+    }
 
     private fun shot(
         name: String,
