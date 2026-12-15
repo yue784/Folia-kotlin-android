@@ -13,6 +13,9 @@ import dev.folia.domain.lyrics.diorama.DioramaGeometryVisibility
 import dev.folia.domain.lyrics.diorama.DioramaTuning
 import dev.folia.domain.lyrics.diorama.resolveDioramaMoteCircumference
 import dev.folia.domain.lyrics.diorama.resolveDioramaMoteRadial
+import dev.folia.domain.lyrics.tune.TuneCharacter
+import dev.folia.domain.lyrics.tune.TuneSceneChoice
+import dev.folia.domain.lyrics.tune.TuneTuning
 import java.net.URLDecoder
 import java.net.URLEncoder
 
@@ -86,6 +89,12 @@ enum class LyricVisualStyle(val key: String, val label: String, val hint: String
      * 点云粒子、背景尘埃、跟唱逐单元辉光/出窍/渐变与关键字着色（上游 `diorama`，GLES 3.0）。
      */
     DIORAMA("diorama", "镜台", "点阵文字穿行，镜头跟歌词运镜"),
+
+    /**
+     * 调谐：终端字符网格搭出场景，像素小人随拍点头、踏步、挥手、跳起；像素字体的歌词横幅
+     * 逐帧小数格滑动，关键字按主题着色（上游 `tune`，GLES 3.0）。
+     */
+    TUNE("tune", "调谐", "像素歌词，角色随拍起舞"),
 
     ;
 
@@ -190,6 +199,11 @@ object LyricStyleKeys {
     const val DIORAMA_GRADIENT_ENABLED = "diorama_gradient_enabled"
     const val DIORAMA_GRADIENT_INTENSITY = "diorama_gradient_intensity"
     const val DIORAMA_KEYWORD_COLORING_ENABLED = "diorama_keyword_coloring_enabled"
+
+    // ---- tune（上游 `tune_tuning` 的扁平化键）----
+    const val TUNE_CHARACTER = "tune_character"
+    const val TUNE_SCENE = "tune_scene"
+    const val TUNE_KEYWORD_COLORS = "tune_keyword_colors"
 
     /** 底部共享字幕的档位（上游 `subtitleOverlayLayout`），默认 `translation`。 */
     const val SUBTITLE_OVERLAY_LAYOUT = "subtitle_overlay_layout"
@@ -398,6 +412,11 @@ data class LyricStyleSettings(
     val dioramaGradientIntensity: Float = 1f,
     val dioramaKeywordColoringEnabled: Boolean = true,
 
+    // ---- tune（默认值逐项取自上游 `DEFAULT_TUNE_TUNING`）----
+    val tuneCharacter: TuneCharacter = TuneCharacter.ORIGINAL,
+    val tuneScene: TuneSceneChoice = TuneSceneChoice.AUTO,
+    val tuneKeywordColors: Boolean = true,
+
     /** 底部共享字幕的档位字符串（见 `SubtitleLayout`），默认 `translation`。 */
     val subtitleOverlayLayout: String = "translation",
 ) {
@@ -431,6 +450,13 @@ data class LyricStyleSettings(
         postProcessRgbShift = temperaPostProcessRgbShift,
         postProcessVignette = temperaPostProcessVignette,
         postProcessLensDistortion = temperaPostProcessLensDistortion,
+    )
+
+    /** 转成调谐渲染用的 [TuneTuning]。 */
+    fun toTuneTuning(): TuneTuning = TuneTuning(
+        character = tuneCharacter,
+        scene = tuneScene,
+        keywordColors = tuneKeywordColors,
     )
 
     /** 转成镜台渲染用的 [DioramaTuning]。 */
@@ -764,6 +790,14 @@ data class LyricStyleSettings(
                 dioramaKeywordColoringEnabled = boolOr(
                     LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED,
                     base.dioramaKeywordColoringEnabled,
+                ),
+                tuneCharacter = settings[LyricStyleKeys.TUNE_CHARACTER]
+                    ?.let { TuneCharacter.fromId(it) } ?: base.tuneCharacter,
+                tuneScene = settings[LyricStyleKeys.TUNE_SCENE]
+                    ?.let { TuneSceneChoice.fromKey(it) } ?: base.tuneScene,
+                tuneKeywordColors = boolOr(
+                    LyricStyleKeys.TUNE_KEYWORD_COLORS,
+                    base.tuneKeywordColors,
                 ),
             )
         }

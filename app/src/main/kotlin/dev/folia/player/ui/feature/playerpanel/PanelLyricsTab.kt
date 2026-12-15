@@ -1,6 +1,14 @@
 package dev.folia.player.ui.feature.playerpanel
 
 import android.content.Intent
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -47,6 +55,12 @@ import dev.folia.domain.lyrics.diorama.DioramaConst
 import dev.folia.domain.lyrics.diorama.DioramaGeometryMode
 import dev.folia.domain.lyrics.tempera.TemperaColorMode
 import dev.folia.domain.lyrics.tempera.TemperaLayerImage
+import dev.folia.domain.lyrics.tune.TUNE_REST_POSE
+import dev.folia.domain.lyrics.tune.TuneActor
+import dev.folia.domain.lyrics.tune.TuneCanvas
+import dev.folia.domain.lyrics.tune.TuneCharacter
+import dev.folia.domain.lyrics.tune.TuneSceneChoice
+import dev.folia.domain.lyrics.tune.TuneStage
 import dev.folia.domain.lyrics.tempera.TemperaLayerImageAlign
 import dev.folia.domain.lyrics.tempera.TemperaLayerImageDepth
 import dev.folia.domain.lyrics.tempera.TemperaLayerImageVerticalAlign
@@ -758,6 +772,56 @@ fun PanelLyricsTab(
                 )
             }
 
+
+            LyricVisualStyle.TUNE -> {
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                Text(text = "场景", color = colors.primary, fontSize = FoliaType.row)
+                Spacer(Modifier.height(4.dp))
+                FoliaSegmented(
+                    options = TuneSceneChoice.entries,
+                    selected = styleSettings.tuneScene,
+                    onSelect = { onSetting(LyricStyleKeys.TUNE_SCENE, it.key) },
+                    label = { it.label },
+                )
+                Text(
+                    text = "「自动」按歌曲挑场景；选定一个以后每首歌都用它。",
+                    color = colors.textSecondary,
+                    fontSize = FoliaType.tag,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                ToggleRow(
+                    label = "关键字着色",
+                    checked = styleSettings.tuneKeywordColors,
+                    onCheckedChange = { onSetting(LyricStyleKeys.TUNE_KEYWORD_COLORS, it.toString()) },
+                )
+                Text(
+                    text = "主题里的关键字在歌词横幅上各用自己的颜色；关掉后和别的字一样是墨色。",
+                    color = colors.textSecondary,
+                    fontSize = FoliaType.tag,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Spacer(Modifier.height(FoliaSpacing.md))
+                Text(text = "角色与场景装饰", color = colors.primary, fontSize = FoliaType.row)
+                Spacer(Modifier.height(4.dp))
+                TuneCharacterGrid(
+                    selected = styleSettings.tuneCharacter,
+                    onSelect = { onSetting(LyricStyleKeys.TUNE_CHARACTER, it.id) },
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                val uriHandler = LocalUriHandler.current
+                Text(
+                    text = "像素歌词用的是基于 Fusion Pixel Font 的子集（合并了 Ark Pixel、Galmuri、BoutiqueBitmap9x9），按 SIL Open Font License 1.1 授权。",
+                    color = colors.textSecondary,
+                    fontSize = FoliaType.tag,
+                )
+                FoliaTextButton(
+                    text = "字体主页",
+                    onClick = { uriHandler.openUri("https://github.com/TakWolf/fusion-pixel-font") },
+                    color = colors.accent,
+                )
+            }
+
             else -> Unit
         }
 
@@ -818,7 +882,8 @@ fun PanelLyricsTab(
             style == LyricVisualStyle.LUMIERE ||
             style == LyricVisualStyle.SONNET ||
             style == LyricVisualStyle.TEMPERA ||
-            style == LyricVisualStyle.DIORAMA
+            style == LyricVisualStyle.DIORAMA ||
+            style == LyricVisualStyle.TUNE
         ) {
             Spacer(Modifier.height(FoliaSpacing.sm))
             Text(
@@ -1041,6 +1106,10 @@ fun PanelLyricsTab(
                     onSetting(LyricStyleKeys.DIORAMA_GRADIENT_ENABLED, "false")
                     onSetting(LyricStyleKeys.DIORAMA_GRADIENT_INTENSITY, "1")
                     onSetting(LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED, "true")
+                    // 调谐：逐项对齐上游 DEFAULT_TUNE_TUNING。
+                    onSetting(LyricStyleKeys.TUNE_CHARACTER, TuneCharacter.ORIGINAL.id)
+                    onSetting(LyricStyleKeys.TUNE_SCENE, TuneSceneChoice.AUTO.key)
+                    onSetting(LyricStyleKeys.TUNE_KEYWORD_COLORS, "true")
                 },
                 color = colors.textSecondary,
             )
@@ -1208,6 +1277,94 @@ private fun DioramaEffectRow(
             )
         }
     }
+}
+
+/**
+ * 调谐角色选择（上游 `TuneSettingsPanel.tsx` 的 `PictureGrid`）：
+ * 4 列卡片，每张是 48×48 角色 sheet 在静息姿态下的裁剪（原版 [12,24,24,15]，
+ * persona [4,14,40,25]），最近邻放大到 160×100，保持像素颗粒。
+ */
+@Composable
+private fun TuneCharacterGrid(
+    selected: TuneCharacter,
+    onSelect: (TuneCharacter) -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    val columns = 4
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        TuneCharacter.entries.chunked(columns).forEach { rowItems ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                rowItems.forEach { character ->
+                    val active = character == selected
+                    val background by animateColorAsState(
+                        targetValue = if (active) colors.raise else colors.fill,
+                        animationSpec = tween(FoliaMotion.fastMs),
+                        label = "tuneCharacterBackground",
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(FoliaControl.segmentItemRadius))
+                            .background(background)
+                            .foliaClickable { onSelect(character) }
+                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                    ) {
+                        Image(
+                            bitmap = rememberTunePortrait(character),
+                            contentDescription = character.label,
+                            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f),
+                            contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.None,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = character.label,
+                            color = if (active) colors.primary else colors.textSecondary,
+                            fontSize = FoliaType.tag,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                repeat(columns - rowItems.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/** 静息姿态的 48×48 角色图，按上游的裁剪框裁好再最近邻放大到 160×100。 */
+@Composable
+private fun rememberTunePortrait(character: TuneCharacter): ImageBitmap = remember(character) {
+    val canvas = TuneCanvas(48, 48)
+    val stage = TuneStage(
+        scene = 1,
+        t = 1.0,
+        gait = 0,
+        world = 0.0,
+        cam = 0,
+        x = 0.0,
+        y = 0.0,
+        act = "look",
+        dir = 0,
+        time = 0.0,
+        left = 0.0,
+        spot = 0.0,
+        pose = TUNE_REST_POSE,
+        trick = null,
+    )
+    TuneActor.paintActor(canvas, stage, 0.5, character)
+    val sheet = Bitmap.createBitmap(canvas.pixels, 48, 48, Bitmap.Config.ARGB_8888)
+    val crop = if (character == TuneCharacter.ORIGINAL) {
+        intArrayOf(12, 24, 24, 15)
+    } else {
+        intArrayOf(4, 14, 40, 25)
+    }
+    val cut = Bitmap.createBitmap(sheet, crop[0], crop[1], crop[2], crop[3])
+    val scaled = Bitmap.createScaledBitmap(cut, 160, 100, false)
+    sheet.recycle()
+    cut.recycle()
+    scaled.asImageBitmap()
 }
 
 /**

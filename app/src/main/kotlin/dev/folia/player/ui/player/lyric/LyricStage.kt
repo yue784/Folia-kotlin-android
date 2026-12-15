@@ -28,6 +28,7 @@ import dev.folia.player.ui.player.lyric.lumiere.LumiereLyrics
 import dev.folia.player.ui.player.lyric.nebbia.NebbiaLyrics
 import dev.folia.player.ui.player.lyric.sonnet.SonnetLyrics
 import dev.folia.player.ui.player.lyric.tempera.TemperaLyrics
+import dev.folia.player.ui.player.lyric.tune.TuneLyrics
 import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.player.ui.player.monet.toFontFamily
 import dev.folia.player.ui.theme.FoliaColors
@@ -75,6 +76,10 @@ fun LyricStage(
     loadCover: (suspend (Long, Int) -> android.graphics.Bitmap?)? = null,
     /** 当前曲目的鼓点时间线（凝彩墨染用）。 */
     drumHits: TemperaDrumHits? = null,
+    /** 主题字重（调谐用来解析像素横幅的加粗/收细；null 走上游默认 500）。 */
+    fontWeight: Int? = null,
+    /** 播放页背景透明（调谐着色器的 `uStyle.w`：纸色是否让开给壁纸）。 */
+    transparentBackground: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (style == LyricVisualStyle.MONET) {
@@ -119,7 +124,8 @@ fun LyricStage(
 
         if (style == LyricVisualStyle.NEBBIA || style == LyricVisualStyle.HANABI ||
             style == LyricVisualStyle.LUMIERE || style == LyricVisualStyle.SONNET ||
-            style == LyricVisualStyle.TEMPERA || style == LyricVisualStyle.DIORAMA
+            style == LyricVisualStyle.TEMPERA || style == LyricVisualStyle.DIORAMA ||
+            style == LyricVisualStyle.TUNE
         ) {
             // 在 Box 之外取值：进入 content lambda 后隐式接收者变成 BoxScope，取不到 maxWidth/maxHeight。
             val stageWidth = maxWidth
@@ -210,6 +216,23 @@ fun LyricStage(
                         beatsMs = beatsMs,
                         downbeatsMs = downbeatsMs,
                         durationMs = durationMs,
+                        realtime = realtime,
+                    )
+
+                    LyricVisualStyle.TUNE -> TuneLyrics(
+                        lyrics = lyrics,
+                        positionMs = positionMs,
+                        playing = playing,
+                        visuals = visuals,
+                        styleSettings = styleSettings,
+                        intensity = intensity,
+                        colors = colors,
+                        wordColors = wordColors,
+                        songKey = songKey,
+                        fontWeight = fontWeight,
+                        transparentBackground = transparentBackground,
+                        beatsMs = beatsMs,
+                        downbeatsMs = downbeatsMs,
                         realtime = realtime,
                     )
 
@@ -427,7 +450,7 @@ fun LyricStage(
                 // 莫奈、静止、雾笺、花火与绘光在进入这里之前已经 return。
                 LyricVisualStyle.MONET, LyricVisualStyle.STILL, LyricVisualStyle.NEBBIA,
                 LyricVisualStyle.HANABI, LyricVisualStyle.LUMIERE, LyricVisualStyle.SONNET,
-                LyricVisualStyle.TEMPERA, LyricVisualStyle.DIORAMA -> Unit
+                LyricVisualStyle.TEMPERA, LyricVisualStyle.DIORAMA, LyricVisualStyle.TUNE -> Unit
             }
         }
 
