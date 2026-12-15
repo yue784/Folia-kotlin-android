@@ -33,10 +33,17 @@ class HanabiCollageTextures(
     /** 贴纸纹理的基准边长（逻辑像素）；精灵按需要的尺寸缩放。 */
     val stickerPx = 112.0
 
-    /** 圆体粗字：系统里有 rounded 就用，没有回落到粗体。 */
-    private val pop = typeface ?: runCatching {
-        Typeface.create("sans-serif-rounded", Typeface.BOLD)
-    }.getOrDefault(Typeface.DEFAULT_BOLD)
+    /**
+     * 圆体粗字：上游 POP_FONT_FAMILIES 优先圆体、字重 800，系统取不到时回落到主题字体。
+     * Android 上 `sans-serif-rounded` 就是同族圆体；低版本没有按字重建字体的接口，退回 BOLD。
+     */
+    private val pop = if (android.os.Build.VERSION.SDK_INT >= 28) {
+        runCatching { Typeface.Builder("sans-serif-rounded").setWeight(800).build() }
+            .getOrDefault(typeface ?: Typeface.DEFAULT_BOLD)
+    } else {
+        runCatching { Typeface.create("sans-serif-rounded", Typeface.BOLD) }
+            .getOrDefault(typeface ?: Typeface.DEFAULT_BOLD)
+    }
 
     /** 一张上传好的纹理：GL id 与逻辑尺寸（像素 / 倍率之前）。 */
     class Tex(val id: Int, val width: Double, val height: Double)

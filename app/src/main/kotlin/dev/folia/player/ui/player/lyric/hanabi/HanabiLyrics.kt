@@ -51,6 +51,12 @@ fun HanabiLyrics(
     fontScale: Float,
     beatsMs: List<Long> = emptyList(),
     downbeatsMs: List<Long> = emptyList(),
+    /** 主题词色（0xRRGGBB / ARGB Long）：花火关键字染色。 */
+    wordColors: List<dev.folia.domain.model.WordColor> = emptyList(),
+    /** 主题 animationIntensity：影响 timeline 的摆动幅度（calm .6 / normal 1 / chaotic 1.4）。 */
+    intensity: dev.folia.domain.model.AnimationIntensity = dev.folia.domain.model.AnimationIntensity.NORMAL,
+    /** 主题字重（上游 resolveThemeFontWeight(theme, 800)）。 */
+    fontWeight: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     val fontFamily = visuals.lyricFontStyle.toFontFamily()
@@ -58,16 +64,33 @@ fun HanabiLyrics(
     // 字重对齐上游 `text/lyricText.ts` 的 `resolveThemeFontWeight(theme, 800)`：
     // 花火的字形是「粗体 + 深描边 + 光晕」三层叠出来的，600 会让笔画明显偏细——
     // 发光面积小、描边占比高，整屏看起来就「薄、素、像普通贴字」。
-    val typeface = remember(fontFamily) {
+    val resolvedWeight = fontWeight?.let { ((it.coerceIn(100, 900) + 5) / 10 * 10) } ?: 800
+    // 画框装饰（上游 overlay.ts）与歌词同族，默认字重 700；片尾详情默认 600；主题指定了字重时跟主题。
+    val overlayWeight = fontWeight?.let { ((it.coerceIn(100, 900) + 5) / 10 * 10) } ?: 700
+    val detailWeight = fontWeight?.let { ((it.coerceIn(100, 900) + 5) / 10 * 10) } ?: 600
+    val typeface = remember(fontFamily, resolvedWeight) {
         runCatching {
-            resolver.resolve(fontFamily, FontWeight(800), FontStyle.Normal).value as? Typeface ?: Typeface.DEFAULT_BOLD
+            resolver.resolve(fontFamily, FontWeight(resolvedWeight), FontStyle.Normal).value as? Typeface ?: Typeface.DEFAULT_BOLD
+        }.getOrElse { Typeface.DEFAULT_BOLD }
+    }
+    val overlayTypeface = remember(fontFamily, overlayWeight) {
+        runCatching {
+            resolver.resolve(fontFamily, FontWeight(overlayWeight), FontStyle.Normal).value as? Typeface ?: Typeface.DEFAULT_BOLD
         }.getOrElse { Typeface.DEFAULT_BOLD }
     }
     // 调参：本版先按上游默认值出画面（设置面板尚未逐项接入），重建时整份换掉。
     val tuning = remember { HanabiTuning() }
     // 夜空不透明度 ≥ 0.5 时，上游把交给场景的主题背景替换成固定暗底 #0b0d24，
     // 于是字/描边/片尾的 paper/ink 分支按暗底取；否则浅色主题会走成相反的分支。
-    val theme = remember(colors, tuning.sky) { themeColorsOf(colors, tuning.sky >= 0.5) }
+    val theme = remember(colors, tuning.sky, tuning.textOnly, wordColors, intensity) {
+        themeColorsOf(colors, tuning.sky >= 0.5 && !tuning.textOnly, wordColors).copy(
+            motion = when (intensity) {
+                dev.folia.domain.model.AnimationIntensity.CALM -> 0.6
+                dev.folia.domain.model.AnimationIntensity.NORMAL -> 1.0
+                dev.folia.domain.model.AnimationIntensity.CHAOTIC -> 1.4
+            },
+        )
+    }
 
     var view by remember { mutableStateOf<HanabiView?>(null) }
     var prepared by remember { mutableStateOf<HanabiPrepared?>(null) }
@@ -75,7 +98,7 @@ fun HanabiLyrics(
     // 编译只需要歌、配色、字体这些「内容」参数——排版与画布尺寸由渲染器在 GL 线程按
     // onSurfaceChanged 的真值来做。这里不再掺一份 Compose 侧的 dp→px 尺寸，
     // 也就没有「两份尺寸对不上导致整幅不画」的可能，进播放页更是第一帧就开始编译。
-    LaunchedEffect(lyrics, songKey, title, artist, album, typeface, theme, tuning, fontScale, beatsMs, downbeatsMs) {
+    LaunchedEffect(lyrics, songKey, title, artist, album, typeface, overlayTypeface, theme, tuning, fontScale, beatsMs, downbeatsMs) {
         val source = lyrics ?: EMPTY_LYRICS
         // 先把旧程序撤掉，避免用上一首的段落硬画一帧。
         prepared = null
@@ -93,6 +116,8 @@ fun HanabiLyrics(
                     album = album.trim(),
                     fontScale = fontScale.toDouble(),
                     typeface = typeface,
+                    overlayTypeface = overlayTypeface,
+                    detailWeight = detailWeight,
                     beatsMs = beatsMs,
                     downbeatsMs = downbeatsMs,
                 )
@@ -178,11 +203,16 @@ private object HanabiProgramCache {
 }
 
 /** 主题 → 花火的四种颜色（纯数据，与 Compose 解耦）。 */
-private fun themeColorsOf(colors: FoliaColors, nightStage: Boolean): HanabiColor.ThemeColors = HanabiColor.ThemeColors(
-    primary = colors.primary.toArgb(),
-    accent = colors.accent.toArgb(),
-    secondary = colors.secondary.toArgb(),
+private fun themeColorsOf(
+    colors: FoliaColors,
+    nightStage: Boolean,
+    wordColors: List<dev.folia.domain.model.WordColor>,
+): HanabiColor.ThemeColors = HanabiColor.ThemeColors(
+    primary = colors.primary.toArgb() and 0xFFFFFF,
+    accent = colors.accent.toArgb() and 0xFFFFFF,
+    secondary = colors.secondary.toArgb() and 0xFFFFFF,
     // 0x0B0D24 = 上游 createHanabiPixiRuntime.ts 的 NIGHT_BACKGROUND。
-    background = if (nightStage) 0x0B0D24 else colors.background.toArgb(),
+    background = (if (nightStage) 0x0B0D24 else colors.background.toArgb()) and 0xFFFFFF,
+    wordColors = wordColors.map { it.word to (it.color.toInt() and 0xFFFFFF) },
 )
 

@@ -94,6 +94,9 @@ object HanabiEase {
     fun hash01(n: Double, salt: Double = 0.0): Double =
         fract(sin(n * 127.1 + salt * 311.7) * 43758.5453123)
 
+    /** 与上游 `hashString(key) >>> 0` 一致的无符号 32 位散列结果。 */
+    fun hanabiHashUnsigned(key: String): Long = hashString(key).toLong() and 0xffffffffL
+
     /** 字符串 → 32 位散列（FNV-1a），给逐帧的噪声当盐。 */
     fun hashString(key: String): Int {
         var hash = 0x811c9dc5.toInt()

@@ -34,13 +34,17 @@ object HanabiOverlay {
         batch.circle(sealX, sealY, seal, HanabiDraw.r(sealColor), HanabiDraw.g(sealColor), HanabiDraw.b(sealColor), 0.85f, 40)
         HanabiDraw.strokeCircle(batch, matrix, sealX, sealY, seal * 1.28, line, sealColor, 0.5)
         val sealSize = seal * 0.66
-        painter.glyph("花", sealSize, sealX - sealSize * 0.52, sealY, 0.0, palette.ink, 0.95)
-        painter.glyph("火", sealSize, sealX + sealSize * 0.52, sealY, 0.0, palette.ink, 0.95)
+        // 上游是单个 pixi.Text「花火」（anchor 0.5、letterSpacing = -seal * 0.04）；
+        // 这里按同一字距把两个字各自居中摆开（CJK 单字 advance ≈ 1em）。
+        val sealSpacing = -seal * 0.04
+        val sealOffset = (sealSize + sealSpacing) / 2
+        painter.glyphOverlay("花", sealSize, sealX - sealOffset, sealY, 0.0, palette.ink, 1.0)
+        painter.glyphOverlay("火", sealSize, sealX + sealOffset, sealY, 0.0, palette.ink, 1.0)
 
         // 右缘竖排的 HANABI，下面接一根短竖线。
         val letter = unit * 0.017
         for ((i, ch) in "HANABI".withIndex()) {
-            painter.glyph(ch.toString(), letter, width - padX, padY + letter * (0.6 + i * 1.5), 0.0, palette.paper, 0.55)
+            painter.glyphOverlay(ch.toString(), letter, width - padX, padY + letter * (0.6 + i * 1.5), 0.0, palette.paper, 0.55)
         }
         val stemTop = padY + letter * (0.6 + 6 * 1.5)
         batch.line(

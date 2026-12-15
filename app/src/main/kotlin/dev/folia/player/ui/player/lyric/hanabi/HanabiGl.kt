@@ -847,6 +847,8 @@ class HanabiGlyphs(
      * Android 的系统 serif 就是 Noto Serif，字形结构对得上。
      */
     val serifTypeface: android.graphics.Typeface = hanabiSerifTypeface(),
+    /** 画框装饰（上游 resolveThemeFontWeight(theme, 700)）用；与歌词同族不同字重。 */
+    private val overlayTypeface: android.graphics.Typeface = typeface,
 ) {
 
     class Entry(
@@ -864,12 +866,21 @@ class HanabiGlyphs(
     var generation: Int = -1
         private set
 
-    fun entry(char: String, sizePx: Double, variant: Int, serif: Boolean = false): Entry? {
+    fun entry(char: String, sizePx: Double, variant: Int, serif: Boolean = false, style: Int = 0): Entry? {
         val px = Math.ceil(sizePx * 1.12)
-        val key = "$char|${px.toInt()}|$variant|${if (serif) "s" else "n"}"
+        val faceKey = when {
+            serif -> "s"
+            style == 1 -> "o"
+            else -> "n"
+        }
+        val key = "$char|${px.toInt()}|$variant|$faceKey"
         cache[key]?.let { return it }
         val cell = cellSide(px, variant)
-        val face = if (serif) serifTypeface else typeface
+        val face = when {
+            serif -> serifTypeface
+            style == 1 -> overlayTypeface
+            else -> typeface
+        }
         val e = atlas.obtain(key, cell, cell) { canvas, rect ->
             paintGlyph(canvas, rect, char, px.toFloat(), variant, face)
         } ?: return null
@@ -919,6 +930,85 @@ class HanabiGlyphs(
             for (ch in text) {
                 canvas.drawText(ch.toString(), x, baseline, paint)
                 x += paint.measureText(ch.toString()) + spacing
+            }
+        } ?: return null
+        return Raster(e.u0, e.v0, e.u1, e.v1, e.widthPx.toDouble(), e.heightPx.toDouble())
+    }
+
+    /**
+     * 片尾详情（上游 `pixi.Text` + `wordWrap: true` + `wordWrapWidth: width * 0.7`）：
+     * 主题字族、指定字重（默认 600）、水平居中、按宽度换行（英文优先在空格断，CJK 按字断）。
+     */
+    fun labelBlock(
+        text: String,
+        sizePx: Double,
+        letterSpacing: Double,
+        weight: Int = 600,
+        maxWidth: Double = Double.POSITIVE_INFINITY,
+    ): Raster? {
+        if (text.isEmpty() || sizePx <= 1) return null
+        val face = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                Typeface.create(typeface, weight, false)
+            } else {
+                Typeface.create(typeface, if (weight >= 600) Typeface.BOLD else Typeface.NORMAL)
+            }
+        }.getOrDefault(typeface)
+        val key = "block|$text|${sizePx.roundToInt()}|${(letterSpacing * 100).roundToInt()}|$weight|${maxWidth.roundToInt()}"
+        val measure = Paint(Paint.ANTI_ALIAS_FLAG)
+        measure.typeface = face
+        measure.textSize = sizePx.toFloat()
+        val spacing = (letterSpacing * sizePx).toFloat()
+        fun lineWidth(line: String): Float {
+            if (line.isEmpty()) return 0f
+            var w = 0f
+            for (ch in line) w += measure.measureText(ch.toString()) + spacing
+            return max(0f, w - spacing)
+        }
+        // 贪心换行：逐字累加，超宽时优先回退到最后一个空格，否则按字断开（CJK）。
+        val lines = ArrayList<String>()
+        for (para in text.split('\n')) {
+            if (para.isEmpty()) {
+                lines.add("")
+                continue
+            }
+            var current = StringBuilder()
+            var lastSpace = -1
+            for (ch in para) {
+                current.append(ch)
+                if (ch == ' ') lastSpace = current.length - 1
+                if (maxWidth.isFinite() && lineWidth(current.toString()) > maxWidth && current.length > 1) {
+                    val cut = if (lastSpace > 0) lastSpace else current.length - 1
+                    val head = current.substring(0, cut).trimEnd()
+                    val rest = current.substring(if (lastSpace > 0) lastSpace + 1 else cut)
+                    lines.add(head)
+                    current = StringBuilder(rest)
+                    lastSpace = -1
+                }
+            }
+            if (current.isNotEmpty() || lines.isEmpty()) lines.add(current.toString())
+        }
+        val fm = measure.fontMetrics
+        val lineHeight = fm.descent - fm.ascent + fm.leading
+        val maxW = lines.maxOf { lineWidth(it) }
+        val width = max(1.0, Math.ceil(maxW.toDouble()))
+        val height = max(1.0, Math.ceil((lines.size * lineHeight).toDouble()))
+        val e = atlas.obtain(key, Math.ceil(width).toInt() + 4, Math.ceil(height).toInt() + 4) { canvas, rect ->
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.typeface = face
+            paint.textSize = sizePx.toFloat()
+            paint.color = 0xffffffff.toInt()
+            paint.textAlign = Paint.Align.LEFT
+            val top = rect.top + 2f
+            val centerX = rect.centerX()
+            lines.forEachIndexed { index, line ->
+                val lineTop = top + index * lineHeight
+                val baseline = lineTop + lineHeight / 2 - (fm.ascent + fm.descent) / 2
+                var x = centerX - lineWidth(line) / 2
+                for (ch in line) {
+                    canvas.drawText(ch.toString(), x, baseline, paint)
+                    x += paint.measureText(ch.toString()) + spacing
+                }
             }
         } ?: return null
         return Raster(e.u0, e.v0, e.u1, e.v1, e.widthPx.toDouble(), e.heightPx.toDouble())

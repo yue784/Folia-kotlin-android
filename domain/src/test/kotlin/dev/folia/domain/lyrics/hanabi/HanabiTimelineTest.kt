@@ -4,44 +4,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 退场时序：**唱完必须留出可读时间**。
- *
- * 行与行挨得紧时，上游的退场会直接贴在「最后一个字唱完」上，字刚出来就被甩走。
- * 这里用两条 1.2 秒的连续行固定住新增的停留：唱完之后至少还有 [HanabiTimeline.READABLE_HOLD]，
- * 而且退场仍然在下一行完全入场之前结束。
+ * 退场时序：与上游 `timeline.ts` 一致，唱完就开始退场（在下一个边界的上升里），
+ * 边界、下限（0.35s）与单元末尾的处理逐项对齐，不再额外加一段阅读停留。
  */
 class HanabiTimelineTest {
 
     @Test
-    fun `每行唱完都留出停留再退场`() {
+    fun `逐行退场遵循上游时序`() {
         val shots = listOf(
-            HanabiTimeline.TimelineShot(
-                startTime = 10.0, endTime = 11.2, firstSung = 10.0, lastSungEnd = 11.2,
-            ),
-            HanabiTimeline.TimelineShot(
-                startTime = 11.2, endTime = 12.4, firstSung = 11.2, lastSungEnd = 12.4,
-            ),
-            HanabiTimeline.TimelineShot(
-                startTime = 12.4, endTime = 13.6, firstSung = 12.4, lastSungEnd = 13.6,
-            ),
+            HanabiTimeline.TimelineShot(startTime = 0.0, endTime = 1.2, firstSung = 0.2, lastSungEnd = 1.0),
+            HanabiTimeline.TimelineShot(startTime = 1.2, endTime = 2.4, firstSung = 1.4, lastSungEnd = 2.2),
         )
         val timeline = HanabiTimeline.build(
             shots,
-            HanabiTimeline.Options(
-                unitStart = 10.0, unitEnd = 13.6, height = 2400.0, riseSpeed = 0.7, motion = 1.0,
-                // 段末的转场，用来覆盖最后一行与段落转场叠加的情况。
-                exitStart = 13.0,
-            ),
+            HanabiTimeline.Options(unitStart = 0.0, unitEnd = 2.4, height = 1000.0, riseSpeed = 1.0, motion = 1.0),
         )
-
-        timeline.shots.forEachIndexed { index, timing ->
-            val sungEnd = shots[index].lastSungEnd!!
-            assertTrue(
-                "第 $index 行唱完只停留了 %.2fs".format(timing.exitAt - sungEnd),
-                timing.exitAt + 1e-6 >= sungEnd + HanabiTimeline.READABLE_HOLD,
-            )
-            // 退场不能拖到下一行都唱了一半还没走。
-            assertTrue("第 $index 行退场拖得太久", timing.exitAt + timing.exitDuration <= timing.end + 0.9)
+        for (index in 0 until 2) {
+            val timing = timeline.shots[index]
+            val shot = shots[index]
+            val sungEnd = shot.lastSungEnd!!
+            if (index < shots.size - 1) {
+                val boundary = shot.endTime
+                val expectedExit = maxOf(boundary - 0.5, minOf(sungEnd, boundary - 0.15))
+                assertTrue(kotlin.math.abs(timing.exitAt - maxOf(expectedExit, timing.enterAt + 0.3)) < 1e-6)
+                assertTrue(timing.exitDuration >= 0.35 - 1e-6)
+            } else {
+                assertTrue(kotlin.math.abs(timing.exitAt - 2.4) < 1e-6)
+                assertTrue(kotlin.math.abs(timing.exitDuration - 0.5) < 1e-6)
+            }
         }
     }
 }
