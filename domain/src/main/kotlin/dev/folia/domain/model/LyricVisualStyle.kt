@@ -8,6 +8,11 @@ import dev.folia.domain.lyrics.tempera.TemperaLayerImageVerticalAlign
 import dev.folia.domain.lyrics.tempera.TemperaRenderOverride
 import dev.folia.domain.lyrics.tempera.TemperaTuning
 import dev.folia.domain.lyrics.tempera.TEMPERA_MAX_LAYER_IMAGES
+import dev.folia.domain.lyrics.diorama.DioramaGeometryMode
+import dev.folia.domain.lyrics.diorama.DioramaGeometryVisibility
+import dev.folia.domain.lyrics.diorama.DioramaTuning
+import dev.folia.domain.lyrics.diorama.resolveDioramaMoteCircumference
+import dev.folia.domain.lyrics.diorama.resolveDioramaMoteRadial
 import java.net.URLDecoder
 import java.net.URLEncoder
 
@@ -18,8 +23,7 @@ import java.net.URLEncoder
  * 第一批是**纯 Compose 文本**五种：`monet`（已有）、`classic`、`still`、`tilt`、`partita`。
  * 第二批是纯 Canvas / 离屏文本实现的五种：`cadenza`（心象）、`claddagh`（回环）、
  * `cappella`（群唱）、`fume`（浮名）、`pendolo`（时计，取上游 Canvas2D 回退路径）。
- * 上游剩下的 diorama、machi、metaphor、sonnet、tempera 依赖 WebGL 3D / Pixi 滤镜，
- * 尚未移植。
+ * 上游剩下的 machi、metaphor 等依赖 Pixi 滤镜，尚未移植。
  */
 enum class LyricVisualStyle(val key: String, val label: String, val hint: String) {
     /** 莫奈：左侧歌词列 + 左上曲目块，逐字点亮 + 脉冲（本仓库既有实现）。 */
@@ -76,6 +80,12 @@ enum class LyricVisualStyle(val key: String, val label: String, val hint: String
      * 支持墨染奥行（鼓点墨斑 + 景深视差）与电影后处理（上游 `tempera`，GLES 3.0）。
      */
     TEMPERA("tempera", "凝彩", "色块构图，逐字拼贴"),
+
+    /**
+     * 镜台：点阵化的歌词行在 3D 空间里排成路径，逐行立起，镜头跟着歌词运镜；
+     * 点云粒子、背景尘埃、跟唱逐单元辉光/出窍/渐变与关键字着色（上游 `diorama`，GLES 3.0）。
+     */
+    DIORAMA("diorama", "镜台", "点阵文字穿行，镜头跟歌词运镜"),
 
     ;
 
@@ -152,6 +162,34 @@ object LyricStyleKeys {
     const val TEMPERA_POST_PROCESS_RGB_SHIFT = "tempera_post_process_rgb_shift"
     const val TEMPERA_POST_PROCESS_VIGNETTE = "tempera_post_process_vignette"
     const val TEMPERA_POST_PROCESS_LENS_DISTORTION = "tempera_post_process_lens_distortion"
+
+    // ---- diorama（上游 `diorama_tuning` 的扁平化键）----
+    const val DIORAMA_RENDER_SCALE = "diorama_render_scale"
+    const val DIORAMA_RENDER_ANTIALIAS = "diorama_render_antialias"
+    const val DIORAMA_CAMERA_SPEED = "diorama_camera_speed"
+    const val DIORAMA_MOTION_AMOUNT = "diorama_motion_amount"
+    const val DIORAMA_AUDIO_REACTIVITY = "diorama_audio_reactivity"
+    const val DIORAMA_GEOMETRY_ENABLED = "diorama_geometry_enabled"
+    const val DIORAMA_GEOMETRY_MODE = "diorama_geometry_mode"
+    const val DIORAMA_GEOMETRY_STRANDS = "diorama_geometry_strands"
+    const val DIORAMA_GEOMETRY_BLOBS = "diorama_geometry_blobs"
+    const val DIORAMA_GEOMETRY_RIBBONS = "diorama_geometry_ribbons"
+    const val DIORAMA_GEOMETRY_RINGS = "diorama_geometry_rings"
+    const val DIORAMA_PARTICLE_DENSITY = "diorama_particle_density"
+    const val DIORAMA_PARTICLE_SCALE = "diorama_particle_scale"
+    const val DIORAMA_PARTICLE_GLOW_ENABLED = "diorama_particle_glow_enabled"
+    const val DIORAMA_PARTICLE_GLOW_INTENSITY = "diorama_particle_glow_intensity"
+    const val DIORAMA_SHOW_PARTICLES = "diorama_show_particles"
+    const val DIORAMA_BACKGROUND_PARTICLE_CIRCUMFERENCE = "diorama_background_particle_circumference"
+    const val DIORAMA_BACKGROUND_PARTICLE_RADIAL = "diorama_background_particle_radial"
+    const val DIORAMA_GLOW_ENABLED = "diorama_glow_enabled"
+    const val DIORAMA_GLOW_INTENSITY = "diorama_glow_intensity"
+    const val DIORAMA_SOUL_ENABLED = "diorama_soul_enabled"
+    const val DIORAMA_SOUL_INTENSITY = "diorama_soul_intensity"
+    const val DIORAMA_SOUL_ACTIVE_ENABLED = "diorama_soul_active_enabled"
+    const val DIORAMA_GRADIENT_ENABLED = "diorama_gradient_enabled"
+    const val DIORAMA_GRADIENT_INTENSITY = "diorama_gradient_intensity"
+    const val DIORAMA_KEYWORD_COLORING_ENABLED = "diorama_keyword_coloring_enabled"
 
     /** 底部共享字幕的档位（上游 `subtitleOverlayLayout`），默认 `translation`。 */
     const val SUBTITLE_OVERLAY_LAYOUT = "subtitle_overlay_layout"
@@ -332,6 +370,34 @@ data class LyricStyleSettings(
     val temperaPostProcessVignette: Float = 0.85f,
     val temperaPostProcessLensDistortion: Float = 0.3f,
 
+    // ---- diorama（默认值逐项取自上游 `DEFAULT_DIORAMA_TUNING`）----
+    val dioramaRenderScale: String = "global",
+    val dioramaRenderAntialias: String = "global",
+    val dioramaCameraSpeed: Float = 1f,
+    val dioramaMotionAmount: Float = 1f,
+    val dioramaAudioReactivity: Float = 1f,
+    val dioramaGeometryEnabled: Boolean = true,
+    val dioramaGeometryMode: DioramaGeometryMode = DioramaGeometryMode.CLOUDS,
+    val dioramaGeometryStrands: Boolean = true,
+    val dioramaGeometryBlobs: Boolean = true,
+    val dioramaGeometryRibbons: Boolean = true,
+    val dioramaGeometryRings: Boolean = true,
+    val dioramaParticleDensity: Int = 576,
+    val dioramaParticleScale: Float = 1f,
+    val dioramaParticleGlowEnabled: Boolean = true,
+    val dioramaParticleGlowIntensity: Float = 0.65f,
+    val dioramaShowParticles: Boolean = true,
+    val dioramaBackgroundParticleCircumference: Int = 28,
+    val dioramaBackgroundParticleRadial: Int = 2,
+    val dioramaGlowEnabled: Boolean = true,
+    val dioramaGlowIntensity: Float = 1f,
+    val dioramaSoulEnabled: Boolean = true,
+    val dioramaSoulIntensity: Float = 1f,
+    val dioramaSoulActiveEnabled: Boolean = false,
+    val dioramaGradientEnabled: Boolean = false,
+    val dioramaGradientIntensity: Float = 1f,
+    val dioramaKeywordColoringEnabled: Boolean = true,
+
     /** 底部共享字幕的档位字符串（见 `SubtitleLayout`），默认 `translation`。 */
     val subtitleOverlayLayout: String = "translation",
 ) {
@@ -366,6 +432,38 @@ data class LyricStyleSettings(
         postProcessVignette = temperaPostProcessVignette,
         postProcessLensDistortion = temperaPostProcessLensDistortion,
     )
+
+    /** 转成镜台渲染用的 [DioramaTuning]。 */
+    fun toDioramaTuning(): DioramaTuning = DioramaTuning(
+        renderScale = dioramaRenderScale,
+        renderAntialias = dioramaRenderAntialias,
+        cameraSpeed = dioramaCameraSpeed.toDouble(),
+        motionAmount = dioramaMotionAmount.toDouble(),
+        audioReactivity = dioramaAudioReactivity.toDouble(),
+        geometryVisibility = DioramaGeometryVisibility(
+            enabled = dioramaGeometryEnabled,
+            mode = dioramaGeometryMode,
+            strands = dioramaGeometryStrands,
+            blobs = dioramaGeometryBlobs,
+            ribbons = dioramaGeometryRibbons,
+            rings = dioramaGeometryRings,
+        ),
+        particleDensity = dioramaParticleDensity,
+        particleScale = dioramaParticleScale.toDouble(),
+        particleGlowEnabled = dioramaParticleGlowEnabled,
+        particleGlowIntensity = dioramaParticleGlowIntensity.toDouble(),
+        showParticles = dioramaShowParticles,
+        backgroundParticleCircumference = dioramaBackgroundParticleCircumference,
+        backgroundParticleRadial = dioramaBackgroundParticleRadial,
+        glowEnabled = dioramaGlowEnabled,
+        glowIntensity = dioramaGlowIntensity.toDouble(),
+        soulEnabled = dioramaSoulEnabled,
+        soulIntensity = dioramaSoulIntensity.toDouble(),
+        soulActiveEnabled = dioramaSoulActiveEnabled,
+        gradientEnabled = dioramaGradientEnabled,
+        gradientIntensity = dioramaGradientIntensity.toDouble(),
+        keywordColoringEnabled = dioramaKeywordColoringEnabled,
+    ).sanitized()
 
     companion object {
         val DEFAULT = LyricStyleSettings()
@@ -549,6 +647,124 @@ data class LyricStyleSettings(
                 ),
                 subtitleOverlayLayout = settings[LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT]
                     ?.takeIf { it.isNotBlank() } ?: base.subtitleOverlayLayout,
+                dioramaRenderScale = TemperaStyleCodec.normalizeRenderScale(
+                    settings[LyricStyleKeys.DIORAMA_RENDER_SCALE],
+                ),
+                dioramaRenderAntialias = TemperaStyleCodec.normalizeRenderAntialias(
+                    settings[LyricStyleKeys.DIORAMA_RENDER_ANTIALIAS],
+                ),
+                dioramaCameraSpeed = rangeIn(
+                    LyricStyleKeys.DIORAMA_CAMERA_SPEED,
+                    base.dioramaCameraSpeed,
+                    0.55f,
+                    1.85f,
+                ),
+                dioramaMotionAmount = rangeIn(
+                    LyricStyleKeys.DIORAMA_MOTION_AMOUNT,
+                    base.dioramaMotionAmount,
+                    0.4f,
+                    1.6f,
+                ),
+                dioramaAudioReactivity = rangeIn(
+                    LyricStyleKeys.DIORAMA_AUDIO_REACTIVITY,
+                    base.dioramaAudioReactivity,
+                    0f,
+                    1.5f,
+                ),
+                dioramaGeometryEnabled = boolOr(
+                    LyricStyleKeys.DIORAMA_GEOMETRY_ENABLED,
+                    base.dioramaGeometryEnabled,
+                ),
+                dioramaGeometryMode = settings[LyricStyleKeys.DIORAMA_GEOMETRY_MODE]
+                    ?.let { DioramaGeometryMode.fromKey(it) } ?: base.dioramaGeometryMode,
+                dioramaGeometryStrands = boolOr(
+                    LyricStyleKeys.DIORAMA_GEOMETRY_STRANDS,
+                    base.dioramaGeometryStrands,
+                ),
+                dioramaGeometryBlobs = boolOr(
+                    LyricStyleKeys.DIORAMA_GEOMETRY_BLOBS,
+                    base.dioramaGeometryBlobs,
+                ),
+                dioramaGeometryRibbons = boolOr(
+                    LyricStyleKeys.DIORAMA_GEOMETRY_RIBBONS,
+                    base.dioramaGeometryRibbons,
+                ),
+                dioramaGeometryRings = boolOr(
+                    LyricStyleKeys.DIORAMA_GEOMETRY_RINGS,
+                    base.dioramaGeometryRings,
+                ),
+                dioramaParticleDensity = settings[LyricStyleKeys.DIORAMA_PARTICLE_DENSITY]
+                    ?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() }
+                    ?.let { kotlin.math.round(it.coerceIn(96f, 1536f)).toInt() }
+                    ?: base.dioramaParticleDensity,
+                dioramaParticleScale = rangeIn(
+                    LyricStyleKeys.DIORAMA_PARTICLE_SCALE,
+                    base.dioramaParticleScale,
+                    0.65f,
+                    1.6f,
+                ),
+                dioramaParticleGlowEnabled = boolOr(
+                    LyricStyleKeys.DIORAMA_PARTICLE_GLOW_ENABLED,
+                    base.dioramaParticleGlowEnabled,
+                ),
+                dioramaParticleGlowIntensity = rangeIn(
+                    LyricStyleKeys.DIORAMA_PARTICLE_GLOW_INTENSITY,
+                    base.dioramaParticleGlowIntensity,
+                    0.1f,
+                    1.5f,
+                ),
+                dioramaShowParticles = boolOr(
+                    LyricStyleKeys.DIORAMA_SHOW_PARTICLES,
+                    base.dioramaShowParticles,
+                ),
+                dioramaBackgroundParticleCircumference = settings[
+                    LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_CIRCUMFERENCE
+                ]?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() }
+                    ?.let { resolveDioramaMoteCircumference(it.toDouble()) }
+                    ?: base.dioramaBackgroundParticleCircumference,
+                dioramaBackgroundParticleRadial = settings[
+                    LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_RADIAL
+                ]?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() }
+                    ?.let { resolveDioramaMoteRadial(it.toDouble()) }
+                    ?: base.dioramaBackgroundParticleRadial,
+                dioramaGlowEnabled = boolOr(
+                    LyricStyleKeys.DIORAMA_GLOW_ENABLED,
+                    base.dioramaGlowEnabled,
+                ),
+                dioramaGlowIntensity = rangeIn(
+                    LyricStyleKeys.DIORAMA_GLOW_INTENSITY,
+                    base.dioramaGlowIntensity,
+                    0.1f,
+                    1.5f,
+                ),
+                dioramaSoulEnabled = boolOr(
+                    LyricStyleKeys.DIORAMA_SOUL_ENABLED,
+                    base.dioramaSoulEnabled,
+                ),
+                dioramaSoulIntensity = rangeIn(
+                    LyricStyleKeys.DIORAMA_SOUL_INTENSITY,
+                    base.dioramaSoulIntensity,
+                    0.1f,
+                    1.5f,
+                ),
+                dioramaSoulActiveEnabled = boolOr(
+                    LyricStyleKeys.DIORAMA_SOUL_ACTIVE_ENABLED,
+                    base.dioramaSoulActiveEnabled,
+                ),
+                dioramaGradientEnabled = boolOr(
+                    LyricStyleKeys.DIORAMA_GRADIENT_ENABLED,
+                    base.dioramaGradientEnabled,
+                ),
+                dioramaGradientIntensity = rangeIn(
+                    LyricStyleKeys.DIORAMA_GRADIENT_INTENSITY,
+                    base.dioramaGradientIntensity,
+                    0.1f,
+                    1.5f,
+                ),
+                dioramaKeywordColoringEnabled = boolOr(
+                    LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED,
+                    base.dioramaKeywordColoringEnabled,
+                ),
             )
         }
     }
