@@ -109,6 +109,10 @@ class LyricStylesPortraitScreenshotTest {
     @Test
     fun diorama() = mountOnly(LyricVisualStyle.DIORAMA, 5_400L, advanceMs = 900)
 
+    /** 调谐：GLES 3.0 像素网格 + TextrueView，同镜台只做挂载冒烟。 */
+    @Test
+    fun tune() = mountOnly(LyricVisualStyle.TUNE, 5_400L, advanceMs = 900)
+
     /** TextureView / GL 样式：只验证 Compose 装配与时钟推进不崩，不做像素捕获。 */
     private fun mountOnly(
         style: LyricVisualStyle,
@@ -232,6 +236,10 @@ class LyricStylesLandscapeScreenshotTest {
      */
     @Test
     fun diorama() = mountOnly(LyricVisualStyle.DIORAMA, 5_400L, advanceMs = 900)
+
+    /** 调谐横屏：只做挂载冒烟（TextureView 在 Robolectric 下不能捕获像素）。 */
+    @Test
+    fun tune() = mountOnly(LyricVisualStyle.TUNE, 5_400L, advanceMs = 900)
 
     /** TextureView / GL 样式：只验证 Compose 装配与时钟推进不崩，不做像素捕获。 */
     private fun mountOnly(

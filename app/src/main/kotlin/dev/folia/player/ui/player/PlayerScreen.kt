@@ -412,8 +412,10 @@ fun PlayerScreen(
             // z-0 视觉层（契约 17 号 §0）：莫奈背景 + 律动条，都在 Chrome 与面板之下。
             Box(modifier = Modifier.fillMaxSize()) {
                 // 莫奈背景：透明背景开关打开时让开窗口，交给桌面壁纸。
-                // 「静止」样式在上游不挂背景渲染器（`background: false`），这里同样不画。
-                if (!transparentBackground && lyricStyle != LyricVisualStyle.STILL) {
+                // 「静止」与「调谐」在上游不挂背景渲染器（`background: false`），这里同样不画。
+                if (!transparentBackground && lyricStyle != LyricVisualStyle.STILL &&
+                    lyricStyle != LyricVisualStyle.TUNE
+                ) {
                     val monetCover = rememberMonetCover(track, viewModel::loadCover)
                     // 自定义背景图（设置里挑的相册图）；未设置时为 null，回落到封面。
                     val customBackground = rememberCustomBackground(monetVisuals.customBackgroundUri)
@@ -475,6 +477,8 @@ fun PlayerScreen(
                     albumId = track?.albumId ?: -1L,
                     loadCover = viewModel::loadCover,
                     drumHits = temperaDrumHits,
+                    fontWeight = activeTheme.fontWeight,
+                    transparentBackground = transparentBackground,
                     modifier = Modifier.fillMaxSize(),
                 )
                 // 频谱条是莫奈版式的一部分，其余样式不挂——它们要的是整幅画面。
