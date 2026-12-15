@@ -35,6 +35,7 @@ import dev.folia.domain.lyrics.diorama.resolveDioramaMotionParams
 import dev.folia.domain.lyrics.diorama.resolveDioramaMountedIndices
 import dev.folia.domain.lyrics.diorama.resolveDioramaUnitFill
 import dev.folia.domain.lyrics.diorama.resolveProfileFrameFitScale
+import dev.folia.domain.lyrics.diorama.resolveProfileMaxFitScale
 import dev.folia.domain.lyrics.diorama.resolveProfileWeave
 import dev.folia.domain.lyrics.diorama.resolveGradientEnergy
 import dev.folia.domain.lyrics.diorama.resolveGlobal
@@ -133,6 +134,9 @@ internal class DioramaSceneRenderer(
 
     fun onSurfaceChanged(w: Int, h: Int) {
         width = w.coerceAtLeast(1); height = h.coerceAtLeast(1)
+        // 转屏时 GlTextureView 只换 window surface、不改 GL viewport 状态；这里显式同步，
+        // 否则横屏仍按竖屏尺寸的 viewport 绘制，整个场景被压进左侧（竖屏宽度）区域并纵向拉伸。
+        GLES30.glViewport(0, 0, width, height)
         aspect = width.toDouble() / height
         val nextLayout = DioramaLayoutProfile.resolve(width, height)
         if (nextLayout.orientation != layout.orientation) {
@@ -170,6 +174,8 @@ internal class DioramaSceneRenderer(
         val seq = owner.sequencer
         val globalIndex = owner.globalIndex
         val outgoingIndex = owner.transitionOutgoingIndex
+        // 每帧声明一次 viewport：别的样式/外部代码可能改过 GL viewport，且转屏后必须与投影 aspect 对齐。
+        GLES30.glViewport(0, 0, width, height)
         val tuning = prepared.tuning.sanitized()
         val motion = motionFor(prepared)
 
@@ -260,8 +266,14 @@ internal class DioramaSceneRenderer(
             if (layout != null) {
                 placedUnits = layout.first
                 val lineWidthWorld = layout.second
-                activeFit = resolveProfileFrameFitScale(lineWidthWorld, this@DioramaSceneRenderer.layout.heroDistance, this@DioramaSceneRenderer.layout, aspect) *
+                val rawFit = resolveProfileFrameFitScale(lineWidthWorld, this@DioramaSceneRenderer.layout.heroDistance, this@DioramaSceneRenderer.layout, aspect) *
                     activeEntry.placement.scale * prepared.lyricsFontScale
+                // 兜底：乘完 placement.scale / lyricsFontScale 后仍不能超过「镜头最近处」的可视宽度，
+                // 否则手机竖屏整行会左右出框（桌面宽屏因 fit 被上限顶住而不显）。
+                activeFit = min(
+                    rawFit,
+                    resolveProfileMaxFitScale(lineWidthWorld, this@DioramaSceneRenderer.layout, aspect),
+                )
                 activeLineWidthWorld = lineWidthWorld * activeFit
                 unitLife = resolveTextLife(length(activeEntry.position - camPos))
             }
@@ -352,8 +364,9 @@ internal class DioramaSceneRenderer(
         for (entry in visibleLines) {
             if (entry.index == globalIndex) continue
             val raster = lineRasterCache.get(entry.index) ?: continue
-            val fit = resolveProfileFrameFitScale(raster.worldWidth, layout.heroDistance, layout, aspect) *
+            val rawFit = resolveProfileFrameFitScale(raster.worldWidth, layout.heroDistance, layout, aspect) *
                 entry.placement.scale * lyricsFontScale
+            val fit = min(rawFit, resolveProfileMaxFitScale(raster.worldWidth, layout, aspect))
             val life = resolveTextLife(length(entry.position - camPos))
             val opacity: Double
             val color: Rgb

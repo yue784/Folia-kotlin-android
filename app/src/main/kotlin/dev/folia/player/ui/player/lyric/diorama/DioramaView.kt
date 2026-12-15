@@ -80,7 +80,11 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
         private var lastNow = 0.0
         private var lastWallMs = 0L
         private var elapsed = 0.0
-        private var beatParamsKey = ""
+        /** 节拍时钟当前已接入的曲目 seed；null = 当前未启用（智能动感关闭）。 */
+        private var beatSeedKey: String? = null
+        /** 已安装进时钟的节拍/重拍表引用（按引用比较，异步落库后的新表也能触发重装）。 */
+        private var installedBeats: List<Long>? = null
+        private var installedDownbeats: List<Long>? = null
         private var broken = false
         private var loggedError = false
 
@@ -147,14 +151,34 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
                     return
                 }
 
-                // 节拍表 / 强度参数投递给 BeatClock（键变化时重装）。
-                val beatKey = "${input.seed}|${cfg.beatReactive}|${cfg.beatIntensity}|${input.lines.size}"
-                if (beatKey != beatParamsKey) {
-                    beatParamsKey = beatKey
-                    beatClock.beginTrack(input.seed, wall)
-                    beatClock.setEvents(input.seed, beatsMsPayload, downbeatsMsPayload, wall)
-                    beatClock.setIntensities(cfg.beatReactive, cfg.beatIntensity)
-                    beatClock.resetCounter()
+                // 节拍表投递给 BeatClock（智能动感）：
+                //  - 曲目变化 → beginTrack（清空旧事件，保留 fired 计数）+ resetCounter；
+                //  - 节拍表本身变化（播放器异步读库，往往晚于首帧到达）→ 按引用重装事件；
+                //  - 开关关闭 → stop()，让 isBeatFxReady 回到 false，粒子退回频段 onset（上游 stopBeatFx）。
+                val beats = beatsMsPayload
+                val downbeats = downbeatsMsPayload
+                if (cfg.beatReactive) {
+                    if (input.seed != beatSeedKey) {
+                        beatSeedKey = input.seed
+                        beatClock.beginTrack(input.seed, wall)
+                        beatClock.resetCounter()
+                        installedBeats = null
+                        installedDownbeats = null
+                    }
+                    if (beats !== installedBeats || downbeats !== installedDownbeats) {
+                        installedBeats = beats
+                        installedDownbeats = downbeats
+                        beatClock.setEvents(input.seed, beats, downbeats, wall)
+                    }
+                    beatClock.setIntensities(true, cfg.beatIntensity)
+                } else {
+                    if (beatSeedKey != null) {
+                        beatSeedKey = null
+                        beatClock.stop()
+                        installedBeats = null
+                        installedDownbeats = null
+                    }
+                    beatClock.setIntensities(false, 0f)
                 }
                 val heard = if (playing) now else null
                 beatClock.step(heard, wall)

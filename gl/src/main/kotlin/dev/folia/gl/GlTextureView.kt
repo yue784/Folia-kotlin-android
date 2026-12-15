@@ -364,6 +364,9 @@ open class GlTextureView @JvmOverloads constructor(
                 0,
             )
             makeCurrent()
+            // viewport 是 GL context 状态，不随 window surface 重建自动更新；转屏后不重置会把新表面
+            // 仍按旧尺寸绘制（横屏内容被压进左侧）。各渲染器若自管 viewport 可覆盖此值。
+            GLES20.glViewport(0, 0, width, height)
         }
 
         private fun makeCurrent(): Boolean =

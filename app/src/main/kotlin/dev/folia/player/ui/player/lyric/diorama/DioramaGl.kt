@@ -273,6 +273,9 @@ void main() {
             quadVao: Int,
         ) {
             if (opacity <= 0.0005) return
+            // 必须每次 draw 都重申 program：begin() 之后可能被 mote/粒子程序切走（例如邻行就画在
+            // drawMotes 之后），只靠 begin() 的 glUseProgram 会把字牌画到上一个程序的状态里。
+            GLES30.glUseProgram(program)
             GLES30.glUniformMatrix4fv(modelViewLoc, 1, false, modelView, 0)
             GLES30.glUniform3f(colorLoc, color.r.toFloat(), color.g.toFloat(), color.b.toFloat())
             GLES30.glUniform1f(opacityLoc, opacity.toFloat())
