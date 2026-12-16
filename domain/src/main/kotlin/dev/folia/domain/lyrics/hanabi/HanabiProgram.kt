@@ -119,21 +119,31 @@ object HanabiProgramCompiler {
     data class Segment(val startOffset: Int, val endOffset: Int, val startTime: Double, val endTime: Double)
 
     /**
-     * 把一行切成词（切长行的边界）：有逐字时间就用逐字时间的词。
-     *
-     * 上游在没有逐词时间时用 `segmentLyricWords`（手动分词 → icu-folia）再按比例分配；
-     * 本端没有这套分词来源，退化成「整行一段」，不臆造词边界——只影响长行的切镜位置，
-     * 不影响文字内容与时间。
+     * 把一行切成词（切长行的边界）：有逐字时间就用逐字时间的词；
+     * 否则用上游同款 `segmentLyricWords`（ICU 词粒度）分词，时间按文字偏移在整行里线性分配，
+     * 空白与标点并进前一个词。
      */
     fun segmentHanabiLine(line: HanabiLine): List<Segment> {
+        val text = line.text
         val located = locateWords(line)
         if (located != null && located.size >= 2) {
             return located.map { Segment(it.start, it.end, it.word.start, it.word.end) }
         }
-        val length = max(line.text.length, 1)
-        return listOf(Segment(0, line.text.length, line.start, line.end)).also {
-            check(length > 0)
+        val pieces = HanabiWordSegmentation.segmentLyricWords(line)
+            .map { Segment(it.index, it.index + it.text.length, 0.0, 0.0) }
+        val merged = ArrayList<Segment>()
+        for (piece in pieces) {
+            val last = merged.lastOrNull()
+            val slice = text.substring(piece.startOffset, piece.endOffset)
+            if (last != null && !HanabiWordSegmentation.hasLetters(slice)) {
+                merged[merged.size - 1] = last.copy(endOffset = piece.endOffset)
+            } else {
+                merged += piece
+            }
         }
+        val length = max(text.length, 1)
+        fun timeAt(offset: Int) = line.start + (line.end - line.start) * (offset.toDouble() / length)
+        return merged.map { Segment(it.startOffset, it.endOffset, timeAt(it.startOffset), timeAt(it.endOffset)) }
     }
 
     /** 一行在 [startOffset, endOffset) 这段文字上的切片：词按偏移裁开，时间按比例分配。 */

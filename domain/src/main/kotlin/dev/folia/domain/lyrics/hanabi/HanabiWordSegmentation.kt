@@ -1,0 +1,197 @@
+package dev.folia.domain.lyrics.hanabi
+
+import java.text.BreakIterator
+import java.util.Locale
+
+/**
+ * 上游 `utils/lyrics/wordSegmentation.ts` 的 `segmentLyricWords` 自动分词部分。
+ *
+ * 上游优先级是「用户保存的分词 → icu-folia 预切 → `Intl.Segmenter` 词粒度」；本端模型
+ * （`HanabiLine` / `ParsedLyricLine`）没有保存分词与 icu-folia 预切字段，直接走自动分词。
+ * 安卓上的 `BreakIterator.getWordInstance(SIMPLIFIED_CHINESE)` 与浏览器 `Intl.Segmenter` 同为
+ * ICU 词典分词；桌面 JVM 没有中文词典时退回确定性启发式（只在单测环境生效）。
+ */
+object HanabiWordSegmentation {
+
+    data class Segment(
+        val text: String,
+        /** 在整行文本里的 UTF-16 偏移（与上游 `Intl.Segmenter` 的 code unit index 一致）。 */
+        val index: Int,
+        val isWordLike: Boolean,
+    )
+
+    /** 上游 JS 正则 `/^[\s\p{P}\p{S}]+$/u` 与 `/^\s+$/u` 的逐码点复刻（同凝彩 `TemperaProgram`）。 */
+    private fun isJsWhitespace(codePoint: Int): Boolean = when (codePoint) {
+        0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020,
+        0x00A0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
+        0xFEFF -> true
+        in 0x2000..0x200A -> true
+        else -> false
+    }
+
+    private fun isJsPunctuationOrSymbol(codePoint: Int): Boolean {
+        val type = Character.getType(codePoint)
+        return type == Character.CONNECTOR_PUNCTUATION.toInt() ||
+            type == Character.DASH_PUNCTUATION.toInt() ||
+            type == Character.START_PUNCTUATION.toInt() ||
+            type == Character.END_PUNCTUATION.toInt() ||
+            type == Character.INITIAL_QUOTE_PUNCTUATION.toInt() ||
+            type == Character.FINAL_QUOTE_PUNCTUATION.toInt() ||
+            type == Character.OTHER_PUNCTUATION.toInt() ||
+            type == Character.MATH_SYMBOL.toInt() ||
+            type == Character.CURRENCY_SYMBOL.toInt() ||
+            type == Character.MODIFIER_SYMBOL.toInt() ||
+            type == Character.OTHER_SYMBOL.toInt()
+    }
+
+    /** `/^[\s\p{P}\p{S}]+$/u.test(text)`：空串为 false。 */
+    private fun isPunctuationOnly(text: String): Boolean {
+        if (text.isEmpty()) return false
+        var index = 0
+        while (index < text.length) {
+            val codePoint = text.codePointAt(index)
+            if (!isJsWhitespace(codePoint) && !isJsPunctuationOrSymbol(codePoint)) return false
+            index += Character.charCount(codePoint)
+        }
+        return true
+    }
+
+    /** 上游 `isWordLikeText`：不是「纯空白 / 标点 / 符号」。 */
+    fun isWordLikeText(text: String): Boolean = !isPunctuationOnly(text)
+
+    /** 上游 `hasLetters = /[\p{L}\p{N}]/u`：含有字母或数字。 */
+    fun hasLetters(text: String): Boolean {
+        var index = 0
+        while (index < text.length) {
+            val codePoint = text.codePointAt(index)
+            if (Character.isLetter(codePoint)) return true
+            when (Character.getType(codePoint).toInt()) {
+                Character.DECIMAL_DIGIT_NUMBER.toInt(),
+                Character.LETTER_NUMBER.toInt(),
+                Character.OTHER_NUMBER.toInt(),
+                -> return true
+            }
+            index += Character.charCount(codePoint)
+        }
+        return false
+    }
+
+    /**
+     * 安卓上的 `BreakIterator.getWordInstance(CHINESE)` 与浏览器 `Intl.Segmenter` 同为 ICU 词典分词；
+     * 桌面 JVM 不带中文词典，会把整句当一个词。启动时探测一次，探测失败才退回确定性的
+     * 「双字 + 虚词单字」启发式，保证桌面测试也能得到细粒度分段。
+     */
+    private val icuChineseAvailable: Boolean by lazy {
+        runCatching {
+            val probe = "灯火一盏一盏亮起"
+            val iterator = BreakIterator.getWordInstance(Locale.SIMPLIFIED_CHINESE)
+            iterator.setText(probe)
+            var start = iterator.first()
+            var end = iterator.next()
+            var count = 0
+            while (end != BreakIterator.DONE) {
+                if (end > start) count += 1
+                start = end
+                end = iterator.next()
+            }
+            count > 1
+        }.getOrDefault(false)
+    }
+
+    private val SINGLE_CHAR_WORDS = setOf(
+        '的', '了', '是', '在', '和', '就', '都', '也', '不', '很', '又', '还', '而', '与',
+        '或', '及', '等', '把', '被', '让', '给', '对', '从', '到', '向', '这', '那', '哪',
+        '谁', '啊', '呀', '吧', '呢', '吗', '哦', '嗯',
+    )
+
+    private fun isCjkCodePoint(cp: Int): Boolean = when (cp) {
+        in 0x4E00..0x9FA5,
+        in 0x3040..0x30FF,
+        in 0xAC00..0xD7AF,
+        in 0x3400..0x4DBF,
+        in 0xF900..0xFAFF,
+        -> true
+        else -> false
+    }
+
+    private fun segmentByBreakIterator(text: String): List<Segment> {
+        val iterator = BreakIterator.getWordInstance(Locale.SIMPLIFIED_CHINESE)
+        iterator.setText(text)
+        val pieces = ArrayList<Segment>()
+        var start = iterator.first()
+        var end = iterator.next()
+        while (end != BreakIterator.DONE) {
+            val segment = text.substring(start, end)
+            if (segment.isNotEmpty()) pieces += Segment(segment, start, isWordLikeText(segment))
+            start = end
+            end = iterator.next()
+        }
+        return pieces
+    }
+
+    /** 桌面 jvm 无中文词典时的确定性启发式（与 `TemperaProgram` / `SemanticLayout.segmentWords` 同一规则）。 */
+    private fun segmentHeuristic(text: String): List<Segment> {
+        if (text.isEmpty()) return emptyList()
+        val pieces = ArrayList<Segment>()
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val count = Character.charCount(cp)
+            val start = i
+            when {
+                isCjkCodePoint(cp) -> {
+                    val single = text[i] in SINGLE_CHAR_WORDS
+                    val nextIsCjk = i + count < text.length && isCjkCodePoint(text.codePointAt(i + count))
+                    val nextSingle = nextIsCjk && text[i + count] in SINGLE_CHAR_WORDS
+                    if (single || !nextIsCjk || nextSingle) {
+                        i += count
+                    } else {
+                        val second = Character.charCount(text.codePointAt(i + count))
+                        i += count + second
+                    }
+                }
+
+                Character.isWhitespace(cp) -> {
+                    i += count
+                    while (i < text.length && Character.isWhitespace(text.codePointAt(i))) {
+                        i += Character.charCount(text.codePointAt(i))
+                    }
+                }
+
+                Character.isLetterOrDigit(cp) -> {
+                    i += count
+                    while (i < text.length) {
+                        val c = text.codePointAt(i)
+                        if (!Character.isLetterOrDigit(c) || isCjkCodePoint(c)) break
+                        i += Character.charCount(c)
+                    }
+                }
+
+                else -> {
+                    i += count
+                    while (i < text.length) {
+                        val c = text.codePointAt(i)
+                        if (isCjkCodePoint(c) || Character.isLetterOrDigit(c) || Character.isWhitespace(c)) break
+                        i += Character.charCount(c)
+                    }
+                }
+            }
+            val segment = text.substring(start, i)
+            pieces += Segment(segment, start, isWordLikeText(segment))
+        }
+        return pieces
+    }
+
+    /** 自动分词：ICU 词典分词（与上游 `Intl.Segmenter` 词粒度同源），失败退回启发式。 */
+    fun segmentTextWords(text: String): List<Segment> {
+        if (text.isEmpty()) return emptyList()
+        if (icuChineseAvailable) {
+            val result = runCatching { segmentByBreakIterator(text) }.getOrNull()
+            if (result != null && result.joinToString("") { it.text } == text) return result
+        }
+        return segmentHeuristic(text)
+    }
+
+    /** 一行歌词的词切分（上游 `segmentLyricWords(line)`）。 */
+    fun segmentLyricWords(line: HanabiLine): List<Segment> = segmentTextWords(line.text)
+}

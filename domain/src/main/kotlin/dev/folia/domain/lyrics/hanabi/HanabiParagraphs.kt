@@ -121,11 +121,7 @@ object HanabiParagraphs {
 
     /** 一行里「像词」的片段数（上游 `segmentLyricWords(...).filter(isWordLike)`）。 */
     fun countWordLike(line: HanabiLine): Int =
-        if (line.words.isEmpty()) {
-            if (line.text.isBlank()) 0 else 1
-        } else {
-            line.words.count { word -> word.text.any { it.isLetterOrDigit() } }
-        }
+        HanabiWordSegmentation.segmentLyricWords(line).count { it.isWordLike }
 
     /** 段落性质：副歌标记 → 间奏标记 → 最后一段是尾声 → 短或词少是换气 → 标点多或词密是上扬 → 其余是主歌。 */
     fun classifyParagraph(lines: List<StructureLine>, index: Int, total: Int): ParagraphKind {

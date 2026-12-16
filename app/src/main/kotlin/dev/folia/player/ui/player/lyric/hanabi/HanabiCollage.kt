@@ -7,6 +7,7 @@ import dev.folia.domain.lyrics.hanabi.HanabiLine
 import dev.folia.domain.lyrics.hanabi.HanabiPalette
 import dev.folia.domain.lyrics.hanabi.HanabiRandom
 import dev.folia.domain.lyrics.hanabi.HanabiTextLayout
+import dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation
 import dev.folia.domain.lyrics.hanabi.LaunchEvent
 import kotlin.math.hypot
 import kotlin.math.max
@@ -328,7 +329,6 @@ object HanabiCollage {
     }
 
     private val LATIN = Regex("^[A-Za-z0-9'’\\- ]+$")
-    private val WORD_BREAK = Regex("[\\s,，。、!！?？—…·:：;；()（）\\[\\]【】\"'“”]+")
 
     /**
      * 一句里最像关键词的词（重复空心字、色带用）：很短的句子（≤ 5 个字）整句；
@@ -343,17 +343,10 @@ object HanabiCollage {
         if (graphemes.size in 2..5) return shout(text)
         var best: String? = null
         var bestLength = 0
-        val parts = ArrayList<String>()
-        for (w in line.words) if (w.text.isNotBlank()) parts += w.text
-        if (parts.isEmpty()) {
-            for (part in text.split(WORD_BREAK)) if (part.isNotBlank()) parts += part
-        }
-        for (part in parts) {
-            val word = part.trim()
-            if (word.isEmpty()) continue
-            if (!HanabiText.isWordLike(word)) continue
+        for (part in HanabiWordSegmentation.segmentLyricWords(line)) {
+            val word = part.text.trim()
             val len = HanabiText.splitGraphemes(word).size
-            if (len !in 2..10) continue
+            if (!part.isWordLike || len !in 2..10) continue
             if (len > bestLength) {
                 best = word
                 bestLength = len

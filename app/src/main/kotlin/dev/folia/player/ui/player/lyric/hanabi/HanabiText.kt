@@ -13,6 +13,7 @@ import dev.folia.domain.lyrics.hanabi.HanabiLine
 import dev.folia.domain.lyrics.hanabi.HanabiPalette
 import dev.folia.domain.lyrics.hanabi.HanabiRandom
 import dev.folia.domain.lyrics.hanabi.HanabiTextLayout
+import dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation
 import dev.folia.domain.lyrics.hanabi.SingFx
 import dev.folia.domain.lyrics.hanabi.TextSpec
 import kotlin.math.abs
@@ -1337,14 +1338,16 @@ class HanabiText(
     private fun lineWords(line: HanabiLine, count: Int): List<Word> {
         val out = ArrayList<Word>()
         var cursor = 0
-        for (word in line.words) {
-            val length = graphemeCount(word.text)
+        // 上游 `lineWords` 用 `segmentLyricWords(line)`（ICU 词粒度）分词，不读逐字时间的 words：
+        // 本地 LRC 的 words 是逐字占位，若按它建词，每个汉字都成了不可拆单位，折行会把词拆到两行。
+        for (segment in HanabiWordSegmentation.segmentLyricWords(line)) {
+            val length = graphemeCount(segment.text)
             if (length == 0) continue
-            val space = word.text.trim().isEmpty()
-            out.add(Word(word.text, cursor, cursor + length, space || !isWordLike(word.text), space))
+            val space = segment.text.trim().isEmpty()
+            out.add(Word(segment.text, cursor, cursor + length, space || !segment.isWordLike, space))
             cursor += length
         }
-        if (cursor == count && out.isNotEmpty()) return out
+        if (cursor == count) return out
         // 词表对不上：退回逐字。
         return splitGraphemes(line.text).mapIndexed { index, char ->
             val space = char.trim().isEmpty()
