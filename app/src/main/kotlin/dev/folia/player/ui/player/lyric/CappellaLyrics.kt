@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.style.LyricViewport
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
@@ -116,13 +117,16 @@ internal fun CappellaLyrics(
     val measurer = rememberTextMeasurer(cacheSize = 96)
     val widthDp = widthPx / density.density
     val heightDp = heightPx / density.density
+    val viewport = LyricViewport(widthDp, heightDp)
 
     val sequencing = remember(intensity) { cappellaSequencing(intensity) }
     val motion = remember(intensity) { cappellaMotion(intensity) }
 
     // `VisualizerCappella.tsx:88-91`：18 * lyricsFontScale 夹在 15..26；面板宽上限 896，
     // 气泡组占 68%（≥640）/78%，再扣掉头像 40 与间距 12 后的余量（源码写死 56）。
-    val baseFont = (18f * visuals.fontScale).coerceIn(15f, 26f)
+    // 群唱是气泡列表，字号本身不溢出，但横屏矮视口要显示更多条、竖屏窄列要压住换行高度，
+    // 都会用到字号——按统一度量的 compact 收一档，下限放到 14 保住可读。
+    val baseFont = (18f * visuals.fontScale * viewport.compact).coerceIn(14f, 26f)
     val maxPanelWidth = min(widthDp - 32f, 896f).coerceAtLeast(1f)
     val bubbleGroupRatio = if (widthDp >= 640f) 0.68f else 0.78f
     val maxTextWidth = max(96f, maxPanelWidth * bubbleGroupRatio - 56f)
@@ -137,7 +141,9 @@ internal fun CappellaLyrics(
     }
 
     // 可见窗口：从最新一条往回累加，`usableHeight = heightDp`（字幕的让位已由外层扣掉）。
-    val visible = remember(index, heightDp, baseFont, maxTextWidth, rows, motion) {
+    // 横屏矮视口只保底 1 条，避免两三条把 253dp 撑破；正常竖屏/平板仍保底 2 条。
+    val minVisible = if (viewport.shortLandscape) 1 else 2
+    val visible = remember(index, heightDp, baseFont, maxTextWidth, rows, motion, minVisible) {
         val usable = heightDp
         val picked = ArrayDeque<Int>()
         var acc = 0f
@@ -154,7 +160,7 @@ internal fun CappellaLyrics(
                 maxTextWidth = maxTextWidth,
                 density = density.density,
             )
-            if (acc + h > usable && picked.size >= 2) break
+            if (acc + h > usable && picked.size >= minVisible) break
             acc += h
             picked.addFirst(i)
             if (picked.size >= 20) break

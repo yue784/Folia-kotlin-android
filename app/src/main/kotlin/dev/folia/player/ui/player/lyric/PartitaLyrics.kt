@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.style.LyricStyleMath
+import dev.folia.domain.lyrics.style.LyricViewport
 import dev.folia.domain.lyrics.style.PartitaLayout
 import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.domain.model.AnimationIntensity
@@ -49,6 +50,12 @@ import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
 import kotlin.math.max
+
+/** 字号收幅下限：最多收到基准的 0.55，比这还小就宁可让边缘块溢出。 */
+private const val MIN_PARTITA_FIT = 0.55f
+
+/** 宽度/高度各最多迭代几轮；换行边界会随字号变化，一次按比例收常常不到位。 */
+private const val MAX_FIT_PASSES = 4
 
 /**
  * 云阶（上游 `partita/VisualizerPartita.tsx` + `PartitaChunk.tsx` + `partitaLayout.ts`）。
@@ -132,6 +139,7 @@ private fun PartitaLine(
 
     val widthDp = widthPx / density.density
     val heightDp = heightPx / density.density
+    val viewport = LyricViewport(widthDp, heightDp)
 
     // 上游 `densityScale = (totalGraphemes > 40 ? 0.8 : 1) * overlapFit`，字号
     // `clamp(2.5rem, 5.5vw, 4.5rem)` 全乘这个系数：长句先降一档，块才不会撞满整屏。
@@ -139,13 +147,13 @@ private fun PartitaLine(
     val densityScale = if (graphemes > 40) 0.8f else 1f
     val fontScale = visuals.fontScale
 
-    // `2.5rem` 这个下限是按桌面 520px 以上的歌词区定的；手机的歌词列只有 345dp（竖屏）
-    // 或 443dp（横屏左半屏），照搬会让一块两个字撑满整列。按列宽收一档，横竖屏都收。
-    val compact = (widthDp / 520f).coerceIn(0.62f, 1f)
-    val minSp = 2.5f * densityScale * fontScale * 16f * compact
-    val vwSp = 5.5f * densityScale * fontScale * widthDp / 100f
+    // 云阶的块是竖着码成一列的：竖屏吃紧的是宽度（345dp 列里一块两个字就撑满），
+    // 横屏吃紧的是高度（253dp 里码三四块必然溢出）。用统一度量的 `horizontalCompact`
+    // 收下限、`landscapeHeightCompact` 压 vw 项，两个方向都不再靠裁切兜底。
+    val minSp = 2.5f * densityScale * fontScale * 16f * viewport.horizontalCompact
+    val vwSp = 5.5f * densityScale * fontScale * widthDp / 100f * viewport.landscapeHeightCompact
     val maxSp = 4.5f * densityScale * fontScale * 16f
-    val fontSp = minOf(maxOf(minSp, minOf(vwSp, maxSp)), heightDp / 3.2f).coerceAtLeast(14f)
+    val fontSp = minOf(maxOf(minSp, minOf(vwSp, maxSp)), maxSp).coerceAtLeast(14f)
     // 交错幅度、块内抖动都是上游按桌面 72px 字号调的绝对值，按字号等比缩。
     val poseScale = (fontSp / (4.5f * 16f)).coerceIn(0.35f, 1f)
 
@@ -227,25 +235,34 @@ private fun PartitaLine(
         return height
     }
 
+    // 收幅下限：宽度与高度两轮共用，避免连续缩放把字压成芝麻。
+    val minRenderSp = fontSp * MIN_PARTITA_FIT
+
     var render = layoutAt(fontSp)
-    // 手机竖屏的列宽只有桌面一半，块里若塞了四五个字就会撑出边界。上游没处理（桌面 `max-w-5xl`
-    // 够宽），这里按最宽的块收一次字号，下限 0.6；再窄就让它溢出，也不把字缩成芝麻。
-    val widest = render.chunkWidths.maxOrNull() ?: 0f
-    if (widest > widthDp * 0.94f) {
-        val ratio = (widthDp * 0.94f / widest).coerceIn(0.6f, 1f)
-        render = layoutAt(fontSp * ratio)
+    // 1) 按宽度收：竖屏列宽只有桌面一半，块里塞四五个字就撑出边界。换行边界会随字号变化，
+    //    收一次不一定够（一块变两块、块宽反而更大），所以循环到放得下或触到下限。
+    var fitGuard = 0
+    while (fitGuard < MAX_FIT_PASSES) {
+        val widest = render.chunkWidths.maxOrNull() ?: 0f
+        if (widest <= widthDp * 0.94f || render.fontSp <= minRenderSp) break
+        val next = (render.fontSp * (widthDp * 0.94f / widest)).coerceAtLeast(minRenderSp)
+        if (next >= render.fontSp) break
+        render = layoutAt(next)
+        fitGuard++
     }
 
-    // 上游 chunk 是 `lineHeight: 1`，且每块还会被随机放大到 0.8–1.7 倍（`scale: 0.8 + random()*0.9`）。
-    // 桌面 80px 字号下这点参差只是错落；手机屏小、块少，放大的词会直接压到上下块。所以列高按
-    // 每块**放大后**的视觉高度排，总高仍超出歌词区就整体再收一档字号（下限 0.55，保住可读性）。
+    // 2) 按高度收：横屏只有 253dp，块竖着码起来必然超。上游 chunk 会被放大到 0.8–1.7 倍，
+    //    列高按放大后的视觉高度算；换行/块数也会随字号变，同样循环到真的放得下。
     var gaps = gapsOf(render)
     var columnHeight = columnHeightOf(render, gaps)
-    if (columnHeight > heightDp) {
-        val ratio = (heightDp / columnHeight * 0.98f).coerceIn(0.55f, 1f)
-        render = layoutAt(render.fontSp * ratio)
+    fitGuard = 0
+    while (columnHeight > heightDp && render.fontSp > minRenderSp && fitGuard < MAX_FIT_PASSES) {
+        val next = (render.fontSp * (heightDp / columnHeight * 0.98f)).coerceAtLeast(minRenderSp)
+        if (next >= render.fontSp) break
+        render = layoutAt(next)
         gaps = gapsOf(render)
         columnHeight = columnHeightOf(render, gaps)
+        fitGuard++
     }
 
     val style = render.style

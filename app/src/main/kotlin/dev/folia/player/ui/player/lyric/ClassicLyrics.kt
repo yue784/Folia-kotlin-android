@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.style.LyricStyleMath
+import dev.folia.domain.lyrics.style.LyricViewport
 import dev.folia.domain.lyrics.style.SemanticLayout
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
@@ -129,6 +130,7 @@ private fun ClassicLine(
 
     val widthDp = widthPx / density.density
     val heightDp = heightPx / density.density
+    val viewport = LyricViewport(widthDp, heightDp)
 
     // 上游容器 `p-8`：歌词区左右各 32px 内边距；内层 `max-w-6xl` 限宽 1152px。
     val areaWidth = (widthDp - 2 * CLASSIC_PADDING_DP).coerceAtLeast(1f)
@@ -136,12 +138,13 @@ private fun ClassicLine(
 
     val fontScale = visuals.fontScale
     // 上游：`clamp(2.25rem, 6vw, 4.5rem)`，rem=16。CSS px 与 dp 同量级，这里全程用 dp/sp。
-    // 手机竖屏时 vw 项掉到下限以下，2.25rem 在 345dp 的列宽里明显偏大，按列宽收一档下限。
-    val compact = if (heightDp > widthDp) (widthDp / 480f).coerceIn(0.72f, 1f) else 1f
-    val minSp = 2.25f * fontScale * 16f * compact
+    // 手机竖屏时 vw 项掉到下限以下，2.25rem 在 345dp 的列宽里明显偏大，按列宽收一档下限；
+    // 横屏宽度富余，但内容框只有 253dp 高，用高度上限约束字号（最多排三行半）。
+    val minSp = 2.25f * fontScale * 16f * viewport.portraitCompact
     val vwSp = 6f * fontScale * widthDp / 100f
     val maxSp = 4.5f * fontScale * 16f
-    val fontSp = minOf(maxOf(minSp, minOf(vwSp, maxSp)), heightDp / 3.2f).coerceAtLeast(14f)
+    val fontSp = minOf(maxOf(minSp, minOf(vwSp, maxSp)), heightDp / CLASSIC_HEIGHT_DIVISOR)
+        .coerceAtLeast(14f)
     // 上游那些无单位的 px 常数（散布 20/60、飞出 100/50）是在桌面 72px 字号下调的；
     // 字号撞到 4.5rem 上限时比例为 1，与源码一致，窄屏上等比收小。
     val poseScale = (fontSp / maxSp).coerceIn(0.35f, 1f)
@@ -185,17 +188,11 @@ private fun ClassicLine(
         poseScale = poseScale,
     )
 
-    // 上游 `useOverlapFit`：开了 avoidOverlap 的行被撑开后如果高过歌词区，按比例缩一次字号
-    // （下限 0.5，再乘 0.98 留一点余量）。词距、行高都跟字号成正比，缩完照样不重叠。
+    // 1) 先按宽度收：手机竖屏的列宽只有桌面的三分之一，八九个字按桌面字号必然折行，
+    //    还会折出一个孤字。上游 `useOverlapFit` 就是「放不下就按比例收字号」，这里照同一
+    //    思路用**单行总宽**直接算出需要的比例，收到 0.62 还放不下就认了，宁可折行也不缩成芝麻。
     var lineScale = 1f
     var layout = layoutAt(lineScale)
-    while (avoidOverlap && layout.contentHeightPx > heightDp && lineScale > MIN_FIT) {
-        lineScale = max(MIN_FIT, lineScale * (heightDp / layout.contentHeightPx) * 0.98f)
-        layout = layoutAt(lineScale)
-    }
-    // 手机竖屏的列宽只有桌面的三分之一，八九个字按桌面字号必然折行，还会折出一个孤字。
-    // 上游 `useOverlapFit` 就是「放不下就按比例收字号」，这里照同一思路按**宽度**再收一次：
-    // 用单行总宽直接算出需要的比例，收到 0.62 还放不下就认了，宁可折行也不把字缩成芝麻。
     if (lineScale > MIN_READABLE_FIT && layout.singleRowWidthPx > contentWidth) {
         val ratio = (contentWidth / layout.singleRowWidthPx).coerceIn(MIN_READABLE_FIT, 1f)
         val fitted = layoutAt(lineScale * ratio * 0.99f)
@@ -203,6 +200,18 @@ private fun ClassicLine(
             lineScale *= ratio
             layout = fitted
         }
+    }
+    // 2) 再按高度收：手机横屏只有 253dp 高，长句折成三四行后（放大 1.4 倍的 active 词
+    //    还会再伸出 rowGap）会直接顶出歌词区。旧实现只在 `avoidOverlap` 打开时做这一步，
+    //    默认关掉时只能靠裁切；这里无条件做，并且循环到真的放得下（换行边界会随字号变化）。
+    var fitGuard = 0
+    while (layout.contentHeightPx > heightDp && lineScale > MIN_FIT && fitGuard < 4) {
+        val ratio = (heightDp / layout.contentHeightPx * 0.98f).coerceIn(MIN_FIT, 1f)
+        val next = max(MIN_FIT, lineScale * ratio)
+        if (next >= lineScale) break
+        lineScale = next
+        layout = layoutAt(lineScale)
+        fitGuard++
     }
 
     val style = styleFor(fontSp * lineScale)
@@ -407,6 +416,9 @@ internal fun ClassicWord(
 
 private const val CLASSIC_PADDING_DP = 32f
 private const val CLASSIC_MAX_WIDTH_DP = 1152f
+
+/** 上游 `h-[70vh]` 的字号高度余量：内容框高 ÷ 3.2 约等于「三行半」的上限。 */
+private const val CLASSIC_HEIGHT_DIVISOR = 3.2f
 
 /** 上游 `useOverlapFit` 的 `MIN_FIT`：最多缩到一半，再小宁可裁切。 */
 private const val MIN_FIT = 0.5f

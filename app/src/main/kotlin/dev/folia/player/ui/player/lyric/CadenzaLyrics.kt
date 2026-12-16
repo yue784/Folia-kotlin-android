@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.style.LyricStyleMath
+import dev.folia.domain.lyrics.style.LyricViewport
 import dev.folia.domain.lyrics.style.SemanticLayout
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
@@ -157,15 +158,19 @@ private fun CadenzaLine(
 
     val widthDp = widthPx / density.density
     val heightDp = heightPx / density.density
+    val viewport = LyricViewport(widthDp, heightDp)
 
     // `cadenzaPreparedState.ts:12-19`：fontPx = clamp(width*0.086, 34, 94)，减去长度/密度惩罚，
     // 再乘 tuning.fontScale（默认 1.12），最后 clamp 24..132。
+    // 上游字号只看宽度：手机横屏宽度富余、字号被顶到 94，但歌词区只有 253dp 高，词沿焦点上下
+    // 散开就会冲出画布。这里横屏用统一度量的高度收幅压住基准字号（竖屏不收）。
     val graphemeCount = remember(line.text) { SemanticLayout.splitGraphemes(line.text).size }
     val wordCount = line.words.size.coerceAtLeast(1)
-    val widthBase = (widthDp * 0.086f).coerceIn(34f, 94f)
+    val widthBase = ((widthDp * 0.086f).coerceIn(34f, 94f) * viewport.landscapeHeightCompact)
+        .coerceIn(24f, 94f)
     val lengthPenalty = if (graphemeCount > 12) min((graphemeCount - 12) * 1.8f, 34f) else 0f
     val densityPenalty = if (wordCount > 7) min((wordCount - 7) * 1.5f, 18f) else 0f
-    val fontPx = ((widthBase - lengthPenalty - densityPenalty).coerceIn(28f, 104f) * 1.12f)
+    val fontPx = ((widthBase - lengthPenalty - densityPenalty).coerceIn(24f, 104f) * 1.12f)
         .coerceIn(24f, 132f)
     val isCjk = remember(line.text) { line.text.any { it in '\u4e00'..'\u9fa5' || it in '\u3040'..'\u30ff' || it in '\uac00'..'\ud7af' } }
     val lineHeight = fontPx * if (isCjk) 1.22f else 1.10f
@@ -335,8 +340,15 @@ private fun CadenzaLine(
             }
             val horizMin = -maxWidth / 2f - 72f
             val horizMax = maxWidth / 2f + 72f
-            val vertMin = -max(totalHeight * 0.9f, lineHeight * 1.6f)
-            val vertMax = max(totalHeight * 0.9f, lineHeight * 1.45f)
+            // 落点是相对焦点摆放的，绘制时 `y = focusY + p.y + driftY`（焦点在画布 42% 处）。
+            // 上游只按 totalHeight 给一个对称的 ±范围，桌面高够无所谓；横屏 253dp 时下半区
+            // 的词（p.y>0）会被推出底边。这里分别把上/下限裁到焦点到画布两端的真实余量内：
+            // 每侧先扣掉词高的一半，下方再给 passed 的向外漂移留位置，且至少保留一行的散开空间。
+            val upRoom = (heightDp * CADENZA_FOCUS_RATIO - fontPx * 0.6f).coerceAtLeast(lineHeight)
+            val downRoom = (heightDp * (1f - CADENZA_FOCUS_RATIO) - fontPx * 0.6f - 12f)
+                .coerceAtLeast(lineHeight)
+            val vertMin = -min(max(totalHeight * 0.9f, lineHeight * 1.6f), upRoom)
+            val vertMax = min(max(totalHeight * 0.9f, lineHeight * 1.45f), downRoom)
             val baseAngle = if (hero != null && !isHero) atan2(py, px + p.width / 2f) else 0f
             var chosenX = px
             var chosenY = py
@@ -399,7 +411,7 @@ private fun CadenzaLine(
 
     // 焦点位置：`height*0.42 + sin(t*2.3)*(3 + energy*8)`；无能量时取 3px。
     val glowRadiusPx = with(density) { 18.dp.toPx() }
-    val focusY = heightDp * 0.42f
+    val focusY = heightDp * CADENZA_FOCUS_RATIO
     val densityScale = density.density
 
     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -535,3 +547,6 @@ private fun easeInOutQuad(t: Float): Float {
     val v = t.coerceIn(0f, 1f)
     return if (v < 0.5f) 2f * v * v else 1f - (-2f * v + 2f) * (-2f * v + 2f) / 2f
 }
+
+/** 上游 `transformOrigin: 50% 42%` 的焦点纵向比例，落点边界与绘制焦点共用。 */
+private const val CADENZA_FOCUS_RATIO = 0.42f
