@@ -19,6 +19,7 @@ import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.hanabi.HanabiColor
 import dev.folia.domain.lyrics.hanabi.HanabiProgram
 import dev.folia.domain.lyrics.hanabi.HanabiProgramCompiler
+import dev.folia.domain.lyrics.hanabi.HanabiRenderQuality
 import dev.folia.domain.lyrics.hanabi.HanabiTuning
 import dev.folia.domain.lyrics.hanabi.toHanabiLines
 import dev.folia.player.integration.RunLog
@@ -57,6 +58,10 @@ fun HanabiLyrics(
     intensity: dev.folia.domain.model.AnimationIntensity = dev.folia.domain.model.AnimationIntensity.NORMAL,
     /** 主题字重（上游 resolveThemeFontWeight(theme, 800)）。 */
     fontWeight: Int? = null,
+    /** 主题 lyricsIcons：拼贴图标贴纸与片尾金冠图标使用的 lucide 图标名。 */
+    lyricsIcons: List<String> = emptyList(),
+    /** 画质档（上游 tuning.renderQuality）：烟花辉光分辨率/级数与环境粒子倍率。 */
+    renderQuality: HanabiRenderQuality = HanabiRenderQuality.FULL,
     modifier: Modifier = Modifier,
 ) {
     val fontFamily = visuals.lyricFontStyle.toFontFamily()
@@ -78,8 +83,8 @@ fun HanabiLyrics(
             resolver.resolve(fontFamily, FontWeight(overlayWeight), FontStyle.Normal).value as? Typeface ?: Typeface.DEFAULT_BOLD
         }.getOrElse { Typeface.DEFAULT_BOLD }
     }
-    // 调参：本版先按上游默认值出画面（设置面板尚未逐项接入），重建时整份换掉。
-    val tuning = remember { HanabiTuning() }
+    // 调参：设置面板尚未逐项接入，默认按上游默认值；画质档由调用方传入。
+    val tuning = remember(renderQuality) { HanabiTuning(renderQuality = renderQuality) }
     // 夜空不透明度 ≥ 0.5 时，上游把交给场景的主题背景替换成固定暗底 #0b0d24，
     // 于是字/描边/片尾的 paper/ink 分支按暗底取；否则浅色主题会走成相反的分支。
     val theme = remember(colors, tuning.sky, tuning.textOnly, wordColors, intensity) {
@@ -98,7 +103,7 @@ fun HanabiLyrics(
     // 编译只需要歌、配色、字体这些「内容」参数——排版与画布尺寸由渲染器在 GL 线程按
     // onSurfaceChanged 的真值来做。这里不再掺一份 Compose 侧的 dp→px 尺寸，
     // 也就没有「两份尺寸对不上导致整幅不画」的可能，进播放页更是第一帧就开始编译。
-    LaunchedEffect(lyrics, songKey, title, artist, album, typeface, overlayTypeface, theme, tuning, fontScale, beatsMs, downbeatsMs) {
+    LaunchedEffect(lyrics, songKey, title, artist, album, typeface, overlayTypeface, theme, tuning, fontScale, beatsMs, downbeatsMs, lyricsIcons) {
         val source = lyrics ?: EMPTY_LYRICS
         // 先把旧程序撤掉，避免用上一首的段落硬画一帧。
         prepared = null
@@ -120,6 +125,7 @@ fun HanabiLyrics(
                     detailWeight = detailWeight,
                     beatsMs = beatsMs,
                     downbeatsMs = downbeatsMs,
+                    icons = HanabiLucide.resolveNames(lyricsIcons),
                 )
             } catch (c: CancellationException) {
                 throw c

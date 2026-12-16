@@ -16,6 +16,13 @@
 # 但清单里的名字由 AGP 同步改写，这里只需保证不被裁掉。
 -keep class dev.folia.player.service.PlaybackService { *; }
 
+# HanabiLucide 按主题给的名字反射取 lucide 图标：Class.forName("...<Name>Kt")
+# 再 getMethod("get<Name>", Lucide.class)。R8 看不见这个调用方，图标顶层扩展类
+# 会被裁掉、getter 也会被改名——debug 包正常、release 包却全部回退成五瓣花。
+# 这里保留整个 lucide 包的顶层扩展类与 Lucide  receiver 类型。
+-keep class com.composables.icons.lucide.**Kt { *; }
+-keep class com.composables.icons.lucide.Lucide { *; }
+
 # 反射读取 BuildConfig 之外的元数据时用到：保留本应用的数据模型字段名，
 # 便于后续 Media3 迁移期按字段名调试。
 -keepclassmembers class dev.folia.domain.model.** { *; }

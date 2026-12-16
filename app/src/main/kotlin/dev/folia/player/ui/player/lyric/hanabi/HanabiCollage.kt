@@ -30,22 +30,6 @@ enum class HanabiStripStyle(val key: String) { FILM("film"), CUT("cut"), LACE("l
 
 enum class HanabiEchoAxis(val key: String) { X("x"), Y("y") }
 
-/** 图标贴纸的图形（上游取主题的 lucide 图标，这里内置同族的线框图形，取不到退回花）。 */
-enum class HanabiIconKind(val key: String) {
-    FLOWER("flower"), STAR("star"), HEART("heart"), SPARKLE("sparkle"), NOTE("note"), CLOUD("cloud");
-
-    companion object {
-        fun of(name: String): HanabiIconKind = when (name.lowercase()) {
-            "heart" -> HEART
-            "star" -> STAR
-            "sparkle" -> SPARKLE
-            "music", "note", "music2", "music3", "music4" -> NOTE
-            "cloud" -> CLOUD
-            else -> FLOWER
-        }
-    }
-}
-
 /**
  * PV 拼贴（上游 `collage/`，四个文件全量移植）：日系动漫 PV 的手帐感。
  *

@@ -38,6 +38,56 @@ class HanabiWordSegmentationTest {
     }
 
     @Test
+    fun `保存的手动分词优先于预切与自动分词`() {
+        val text = "夜空に光る"
+        val manual = listOf("夜空", "に", "光る")
+        val auto = listOf("夜空に", "光る")
+        val segments = HanabiWordSegmentation.segmentLyricWords(
+            HanabiLine(start = 0.0, end = 4.0, text = text, words = emptyList(), wordSegments = manual, autoWordSegments = auto),
+        )
+        assertEquals(manual, segments.map { it.text })
+        assertEquals(text, segments.joinToString("") { it.text })
+    }
+
+    @Test
+    fun `手动分词拼不回原文时退回预切分词`() {
+        val text = "夜空に光る"
+        val auto = listOf("夜空に", "光る")
+        val segments = HanabiWordSegmentation.segmentLyricWords(
+            HanabiLine(
+                start = 0.0, end = 4.0, text = text, words = emptyList(),
+                wordSegments = listOf("夜空", "光"), autoWordSegments = auto,
+            ),
+        )
+        assertEquals(auto, segments.map { it.text })
+    }
+
+    @Test
+    fun `保存分词的边界空白拆成独立段`() {
+        val text = " hold on "
+        val segments = HanabiWordSegmentation.segmentLyricWords(
+            HanabiLine(
+                start = 0.0, end = 4.0, text = text, words = emptyList(),
+                wordSegments = listOf(" hold", " on "),
+            ),
+        )
+        assertEquals(text, segments.joinToString("") { it.text })
+        assertEquals(listOf(" ", "hold", " ", "on", " "), segments.map { it.text })
+        assertFalse(segments[0].isWordLike)
+        assertTrue(segments[1].isWordLike)
+    }
+
+    @Test
+    fun `没有保存分词时退回自动分词`() {
+        val text = "hold on, tonight"
+        val segments = HanabiWordSegmentation.segmentLyricWords(
+            HanabiLine(start = 0.0, end = 4.0, text = text, words = emptyList()),
+        )
+        assertEquals(text, segments.joinToString("") { it.text })
+        assertEquals(listOf("hold", "on", "tonight"), segments.filter { it.isWordLike }.map { it.text })
+    }
+
+    @Test
     fun `没有逐字时间时切行用分词并标点并入前一个词`() {
         val text = "夜空に光る星たち。"
         val segments = HanabiProgramCompiler.segmentHanabiLine(line(text))

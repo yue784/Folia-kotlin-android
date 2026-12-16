@@ -50,6 +50,8 @@ class HanabiPrepared(
     /** 整曲节拍表（毫秒）：随拍烟花用。没有分析结果时为空，退化成不随拍。 */
     val beatsMs: List<Long> = emptyList(),
     val downbeatsMs: List<Long> = emptyList(),
+    /** 主题 lyricsIcons 里解析得到的 lucide 图标名（已去重、过滤无效项）。 */
+    val icons: List<String> = emptyList(),
 )
 
 /**
@@ -535,6 +537,7 @@ private class HanabiRenderer(
                 downbeatsMs = p.downbeatsMs,
                 typeface = p.typeface,
                 density = density,
+                icons = p.icons,
             )
         } catch (t: Throwable) {
             // 一段排不出来不该让整个播放页黑掉：记一条日志，这一段留白，下一帧还会再试。
@@ -565,6 +568,7 @@ private class HanabiRenderer(
             collageTypeface = p.typeface,
             resolution = min(2.0, max(1.0, density.toDouble())),
             detailWeight = p.detailWeight,
+            icons = p.icons,
         ).takeIf { it.hasContent }
     } catch (t: Throwable) {
         android.util.Log.e("HanabiView", "片尾卡构建失败", t)

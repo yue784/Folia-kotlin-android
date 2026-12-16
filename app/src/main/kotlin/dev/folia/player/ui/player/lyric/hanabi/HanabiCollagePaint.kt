@@ -672,13 +672,13 @@ class HanabiCollageTextures(
     }
 
     /**
-     * 图标贴纸：粗白边 + 彩色描线的图形（上游是 lucide 的 SVG 路径，这里内置同族的几个图形，
-     * 取不到时退回五瓣花——与上游 `HANABI_FALLBACK_ICON` 的行为一致）。
+     * 图标贴纸：主题给出的 lucide 图标路径（上游 `collagePainters.ts` 的 `icon`），
+     * 粗白边 + 彩色描线；解析不到时退回五瓣花（上游 `HANABI_FALLBACK_ICON = 'Flower'`）。
      */
     fun icon(name: String, color: Int, size: Double): Tex {
         val side = max(16.0, Math.round(size).toDouble())
-        val kind = HanabiIconKind.of(name)
-        return cached("icon:${kind.key}:$color:${side.toInt()}", side, side) { canvas ->
+        val resolved = HanabiLucide.canonicalName(name)
+        return cached("icon:${resolved ?: "-"}:$color:${side.toInt()}", side, side) { canvas ->
             val pad = side * 0.16
             val k = (side - pad * 2) / 24.0
             canvas.save()
@@ -687,7 +687,14 @@ class HanabiCollageTextures(
             fun draw(color2: Int, width: Double, dx: Double, dy: Double) {
                 canvas.save()
                 canvas.translate(dx.toFloat(), dy.toFloat())
-                canvas.drawPath(iconPath(kind), paint(color2, 1f, width.toFloat()))
+                val p = HanabiLucide.path(name) ?: HanabiLucide.path("Flower")
+                if (p != null) {
+                    canvas.drawPath(p, paint(color2, 1f, width.toFloat()))
+                } else {
+                    val fallback = Path()
+                    pathFlower(fallback, 12.0, 8.0)
+                    canvas.drawPath(fallback, paint(color2, 1f, width.toFloat()))
+                }
                 canvas.restore()
             }
             draw(0x1e1030, 7.2, 0.7, 1.0)
@@ -697,32 +704,6 @@ class HanabiCollageTextures(
         }
     }
 
-    /** 24×24 单位里的图标轮廓（与 lucide 的线框风格一致）。 */
-    private fun iconPath(kind: HanabiIconKind): Path {
-        val p = Path()
-        when (kind) {
-            HanabiIconKind.FLOWER -> {
-                for (i in 0 until 5) {
-                    val angle = -Math.PI / 2 + i * Math.PI * 2 / 5
-                    val ox = 12 + cos(angle) * 4.6
-                    val oy = 12 + sin(angle) * 4.6
-                    p.addOval(RectF((ox - 4.2).toFloat(), (oy - 4.2).toFloat(), (ox + 4.2).toFloat(), (oy + 4.2).toFloat()), Path.Direction.CW)
-                }
-            }
-            HanabiIconKind.STAR -> pathStar(p, 12.0, 10.0, 5, 0.46)
-            HanabiIconKind.HEART -> pathHeart(p, 12.0, 9.0)
-            HanabiIconKind.SPARKLE -> pathSparkle(p, 12.0, 10.0)
-            HanabiIconKind.NOTE -> {
-                p.addCircle(9f, 17f, 3f, Path.Direction.CW)
-                p.moveTo(12f, 17f)
-                p.lineTo(12f, 4f)
-                p.lineTo(20f, 6.5f)
-                p.lineTo(20f, 14f)
-            }
-            HanabiIconKind.CLOUD -> pathCloud(p, 12.0, 9.0)
-        }
-        return p
-    }
 
     fun release() {
         if (released) return

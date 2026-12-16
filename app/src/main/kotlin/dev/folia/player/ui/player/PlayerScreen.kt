@@ -478,6 +478,7 @@ fun PlayerScreen(
                     loadCover = viewModel::loadCover,
                     drumHits = temperaDrumHits,
                     fontWeight = activeTheme.fontWeight,
+                    lyricsIcons = activeTheme.lyricsIcons,
                     transparentBackground = transparentBackground,
                     modifier = Modifier.fillMaxSize(),
                 )

@@ -14,6 +14,7 @@ import dev.folia.domain.lyrics.hanabi.HanabiPalette
 import dev.folia.domain.lyrics.hanabi.HanabiRandom
 import dev.folia.domain.lyrics.hanabi.HanabiTextLayout
 import dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation
+import dev.folia.domain.lyrics.hanabi.HanabiWipeMask
 import dev.folia.domain.lyrics.hanabi.SingFx
 import dev.folia.domain.lyrics.hanabi.TextSpec
 import kotlin.math.abs
@@ -635,6 +636,36 @@ class HanabiText(
         val atlasTexture = rowGlyphs?.texture ?: 0
         evaluateAll(time)
         val inner = matrix.then(HanabiMatrix.translate(shakeX, shakeY))
+        // wipe 的多边形蒙版（上游 lyricText.ts 的 wipeMask）：每个可见字一块沿基线显露的矩形，
+        // 整组字层（阴影/描边/光晕/特效/正文）都裁进这张蒙版里。入场结束后撤掉蒙版。
+        val wipeClips: HashMap<Int, DoubleArray>? =
+            if (spec.enter == EnterFx.WIPE && wipeActive(time)) {
+                val map = HashMap<Int, DoubleArray>(rigs.size)
+                for (rig in rigs) {
+                    if (!rig.visible) continue
+                    val pose = rig.pose
+                    val glyph = placed[rig.index]
+                    val local = HanabiWipeMask.maskQuad(
+                        cx = rig.x + pose.dx * rig.size,
+                        cy = rig.y + pose.dy * rig.size,
+                        angle = rig.angle,
+                        advance = glyph.advance,
+                        size = rig.size,
+                        reveal = pose.reveal,
+                    ) ?: continue
+                    val screen = DoubleArray(8)
+                    for (i in 0 until 4) {
+                        val wx = local[i * 2]
+                        val wy = local[i * 2 + 1]
+                        screen[i * 2] = inner.applyX(wx, wy)
+                        screen[i * 2 + 1] = inner.applyY(wx, wy)
+                    }
+                    map[rig.index] = screen
+                }
+                map
+            } else {
+                null
+            }
         drawBlocks(time, batch, inner)
         batch.blend(false)
 
@@ -661,6 +692,7 @@ class HanabiText(
                     entry.cell / 2 * base * lagged.scaleY * rig.sing.scale * rig.sing.scaleY,
                     lagged.skew, min(pose.alpha, lagged.alpha) * attach, rig.shadowTint,
                     entry.u0, entry.v0, entry.u1, entry.v1, pose.reveal,
+                    wipeClips?.get(rig.index),
                 )
             }
         }
@@ -684,6 +716,7 @@ class HanabiText(
                     entry.cell / 2 * base * pose.scaleY * sing.scale * sing.scaleY,
                     pose.skew, pose.alpha * attach, rig.outlineTint,
                     entry.u0, entry.v0, entry.u1, entry.v1, pose.reveal,
+                    wipeClips?.get(rig.index),
                 )
             }
         }
@@ -706,6 +739,7 @@ class HanabiText(
                 entry.cell / 2 * base * pose.scaleY * sing.scale * sing.scaleY * k,
                 0.0, pose.alpha * sing.glow * 0.95, palette.glow,
                 entry.u0, entry.v0, entry.u1, entry.v1, pose.reveal,
+                wipeClips?.get(rig.index),
             )
         }
         if (haloDrawn) batch.blend(false)
@@ -730,15 +764,15 @@ class HanabiText(
             if (needFx && pose.rgbSplit > 0.001) {
                 batch.blend(true)
                 val d = pose.rgbSplit * size
-                emitGlyph(batch, inner, atlasTexture, fill, x - d, y, rotation, sx * fill.cell / 2, sy * fill.cell / 2, pose.skew, pose.alpha * 0.9, 0xff2850, fill.u0, fill.v0, fill.u1, fill.v1, pose.reveal)
-                emitGlyph(batch, inner, atlasTexture, fill, x + d, y + d * 0.2, rotation, sx * fill.cell / 2, sy * fill.cell / 2, pose.skew, pose.alpha * 0.9, 0x20e8ff, fill.u0, fill.v0, fill.u1, fill.v1, pose.reveal)
+                emitGlyph(batch, inner, atlasTexture, fill, x - d, y, rotation, sx * fill.cell / 2, sy * fill.cell / 2, pose.skew, pose.alpha * 0.9, 0xff2850, fill.u0, fill.v0, fill.u1, fill.v1, pose.reveal, wipeClips?.get(rig.index))
+                emitGlyph(batch, inner, atlasTexture, fill, x + d, y + d * 0.2, rotation, sx * fill.cell / 2, sy * fill.cell / 2, pose.skew, pose.alpha * 0.9, 0x20e8ff, fill.u0, fill.v0, fill.u1, fill.v1, pose.reveal, wipeClips?.get(rig.index))
                 batch.blend(false)
             }
             if (needFx && pose.blur > 0.01) {
                 val k1 = 1 + 0.16 * pose.blur
                 val k2 = 1 + 0.38 * pose.blur
-                emitGlyph(batch, inner, atlasTexture, fill, x, y, rotation, sx * fill.cell / 2 * k1, sy * fill.cell / 2 * k1, pose.skew, pose.alpha * 0.4 * pose.blur, tint, fill.u0, fill.v0, fill.u1, fill.v1, 1.0)
-                emitGlyph(batch, inner, atlasTexture, fill, x, y, rotation, sx * fill.cell / 2 * k2, sy * fill.cell / 2 * k2, pose.skew, pose.alpha * 0.22 * pose.blur, tint, fill.u0, fill.v0, fill.u1, fill.v1, 1.0)
+                emitGlyph(batch, inner, atlasTexture, fill, x, y, rotation, sx * fill.cell / 2 * k1, sy * fill.cell / 2 * k1, pose.skew, pose.alpha * 0.4 * pose.blur, tint, fill.u0, fill.v0, fill.u1, fill.v1, 1.0, wipeClips?.get(rig.index))
+                emitGlyph(batch, inner, atlasTexture, fill, x, y, rotation, sx * fill.cell / 2 * k2, sy * fill.cell / 2 * k2, pose.skew, pose.alpha * 0.22 * pose.blur, tint, fill.u0, fill.v0, fill.u1, fill.v1, 1.0, wipeClips?.get(rig.index))
             }
             if (pose.split > 0.001 && halvesKind != null) {
                 val sep = pose.split
@@ -756,13 +790,13 @@ class HanabiText(
                 if (halvesKind == "lr") {
                     val offX = c * fullHalfW / 2
                     val offY = s * fullHalfW / 2
-                    emitGlyph(batch, inner, atlasTexture, fill, x + dx - offX, y + dy - offY, rotation, halfHalfW, fullHalfH, pose.skew, pose.alpha, tint, fill.u0, fill.v0, midU, fill.v1, pose.reveal)
-                    emitGlyph(batch, inner, atlasTexture, fill, x - dx + offX, y - dy + offY, rotation, halfHalfW, fullHalfH, pose.skew, pose.alpha, tint, midU, fill.v0, fill.u1, fill.v1, pose.reveal)
+                    emitGlyph(batch, inner, atlasTexture, fill, x + dx - offX, y + dy - offY, rotation, halfHalfW, fullHalfH, pose.skew, pose.alpha, tint, fill.u0, fill.v0, midU, fill.v1, pose.reveal, wipeClips?.get(rig.index))
+                    emitGlyph(batch, inner, atlasTexture, fill, x - dx + offX, y - dy + offY, rotation, halfHalfW, fullHalfH, pose.skew, pose.alpha, tint, midU, fill.v0, fill.u1, fill.v1, pose.reveal, wipeClips?.get(rig.index))
                 } else {
                     val offX = -s * fullHalfH / 2
                     val offY = c * fullHalfH / 2
-                    emitGlyph(batch, inner, atlasTexture, fill, x + dx - offX, y + dy - offY, rotation, fullHalfW, fullHalfH / 2, pose.skew, pose.alpha, tint, fill.u0, fill.v0, fill.u1, midV, pose.reveal)
-                    emitGlyph(batch, inner, atlasTexture, fill, x - dx + offX, y - dy + offY, rotation, fullHalfW, fullHalfH / 2, pose.skew, pose.alpha, tint, fill.u0, midV, fill.u1, fill.v1, pose.reveal)
+                    emitGlyph(batch, inner, atlasTexture, fill, x + dx - offX, y + dy - offY, rotation, fullHalfW, fullHalfH / 2, pose.skew, pose.alpha, tint, fill.u0, fill.v0, fill.u1, midV, pose.reveal, wipeClips?.get(rig.index))
+                    emitGlyph(batch, inner, atlasTexture, fill, x - dx + offX, y - dy + offY, rotation, fullHalfW, fullHalfH / 2, pose.skew, pose.alpha, tint, fill.u0, midV, fill.u1, fill.v1, pose.reveal, wipeClips?.get(rig.index))
                 }
             }
         }
@@ -786,7 +820,7 @@ class HanabiText(
             var tint = HanabiColor.mix(rig.tint, rig.sungTint, sing.color)
             tint = HanabiColor.mix(tint, rig.flashTint, sing.flash)
             if (pose.backside) tint = rig.backTint
-            emitGlyph(batch, inner, atlasTexture, fill, x, y, rotation, sx * fill.cell / 2, sy * fill.cell / 2, pose.skew, pose.alpha, tint, fill.u0, fill.v0, fill.u1, fill.v1, pose.reveal)
+            emitGlyph(batch, inner, atlasTexture, fill, x, y, rotation, sx * fill.cell / 2, sy * fill.cell / 2, pose.skew, pose.alpha, tint, fill.u0, fill.v0, fill.u1, fill.v1, pose.reveal, wipeClips?.get(rig.index))
         }
 
         if (spec.enter == EnterFx.TYPE) drawTypeCursor(time, batch, inner)
@@ -854,13 +888,40 @@ class HanabiText(
         x: Double, y: Double, rotation: Double,
         halfW: Double, halfH: Double, skew: Double, alpha: Double, tint: Int,
         u0: Float, v0: Float, u1: Float, v1: Float, reveal: Double,
+        clip: DoubleArray? = null,
     ) {
         if (alpha <= 0.002 || halfW <= 0 || halfH <= 0) return
+        if (clip != null) {
+            // wipe：上游把整组字层挂在一张多边形蒙版上，字格按完整尺寸画、由蒙版决定露出多少。
+            // 把带 UV 的字格四边形裁进该字的蒙版（凸四边形），再以三角扇提交。
+            val c = cos(rotation)
+            val s = sin(rotation)
+            val lx = doubleArrayOf(-halfW, halfW, halfW, -halfW)
+            val ly = doubleArrayOf(-halfH, -halfH, halfH, halfH)
+            val xs = DoubleArray(4)
+            val ys = DoubleArray(4)
+            for (i in 0..3) {
+                val px = lx[i] + skew * ly[i]
+                val py = ly[i]
+                val wx = x + px * c - py * s
+                val wy = y + px * s + py * c
+                xs[i] = matrix.applyX(wx, wy)
+                ys[i] = matrix.applyY(wx, wy)
+            }
+            val qu = floatArrayOf(u0, u1, u1, u0)
+            val qv = floatArrayOf(v0, v0, v1, v1)
+            val clipped = HanabiWipeMask.clipQuad(xs, ys, qu, qv, clip) ?: return
+            batch.texturedPoly(
+                texture, clipped.xs, clipped.ys, clipped.us, clipped.vs,
+                colorR(tint), colorG(tint), colorB(tint), alpha.toFloat(),
+            )
+            return
+        }
         val rv = reveal.coerceIn(0.0, 1.0)
         if (rv <= 0.001) return
         val c = cos(rotation)
         val s = sin(rotation)
-        // wipe：从右向左擦出（左对齐保留原尺寸，不压缩字形）。reveal=1 时与整格完全一致。
+        // 兼容没有蒙版时的局部裁剪：reveal=1 时与整格完全一致。
         val left = -halfW
         val right = -halfW + 2 * halfW * rv
         val midX = (left + right) / 2
