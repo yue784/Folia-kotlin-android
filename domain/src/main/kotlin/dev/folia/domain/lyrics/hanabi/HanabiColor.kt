@@ -19,6 +19,10 @@ object HanabiColor {
         val accent: Int,
         val secondary: Int,
         val background: Int,
+        /** 主题 animationIntensity：calm .6 / normal 1 / chaotic 1.4（只作用于 timeline）。 */
+        val motion: Double = 1.0,
+        /** 主题词色（0xRRGGBB），把词/字染成指定颜色。 */
+        val wordColors: List<Pair<String, Int>> = emptyList(),
     )
 
     /** 一个字在它身后色块上的几种颜色。 */
@@ -51,7 +55,7 @@ object HanabiColor {
     )
 
     fun hex(rgb: DoubleArray): Int {
-        fun c(v: Double): Int = (min(1.0, max(0.0, v)) * 255.0).toInt()
+        fun c(v: Double): Int = Math.round(min(1.0, max(0.0, v)) * 255.0).toInt()
         return (c(rgb[0]) shl 16) or (c(rgb[1]) shl 8) or c(rgb[2])
     }
 
@@ -179,7 +183,7 @@ object HanabiColor {
         val r = ((a shr 16) and 0xff) + (((b shr 16) and 0xff) - ((a shr 16) and 0xff)) * t
         val g = ((a shr 8) and 0xff) + (((b shr 8) and 0xff) - ((a shr 8) and 0xff)) * t
         val bl = (a and 0xff) + ((b and 0xff) - (a and 0xff)) * t
-        return (r.toInt() shl 16) or (g.toInt() shl 8) or bl.toInt()
+        return (Math.round(r).toInt() shl 16) or (Math.round(g).toInt() shl 8) or Math.round(bl).toInt()
     }
 
     // ─── 九种角色的鲜艳配色 ─────────────────────────────────────────────

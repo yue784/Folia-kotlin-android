@@ -43,6 +43,10 @@ class HanabiPrepared(
     val album: String,
     val fontScale: Double,
     val typeface: Typeface,
+    /** 画框装饰用的主题字体（默认字重 700；上游 resolveThemeFontWeight(theme, 700)）。 */
+    val overlayTypeface: Typeface = typeface,
+    /** 片尾详情字重（默认 600；上游 resolveThemeFontWeight(theme, 600)）。 */
+    val detailWeight: Int = 600,
     /** 整曲节拍表（毫秒）：随拍烟花用。没有分析结果时为空，退化成不随拍。 */
     val beatsMs: List<Long> = emptyList(),
     val downbeatsMs: List<Long> = emptyList(),
@@ -106,6 +110,7 @@ private class HanabiRenderer(
     private var glyphs: HanabiGlyphs? = null
 
     private var glyphTypeface: Typeface? = null
+    private var glyphOverlayTypeface: Typeface? = null
 
     @Volatile
     private var blur: HanabiBlur? = null
@@ -162,6 +167,7 @@ private class HanabiRenderer(
         textures = null
         glyphs = null
         glyphTypeface = null
+        glyphOverlayTypeface = null
         releaseScenes()
         credits = null
         current = null
@@ -177,6 +183,7 @@ private class HanabiRenderer(
         textures?.forEach { id -> GLES20.glDeleteTextures(1, intArrayOf(id), 0) }
         textures = null
         releaseScenes()
+        credits?.release()
         credits = null
         GLES20.glViewport(0, 0, w, h)
     }
@@ -263,6 +270,7 @@ private class HanabiRenderer(
         if (current !== p) {
             current = p
             releaseScenes()
+            credits?.release()
             credits = null
             creditsPalette = null
             overlayPalette = null
@@ -298,10 +306,11 @@ private class HanabiRenderer(
         val lyricBlur = if (afterEnd) (1.0 - lyricAlpha) * 6 else 0.0
 
         val spinTurn = if (p.tuning.textOnly) 0.0 else p.tuning.spin * HanabiScene.spinDirection(p.program.seed)
-        // 随拍推镜（上游 `hanabi.beatPulse`）：每拍整层轻推一下，小节第一拍推得更深。
-        val beatPulse = beatPulseOf(time, p.beatsMs, p.downbeatsMs)
-        val beatScale = 1.0 + 0.03 * beatPulse
-        val beatTilt = 0.003 * beatPulse * (if (isDownbeat(time, p.downbeatsMs)) -1.0 else 1.0)
+        // 随拍推镜（上游 `hanabi.beatPulse`）：每拍整层轻推一下，小节第一拍推得更深、左右交替轻摆。
+        val pulse = dev.folia.domain.lyrics.hanabi.HanabiBeat.pulse(p.beatsMs, p.downbeatsMs, time)
+        val pulseTransform = dev.folia.domain.lyrics.hanabi.HanabiBeat.pulseTransform(pulse[0], pulse[1], pulse[2])
+        val beatScale = pulseTransform[0]
+        val beatTilt = pulseTransform[1]
         var probedScene: HanabiScene? = null
         var probedFrame: HanabiTransitions.Frame? = null
         for (layer in frames.layers) {
@@ -508,32 +517,6 @@ private class HanabiRenderer(
         batch.end()
     }
 
-    /** 最近一拍之后随时间衰减的冲击（0..1）；没有节拍表时为 0。 */
-    private fun beatPulseOf(time: Double, beatsMs: List<Long>, downbeatsMs: List<Long>): Double {
-        if (beatsMs.isEmpty()) return 0.0
-        var low = 0
-        var high = beatsMs.size
-        while (low < high) {
-            val mid = (low + high) ushr 1
-            if (beatsMs[mid] <= time * 1000.0) low = mid + 1 else high = mid
-        }
-        if (low == 0) return 0.0
-        val beat = beatsMs[low - 1] / 1000.0
-        val dt = time - beat
-        if (dt < 0.0 || dt > 0.6) return 0.0
-        val gain = if (downbeatsMs.contains(beatsMs[low - 1])) 1.0 else 0.55
-        return gain * StrictMath.exp(-dt * 7.0)
-    }
-
-    private fun isDownbeat(time: Double, downbeatsMs: List<Long>): Boolean {
-        if (downbeatsMs.isEmpty()) return false
-        var best = -1L
-        for (ms in downbeatsMs) {
-            if (ms <= time * 1000.0) best = ms else break
-        }
-        return best >= (time - 0.35) * 1000.0
-    }
-
     private fun buildScene(p: HanabiPrepared, index: Int, textures: IntArray): HanabiScene? =
         try {
             HanabiScene.build(
@@ -550,6 +533,8 @@ private class HanabiRenderer(
                 },
                 beatsMs = p.beatsMs,
                 downbeatsMs = p.downbeatsMs,
+                typeface = p.typeface,
+                density = density,
             )
         } catch (t: Throwable) {
             // 一段排不出来不该让整个播放页黑掉：记一条日志，这一段留白，下一帧还会再试。
@@ -577,6 +562,9 @@ private class HanabiRenderer(
             title = p.title,
             artist = p.artist,
             album = p.album,
+            collageTypeface = p.typeface,
+            resolution = min(2.0, max(1.0, density.toDouble())),
+            detailWeight = p.detailWeight,
         ).takeIf { it.hasContent }
     } catch (t: Throwable) {
         android.util.Log.e("HanabiView", "片尾卡构建失败", t)
@@ -586,22 +574,21 @@ private class HanabiRenderer(
     /** 字形图集绑定到当前字体；换字体等于换一整套 UV，场景缓存必须重建。 */
     private fun ensureGlyphs(p: HanabiPrepared, atlas: GlTextAtlas): HanabiGlyphs {
         val existing = glyphs
-        if (existing != null && glyphTypeface === p.typeface) return existing
-        val fresh = HanabiGlyphs(atlas, p.typeface, density)
+        if (existing != null && glyphTypeface === p.typeface && glyphOverlayTypeface === p.overlayTypeface) return existing
+        val fresh = HanabiGlyphs(atlas, p.typeface, density, overlayTypeface = p.overlayTypeface)
         glyphs = fresh
         glyphTypeface = p.typeface
+        glyphOverlayTypeface = p.overlayTypeface
         releaseScenes()
+        credits?.release()
         credits = null
         return fresh
     }
 
     private fun ensureTextures(p: HanabiPrepared): IntArray {
         textures?.let { return it }
-        val base = when (p.tuning.renderQuality) {
-            HanabiRenderQuality.LOW -> 1.0
-            HanabiRenderQuality.BALANCED -> min(1.5, density.toDouble())
-            HanabiRenderQuality.FULL -> min(2.5, max(1.0, density.toDouble()))
-        }
+        // 上游 resolveHanabiBaseResolution(dpr) = min(2, max(1, dpr))。
+        val base = min(2.0, max(1.0, density.toDouble()))
         return HanabiTextures.create(base).also { textures = it }
     }
 
@@ -625,6 +612,7 @@ private class HanabiRenderer(
         textures = null
         glyphs = null
         glyphTypeface = null
+        glyphOverlayTypeface = null
         scenes.clear()
         credits = null
         creditsPalette = null

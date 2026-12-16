@@ -13,14 +13,6 @@ object HanabiTimeline {
     const val RISE_AFTER = 0.6
     const val LAUNCH_DURATION = 0.45
     const val ENTER_LEAD = 0.4
-    /**
-     * 最后一个字唱完之后，字至少再完整停留这么久才开始退场。
-     *
-     * 上游的退场是「唱完立刻走」，行与行挨得紧时（一句 1–1.5 秒、十几个字）几乎不留阅读时间，
-     * 看起来就是「字刚出来就被甩飞」。这里给一个有界的停留：最多压过镜头边界 0.3 秒，
-     * 而边界处的上升早就把上一行抬走了，两行不会挤在一起。
-     */
-    const val READABLE_HOLD = 0.3
     private const val DRIFT_PER_SECOND = 0.03
     private const val DRIFT_MAX = 0.15
     private const val SWING_SHARPNESS = 4
@@ -142,6 +134,8 @@ object HanabiTimeline {
         val spinAngles: List<Double>? = null,
         /** 各镜头内慢转的角速度（弧度 / 秒，带方向）。 */
         val spinDrift: List<Double>? = null,
+        /** 镜头 push / roll / punch 的幅度乘数（横竖屏布局档位；竖屏 1.0 恒等）。 */
+        val cameraScale: Double = 1.0,
     )
 
     class Timeline(
@@ -161,6 +155,7 @@ object HanabiTimeline {
         val height = options.height
         val riseSpeed = options.riseSpeed
         val motion = options.motion
+        val cameraScale = options.cameraScale
         val count = shots.size
         fun durationOf(index: Int) = maxOf(shots[index].endTime - shots[index].startTime, 0.05)
         val before = shots.indices.map { index -> if (index == 0) 0.0 else min(RISE_BEFORE, 0.45 * durationOf(index - 1)) }
@@ -200,13 +195,11 @@ object HanabiTimeline {
             if (index < count - 1) {
                 val boundary = timing.end
                 val planned = clamp(sungEnd, boundary - before[index + 1], boundary - 0.15)
-                // 唱完再停留 [READABLE_HOLD]：宁可让退场压过边界一点，也不要在最后一个字上切走。
-                exitAt = maxOf(planned, sungEnd + READABLE_HOLD)
-                exitDuration = clamp(boundary + after[index + 1] - exitAt, 0.3, 0.9)
+                exitAt = planned
+                exitDuration = clamp(boundary + after[index + 1] - exitAt, 0.35, 0.9)
             } else if (options.exitStart != null) {
                 val planned = min(maxOf(sungEnd, options.exitStart), options.unitEnd - 0.2)
-                // 段末同样要留停留：它和段落转场叠在一起时，字最容易被转场吞掉。
-                exitAt = maxOf(planned, sungEnd + READABLE_HOLD)
+                exitAt = planned
                 exitDuration = clamp(options.unitEnd - exitAt, 0.25, 0.7)
             } else {
                 exitAt = options.unitEnd
@@ -287,12 +280,12 @@ object HanabiTimeline {
 
         fun pushOf(index: Int, time: Double): Double {
             val timing = timings[index]
-            return 1 + shots[index].camera.push * smooth((time - timing.start) / maxOf(timing.end - timing.start, 0.05))
+            return 1 + shots[index].camera.push * cameraScale * smooth((time - timing.start) / maxOf(timing.end - timing.start, 0.05))
         }
 
         fun rollOf(index: Int, time: Double): Double {
             val timing = timings[index]
-            return shots[index].camera.roll * motion * sin((time - timing.start) * 0.9 + index * 1.3)
+            return shots[index].camera.roll * cameraScale * motion * sin((time - timing.start) * 0.9 + index * 1.3)
         }
 
         val camera: (Double) -> CameraOffset = { time ->
@@ -305,7 +298,7 @@ object HanabiTimeline {
                 var dy = 0.0
                 for (index in 0 until count) {
                     val age = time - timings[index].punchAt
-                    val punch = shots[index].camera.punch
+                    val punch = shots[index].camera.punch * cameraScale
                     if (age < 0 || age > 0.9 || punch <= 0 || shots[index].isBridge) continue
                     val amp = punch * motion * Math.exp(-age / 0.16) * smooth(age / PUNCH_ATTACK)
                     dx += amp * 0.012 * height * sin(age * 70 + index)

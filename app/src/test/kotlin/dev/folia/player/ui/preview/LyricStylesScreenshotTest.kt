@@ -113,6 +113,10 @@ class LyricStylesPortraitScreenshotTest {
     @Test
     fun tune() = mountOnly(LyricVisualStyle.TUNE, 5_400L, advanceMs = 900)
 
+    /** 花火：GLES 3.0 场景（TextureView），Robolectric 下同镜台 / 调谐只做挂载冒烟。 */
+    @Test
+    fun hanabi() = mountOnly(LyricVisualStyle.HANABI, 5_400L, advanceMs = 900)
+
     /** TextureView / GL 样式：只验证 Compose 装配与时钟推进不崩，不做像素捕获。 */
     private fun mountOnly(
         style: LyricVisualStyle,
@@ -240,6 +244,10 @@ class LyricStylesLandscapeScreenshotTest {
     /** 调谐横屏：只做挂载冒烟（TextureView 在 Robolectric 下不能捕获像素）。 */
     @Test
     fun tune() = mountOnly(LyricVisualStyle.TUNE, 5_400L, advanceMs = 900)
+
+    /** 花火横屏：只做挂载冒烟（TextureView 在 Robolectric 下不能捕获像素）。 */
+    @Test
+    fun hanabi() = mountOnly(LyricVisualStyle.HANABI, 5_400L, advanceMs = 900)
 
     /** TextureView / GL 样式：只验证 Compose 装配与时钟推进不崩，不做像素捕获。 */
     private fun mountOnly(

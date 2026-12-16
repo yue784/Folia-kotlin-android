@@ -166,6 +166,9 @@ fun LyricStage(
                         next = nextSong,
                         beatsMs = beatsMs,
                         downbeatsMs = downbeatsMs,
+                        wordColors = wordColors,
+                        intensity = intensity,
+                        fontWeight = fontWeight,
                     )
 
                     LyricVisualStyle.SONNET -> SonnetLyrics(

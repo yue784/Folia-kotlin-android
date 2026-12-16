@@ -101,6 +101,58 @@ class HanabiTextLayoutTest {
     }
 
     @Test
+    fun `折行不拆开一个词`() {
+        val text = "夜空に光る星たちは遠い夏の夜を照らし続ける"
+        val segments = HanabiWordSegmentation.segmentTextWords(text)
+        val chars = text.codePoints().toArray().map { String(Character.toChars(it)) }
+        assertEquals(text, chars.joinToString(""))
+        var cursor = 0
+        val glyphWord = IntArray(chars.size) { 0 }
+        val words = segments.mapIndexed { index, segment ->
+            val length = segment.text.codePointCount(0, segment.text.length)
+            for (g in cursor until minOf(cursor + length, chars.size)) glyphWord[g] = index
+            cursor += length
+            HanabiTextLayout.LayoutWordInput(
+                start = cursor - length,
+                end = cursor,
+                blank = !segment.isWordLike,
+                space = segment.text.trim().isEmpty(),
+                scale = 1.0,
+            )
+        }
+        val glyphs = chars.mapIndexed { index, char ->
+            HanabiTextLayout.LayoutGlyphInput(char, 1.0, char.trim().isEmpty(), true, glyphWord[index])
+        }
+        val placement = HanabiTextLayout.layoutText(
+            glyphs,
+            words,
+            HanabiTextLayout.LayoutParams(
+                layout = TextLayout.CENTER,
+                regionWidth = 260.0,
+                regionHeight = 320.0,
+                fontPx = 44.0,
+                tilt = 0.0,
+                seed = "hanabi",
+                tracking = 0.02,
+                wordGap = 0.06,
+                lineHeight = 1.16,
+                minAdvance = 0.0,
+                stairStep = 0.04,
+                padding = 0.08,
+            ),
+        )
+        assertTrue("应当折成多行", placement.rows.size > 1)
+        // 每个词的字都在同一行（词不会被拆到上下两行）。
+        words.forEachIndexed { wordIndex, word ->
+            val rows = (word.start until word.end)
+                .filter { it < placement.glyphs.size && !placement.glyphs[it].blank }
+                .map { placement.glyphs[it].row }
+                .distinct()
+            assertTrue("词 $wordIndex 被拆到多行：$rows", rows.size <= 1)
+        }
+    }
+
+    @Test
     fun `排版对同一输入是确定的`() {
         fun run(): List<Double> = HanabiTextLayout.layoutText(
             glyphs(),

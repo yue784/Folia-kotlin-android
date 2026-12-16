@@ -7,6 +7,7 @@ import dev.folia.domain.lyrics.hanabi.HanabiLine
 import dev.folia.domain.lyrics.hanabi.HanabiPalette
 import dev.folia.domain.lyrics.hanabi.HanabiRandom
 import dev.folia.domain.lyrics.hanabi.HanabiTextLayout
+import dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation
 import dev.folia.domain.lyrics.hanabi.LaunchEvent
 import kotlin.math.hypot
 import kotlin.math.max
@@ -233,7 +234,14 @@ object HanabiCollage {
     }
 
     class Plan(val recipe: Recipe?, val items: List<Item>) {
-        val end: Double get() = items.maxOfOrNull { it.exitAt + it.exitDuration } ?: 0.0
+        val end: Double get() = items.maxOfOrNull { item ->
+            when (item) {
+                is Pop -> item.at + item.duration
+                is Floater -> item.at + item.duration
+                is Whoosh -> item.at + item.duration + 0.55
+                else -> item.exitAt + item.exitDuration
+            }
+        } ?: 0.0
     }
 
     /** 歌曲开头的间奏镜头：放「now playing」标题卡（曲名 + 艺人）。 */
@@ -269,6 +277,7 @@ object HanabiCollage {
         val amount: Double,
         val previous: Recipe?,
         val opening: Opening? = null,
+        val icons: List<String> = emptyList(),
     )
 
     // ─── 常量 ────────────────────────────────────────────────────────────
@@ -320,7 +329,6 @@ object HanabiCollage {
     }
 
     private val LATIN = Regex("^[A-Za-z0-9'’\\- ]+$")
-    private val WORD_BREAK = Regex("[\\s,，。、!！?？—…·:：;；()（）\\[\\]【】\"'“”]+")
 
     /**
      * 一句里最像关键词的词（重复空心字、色带用）：很短的句子（≤ 5 个字）整句；
@@ -330,17 +338,18 @@ object HanabiCollage {
         if (line == null) return null
         val text = line.text.trim()
         if (text.isEmpty()) return null
-        val graphemes = text.filter { !it.isWhitespace() }
+        val graphemes = HanabiText.splitGraphemes(text).filter { it.isNotBlank() }
         fun shout(word: String): String = if (LATIN.matches(word)) word.uppercase() else word
-        if (graphemes.length in 2..5) return shout(text)
+        if (graphemes.size in 2..5) return shout(text)
         var best: String? = null
         var bestLength = 0
-        for (part in text.split(WORD_BREAK)) {
-            val word = part.trim()
-            if (word.isEmpty() || word.length !in 2..10) continue
-            if (word.length > bestLength) {
+        for (part in HanabiWordSegmentation.segmentLyricWords(line)) {
+            val word = part.text.trim()
+            val len = HanabiText.splitGraphemes(word).size
+            if (!part.isWordLike || len !in 2..10) continue
+            if (len > bestLength) {
                 best = word
-                bestLength = word.length
+                bestLength = len
             }
         }
         return best?.let(::shout)
@@ -789,7 +798,7 @@ object HanabiCollage {
         }
 
         // 图标贴纸：主烟花开花的一瞬（间奏的连发隔一发一个，最多 5 个）。开场标题卡占着画面中间，那个镜头不放。
-        val icons = listOf("flower")
+        val icons = input.icons.ifEmpty { listOf("flower") }
         var iconTurn = (random() * icons.size).toInt() % icons.size
         fun nextIcon(): String = icons[iconTurn++ % icons.size]
         val mains = input.bursts

@@ -30,11 +30,12 @@ object HanabiBurst {
     private const val GOLDEN_ANGLE = 2.399963229728653
 
     // 精灵种类（与渲染层的纹理数组下标一致）。
-    const val TEX_GLOW = 0
-    const val TEX_DOT = 1
+    // 渲染层纹理数组下标：dot=0, glow=1, star4=2, streak=3；flash 在上游映射到 glow 纹理。
+    const val TEX_DOT = 0
+    const val TEX_GLOW = 1
     const val TEX_STAR4 = 2
     const val TEX_STREAK = 3
-    const val TEX_FLASH = 4
+    const val TEX_FLASH = 1
 
     fun clamp01(v: Double) = if (v <= 0) 0.0 else if (v >= 1) 1.0 else v
     fun lerp(a: Double, b: Double, t: Double) = a + (b - a) * t
@@ -42,6 +43,16 @@ object HanabiBurst {
 
     /** 确定性噪声：同一 (n, salt) 永远同一个 [0,1) 值。 */
     fun noise(n: Double, salt: Double = 0.0): Double = fract(sin(n * 127.1 + salt * 311.7) * 43758.5453123)
+
+    /** 与上游 `hashString(key) >>> 0` 等价的散列值（无符号）。 */
+    fun hashStringUnsigned(key: String): Long {
+        var hash = 0x811c9dc5.toInt()
+        for (ch in key) {
+            hash = hash xor ch.code
+            hash *= 16777619
+        }
+        return hash.toLong() and 0xffffffffL
+    }
 
     /** FNV-1a。 */
     fun hashString(key: String): Int {
@@ -792,7 +803,7 @@ object HanabiBurst {
     fun drawLaunch(launch: LaunchEvent, time: Double, unit: Double, sink: SparkSink): Boolean {
         val age = time - launch.at
         if (age < 0 || time > launchEnd(launch)) return true
-        val salt = hashString(launch.seed) % 100000
+        val salt = (hashStringUnsigned(launch.seed) % 100000).toInt()
         val duration = max(0.05, launch.duration)
         val color = launch.color
         val ember = mixColor(color, GOLD, 0.55)

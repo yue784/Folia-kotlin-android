@@ -149,4 +149,30 @@ class HanabiSceneBuildTest {
             assertTrue(scene.timeline.rise(program.paragraphs[index].startTime).isFinite())
         }
     }
+
+    @Test
+    fun `横屏按布局档位收紧镜头与文字区`() {
+        val program = HanabiProgramCompiler.compile(lines(), seed = "hanabi", duration = 42.0)
+        val landscape = HanabiScene.build(program, 0, 2400.0, 1080.0, theme, HanabiTuning(), textures, 1.0)
+        val portrait = HanabiScene.build(
+            program, 0, 2400.0, 1080.0, theme, HanabiTuning(), textures, 1.0,
+            layout = dev.folia.domain.lyrics.hanabi.HanabiLayoutProfile.PORTRAIT,
+        )
+        val start = program.paragraphs[0].startTime
+        val end = program.paragraphs[0].endTime
+        var sawPush = false
+        var time = start
+        while (time <= end) {
+            val a = landscape.timeline.camera(time)
+            val b = portrait.timeline.camera(time)
+            assertTrue("t=$time 横屏推近不能大于竖屏档", a.scale <= b.scale + 1e-9)
+            assertTrue("t=$time 横屏摆转不能大于竖屏档", kotlin.math.abs(a.rotation) <= kotlin.math.abs(b.rotation) + 1e-9)
+            if (b.scale > 1.001) {
+                sawPush = true
+                assertTrue("t=$time 横屏应真正收紧镜头（%f vs %f）".format(a.scale, b.scale), a.scale < b.scale - 1e-9)
+            }
+            time += 0.05
+        }
+        assertTrue("段落内应出现推近（camera.push）以验证档位生效", sawPush)
+    }
 }

@@ -13,6 +13,7 @@ import dev.folia.domain.lyrics.hanabi.HanabiLine
 import dev.folia.domain.lyrics.hanabi.HanabiPalette
 import dev.folia.domain.lyrics.hanabi.HanabiRandom
 import dev.folia.domain.lyrics.hanabi.HanabiTextLayout
+import dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation
 import dev.folia.domain.lyrics.hanabi.SingFx
 import dev.folia.domain.lyrics.hanabi.TextSpec
 import kotlin.math.abs
@@ -44,6 +45,7 @@ class HanabiText(
     private val blockOpacity: Double,
     private val keyword: HanabiColor.Keywords?,
     private val fontScale: Double,
+    private val typeface: android.graphics.Typeface? = null,
 ) {
 
     /**
@@ -89,6 +91,15 @@ class HanabiText(
             for (g in word.start until min(word.end, arr.size)) arr[g] = index
         }
     }
+    /** 与上游 `createGlyphMeasure(font, weight)` 一致：用实际字体按 100px 量宽度，再除回 em。 */
+    private val measurePaint: android.graphics.Paint? = typeface?.let { tf ->
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).also {
+            it.typeface = tf
+            it.textSize = 100f
+        }
+    }
+    private val measureCache = HashMap<String, Double>()
+
     private val inputs = chars.mapIndexed { index, char ->
         HanabiTextLayout.LayoutGlyphInput(
             char = char,
@@ -127,6 +138,10 @@ class HanabiText(
 
     private val visibleIndices = placed.indices.filter { !placed[it].blank }
     private val visibleCount = visibleIndices.size
+    /** scramble 入场的乱码字表（按行文本选假名池或拉丁池），与上游 `pickScrambleChars(..., 14, rng("$seed:scramble"))` 一致。 */
+    private val scrambleChars: List<String> =
+        if (spec.enter == EnterFx.SCRAMBLE) pickScrambleChars(line.text, 14, HanabiRandom.rng("$seed:scramble")) else emptyList()
+    private val scrambleSize: Double = placed.filter { !it.blank }.maxOfOrNull { it.size } ?: 0.0
     private val rngText = HanabiRandom.rng("$seed:text")
     private val rngBlocks = HanabiRandom.rng("$seed:blocks")
     private val enter: HanabiAnimations.EnterSchedule
@@ -168,6 +183,11 @@ class HanabiText(
         val slide: Int = 0,
         val offset: Double = 0.0,
         val glyphIndex: Int = -1,
+        val lag: Double = 0.0,
+        /** double 的背片（上游 `parts[0]`，用 color2 着色）。 */
+        val back: Boolean = false,
+        /** 弧形排的 band：中心折线（沿行方向的变化点），逐帧重画用。 */
+        val curvedPoints: List<RunFrame.Point>? = null,
     )
 
     private val blockPieces = ArrayList<BlockPiece>(64)
@@ -220,7 +240,9 @@ class HanabiText(
                 if (glyph.blank || !enter.start[index].isFinite()) return@forEachIndexed
                 val color = if (style == BlockStyle.MARKER) colorAt(glyph.word) else colorAt(ordinal)
                 ordinal += 1
-                val start = if (style == BlockStyle.MARKER) enter.start[index] else enter.start[index] - 0.05
+                val arrival = enter.duration * HanabiAnimations.enterArrival(spec.enter)
+                val baseStart = enter.start[index] + arrival
+                val start = if (style == BlockStyle.MARKER) baseStart else baseStart - 0.05
                 val dur = if (style == BlockStyle.MARKER) 0.28 else 0.34
                 underColor[index] = color
                 val size = glyph.size
@@ -274,21 +296,51 @@ class HanabiText(
             }
             groups.forEachIndexed { ordinal, indices ->
                 val frame = runFrame(placed, indices, fontPx * (if (style == BlockStyle.PILL) 0.26 else 0.2), fontPx * 0.1) ?: return@forEachIndexed
-                val first = indices.map { enter.start[it] }.filter { it.isFinite() }.minOrNull() ?: return@forEachIndexed
-                val last = indices.map { enter.start[it] }.filter { it.isFinite() }.maxOrNull() ?: first
+                val arrival = enter.duration * HanabiAnimations.enterArrival(spec.enter)
+                val first = indices.map { enter.start[it] }.filter { it.isFinite() }.minOrNull()?.plus(arrival) ?: return@forEachIndexed
+                val last = indices.map { enter.start[it] }.filter { it.isFinite() }.maxOrNull()?.plus(arrival) ?: first
                 val exitStart = indices.map { exit.start[it] }.filter { it.isFinite() }.minOrNull() ?: exitAt
                 val exitEnd = indices.map { exit.end[it] }.filter { it.isFinite() }.maxOrNull() ?: (exitAt + exitDuration)
                 val color = colorAt(ordinal)
+                val color2 = secondColor(ordinal)
                 indices.forEach { underColor[it] = color }
                 val sweep = style == BlockStyle.SLANT || style == BlockStyle.DOUBLE
                 val baseX = if (sweep) frame.cx - cos(frame.angle) * frame.length / 2 else frame.cx
                 val baseY = if (sweep) frame.cy - sin(frame.angle) * frame.length / 2 else frame.cy
-                blockPieces += BlockPiece(
-                    style, baseX, baseY, frame.angle, frame.length, frame.thickness, frame.thickness / 1.3,
-                    first - 0.08, if (sweep) last - first + 0.42 else 0.44, exitStart, exitEnd,
-                    rand4(rngBlocks), color, secondColor(ordinal),
-                    offset = if (style == BlockStyle.DOUBLE) frame.thickness * 0.13 else 0.0,
-                )
+                val timingStart = first - 0.08
+                val timingDur = if (sweep) last - first + 0.42 else 0.44
+                when (style) {
+                    BlockStyle.SPLIT -> {
+                        blockPieces += BlockPiece(
+                            style, baseX, baseY, frame.angle, frame.length, frame.thickness, frame.thickness / 1.3,
+                            timingStart, timingDur, exitStart, exitEnd,
+                            rand4(rngBlocks), color, color2, slide = -1,
+                        )
+                        blockPieces += BlockPiece(
+                            style, baseX, baseY, frame.angle, frame.length, frame.thickness, frame.thickness / 1.3,
+                            timingStart, timingDur, exitStart, exitEnd,
+                            rand4(rngBlocks), color, color2, slide = 1,
+                        )
+                    }
+                    BlockStyle.DOUBLE -> {
+                        val off = frame.thickness * 0.13
+                        blockPieces += BlockPiece(
+                            style, baseX, baseY, frame.angle, frame.length, frame.thickness, frame.thickness / 1.3,
+                            timingStart, timingDur, exitStart, exitEnd,
+                            rand4(rngBlocks), color, color2, offset = off, lag = 0.09, back = true,
+                        )
+                        blockPieces += BlockPiece(
+                            style, baseX, baseY, frame.angle, frame.length, frame.thickness, frame.thickness / 1.3,
+                            timingStart, timingDur, exitStart, exitEnd,
+                            rand4(rngBlocks), color, color2,
+                        )
+                    }
+                    else -> blockPieces += BlockPiece(
+                        style, baseX, baseY, frame.angle, frame.length, frame.thickness, frame.thickness / 1.3,
+                        timingStart, timingDur, exitStart, exitEnd,
+                        rand4(rngBlocks), color, color2,
+                    )
+                }
             }
         }
         if (style == BlockStyle.BAND || style == BlockStyle.OUTLINE) {
@@ -296,12 +348,23 @@ class HanabiText(
                 val padL = fontPx * (if (style == BlockStyle.BAND) 0.32 else 0.26)
                 val padT = fontPx * (if (style == BlockStyle.BAND) 0.12 else 0.16)
                 val frame = runFrame(placed, row, padL, padT) ?: return@forEachIndexed
-                val first = row.map { enter.start[it] }.filter { it.isFinite() }.minOrNull() ?: return@forEachIndexed
-                val last = row.map { enter.start[it] }.filter { it.isFinite() }.maxOrNull() ?: first
+                val arrival = enter.duration * HanabiAnimations.enterArrival(spec.enter)
+                val first = row.map { enter.start[it] }.filter { it.isFinite() }.minOrNull()?.plus(arrival) ?: return@forEachIndexed
+                val last = row.map { enter.start[it] }.filter { it.isFinite() }.maxOrNull()?.plus(arrival) ?: first
                 val exitStart = row.map { exit.start[it] }.filter { it.isFinite() }.minOrNull() ?: exitAt
                 val exitEnd = row.map { exit.end[it] }.filter { it.isFinite() }.maxOrNull() ?: (exitAt + exitDuration)
                 val color = colorAt(rowIndex)
                 row.forEach { if (!placed[it].blank) underColor[it] = color }
+                if (style == BlockStyle.BAND && frame.curved) {
+                    // 弧形排：色带沿中心折线画一段 [a, b]（上游 `piece.redraw`）。
+                    blockPieces += BlockPiece(
+                        style, 0.0, 0.0, 0.0, frame.length, frame.thickness, frame.thickness / 1.3,
+                        first - 0.1, last - first + 0.45, exitStart, exitEnd,
+                        rand4(rngBlocks), color, secondColor(rowIndex),
+                        curvedPoints = frame.points,
+                    )
+                    return@forEachIndexed
+                }
                 blockPieces += BlockPiece(
                     style,
                     if (style == BlockStyle.BAND) frame.cx - cos(frame.angle) * frame.length / 2 else frame.cx,
@@ -476,6 +539,12 @@ class HanabiText(
             if (spec.outline || spec.hardShadow) needs += HanabiRowGlyphs.Need(rig.char, rig.size, 1)
             if (spec.sing == SingFx.GLOW) needs += HanabiRowGlyphs.Need(rig.char, rig.size, 2)
         }
+        if (scrambleChars.isNotEmpty() && scrambleSize > 0) {
+            for (ch in scrambleChars) {
+                needs += HanabiRowGlyphs.Need(ch, scrambleSize, 0)
+                if (spec.outline || spec.hardShadow) needs += HanabiRowGlyphs.Need(ch, scrambleSize, 1)
+            }
+        }
         val uploaded = row.upload(needs) ||
             (needs.any { it.variant != 0 } && row.upload(needs.filter { it.variant == 0 }))
         if (!uploaded) return false
@@ -545,22 +614,109 @@ class HanabiText(
         rigs.forEach { rig -> rig.visible = evaluate(rig, time, 0.0, rig.pose, rig.sing) }
     }
 
+    /** scramble 入场时当前姿态下实际显示的字形条目（原字 / 乱码字）。 */
+    private fun entryFor(rig: Rig, variant: Int): HanabiRowGlyphs.Entry? {
+        val fill = rig.fill ?: return null
+        val base = when (variant) {
+            0 -> fill
+            1 -> rig.fat ?: fill
+            else -> rig.glow
+        }
+        val scramble = rig.pose.scramble
+        if (scramble < 0 || scrambleChars.isEmpty()) return base
+        val ch = scrambleChars[scramble % scrambleChars.size]
+        return rowGlyphs?.entry(ch, scrambleSize, variant) ?: base
+    }
+
     // ─── 绘制 ───
 
     fun draw(time: Double, batch: HanabiBatch, matrix: HanabiMatrix) {
         prepare()
-        // 这一行的字全在同一张私有纹理里：画到一半才绑上来，色块不需要纹理，先画。
         val atlasTexture = rowGlyphs?.texture ?: 0
         evaluateAll(time)
         val inner = matrix.then(HanabiMatrix.translate(shakeX, shakeY))
         drawBlocks(time, batch, inner)
         batch.blend(false)
 
+        // 与上游五层容器一致：所有阴影 → 所有描边 → 所有辉光（加色）→ 所有特效 → 所有正文。
+        // 逐字交错会让后一个字的阴影/描边压住前一个字的正文。
+        if (spec.hardShadow) {
+            for (rig in rigs) {
+                val pose = rig.pose
+                if (pose.alpha <= 0.002) continue
+                if (rig.fill == null) continue
+                val entry = entryFor(rig, 1) ?: continue
+                val size = rig.size
+                evaluate(rig, time, 0.045, rig.shadowPose, null)
+                val lagged = rig.shadowPose
+                val attach = if (pose.split > 0.001 && halvesKind != null) 1 - HanabiAnimations.clamp01(pose.split * 3) else 1.0
+                if (attach <= 0.01) continue
+                val lx = rig.x + (lagged.dx + rig.sing.dx) * size + 0.07 * size
+                val ly = rig.y + (lagged.dy + rig.sing.dy) * size + 0.085 * size
+                val base = size / entry.px
+                emitGlyph(
+                    batch, inner, atlasTexture, entry, lx, ly,
+                    rig.rotation + lagged.rotation + rig.sing.rotation,
+                    entry.cell / 2 * base * lagged.scaleX * rig.sing.scale * rig.sing.scaleX,
+                    entry.cell / 2 * base * lagged.scaleY * rig.sing.scale * rig.sing.scaleY,
+                    lagged.skew, min(pose.alpha, lagged.alpha) * attach, rig.shadowTint,
+                    entry.u0, entry.v0, entry.u1, entry.v1, pose.reveal,
+                )
+            }
+        }
+        if (spec.outline) {
+            for (rig in rigs) {
+                val pose = rig.pose
+                val sing = rig.sing
+                if (pose.alpha <= 0.002) continue
+                if (rig.fill == null) continue
+                val entry = entryFor(rig, 1) ?: continue
+                val attach = if (pose.split > 0.001 && halvesKind != null) 1 - HanabiAnimations.clamp01(pose.split * 3) else 1.0
+                if (attach <= 0.01) continue
+                val size = rig.size
+                val base = size / entry.px
+                val x = rig.x + (pose.dx + sing.dx) * size
+                val y = rig.y + (pose.dy + sing.dy) * size
+                val rotation = rig.rotation + pose.rotation + sing.rotation
+                emitGlyph(
+                    batch, inner, atlasTexture, entry, x, y, rotation,
+                    entry.cell / 2 * base * pose.scaleX * sing.scale * sing.scaleX,
+                    entry.cell / 2 * base * pose.scaleY * sing.scale * sing.scaleY,
+                    pose.skew, pose.alpha * attach, rig.outlineTint,
+                    entry.u0, entry.v0, entry.u1, entry.v1, pose.reveal,
+                )
+            }
+        }
+        var haloDrawn = false
+        for (rig in rigs) {
+            val pose = rig.pose
+            val sing = rig.sing
+            if (pose.alpha <= 0.002 || sing.glow <= 0.01) continue
+            val entry = rig.glow ?: continue
+            val size = rig.size
+            val base = size / entry.px
+            val x = rig.x + (pose.dx + sing.dx) * size
+            val y = rig.y + (pose.dy + sing.dy) * size
+            val rotation = rig.rotation + pose.rotation + sing.rotation
+            val k = 1 + 0.14 * sing.glow
+            if (!haloDrawn) { batch.blend(true); haloDrawn = true }
+            emitGlyph(
+                batch, inner, atlasTexture, entry, x, y, rotation,
+                entry.cell / 2 * base * pose.scaleX * sing.scale * sing.scaleX * k,
+                entry.cell / 2 * base * pose.scaleY * sing.scale * sing.scaleY * k,
+                0.0, pose.alpha * sing.glow * 0.95, palette.glow,
+                entry.u0, entry.v0, entry.u1, entry.v1, pose.reveal,
+            )
+        }
+        if (haloDrawn) batch.blend(false)
+
+        // 特效层：rgbSplit / blur 是叠加在正文上的重影，正文本身仍然要画。
         for (rig in rigs) {
             val pose = rig.pose
             val sing = rig.sing
             if (pose.alpha <= 0.002) continue
-            val fill = rig.fill ?: continue
+            if (rig.fill == null) continue
+            val fill = entryFor(rig, 0) ?: continue
             val size = rig.size
             val base = size / fill.px
             val x = rig.x + (pose.dx + sing.dx) * size
@@ -568,67 +724,23 @@ class HanabiText(
             val rotation = rig.rotation + pose.rotation + sing.rotation
             val sx = base * pose.scaleX * sing.scale * sing.scaleX
             val sy = base * pose.scaleY * sing.scale * sing.scaleY
-            val splitting = pose.split > 0.001 && halvesKind != null
-            val attach = if (splitting) 1 - HanabiAnimations.clamp01(pose.split * 3) else 1.0
-
             var tint = HanabiColor.mix(rig.tint, rig.sungTint, sing.color)
             tint = HanabiColor.mix(tint, rig.flashTint, sing.flash)
             if (pose.backside) tint = rig.backTint
-
-            // 硬阴影：晚 0.045 秒跟上，位置固定朝右下。
-            val fat = rig.fat
-            if (fat != null && spec.hardShadow) {
-                evaluate(rig, time, 0.045, rig.shadowPose, null)
-                val lagged = if (rig.shadowPose.alpha > 0) rig.shadowPose else pose
-                val lx = rig.x + (lagged.dx + sing.dx) * size + 0.07 * size
-                val ly = rig.y + (lagged.dy + sing.dy) * size + 0.085 * size
-                emitGlyph(
-                    batch, inner, atlasTexture, fat, lx, ly,
-                    rig.rotation + lagged.rotation + sing.rotation,
-                    fill.cell / 2 * (size / fill.px) * lagged.scaleX * sing.scale * sing.scaleX,
-                    fill.cell / 2 * (size / fill.px) * lagged.scaleY * sing.scale * sing.scaleY,
-                    0.0, min(pose.alpha, lagged.alpha) * attach, rig.shadowTint,
-                    fat.u0, fat.v0, fat.u1, fat.v1, 1.0,
-                )
-            }
-            if (spec.outline && fat != null && attach > 0.01) {
-                emitGlyph(
-                    batch, inner, atlasTexture, fat, x, y, rotation,
-                    fill.cell / 2 * (size / fill.px) * pose.scaleX * sing.scale * sing.scaleX,
-                    fill.cell / 2 * (size / fill.px) * pose.scaleY * sing.scale * sing.scaleY,
-                    pose.skew, pose.alpha * attach, rig.outlineTint,
-                    fat.u0, fat.v0, fat.u1, fat.v1, pose.reveal,
-                )
-            }
-            val glowEntry = rig.glow
-            if (glowEntry != null && sing.glow > 0.01) {
-                val k = 1 + 0.14 * sing.glow
-                emitGlyph(
-                    batch, inner, atlasTexture, glowEntry, x, y, rotation,
-                    fill.cell / 2 * (size / fill.px) * pose.scaleX * sing.scale * sing.scaleX * k,
-                    fill.cell / 2 * (size / fill.px) * pose.scaleY * sing.scale * sing.scaleY * k,
-                    0.0, pose.alpha * sing.glow * 0.95, palette.glow,
-                    glowEntry.u0, glowEntry.v0, glowEntry.u1, glowEntry.v1, 1.0,
-                )
-            }
             if (needFx && pose.rgbSplit > 0.001) {
                 batch.blend(true)
                 val d = pose.rgbSplit * size
                 emitGlyph(batch, inner, atlasTexture, fill, x - d, y, rotation, sx * fill.cell / 2, sy * fill.cell / 2, pose.skew, pose.alpha * 0.9, 0xff2850, fill.u0, fill.v0, fill.u1, fill.v1, pose.reveal)
                 emitGlyph(batch, inner, atlasTexture, fill, x + d, y + d * 0.2, rotation, sx * fill.cell / 2, sy * fill.cell / 2, pose.skew, pose.alpha * 0.9, 0x20e8ff, fill.u0, fill.v0, fill.u1, fill.v1, pose.reveal)
                 batch.blend(false)
-                continue
             }
             if (needFx && pose.blur > 0.01) {
                 val k1 = 1 + 0.16 * pose.blur
                 val k2 = 1 + 0.38 * pose.blur
                 emitGlyph(batch, inner, atlasTexture, fill, x, y, rotation, sx * fill.cell / 2 * k1, sy * fill.cell / 2 * k1, pose.skew, pose.alpha * 0.4 * pose.blur, tint, fill.u0, fill.v0, fill.u1, fill.v1, 1.0)
                 emitGlyph(batch, inner, atlasTexture, fill, x, y, rotation, sx * fill.cell / 2 * k2, sy * fill.cell / 2 * k2, pose.skew, pose.alpha * 0.22 * pose.blur, tint, fill.u0, fill.v0, fill.u1, fill.v1, 1.0)
-                emitGlyph(batch, inner, atlasTexture, fill, x, y, rotation, sx * fill.cell / 2, sy * fill.cell / 2, pose.skew, pose.alpha, tint, fill.u0, fill.v0, fill.u1, fill.v1, pose.reveal)
-                continue
             }
-            if (splitting) {
-                // 两半从两侧拼合：左 / 右（或上 / 下）各画一次。
+            if (pose.split > 0.001 && halvesKind != null) {
                 val sep = pose.split
                 val c = cos(rotation)
                 val s = sin(rotation)
@@ -638,19 +750,46 @@ class HanabiText(
                 val dy = (ax * s + ay * c) * size
                 val midU = (fill.u0 + fill.u1) / 2
                 val midV = (fill.v0 + fill.v1) / 2
-                val hw = sx * fill.cell / 2
-                val hh = sy * fill.cell / 2
+                val fullHalfW = sx * fill.cell / 2
+                val fullHalfH = sy * fill.cell / 2
+                val halfHalfW = fullHalfW / 2
                 if (halvesKind == "lr") {
-                    emitGlyph(batch, inner, atlasTexture, fill, x + dx, y + dy, rotation, hw, hh, pose.skew, pose.alpha, tint, fill.u0, fill.v0, midU, fill.v1, 1.0)
-                    emitGlyph(batch, inner, atlasTexture, fill, x - dx, y - dy, rotation, hw, hh, pose.skew, pose.alpha, tint, midU, fill.v0, fill.u1, fill.v1, 1.0)
+                    val offX = c * fullHalfW / 2
+                    val offY = s * fullHalfW / 2
+                    emitGlyph(batch, inner, atlasTexture, fill, x + dx - offX, y + dy - offY, rotation, halfHalfW, fullHalfH, pose.skew, pose.alpha, tint, fill.u0, fill.v0, midU, fill.v1, pose.reveal)
+                    emitGlyph(batch, inner, atlasTexture, fill, x - dx + offX, y - dy + offY, rotation, halfHalfW, fullHalfH, pose.skew, pose.alpha, tint, midU, fill.v0, fill.u1, fill.v1, pose.reveal)
                 } else {
-                    emitGlyph(batch, inner, atlasTexture, fill, x + dx, y + dy, rotation, hw, hh, pose.skew, pose.alpha, tint, fill.u0, fill.v0, fill.u1, midV, 1.0)
-                    emitGlyph(batch, inner, atlasTexture, fill, x - dx, y - dy, rotation, hw, hh, pose.skew, pose.alpha, tint, fill.u0, midV, fill.u1, fill.v1, 1.0)
+                    val offX = -s * fullHalfH / 2
+                    val offY = c * fullHalfH / 2
+                    emitGlyph(batch, inner, atlasTexture, fill, x + dx - offX, y + dy - offY, rotation, fullHalfW, fullHalfH / 2, pose.skew, pose.alpha, tint, fill.u0, fill.v0, fill.u1, midV, pose.reveal)
+                    emitGlyph(batch, inner, atlasTexture, fill, x - dx + offX, y - dy + offY, rotation, fullHalfW, fullHalfH / 2, pose.skew, pose.alpha, tint, fill.u0, midV, fill.u1, fill.v1, pose.reveal)
                 }
-                continue
             }
+        }
+
+        // 正文层（splitting 时 alpha 为 0，只由两半显示）。
+        for (rig in rigs) {
+            val pose = rig.pose
+            val sing = rig.sing
+            if (pose.alpha <= 0.002) continue
+            if (rig.fill == null) continue
+            val fill = entryFor(rig, 0) ?: continue
+            val splitting = pose.split > 0.001 && halvesKind != null
+            if (splitting) continue
+            val size = rig.size
+            val base = size / fill.px
+            val x = rig.x + (pose.dx + sing.dx) * size
+            val y = rig.y + (pose.dy + sing.dy) * size
+            val rotation = rig.rotation + pose.rotation + sing.rotation
+            val sx = base * pose.scaleX * sing.scale * sing.scaleX
+            val sy = base * pose.scaleY * sing.scale * sing.scaleY
+            var tint = HanabiColor.mix(rig.tint, rig.sungTint, sing.color)
+            tint = HanabiColor.mix(tint, rig.flashTint, sing.flash)
+            if (pose.backside) tint = rig.backTint
             emitGlyph(batch, inner, atlasTexture, fill, x, y, rotation, sx * fill.cell / 2, sy * fill.cell / 2, pose.skew, pose.alpha, tint, fill.u0, fill.v0, fill.u1, fill.v1, pose.reveal)
         }
+
+        if (spec.enter == EnterFx.TYPE) drawTypeCursor(time, batch, inner)
 
         // underline：随唱的进度伸长，唱完从词首收起。
         for (line in underlines) {
@@ -659,7 +798,7 @@ class HanabiText(
             val retract = HanabiAnimations.clamp01((time - line.to - 0.12) / 0.28)
             val head = 1 - (1 - grow) * (1 - grow) * (1 - grow)
             val tail = retract * retract * retract
-            val alpha = line.members.minOfOrNull { if (it.pose.alpha > 0) it.pose.alpha else 0.0 } ?: 0.0
+            val alpha = line.members.fold(1.0) { m, rig -> min(m, if (rig.pose.alpha > 0) rig.pose.alpha else 0.0) }
             if (!landed || time < line.from || head <= tail || alpha <= 0.002) continue
             val len = line.length * (head - tail)
             val thick = line.thick * (1 + 0.5 * (1 - HanabiAnimations.clamp01((time - line.from) / 0.12)))
@@ -678,6 +817,35 @@ class HanabiText(
         }
     }
 
+    private fun drawTypeCursor(time: Double, batch: HanabiBatch, matrix: HanabiMatrix) {
+        if (rigs.isEmpty()) return
+        var current: Rig? = null
+        for (rig in rigs) {
+            if (time >= rig.enterStart && (current == null || rig.enterStart >= current.enterStart)) current = rig
+        }
+        val lastLanded = rigs.maxOf { it.landed }
+        val typing = time < lastLanded
+        val visibleFrom = enterAt - 0.25
+        val exitFrom = rigs.minOf { it.exitStart }
+        val hideAt = min(lastLanded + 1.2, exitFrom)
+        val blinkOn = typing || (Math.floor((time - lastLanded) / 0.28).toInt() % 2 == 0)
+        val target = current ?: rigs.first()
+        if (time < visibleFrom || time >= hideAt || !blinkOn) return
+        val glyph = placed[target.index]
+        val tx = cos(target.angle)
+        val ty = sin(target.angle)
+        val side = if (current != null) 1.0 else -1.0
+        val offset = (glyph.advance / 2 + target.size * 0.1) * side
+        val cx = target.x + tx * offset
+        val cy = target.y + ty * offset
+        val w = max(2.0, target.size * 0.09) / 2
+        val h = target.size * 0.95 / 2
+        val xs = doubleArrayOf(-w, w, w, -w)
+        val ys = doubleArrayOf(-h, -h, h, h)
+        polyLocal(batch, matrix, cx, cy, target.angle, xs, ys, 1.0, 1.0,
+            colorR(palette.accent), colorG(palette.accent), colorB(palette.accent), 1f)
+    }
+
     private fun emitGlyph(
         batch: HanabiBatch,
         matrix: HanabiMatrix,
@@ -688,9 +856,16 @@ class HanabiText(
         u0: Float, v0: Float, u1: Float, v1: Float, reveal: Double,
     ) {
         if (alpha <= 0.002 || halfW <= 0 || halfH <= 0) return
+        val rv = reveal.coerceIn(0.0, 1.0)
+        if (rv <= 0.001) return
         val c = cos(rotation)
         val s = sin(rotation)
-        val lx = doubleArrayOf(-halfW, halfW, halfW, -halfW)
+        // wipe：从右向左擦出（左对齐保留原尺寸，不压缩字形）。reveal=1 时与整格完全一致。
+        val left = -halfW
+        val right = -halfW + 2 * halfW * rv
+        val midX = (left + right) / 2
+        val halfVisible = (right - left) / 2
+        val lx = doubleArrayOf(midX - halfVisible, midX + halfVisible, midX + halfVisible, midX - halfVisible)
         val ly = doubleArrayOf(-halfH, -halfH, halfH, halfH)
         val xs = DoubleArray(4)
         val ys = DoubleArray(4)
@@ -702,7 +877,7 @@ class HanabiText(
             xs[i] = matrix.applyX(wx, wy)
             ys[i] = matrix.applyY(wx, wy)
         }
-        val uu = if (reveal >= 1.0) u1 else (u0 + (u1 - u0) * reveal).toFloat()
+        val uu = if (rv >= 1.0) u1 else (u0 + (u1 - u0) * rv).toFloat()
         batch.quadPoints(texture, xs, ys, u0, v0, uu, v1, colorR(tint), colorG(tint), colorB(tint), alpha.toFloat())
     }
 
@@ -712,10 +887,11 @@ class HanabiText(
         if (blockPieces.isEmpty() || blockOpacity <= 0.002) return
         val opacity = HanabiAnimations.clamp01(blockOpacity)
         for (piece in blockPieces) {
-            if (time < piece.enterStart || time >= piece.exitEnd) continue
-            val q = HanabiAnimations.clamp01((time - piece.enterStart) / max(1e-3, piece.enterDur))
+            val t = time - piece.lag
+            if (t < piece.enterStart || t >= piece.exitEnd) continue
+            val q = HanabiAnimations.clamp01((t - piece.enterStart) / max(1e-3, piece.enterDur))
             val xq = if (piece.exitEnd > piece.exitStart) {
-                HanabiAnimations.clamp01((time - piece.exitStart) / (piece.exitEnd - piece.exitStart))
+                HanabiAnimations.clamp01((t - piece.exitStart) / (piece.exitEnd - piece.exitStart))
             } else {
                 0.0
             }
@@ -798,11 +974,50 @@ class HanabiText(
             val al = (alpha * opacity).toFloat()
             val tx = cos(piece.angle)
             val ty = sin(piece.angle)
+            val curve = piece.curvedPoints
+            if (piece.style == BlockStyle.BAND && curve != null) {
+                // 弧形色带：沿中心折线取 [a, b] 一段，按厚度向两侧偏移成多边形（上游 `redraw`）。
+                val total = curve.last().s.takeIf { it > 0.0 } ?: 1.0
+                val sa = a * total
+                val sb = b * total
+                fun at(s: Double): RunFrame.Point {
+                    var k = 1
+                    while (k < curve.size - 1 && curve[k].s < s) k += 1
+                    val p0 = curve[k - 1]
+                    val p1 = curve[k]
+                    val f = if (p1.s > p0.s) HanabiAnimations.clamp01((s - p0.s) / (p1.s - p0.s)) else 0.0
+                    return RunFrame.Point(
+                        p0.x + (p1.x - p0.x) * f, p0.y + (p1.y - p0.y) * f,
+                        p0.nx + (p1.nx - p0.nx) * f, p0.ny + (p1.ny - p0.ny) * f, 0.0,
+                    )
+                }
+                val spine = ArrayList<RunFrame.Point>(curve.size + 2)
+                spine += at(sa)
+                for (p in curve) if (p.s > sa && p.s < sb) spine += p
+                spine += at(sb)
+                val half = (piece.thickness / 2) * sclY
+                val xs = DoubleArray(spine.size * 2)
+                val ys = DoubleArray(spine.size * 2)
+                for (i in spine.indices) {
+                    val p = spine[i]
+                    val ax = p.x - p.nx * half
+                    val ay = p.y - p.ny * half
+                    xs[i] = matrix.applyX(ax, ay)
+                    ys[i] = matrix.applyY(ax, ay)
+                    val bx = p.x + p.nx * half
+                    val by = p.y + p.ny * half
+                    val j = spine.size * 2 - 1 - i
+                    xs[j] = matrix.applyX(bx, by)
+                    ys[j] = matrix.applyY(bx, by)
+                }
+                batch.poly(xs, ys, r, g, bl, al)
+                continue
+            }
             when (piece.style) {
                 BlockStyle.TILE -> roundedPoly(batch, matrix, piece.x + dx, piece.y + dy, piece.angle + rot,
-                    piece.length * sclX, piece.thickness * sclY, piece.unit * 0.06, r, g, bl, al)
+                    (piece.length - piece.unit * 0.07) * sclX, piece.thickness * sclY, piece.unit * 0.06, r, g, bl, al)
                 BlockStyle.CIRCLE -> circlePoly(batch, matrix, piece.x + dx, piece.y + dy,
-                    max(piece.length, piece.thickness) * 0.5 * sclX, r, g, bl, al)
+                    max(piece.unit * 0.64, max(piece.length, piece.thickness) * 0.5) * sclX, r, g, bl, al)
                 BlockStyle.STAIR -> {
                     val halfW = piece.length / 2
                     val h = piece.thickness
@@ -817,9 +1032,10 @@ class HanabiText(
                     val top = piece.unit * 0.06
                     val bottom = piece.unit * 0.58
                     val wob = piece.unit * 0.06
-                    val xs = doubleArrayOf(wob, l * b, l * b - wob, 0.0)
+                    val w = l * (b - a)
+                    val xs = doubleArrayOf(wob, w, w - wob, 0.0)
                     val ys = doubleArrayOf(top + wob * 0.5, top, bottom, bottom - wob * 0.4)
-                    polyLocalScaled(batch, matrix, piece.x + dx, piece.y + dy, piece.angle + rot, xs, ys, 1.0, sclY, r, g, bl, al * 0.92f)
+                    polyLocalScaled(batch, matrix, piece.x + dx + tx * l * a, piece.y + dy + ty * l * a, piece.angle + rot, xs, ys, 1.0, sclY, r, g, bl, al * 0.92f)
                 }
                 BlockStyle.BAND -> {
                     val l = piece.length
@@ -847,9 +1063,10 @@ class HanabiText(
                     val off = piece.offset
                     val xs = doubleArrayOf(0.0, l * (b - a), l * (b - a), 0.0)
                     val ys = doubleArrayOf(-t / 2, -t / 2, t / 2, t / 2)
+                    // 背片（上游 `parts[0]`）用第二色，前片用主色。
+                    val c = if (piece.back) piece.color2 else piece.color
                     polyLocalScaled(batch, matrix, piece.x + tx * l * a + off, piece.y + ty * l * a + off * 1.1, piece.angle + rot, xs, ys, 1.0, sclY,
-                        colorR(piece.color2), colorG(piece.color2), colorB(piece.color2), al)
-                    polyLocalScaled(batch, matrix, piece.x + tx * l * a, piece.y + ty * l * a, piece.angle + rot, xs, ys, 1.0, sclY, r, g, bl, al)
+                        colorR(c), colorG(c), colorB(c), al)
                 }
                 BlockStyle.PILL -> capsule(batch, matrix, piece.x + dx, piece.y + dy, piece.angle + rot,
                     piece.length * sclX, piece.thickness * sclY, r, g, bl, al)
@@ -857,7 +1074,7 @@ class HanabiText(
                     val l = piece.length
                     val t = piece.thickness
                     val slide = piece.slide
-                    val xs = doubleArrayOf(0.0, l, l, 0.0)
+                    val xs = doubleArrayOf(-l / 2, l / 2, l / 2, -l / 2)
                     val half = if (slide < 0) doubleArrayOf(-t / 2, -t / 2, 0.0, 0.0) else doubleArrayOf(0.0, 0.0, t / 2, t / 2)
                     val c = if (slide < 0) piece.color else piece.color2
                     polyLocalScaled(batch, matrix, piece.x + dx, piece.y + dy, piece.angle + rot, xs, half, 1.0, sclY,
@@ -869,8 +1086,8 @@ class HanabiText(
                     val l = piece.length
                     val t = piece.thickness
                     val stroke = max(1.5, t * 0.07)
-                    traceRect(batch, matrix, piece, l, t, 0, a / 2, b / 2, stroke, r, g, bl, al)
-                    traceRect(batch, matrix, piece, l, t, 2, a / 2, b / 2, stroke, r, g, bl, al)
+                    traceRect(batch, matrix, piece, l, t, 0, a / 2, b / 2, stroke, r, g, bl, al, sclY)
+                    traceRect(batch, matrix, piece, l, t, 2, a / 2, b / 2, stroke, r, g, bl, al, sclY)
                 }
                 BlockStyle.NONE -> Unit
             }
@@ -984,13 +1201,35 @@ class HanabiText(
         length: Double, thickness: Double,
         r: Float, g: Float, b: Float, a: Float,
     ) {
-        capsule(batch, matrix, cx, cy, angle, length, thickness, r, g, b, a)
-        val stubX = length / 2 - min(thickness * 0.62, length * 0.2)
-        var y = -thickness / 2 + thickness * 0.14
-        while (y < thickness / 2 - thickness * 0.1) {
-            val xs = doubleArrayOf(stubX - thickness * 0.028, stubX + thickness * 0.028, stubX + thickness * 0.028, stubX - thickness * 0.028)
-            val ys = doubleArrayOf(y - thickness * 0.028, y - thickness * 0.028, y + thickness * 0.028, y + thickness * 0.028)
-            polyLocal(batch, matrix, cx, cy, angle, xs, ys, 1.0, 1.0, 0f, 0f, 0f, a * 0.28f)
+        val hw = length / 2
+        val hh = thickness / 2
+        val cut = thickness * 0.2
+        val xs = ArrayList<Double>()
+        val ys = ArrayList<Double>()
+        xs += -hw; ys += -hh
+        xs += hw; ys += -hh
+        // 右缘向内凹的半圆（票根撕口）。
+        val n = 10
+        for (i in 0..n) {
+            val ang = -Math.PI / 2 - Math.PI * i / n
+            xs += hw + cut * cos(ang)
+            ys += cut * sin(ang)
+        }
+        xs += hw; ys += hh
+        xs += -hw; ys += hh
+        for (i in 0..n) {
+            val ang = Math.PI / 2 - Math.PI * i / n
+            xs += -hw + cut * cos(ang)
+            ys += cut * sin(ang)
+        }
+        polyLocal(batch, matrix, cx, cy, angle, xs.toDoubleArray(), ys.toDoubleArray(), 1.0, 1.0, r, g, b, a)
+        val stubX = hw - min(thickness * 0.62, length * 0.2)
+        val holeR = max(0.8, thickness * 0.028)
+        var y = -hh + thickness * 0.14
+        while (y < hh - thickness * 0.1) {
+            val hx = DoubleArray(8) { stubX + cos(it.toDouble() / 8 * Math.PI * 2) * holeR }
+            val hy = DoubleArray(8) { y + sin(it.toDouble() / 8 * Math.PI * 2) * holeR }
+            polyLocal(batch, matrix, cx, cy, angle, hx, hy, 1.0, 1.0, 0f, 0f, 0f, a * 0.28f)
             y += thickness * 0.16
         }
     }
@@ -1000,7 +1239,7 @@ class HanabiText(
         batch: HanabiBatch, matrix: HanabiMatrix, piece: BlockPiece,
         length: Double, thickness: Double, startCorner: Int,
         from: Double, to: Double, stroke: Double,
-        r: Float, g: Float, b: Float, a: Float,
+        r: Float, g: Float, b: Float, a: Float, sclY: Double = 1.0,
     ) {
         if (to <= from) return
         val hw = length / 2
@@ -1027,7 +1266,7 @@ class HanabiText(
                 val y0 = a0[1] + (b0[1] - a0[1]) * f0
                 val x1 = a0[0] + (b0[0] - a0[0]) * f1
                 val y1 = a0[1] + (b0[1] - a0[1]) * f1
-                segment(batch, matrix, piece, x0, y0, x1, y1, stroke, r, g, b, a)
+                segment(batch, matrix, piece, x0, y0, x1, y1, stroke, r, g, b, a, sclY)
                 lastX = x1
                 lastY = y1
             }
@@ -1039,7 +1278,7 @@ class HanabiText(
     private fun segment(
         batch: HanabiBatch, matrix: HanabiMatrix, piece: BlockPiece,
         x0: Double, y0: Double, x1: Double, y1: Double, stroke: Double,
-        r: Float, g: Float, b: Float, a: Float,
+        r: Float, g: Float, b: Float, a: Float, sclY: Double = 1.0,
     ) {
         val dx = x1 - x0
         val dy = y1 - y0
@@ -1049,7 +1288,7 @@ class HanabiText(
         val ny = dx / len * stroke / 2
         val xs = doubleArrayOf(x0 + nx, x1 + nx, x1 - nx, x0 - nx)
         val ys = doubleArrayOf(y0 + ny, y1 + ny, y1 - ny, y0 - ny)
-        polyLocal(batch, matrix, piece.x, piece.y, piece.angle, xs, ys, 1.0, 1.0, r, g, b, a)
+        polyLocal(batch, matrix, piece.x, piece.y, piece.angle, xs, ys, 1.0, sclY, r, g, b, a)
     }
 
     // ─── 供装饰件与烟花 ───
@@ -1099,14 +1338,16 @@ class HanabiText(
     private fun lineWords(line: HanabiLine, count: Int): List<Word> {
         val out = ArrayList<Word>()
         var cursor = 0
-        for (word in line.words) {
-            val length = graphemeCount(word.text)
+        // 上游 `lineWords` 用 `segmentLyricWords(line)`（ICU 词粒度）分词，不读逐字时间的 words：
+        // 本地 LRC 的 words 是逐字占位，若按它建词，每个汉字都成了不可拆单位，折行会把词拆到两行。
+        for (segment in HanabiWordSegmentation.segmentLyricWords(line)) {
+            val length = graphemeCount(segment.text)
             if (length == 0) continue
-            val space = word.text.trim().isEmpty()
-            out.add(Word(word.text, cursor, cursor + length, space || !isWordLike(word.text), space))
+            val space = segment.text.trim().isEmpty()
+            out.add(Word(segment.text, cursor, cursor + length, space || !segment.isWordLike, space))
             cursor += length
         }
-        if (cursor == count && out.isNotEmpty()) return out
+        if (cursor == count) return out
         // 词表对不上：退回逐字。
         return splitGraphemes(line.text).mapIndexed { index, char ->
             val space = char.trim().isEmpty()
@@ -1127,11 +1368,20 @@ class HanabiText(
     }
 
     private fun measure(char: String): Double {
-        if (char.trim().isEmpty()) return 0.3
-        if (isUpright(char)) return 1.0
-        if (char in NARROW) return 0.34
-        if (char in WIDE) return 0.85
-        return 0.6
+        val cached = measureCache[char]
+        if (cached != null) return cached
+        var width = measurePaint?.let { it.measureText(char) / 100.0 } ?: Double.NaN
+        if (!width.isFinite() || width <= 0.0) {
+            width = when {
+                char.trim().isEmpty() -> 0.3
+                isUpright(char) -> 1.0
+                char in NARROW -> 0.34
+                char in WIDE -> 0.85
+                else -> 0.6
+            }
+        }
+        measureCache[char] = width
+        return width
     }
 
     // 装饰用的极简缓动。
@@ -1153,6 +1403,23 @@ class HanabiText(
         private val WIDE = setOf("m", "w", "M", "W", "@")
 
         fun isUpright(char: String) = UPRIGHT.containsMatchIn(char)
+
+        private const val SCRAMBLE_KANA = "アイウエオカキクケコサシスセソタチツテトナニヌネハヒフヘホマミムメモヤユヨラリルレロワヲン＃％＆＊？！◆※"
+        private const val SCRAMBLE_LATIN = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789#%&*?!<>/+="
+        private val CJK = Regex("[\\u2E80-\\u9FFF\\u3040-\\u30FF\\uAC00-\\uD7AF\\uF900-\\uFAFF\\x{20000}-\\x{3134F}]")
+
+        fun hasCjk(text: String): Boolean = CJK.containsMatchIn(text)
+
+        /** 上游 `pickScrambleChars`：日语行用片假名与符号池，拉丁行用字母数字与符号；无放回随机取 count 个。 */
+        fun pickScrambleChars(text: String, count: Int, random: () -> Double): List<String> {
+            val pool = (if (hasCjk(text)) SCRAMBLE_KANA else SCRAMBLE_LATIN).map { it.toString() }.toMutableList()
+            val picked = ArrayList<String>(count)
+            while (picked.size < count && pool.isNotEmpty()) {
+                val index = (random() * pool.size).toInt().coerceIn(0, pool.size - 1)
+                picked += pool.removeAt(index)
+            }
+            return picked
+        }
 
         fun isWordLike(text: String): Boolean = text.any { it.isLetterOrDigit() }
 
@@ -1252,7 +1519,13 @@ class HanabiText(
             val angle: Double,
             val length: Double,
             val thickness: Double,
-        )
+            /** 行方向变化明显（弧形排）：色带沿折线画。 */
+            val curved: Boolean = false,
+            /** 弧形时的中心线折点（含两端）与各点法向。 */
+            val points: List<Point> = emptyList(),
+        ) {
+            class Point(val x: Double, val y: Double, val nx: Double, val ny: Double, val s: Double)
+        }
 
         fun runFrame(glyphs: List<HanabiTextLayout.PlacedGlyph>, indices: List<Int>, padL: Double, padT: Double): RunFrame? {
             val members = indices.map { glyphs[it] }.filter { !it.blank }
@@ -1270,7 +1543,9 @@ class HanabiText(
             var maxT = Double.NEGATIVE_INFINITY
             var minN = Double.POSITIVE_INFINITY
             var maxN = Double.NEGATIVE_INFINITY
+            var curved = false
             members.forEach { glyph ->
+                if (Math.abs(Math.atan2(sin(glyph.angle - angle), cos(glyph.angle - angle))) > 0.08) curved = true
                 val px = glyph.x - origin.x
                 val py = glyph.y - origin.y
                 val pt = px * tx + py * ty
@@ -1282,12 +1557,41 @@ class HanabiText(
             }
             val midT = (minT + maxT) / 2
             val midN = (minN + maxN) / 2
+            val points = if (curved) {
+                // 沿各字中心线的折点：首字前缘（外加 padL）、相邻两字之间、末字后缘（外加 padL）；各自按字的法向。
+                fun edge(glyph: HanabiTextLayout.PlacedGlyph, side: Int, extra: Double) = RunFrame.Point(
+                    glyph.x + cos(glyph.angle) * (glyph.advance / 2 + extra) * side,
+                    glyph.y + sin(glyph.angle) * (glyph.advance / 2 + extra) * side,
+                    -sin(glyph.angle), cos(glyph.angle), 0.0,
+                )
+                val raw = ArrayList<RunFrame.Point>(members.size + 1)
+                raw += edge(members.first(), -1, padL)
+                for (k in 1 until members.size) {
+                    val a = edge(members[k - 1], 1, 0.0)
+                    val b = edge(members[k], -1, 0.0)
+                    raw += RunFrame.Point(
+                        (a.x + b.x) / 2, (a.y + b.y) / 2,
+                        (a.nx + b.nx) / 2, (a.ny + b.ny) / 2, 0.0,
+                    )
+                }
+                raw += edge(members.last(), 1, padL)
+                var s = 0.0
+                raw.mapIndexed { index, point ->
+                    if (index > 0) s += Math.hypot(point.x - raw[index - 1].x, point.y - raw[index - 1].y)
+                    val len = Math.hypot(point.nx, point.ny).let { if (it == 0.0) 1.0 else it }
+                    RunFrame.Point(point.x, point.y, point.nx / len, point.ny / len, s)
+                }
+            } else {
+                emptyList()
+            }
             return RunFrame(
                 cx = origin.x + tx * midT + nx * midN,
                 cy = origin.y + ty * midT + ny * midN,
                 angle = angle,
                 length = maxT - minT + padL * 2,
                 thickness = maxN - minN + padT * 2,
+                curved = curved,
+                points = points,
             )
         }
     }

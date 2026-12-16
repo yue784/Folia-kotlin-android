@@ -50,10 +50,11 @@ object HanabiBeat {
             val downbeat = downbeats.contains(ms)
             val kinds = if (downbeat) DOWNBEAT_KINDS else BEAT_KINDS
             val kind = kinds[(random() * kinds.size).toInt().coerceIn(0, kinds.size - 1)]
-            // 三色从调色板的 sparks 里循环取（0..4），偏移随机，整首不重复单调。
-            val base = (random() * 5).toInt()
-            val colors = listOf((base) % 5, (base + 1) % 5, (base + 3) % 5)
-            val size = (0.55 + 0.45) * (0.7 + 0.3 * strength)
+            // 三色从调色板的 sparks 里连续取（0..4），一次随机定起点。
+            val shift = (random() * 5).toInt()
+            val colors = listOf(shift % 5, (shift + 1) % 5, (shift + 2) % 5)
+            // 无重音数据时 gain = 1（上游 resolveBeatFxAccentGain 的默认 trackScale）。
+            val size = (0.55 + 0.45 * 1.0) * (0.7 + 0.3 * strength)
             val preset = HanabiCatalog.burstPreset(kind, colors)
             val spec = if (downbeat) {
                 preset.copy(
@@ -92,21 +93,36 @@ object HanabiBeat {
     const val PULSE_KICK_DEG = 1.6
 
     /**
-     * 一帧的拍包络（0..2）：取最近一拍 / 重拍的冲击，指数衰减。
-     *
-     * 上游读的是实时分析给出的包络；这里从整张节拍表反推，所以拖进度、暂停补帧都一致。
+     * 一帧的拍 / 重拍拍包络（未乘效果强度）：按上游时钟的指数衰减
+     * `exp(-dtMs / decayMs * 2.3)`（拍 160ms、重拍 200ms），逐事件取 max。
+     * 返回 `[beat, downbeat, rotationSign]`；rotationSign 每个已触发的拍翻转一次。
      */
     fun pulse(beatsMs: List<Long>, downbeatsMs: List<Long>, time: Double): DoubleArray {
-        if (beatsMs.isEmpty()) return doubleArrayOf(0.0, 0.0)
+        if (beatsMs.isEmpty()) return doubleArrayOf(0.0, 0.0, 1.0)
         val downbeats = downbeatsMs.toHashSet()
         val index = firstAtOrBefore(beatsMs, time)
-        if (index < 0) return doubleArrayOf(0.0, 0.0)
-        val last = beatsMs[index] / 1000.0
-        val age = time - last
-        if (age < 0 || age > 0.5) return doubleArrayOf(0.0, 0.0)
-        val decay = Math.exp(-age / 0.16)
-        val down = if (downbeats.contains(beatsMs[index])) decay else 0.0
-        return doubleArrayOf(decay, down)
+        if (index < 0) return doubleArrayOf(0.0, 0.0, 1.0)
+        var beat = 0.0
+        var down = 0.0
+        var i = index
+        while (i >= 0) {
+            val eventT = beatsMs[i] / 1000.0
+            val dt = time - eventT
+            if (dt > 1.2) break
+            if (dt >= 0) {
+                val b = StrictMath.exp(-dt / 0.16 * 2.3)
+                if (b > beat) beat = b
+                if (downbeats.contains(beatsMs[i]) && b > 0.0) {
+                    val d = StrictMath.exp(-dt / 0.20 * 2.3)
+                    if (d > down) down = d
+                }
+            }
+            i -= 1
+        }
+        if (beat < 1e-4) beat = 0.0
+        if (down < 1e-4) down = 0.0
+        val sign = if ((index + 1) % 2 == 0) 1.0 else -1.0
+        return doubleArrayOf(beat, down, sign)
     }
 
     private fun firstAtOrBefore(beatsMs: List<Long>, time: Double): Int {

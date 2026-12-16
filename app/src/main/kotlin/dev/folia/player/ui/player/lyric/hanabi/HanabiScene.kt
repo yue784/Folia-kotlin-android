@@ -6,8 +6,10 @@ import dev.folia.domain.lyrics.hanabi.BurstKind
 import dev.folia.domain.lyrics.hanabi.BurstSpec
 import dev.folia.domain.lyrics.hanabi.HanabiCatalog
 import dev.folia.domain.lyrics.hanabi.HanabiColor
+import dev.folia.domain.lyrics.hanabi.HanabiRenderQuality
 import dev.folia.domain.lyrics.hanabi.HanabiEase
 import dev.folia.domain.lyrics.hanabi.HanabiLine
+import dev.folia.domain.lyrics.hanabi.HanabiLayoutProfile
 import dev.folia.domain.lyrics.hanabi.HanabiPalette
 import dev.folia.domain.lyrics.hanabi.HanabiProfile
 import dev.folia.domain.lyrics.hanabi.ParagraphMood
@@ -61,6 +63,8 @@ class HanabiScene private constructor(
     private val glowAmount: Double,
     /** tuning.sparkAmount（0..2）：烟花粒子数量倍率，对齐上游 `fireworks.ts` 的 `options.amount`。 */
     private val sparkAmount: Double,
+    /** 拼贴纹理的像素密度（上游 createCollageTextureCache 的 resolution）。 */
+    private val collageScale: Double = 2.0,
 ) {
 
     private class BuiltShot(
@@ -176,10 +180,10 @@ class HanabiScene private constructor(
                 drawShot(item, time, batch, textures, atlas, stage.shot(item), collageTextures)
             }
 
+            if (graphicsEnabled) ambient?.drawFront(time, stage.rise, batch, stage.sceneMatrix)
             if (collageTextures != null) {
                 unitCollage?.drawFront(time, stage.rise, batch, stage.sceneMatrix, collageTextures)
             }
-            if (graphicsEnabled) ambient?.drawFront(time, stage.rise, batch, stage.sceneMatrix)
         } finally {
             batch.alpha = 1f
         }
@@ -197,7 +201,7 @@ class HanabiScene private constructor(
     private fun collageTexturesOrCreate(): HanabiCollageTextures? {
         if (!graphicsEnabled) return null
         collageTextures?.let { return it }
-        val created = HanabiCollageTextures(collageTypeface)
+        val created = HanabiCollageTextures(collageTypeface, collageScale)
         collageTextures = created
         return created
     }
@@ -298,6 +302,7 @@ class HanabiScene private constructor(
     /** 拼贴纹理缓存与它用的字体：GL 线程懒建，整段共用一份。 */
     private var collageTextures: HanabiCollageTextures? = null
     private var collageTypeface: android.graphics.Typeface? = null
+    private var collageBoundTypeface: android.graphics.Typeface? = null
 
     /** 烟花层的辉光（上游 `mg/glow.ts`：热芯 + 宽光晕）。 */
     private var glow: HanabiBloom? = null
@@ -313,7 +318,13 @@ class HanabiScene private constructor(
      * 行与行之间不会互相挤占、也不会因为别的行重建图集而失效。
      */
     fun bindTypeface(typeface: android.graphics.Typeface) {
-        collageTypeface = typeface
+        // 拼贴里的圆体以固定圆体族为主、主题字体为回落（上游 createCollageTextureCache 的 fallbackFont）。
+        if (collageBoundTypeface !== typeface) {
+            collageBoundTypeface = typeface
+            collageTypeface = typeface
+            collageTextures?.release()
+            collageTextures = null
+        }
         for (item in shots) item.text?.bindTypeface(typeface)
     }
 
@@ -436,8 +447,6 @@ class HanabiScene private constructor(
             BurstKind.RING, BurstKind.CROSSETTE, BurstKind.WILLOW_RING, BurstKind.STROBE,
         )
 
-        private fun motionOf(tuning: HanabiTuning) = 1.0
-
         private fun distantRateOf(shots: List<HanabiSceneShot>) =
             shots.sumOf { shot ->
                 when (shot.profile.mood) {
@@ -467,6 +476,9 @@ class HanabiScene private constructor(
             opening: HanabiCollage.Opening? = null,
             beatsMs: List<Long> = emptyList(),
             downbeatsMs: List<Long> = emptyList(),
+            typeface: android.graphics.Typeface? = null,
+            density: Float = 2f,
+            layout: HanabiLayoutProfile? = null,
         ): HanabiScene {
             val paragraph = program.paragraphs.getOrNull(index) ?: return empty(width, height)
             val seed = "${program.seed}:${paragraph.id}"
@@ -499,7 +511,7 @@ class HanabiScene private constructor(
                 )
             }
             val beatShells = HanabiBeat.shells(
-                beatsMs, downbeatsMs, program.seed, min(2.0, tuning.sparkAmount),
+                beatsMs, downbeatsMs, seed, 1.0,
             )
             return build(
                 shotData, width, height, seed, program.seed, theme, tuning, textures,
@@ -507,6 +519,9 @@ class HanabiScene private constructor(
                 spinDirection(program.seed),
                 if (index == 0) opening else null,
                 beatShells,
+                typeface,
+                density,
+                layout,
             )
         }
 
@@ -517,7 +532,7 @@ class HanabiScene private constructor(
 
         @Suppress("LongParameterList")
         fun build(
-            shots: List<HanabiSceneShot>,
+            sourceShots: List<HanabiSceneShot>,
             width: Double,
             height: Double,
             seed: String,
@@ -532,10 +547,43 @@ class HanabiScene private constructor(
             spinDir: Double,
             opening: HanabiCollage.Opening? = null,
             beatShells: List<HanabiBeat.Shell> = emptyList(),
+            typeface: android.graphics.Typeface? = null,
+            density: Float = 2f,
+            layout: HanabiLayoutProfile? = null,
         ): HanabiScene {
+            // 横竖屏布局档位：不显式给时按视口宽高自判（竖屏档恒等上游，横屏档只收宽屏敏感参数）。
+            val profile = layout ?: HanabiLayoutProfile.resolve(width.toInt(), height.toInt())
+            val shots = if (profile.regionScale == 1.0 && profile.textTiltScale == 1.0) {
+                sourceShots
+            } else {
+                sourceShots.map { shot ->
+                    val region = shot.profile.region
+                    val text = shot.profile.text
+                    HanabiSceneShot(
+                        id = shot.id,
+                        profile = shot.profile.copy(
+                            region = if (profile.regionScale != 1.0) {
+                                region.copy(w = region.w * profile.regionScale, h = region.h * profile.regionScale)
+                            } else {
+                                region
+                            },
+                            text = if (profile.textTiltScale != 1.0) {
+                                text.copy(tilt = text.tilt * profile.textTiltScale)
+                            } else {
+                                text
+                            },
+                        ),
+                        startTime = shot.startTime,
+                        endTime = shot.endTime,
+                        isBridge = shot.isBridge,
+                        line = shot.line,
+                    )
+                }
+            }
             val unit = min(width, height)
             val graphicsOn = !tuning.textOnly
-            val motion = motionOf(tuning)
+            val motion = theme.motion.coerceAtLeast(0.0)
+            val keywords = if (theme.wordColors.isEmpty()) null else HanabiColor.Keywords(theme.wordColors)
 
             val paletteCache = HashMap<String, HanabiPalette>()
             fun paletteOf(profile: HanabiProfile): HanabiPalette = paletteCache.getOrPut(profile.palette.key) {
@@ -570,8 +618,17 @@ class HanabiScene private constructor(
                     exitStart = exitStart,
                     spinAngles = spinAngles,
                     spinDrift = spinDrift,
+                    cameraScale = profile.cameraScale,
                 ),
             )
+
+            // 随拍烟花归属：每拍只属于它发生时刻所在的镜头（上游 timeline.shotAt）。
+            val beatByShot = List(shots.size) { ArrayList<HanabiBeat.Shell>() }
+            for (shell in beatShells) {
+                if (shell.t < startTime || shell.t > endTime) continue
+                val owner = timeline.shotAt(shell.t)
+                if (owner in beatByShot.indices) beatByShot[owner].add(shell)
+            }
 
             val lead = shots.firstOrNull()
             val ambient = if (graphicsOn && tuning.ambient > 0 && lead != null) {
@@ -583,7 +640,10 @@ class HanabiScene private constructor(
                     palette = paletteOf(lead.profile),
                     startTime = startTime,
                     endTime = endTime,
-                    densityIn = min(2.0, tuning.ambient),
+                    densityIn = min(2.0, tuning.ambient) * when (tuning.renderQuality) {
+                        HanabiRenderQuality.FULL, HanabiRenderQuality.BALANCED -> 1.0
+                        HanabiRenderQuality.LOW -> 0.6
+                    },
                     distantBursts = distantRateOf(shots),
                     unit = unit,
                 )
@@ -611,8 +671,9 @@ class HanabiScene private constructor(
                         exitDuration = timing.exitDuration,
                         motion = max(0.0, tuning.textMotion),
                         blockOpacity = min(1.0, max(0.0, tuning.blockOpacity)),
-                        keyword = null,
+                        keyword = keywords,
                         fontScale = fontScale,
+                        typeface = typeface,
                     )
                 } else {
                     null
@@ -621,16 +682,20 @@ class HanabiScene private constructor(
                     x = -region.w * width / 2, y = -region.h * height / 2,
                     width = region.w * width, height = region.h * height,
                 )
+                val mains = ArrayList<BurstEvent>()
+                val collageLaunches = ArrayList<LaunchEvent>()
                 val events = if (graphicsOn) {
                     planShotEvents(
                         shot = shot, index = index, timing = timing, palette = palette, text = text,
                         region = region, seed = seed, width = width, height = height, unit = unit,
-                        tuning = tuning, timeline = timeline, beatShells = beatShells,
+                        tuning = tuning, timeline = timeline, beatShells = beatByShot[index],
+                        mains = mains, collageLaunches = collageLaunches,
                     )
                 } else {
                     emptyList<BurstEvent>() to emptyList<LaunchEvent>()
                 }
                 val (bursts, launches) = events
+                val launchesForCollage = collageLaunches.toList()
                 val ornaments = if (graphicsOn && tuning.ornamentAmount > 0) {
                     shot.profile.ornaments.mapIndexed { k, spec ->
                         HanabiOrnamentFactory.create(
@@ -664,7 +729,14 @@ class HanabiScene private constructor(
                             shotNumber = index,
                             bounds = bounds,
                             screen = HanabiTextLayout.Bounds(-region.cx * width, -region.cy * height, width, height),
-                            screenAt = null,
+                            screenAt = { t ->
+                                val rise = timeline.rise(t)
+                                HanabiTextLayout.Bounds(
+                                    -region.cx * width,
+                                    -(region.cy * height + timing.worldY + rise),
+                                    width, height,
+                                )
+                            },
                             unit = unit,
                             palette = palette,
                             enterAt = timing.enterAt,
@@ -674,8 +746,8 @@ class HanabiScene private constructor(
                             end = shot.endTime,
                             keyword = HanabiCollage.pickKeyword(shot.line),
                             motifs = listOf("HANABI", "花火"),
-                            bursts = bursts,
-                            launches = launches,
+                            bursts = mains,
+                            launches = launchesForCollage,
                             amount = min(2.0, tuning.collage),
                             previous = previousRecipe,
                             opening = if (index == 0 && shot.isBridge) opening else null,
@@ -699,7 +771,7 @@ class HanabiScene private constructor(
                         timing.exitAt + timing.exitDuration + 0.3,
                         burstEnd + 0.05,
                         launchEnd,
-                        collagePlan?.end ?: Double.NEGATIVE_INFINITY,
+                        (collagePlan?.end ?: Double.NEGATIVE_INFINITY) + 0.05,
                     ),
                     collagePlan = collagePlan,
                 )
@@ -723,6 +795,7 @@ class HanabiScene private constructor(
                 width, height, timeline, built, ambient, unitCollage, graphicsOn,
                 glowAmount = min(2.0, tuning.glow),
                 sparkAmount = min(2.0, max(0.0, tuning.sparkAmount)),
+                collageScale = min(2.0, max(1.0, density.toDouble())),
             )
         }
 
@@ -762,6 +835,8 @@ class HanabiScene private constructor(
             tuning: HanabiTuning,
             timeline: HanabiTimeline.Timeline,
             beatShells: List<HanabiBeat.Shell>,
+            mains: MutableList<BurstEvent>,
+            collageLaunches: MutableList<LaunchEvent>,
         ): Pair<List<BurstEvent>, List<LaunchEvent>> {
             val profile = shot.profile
             val random = HanabiRandom.rng("$seed:${shot.id}:$index:events")
@@ -781,7 +856,7 @@ class HanabiScene private constructor(
             fun launchTo(x: Double, y: Double, arrive: Double, key: String) {
                 val at = arrive - HanabiTimeline.LAUNCH_DURATION
                 val bottom = locate(0.0, height * 1.03, at)[1]
-                launches += LaunchEvent(
+                val event = LaunchEvent(
                     fromX = x + (random() - 0.5) * width * 0.08,
                     fromY = max(bottom, y + height * 0.2),
                     toX = x,
@@ -791,6 +866,8 @@ class HanabiScene private constructor(
                     color = launchColor,
                     seed = "$seed:${shot.id}:$key:launch",
                 )
+                launches += event
+                collageLaunches += event
             }
 
             class Shape(val squash: Double, val rotation: Double)
@@ -813,19 +890,23 @@ class HanabiScene private constructor(
             fun appendBeat() {
                 if (beatShells.isEmpty()) return
                 for (shell in beatShells) {
-                    if (shell.t < timing.start - 0.2 || shell.t > timing.end + 0.7) continue
-                    val p = locate(
-                        -region.cx * width + shell.sx * width,
-                        -region.cy * height + shell.sy * height,
-                        shell.t,
-                    )
-                    val s = shape(shell.spec)
+                    val p = locate(shell.sx * width, shell.sy * height, shell.t)
                     bursts += BurstEvent(
-                        x = p[0], y = p[1], at = shell.t, spec = shell.spec, seed = shell.seed,
-                        scale = 0.9, squash = s.squash, rotation = s.rotation,
+                        x = p[0], y = p[1], at = shell.t, spec = shell.spec, seed = shell.seed, scale = 1.0,
                     )
                     if (shell.launch && tuning.launches) {
-                        launchTo(p[0], p[1], shell.t, "beat${Math.round(shell.t * 100)}")
+                        val at = shell.t - HanabiTimeline.LAUNCH_DURATION
+                        val bottom = locate(shell.sx * width, height * 1.03, at)
+                        launches += LaunchEvent(
+                            fromX = p[0],
+                            fromY = max(bottom[1], p[1] + height * 0.2),
+                            toX = p[0],
+                            toY = p[1],
+                            at = at,
+                            duration = HanabiTimeline.LAUNCH_DURATION,
+                            color = palette.glow,
+                            seed = "${shell.seed}:launch",
+                        )
                     }
                 }
                 bursts.sortBy { it.at }
@@ -862,6 +943,7 @@ class HanabiScene private constructor(
                     )
                     if (tuning.launches) launchTo(p[0], p[1], at, "b$k")
                 }
+                mains += bursts
                 appendBeat()
                 return bursts to launches
             }
@@ -905,10 +987,12 @@ class HanabiScene private constructor(
                 points.forEachIndexed { k, point ->
                     val x = max(-region.cx * width + width * 0.06, min(width * (1 - region.cx) - width * 0.06, point[0]))
                     val s = shape(main)
-                    bursts += BurstEvent(
+                    val mainEvent = BurstEvent(
                         x = x, y = point[1], at = point[2], spec = main,
                         seed = "$key$k", scale = 1.0, squash = s.squash, rotation = s.rotation,
                     )
+                    bursts += mainEvent
+                    mains += mainEvent
                     if (withLaunch && main.kind != BurstKind.MINE) launchTo(x, point[1], point[2], "main$k")
                 }
             }

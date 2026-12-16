@@ -133,7 +133,7 @@ class HanabiAmbient(
     private var distantOffsetY = 0.0
 
     private fun distantBurstAt(k: Int): DistantBurst {
-        val salt = HanabiEase.hashString(seed) % 9973
+        val salt = HanabiEase.hanabiHashUnsigned(seed) % 9973
         fun h(i: Int): Double = HanabiEase.hash01(k * 17.0 + i, salt + 0.37)
         val at = startTime + (k + 0.1 + h(1) * 0.8) / distantBursts
         val kind = DISTANT_KINDS[(Math.floor(h(2) * DISTANT_KINDS.size).toInt() % DISTANT_KINDS.size + DISTANT_KINDS.size) % DISTANT_KINDS.size]
@@ -210,20 +210,20 @@ class HanabiAmbient(
     /** 后方：星点、薄烟、远方小烟花。 */
     fun drawBack(time: Double, rise: Double, batch: HanabiBatch, matrix: HanabiMatrix) {
         batch.blend(false)
-        for (dot in stars) {
-            val y = HanabiEase.parallaxY(dot.y0, rise, dot.parallax, 0.0, height, margin)
-            val twinkle = 0.55 + 0.45 * sin(time * dot.freq * HanabiEase.TAU + dot.phase)
-            place(dot, dot.x, y, dot.size * (0.85 + 0.3 * twinkle), dot.alpha * twinkle, batch, matrix)
-        }
+        // 上游 back 子序：烟 → 星 → 远方烟花。
         for (dot in smoke) {
             val y = HanabiEase.parallaxY(dot.y0, rise, dot.parallax, -time * unit * 0.01, height, margin)
             val x = dot.x + sin(time * dot.freq * HanabiEase.TAU + dot.phase) * dot.sway
-            // 薄烟只用 glow 纹理中间那块（0.8 倍），与上游裁帧一致。
             val inset = ((1 - SMOKE_CROP) / 2).toFloat()
             place(
                 dot, x, y, dot.size * (1 + 0.1 * sin(time * 0.2 + dot.phase)), dot.alpha,
                 batch, matrix, inset, inset, 1f - inset, 1f - inset,
             )
+        }
+        for (dot in stars) {
+            val y = HanabiEase.parallaxY(dot.y0, rise, dot.parallax, 0.0, height, margin)
+            val twinkle = 0.55 + 0.45 * sin(time * dot.freq * HanabiEase.TAU + dot.phase)
+            place(dot, dot.x, y, dot.size * (0.85 + 0.3 * twinkle), dot.alpha * twinkle, batch, matrix)
         }
         drawDistant(time, rise, batch, matrix)
     }
@@ -231,6 +231,12 @@ class HanabiAmbient(
     /** 前方：上升的火星、前景散景。 */
     fun drawFront(time: Double, rise: Double, batch: HanabiBatch, matrix: HanabiMatrix) {
         batch.blend(false)
+        // 上游 front 子序：散景 → 上升火星。
+        for (dot in bokeh) {
+            val y = HanabiEase.parallaxY(dot.y0, rise, dot.parallax, -time * dot.speed, height, margin)
+            val x = dot.x + sin(time * dot.freq * HanabiEase.TAU + dot.phase) * dot.sway
+            place(dot, x, y, dot.size, dot.alpha * (0.8 + 0.2 * sin(time * 0.5 + dot.phase)), batch, matrix)
+        }
         for (dot in embers) {
             val y = HanabiEase.parallaxY(dot.y0, rise, dot.parallax, -time * dot.speed, height, margin)
             val x = dot.x + sin(time * dot.freq * HanabiEase.TAU + dot.phase) * dot.sway
@@ -239,11 +245,6 @@ class HanabiAmbient(
             val fade = 0.35 + 0.65 * HanabiEase.clamp01(y / height)
             place(dot, x, y, dot.size * (0.8 + 0.4 * flicker), dot.alpha * flicker * fade, batch, matrix)
         }
-        for (dot in bokeh) {
-            val y = HanabiEase.parallaxY(dot.y0, rise, dot.parallax, -time * dot.speed, height, margin)
-            val x = dot.x + sin(time * dot.freq * HanabiEase.TAU + dot.phase) * dot.sway
-            place(dot, x, y, dot.size, dot.alpha * (0.8 + 0.2 * sin(time * 0.5 + dot.phase)), batch, matrix)
-        }
     }
 
     private fun drawDistant(time: Double, rise: Double, batch: HanabiBatch, matrix: HanabiMatrix) {
@@ -251,30 +252,34 @@ class HanabiAmbient(
         val (first, last) = distantRange(time)
         if (last < first) return
         distantPlans.keys.removeAll { it < first || it > last }
-        distantActive.clear()
+        var distantUsed = 0
         for (k in first..last) {
             val entry = distantPlans.getOrPut(k) {
                 val burst = distantBurstAt(k)
                 DistantEntry(burst, HanabiBurst.plan(burst.event, palette, unit, min(1.5, density)))
             }
             if (time < entry.plan.at || time > entry.plan.end) continue
+            // 上游逐朵单独 drawBursts：每朵用自己的视差 offsetY，并共享同一份远景点数预算。
             distantOffsetY = HanabiEase.parallaxY(entry.burst.y0, rise, AMBIENT_PARALLAX_DISTANT, 0.0, height, margin)
+            distantActive.clear()
             distantActive += entry.plan
+            val budget = distantMax - distantUsed
+            if (budget <= 0) break
+            val demand = HanabiBurst.demand(distantActive, time)
+            val keeper = HanabiBurst.keepRatio(demand, budget)
+            val normal = distantSink(batch, matrix)
+            batch.blend(false)
+            val sparks = HanabiBurst.Emitter(budget, normal)
+            HanabiBurst.drawSparks(distantActive, time, keeper, sparks)
+            distantUsed += sparks.used
+            if (budget - sparks.used > 0) {
+                batch.blend(true)
+                val flashes = HanabiBurst.Emitter(budget - sparks.used, distantSink(batch, matrix))
+                HanabiBurst.drawFlashes(distantActive, time, flashes)
+                distantUsed += flashes.used
+            }
+            batch.blend(false)
         }
-        if (distantActive.isEmpty()) return
-
-        // 远处的更淡；火星走普通层、闪光走叠加层，与烟花层同一套次序。
-        val normal = distantSink(batch, matrix)
-        val demand = HanabiBurst.demand(distantActive, time)
-        val keeper = HanabiBurst.keepRatio(demand, distantMax)
-        batch.blend(false)
-        val sparks = HanabiBurst.Emitter(distantMax, normal)
-        HanabiBurst.drawSparks(distantActive, time, keeper, sparks)
-        if (distantMax - sparks.used > 0) {
-            batch.blend(true)
-            HanabiBurst.drawFlashes(distantActive, time, HanabiBurst.Emitter(distantMax - sparks.used, distantSink(batch, matrix)))
-        }
-        batch.blend(false)
     }
 
     /** 远方小烟花的精灵：整体跟着这个点的视差点下移，远处压到 0.6 的不透明度。 */
