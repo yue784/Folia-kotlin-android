@@ -32,7 +32,7 @@ class MonetVisualsSettingsTest {
             ),
         )
         assertEquals(MonetLyricFontStyle.MONO, visuals.lyricFontStyle)
-        assertEquals(1.6f, visuals.fontScale, 0.001f)
+        assertEquals(1.5f, visuals.fontScale, 0.001f)
         assertFalse(visuals.showRomanization)
         assertFalse(visuals.showTranslation)
         assertEquals(MonetBackgroundLayout.FULL_OVERLAY, visuals.backgroundLayout)
@@ -61,8 +61,98 @@ class MonetVisualsSettingsTest {
 
     @Test
     fun `字号越界被夹紧`() {
-        assertEquals(1.9f, MonetVisuals.fromSettings(mapOf(MonetKeys.LYRIC_FONT_SCALE to "9")).fontScale, 0.001f)
+        // 上游 MonetTuning 范围 0.7..1.5。
+        assertEquals(1.5f, MonetVisuals.fromSettings(mapOf(MonetKeys.LYRIC_FONT_SCALE to "9")).fontScale, 0.001f)
         assertEquals(0.7f, MonetVisuals.fromSettings(mapOf(MonetKeys.LYRIC_FONT_SCALE to "0.1")).fontScale, 0.001f)
+    }
+
+    @Test
+    fun `默认值与上游 DEFAULT_MONET_TUNING 一致`() {
+        val v = MonetVisuals.DEFAULT
+        assertEquals(MonetBackgroundLayout.FULL_OVERLAY, v.backgroundLayout)
+        assertEquals(1.2f, v.fontScale, 0.001f)
+        assertEquals(6f, v.backgroundBlurPx, 0.001f)
+        assertEquals(0.74f, v.backgroundOverlayOpacity, 0.001f)
+        assertEquals(0f, v.backgroundGrayscale, 0.001f)
+        assertEquals(1.05f, v.backgroundSaturation, 0.001f)
+        assertEquals(0.34f, v.backgroundWash, 0.001f)
+        assertEquals(MonetPortraitStyle.SQUARE, v.portraitStyle)
+        assertEquals(MonetPortraitSource.COVER, v.portraitSource)
+        assertEquals(MonetAudioStyle.BAR, v.audioStyle)
+        assertEquals(MonetChromeVisibility.AUTO, v.descriptionVisibility)
+        assertEquals(MonetChromeVisibility.AUTO, v.portraitHangerVisibility)
+        assertFalse(v.mirrorLayout)
+        assertFalse(v.showRomanization)
+        assertTrue(v.showTranslation)
+    }
+
+    @Test
+    fun `莫奈新键逐项解析`() {
+        val v = MonetVisuals.fromSettings(
+            mapOf(
+                MonetKeys.MIRROR_LAYOUT to "true",
+                MonetKeys.KEYWORD_COLORING to "false",
+                MonetKeys.DESCRIPTION_VISIBILITY to "always",
+                MonetKeys.CUSTOM_DESCRIPTION to "  " + "字".repeat(150) + "  ",
+                MonetKeys.PORTRAIT_SOURCE to "none",
+                MonetKeys.PORTRAIT_STYLE to "rectangular",
+                MonetKeys.PORTRAIT_HANGER_VISIBILITY to "hidden",
+                MonetKeys.AUDIO_STYLE to "line",
+                MonetKeys.BACKGROUND_BLUR to "18",
+                MonetKeys.BACKGROUND_OVERLAY_OPACITY to "0.4",
+                MonetKeys.BACKGROUND_GRAYSCALE to "0.75",
+                MonetKeys.BACKGROUND_SATURATION to "1.8",
+                MonetKeys.BACKGROUND_WASH to "0.2",
+                MonetKeys.PORTRAIT_OFFSET_X to "-80",
+            ),
+        )
+        assertTrue(v.mirrorLayout)
+        assertFalse(v.keywordColoringEnabled)
+        assertEquals(MonetChromeVisibility.ALWAYS, v.descriptionVisibility)
+        assertTrue(v.showDescription)
+        assertEquals(MonetVisuals.CUSTOM_DESCRIPTION_MAX_LENGTH, v.customDescription.length)
+        assertEquals(MonetPortraitSource.NONE, v.portraitSource)
+        assertEquals(MonetPortraitStyle.RECTANGULAR, v.portraitStyle)
+        assertEquals(MonetChromeVisibility.HIDDEN, v.portraitHangerVisibility)
+        assertFalse(v.showPortraitDragHanger)
+        assertEquals(MonetAudioStyle.LINE, v.audioStyle)
+        assertEquals(18f, v.backgroundBlurPx, 0.001f)
+        assertEquals(0.4f, v.backgroundOverlayOpacity, 0.001f)
+        assertEquals(0.75f, v.backgroundGrayscale, 0.001f)
+        assertEquals(1.8f, v.backgroundSaturation, 0.001f)
+        assertEquals(0.2f, v.backgroundWash, 0.001f)
+        assertEquals(-80f, v.portraitOffsetX, 0.001f)
+    }
+
+    @Test
+    fun `旧显隐键关闭时一律隐藏`() {
+        val v = MonetVisuals.fromSettings(mapOf(MonetKeys.SHOW_DESCRIPTION to "false"))
+        assertEquals(MonetChromeVisibility.HIDDEN, v.descriptionVisibility)
+        assertFalse(v.showDescription)
+        val h = MonetVisuals.fromSettings(
+            mapOf(MonetKeys.SHOW_PORTRAIT_HANGER to "false", MonetKeys.PORTRAIT_HANGER_VISIBILITY to "always"),
+        )
+        assertEquals(MonetChromeVisibility.HIDDEN, h.portraitHangerVisibility)
+    }
+
+    @Test
+    fun `新数值键越界夹紧`() {
+        val v = MonetVisuals.fromSettings(
+            mapOf(
+                MonetKeys.BACKGROUND_BLUR to "999",
+                MonetKeys.BACKGROUND_OVERLAY_OPACITY to "-1",
+                MonetKeys.BACKGROUND_GRAYSCALE to "5",
+                MonetKeys.BACKGROUND_SATURATION to "9",
+                MonetKeys.BACKGROUND_WASH to "2",
+                MonetKeys.PORTRAIT_OFFSET_X to "500",
+            ),
+        )
+        assertEquals(60f, v.backgroundBlurPx, 0.001f)
+        assertEquals(0f, v.backgroundOverlayOpacity, 0.001f)
+        assertEquals(1f, v.backgroundGrayscale, 0.001f)
+        assertEquals(2f, v.backgroundSaturation, 0.001f)
+        assertEquals(1f, v.backgroundWash, 0.001f)
+        assertEquals(0f, v.portraitOffsetX, 0.001f)
     }
 
     @Test

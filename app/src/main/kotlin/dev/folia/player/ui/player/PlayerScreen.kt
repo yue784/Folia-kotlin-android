@@ -1,5 +1,6 @@
 package dev.folia.player.ui.player
 
+import kotlin.math.roundToInt
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -98,7 +99,6 @@ import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.player.monet.MonetBackdrop
-import dev.folia.player.ui.player.monet.MonetCoverCard
 import dev.folia.player.ui.player.monet.rememberCustomBackground
 import dev.folia.player.ui.player.lyric.LyricStage
 import dev.folia.player.ui.player.lyric.NextSong
@@ -410,13 +410,13 @@ fun PlayerScreen(
                 .graphicsLayer { scaleX = if (hudActive) -1f else 1f },
         ) {
             // z-0 视觉层（契约 17 号 §0）：莫奈背景 + 律动条，都在 Chrome 与面板之下。
+            val monetCover = rememberMonetCover(track, viewModel::loadCover)
             Box(modifier = Modifier.fillMaxSize()) {
                 // 莫奈背景：透明背景开关打开时让开窗口，交给桌面壁纸。
                 // 「静止」与「调谐」在上游不挂背景渲染器（`background: false`），这里同样不画。
                 if (!transparentBackground && lyricStyle != LyricVisualStyle.STILL &&
                     lyricStyle != LyricVisualStyle.TUNE
                 ) {
-                    val monetCover = rememberMonetCover(track, viewModel::loadCover)
                     // 自定义背景图（设置里挑的相册图）；未设置时为 null，回落到封面。
                     val customBackground = rememberCustomBackground(monetVisuals.customBackgroundUri)
                     // 商籁在上游叠在共享背景上（默认为整幅封面取色背景），不是莫奈默认的
@@ -435,22 +435,6 @@ fun PlayerScreen(
                         frames = realtimeFrames,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    // 横屏「左词右封」只是莫奈的版式：封面卡仅在莫奈时出现，
-                    // 流光 / 倾诉 / 云阶横屏占满整幅宽度，摆一张卡会直接压在歌词上。
-                    if (isLandscape && lyricStyle == LyricVisualStyle.MONET) {
-                        val cardHeight = heightDp * 0.78f
-                        MonetCoverCard(
-                            cover = monetCover,
-                            placeholder = FoliaTheme.colors.coverPlaceholder,
-                            visuals = monetVisuals,
-                            frames = realtimeFrames,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                // 让开右下角的面板圆钮（40dp）+ 边距。
-                                .padding(end = 64.dp)
-                                .size(width = (cardHeight * 0.86f).dp, height = cardHeight.dp),
-                        )
-                    }
                 }
                 // 歌词层：按设置分发到莫奈 / 流光 / 静止 / 倾诉，叠加在背景之上、控件之下。
                 LyricStage(
@@ -480,29 +464,18 @@ fun PlayerScreen(
                     fontWeight = activeTheme.fontWeight,
                     lyricsIcons = activeTheme.lyricsIcons,
                     transparentBackground = transparentBackground,
+                    themeName = activeTheme.name,
+                    themeDescription = activeTheme.description,
+                    fontStyle = activeTheme.fontStyle,
+                    coverImage = monetCover,
+                    onPortraitOffsetChange = { value ->
+                        settingsViewModel.set(
+                            dev.folia.domain.model.MonetKeys.PORTRAIT_OFFSET_X,
+                            value.roundToInt().toString(),
+                        )
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
-                // 频谱条是莫奈版式的一部分，其余样式不挂——它们要的是整幅画面。
-                if (beatVisualizerOn && monetVisuals.showAudioVisualization &&
-                    lyricStyle == LyricVisualStyle.MONET
-                ) {
-                    LiveBeatVisualizer(
-                        frames = viewModel.realtimeFrame,
-                        color = FoliaTheme.colors.accent,
-                        modifier = if (isLandscape) {
-                            // 横屏：贴左下，与左侧歌词同一条视觉轴，宽度收到半屏。
-                            Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(start = 28.dp, bottom = 96.dp)
-                                .fillMaxWidth(0.42f)
-                        } else {
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                // 让开底部胶囊：56 dp 胶囊 + 边距 + 一点呼吸空间。
-                                .padding(bottom = 132.dp, start = 24.dp, end = 24.dp)
-                        },
-                    )
-                }
             }
 
             // 点空白关闭面板（在 Chrome 之下、面板之上）

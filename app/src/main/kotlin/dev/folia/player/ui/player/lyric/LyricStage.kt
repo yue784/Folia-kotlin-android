@@ -11,18 +11,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.hanabi.HanabiRenderQuality
 import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.model.FontStyle as FoliaFontStyle
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyrics.rememberLyricClock
-import dev.folia.player.ui.player.monet.MonetLyricsRail
+import dev.folia.player.ui.player.monet.MonetPoster
 import dev.folia.player.ui.player.lyric.diorama.DioramaLyrics
 import dev.folia.player.ui.player.lyric.hanabi.HanabiLyrics
 import dev.folia.player.ui.player.lyric.lumiere.LumiereLyrics
@@ -39,7 +41,7 @@ import dev.folia.player.ui.theme.FoliaColors
  *
  * 布局约定（手机竖屏 / 横屏）：
  *  - 竖屏：歌词列左右各留 24dp，顶部让开 Chrome 88dp，底部让开胶囊与字幕 132dp；
- *  - 横屏：只有莫奈是「左词右封」（它在本函数开头就转给 [MonetLyricsRail]，自己排左侧 52%）；
+ *  - 横屏：只有莫奈是「左词右封」（它在本函数开头就转给 [MonetPoster]，自己排左侧 52%）；
  *    其余样式和竖屏一样占满整幅宽度，左右各留 32dp，顶部 24dp、底部 132dp。
  *
  * 「左词右封」是莫奈的版式而不是播放页的通用规则——上游 classic / partita 的容器是
@@ -85,24 +87,44 @@ fun LyricStage(
     renderQuality: HanabiRenderQuality? = null,
     /** 播放页背景透明（调谐着色器的 `uStyle.w`：纸色是否让开给壁纸）。 */
     transparentBackground: Boolean = false,
+    /** 主题名（莫奈描述胶囊的末级回落）。 */
+    themeName: String = "",
+    /** 主题描述（莫奈描述胶囊 `theme.description`）。 */
+    themeDescription: String? = null,
+    /** 主题字体档位（莫奈取主题 fontStyle，与其它样式共用同一数据源）。 */
+    fontStyle: FoliaFontStyle = FoliaFontStyle.SANS,
+    /** 当前曲目封面（莫奈肖像列复用背景那张，不重复解码）。 */
+    coverImage: ImageBitmap? = null,
+    /** 莫奈肖像拖动位置写回（-150..0）。 */
+    onPortraitOffsetChange: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val clock = rememberLyricClock(positionMs, playing)
     if (style == LyricVisualStyle.MONET) {
-        MonetLyricsRail(
+        MonetPoster(
             lyrics = lyrics,
-            positionMs = positionMs,
-            playing = playing,
-            visuals = visuals,
+            clock = clock,
             title = title,
             artist = artist,
+            album = album,
+            themeName = themeName,
+            themeDescription = themeDescription,
             colors = colors,
+            visuals = visuals,
+            fontStyle = fontStyle,
+            fontWeight = fontWeight,
+            animationIntensity = intensity,
+            lyricsIcons = lyricsIcons,
+            cover = coverImage,
+            coverKey = songKey + "|" + coverUrl.orEmpty(),
+            wordColors = wordColors,
+            frames = realtime,
             onSeek = onSeek,
+            onPortraitOffsetChange = onPortraitOffsetChange,
             modifier = modifier.fillMaxSize(),
         )
         return
     }
-
-    val clock = rememberLyricClock(positionMs, playing)
     val fontFamily = visuals.lyricFontStyle.toFontFamily()
 
     BoxWithConstraints(modifier.fillMaxSize()) {

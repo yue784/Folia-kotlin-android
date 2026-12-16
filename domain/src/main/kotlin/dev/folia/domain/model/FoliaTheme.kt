@@ -29,6 +29,8 @@ data class FoliaTheme(
     val animationIntensity: AnimationIntensity = AnimationIntensity.NORMAL,
     val wordColors: List<WordColor> = emptyList(),
     val lyricsIcons: List<String> = emptyList(),
+    /** 主题描述（上游 Monet 胶囊 `theme.description`；内置主题没有，回落主题名）。 */
+    val description: String? = null,
 ) {
     companion object {
         /** 午夜墨染：对齐 baseThemes.ts DEFAULT_THEME（zinc-950 底 / zinc-100 字 / zinc-500 次字）。 */

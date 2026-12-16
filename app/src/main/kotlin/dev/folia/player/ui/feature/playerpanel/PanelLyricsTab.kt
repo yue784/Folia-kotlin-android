@@ -46,6 +46,9 @@ import dev.folia.domain.model.LyricStyleKeys
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.domain.model.MonetBackgroundLayout
+import dev.folia.domain.model.MonetAudioStyle
+import dev.folia.domain.model.MonetChromeVisibility
+import dev.folia.domain.model.MonetPortraitStyle
 import dev.folia.domain.model.MonetKeys
 import dev.folia.domain.model.TiltColorScheme
 import dev.folia.domain.model.MonetLyricFontStyle
@@ -73,6 +76,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import dev.folia.player.ui.kit.FoliaSegmented
 import dev.folia.player.ui.kit.FoliaSlider
+import dev.folia.player.ui.kit.FoliaTextField
 import dev.folia.player.ui.kit.FoliaTextButton
 import dev.folia.player.ui.kit.FoliaToggle
 import dev.folia.player.ui.kit.foliaClickable
@@ -825,16 +829,7 @@ fun PanelLyricsTab(
             else -> Unit
         }
 
-        // ---- 歌词动效 ----
-        PanelSectionLabel("歌词动效")
-        ToggleRow(
-            label = "逐字弹跳",
-            checked = visuals.wordBounceEnabled,
-            onCheckedChange = { onSetting(MonetKeys.WORD_BOUNCE, it.toString()) },
-        )
-
         // ---- 共用排版 ----
-        Spacer(Modifier.height(FoliaSpacing.md))
         PanelSectionLabel("歌词字体")
         FoliaSegmented(
             options = MonetLyricFontStyle.entries,
@@ -854,9 +849,48 @@ fun PanelLyricsTab(
             label = "字号",
             valueText = "${(visuals.fontScale * 100).toInt()}%",
             value = visuals.fontScale,
-            range = 0.7f..1.9f,
+            range = if (style == LyricVisualStyle.MONET) 0.7f..1.5f else 0.7f..1.9f,
             onCommit = { onSetting(MonetKeys.LYRIC_FONT_SCALE, it.toString()) },
         )
+
+        if (style == LyricVisualStyle.MONET) {
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            ToggleRow(
+                label = "左右镜像",
+                checked = visuals.mirrorLayout,
+                onCheckedChange = { onSetting(MonetKeys.MIRROR_LAYOUT, it.toString()) },
+            )
+            ToggleRow(
+                label = "关键词着色",
+                checked = visuals.keywordColoringEnabled,
+                onCheckedChange = { onSetting(MonetKeys.KEYWORD_COLORING, it.toString()) },
+            )
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            Text(text = "描述胶囊", color = colors.primary, fontSize = FoliaType.row)
+            Spacer(Modifier.height(4.dp))
+            FoliaSegmented(
+                options = MonetChromeVisibility.entries,
+                selected = visuals.descriptionVisibility,
+                onSelect = { onSetting(MonetKeys.DESCRIPTION_VISIBILITY, it.key) },
+                label = { visibility ->
+                    when (visibility) {
+                        MonetChromeVisibility.AUTO -> "自动"
+                        MonetChromeVisibility.ALWAYS -> "常显"
+                        MonetChromeVisibility.HIDDEN -> "隐藏"
+                    }
+                },
+            )
+            if (visuals.descriptionVisibility != MonetChromeVisibility.HIDDEN) {
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                FoliaTextField(
+                    value = visuals.customDescription,
+                    onValueChange = { value ->
+                        onSetting(MonetKeys.CUSTOM_DESCRIPTION, value.take(MonetVisuals.CUSTOM_DESCRIPTION_MAX_LENGTH))
+                    },
+                    placeholder = "留空则显示主题名",
+                )
+            }
+        }
 
         Spacer(Modifier.height(FoliaSpacing.sm))
         ToggleRow(
@@ -898,6 +932,50 @@ fun PanelLyricsTab(
                 onSelect = { key -> onSetting(LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT, key) },
                 label = { key -> subtitlePresets.firstOrNull { it.first == key }?.second ?: key },
             )
+        }
+
+        // ---- 肖像（上游 PORTRAIT_GROUP）----
+        if (style == LyricVisualStyle.MONET) {
+            Spacer(Modifier.height(FoliaSpacing.md))
+            PanelSectionLabel("封面肖像")
+            ToggleRow(
+                label = "显示肖像",
+                checked = visuals.portraitSource != dev.folia.domain.model.MonetPortraitSource.NONE,
+                onCheckedChange = { shown ->
+                    onSetting(MonetKeys.PORTRAIT_SOURCE, if (shown) "cover" else "none")
+                },
+            )
+            if (visuals.portraitSource != dev.folia.domain.model.MonetPortraitSource.NONE) {
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                Text(text = "肖像框形", color = colors.primary, fontSize = FoliaType.row)
+                Spacer(Modifier.height(4.dp))
+                FoliaSegmented(
+                    options = MonetPortraitStyle.entries,
+                    selected = visuals.portraitStyle,
+                    onSelect = { portraitStyle -> onSetting(MonetKeys.PORTRAIT_STYLE, portraitStyle.key) },
+                    label = { portraitStyle ->
+                        when (portraitStyle) {
+                            MonetPortraitStyle.SQUARE -> "方形"
+                            MonetPortraitStyle.RECTANGULAR -> "竖版"
+                        }
+                    },
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                Text(text = "拖动挂条", color = colors.primary, fontSize = FoliaType.row)
+                Spacer(Modifier.height(4.dp))
+                FoliaSegmented(
+                    options = MonetChromeVisibility.entries,
+                    selected = visuals.portraitHangerVisibility,
+                    onSelect = { onSetting(MonetKeys.PORTRAIT_HANGER_VISIBILITY, it.key) },
+                    label = { visibility ->
+                        when (visibility) {
+                            MonetChromeVisibility.AUTO -> "自动"
+                            MonetChromeVisibility.ALWAYS -> "常显"
+                            MonetChromeVisibility.HIDDEN -> "隐藏"
+                        }
+                    },
+                )
+            }
         }
 
         // ---- 智能动感 ----
@@ -970,6 +1048,50 @@ fun PanelLyricsTab(
             checked = visuals.backgroundStreaksEnabled,
             onCheckedChange = { onSetting(MonetKeys.BACKGROUND_STREAKS, it.toString()) },
         )
+        SliderRow(
+            label = "背景模糊",
+            valueText = "${visuals.backgroundBlurPx.roundToInt()} px",
+            value = visuals.backgroundBlurPx,
+            range = 0f..60f,
+            onCommit = { onSetting(MonetKeys.BACKGROUND_BLUR, it.toString()) },
+        )
+        SliderRow(
+            label = "图片叠加",
+            valueText = "${(visuals.backgroundOverlayOpacity * 100).roundToInt()}%",
+            value = visuals.backgroundOverlayOpacity,
+            range = 0f..1f,
+            onCommit = { onSetting(MonetKeys.BACKGROUND_OVERLAY_OPACITY, it.toString()) },
+        )
+        SliderRow(
+            label = "灰度",
+            valueText = "${(visuals.backgroundGrayscale * 100).roundToInt()}%",
+            value = visuals.backgroundGrayscale,
+            range = 0f..1f,
+            onCommit = { onSetting(MonetKeys.BACKGROUND_GRAYSCALE, it.toString()) },
+        )
+        SliderRow(
+            label = "饱和度",
+            valueText = String.format("%.2f", visuals.backgroundSaturation),
+            value = visuals.backgroundSaturation,
+            range = 0f..2f,
+            onCommit = { onSetting(MonetKeys.BACKGROUND_SATURATION, it.toString()) },
+        )
+        SliderRow(
+            label = "主题洗色",
+            valueText = "${(visuals.backgroundWash * 100).roundToInt()}%",
+            value = visuals.backgroundWash,
+            range = 0f..1f,
+            onCommit = { onSetting(MonetKeys.BACKGROUND_WASH, it.toString()) },
+        )
+        if (visuals.backgroundLayout == MonetBackgroundLayout.HALF_PANE_GRADIENT) {
+            SliderRow(
+                label = "半屏偏移",
+                valueText = "${visuals.backgroundHalfPaneOffsetX.roundToInt()}%",
+                value = visuals.backgroundHalfPaneOffsetX,
+                range = -40f..40f,
+                onCommit = { onSetting(MonetKeys.BACKGROUND_HALF_PANE_OFFSET_X, it.toString()) },
+            )
+        }
 
         // 自定义背景图：不选就用当前曲目封面。选过的图会被持久授权，重启后仍能读。
         Spacer(Modifier.height(FoliaSpacing.sm))
@@ -1020,6 +1142,20 @@ fun PanelLyricsTab(
             checked = visuals.showAudioVisualization,
             onCheckedChange = { onSetting(MonetKeys.SHOW_AUDIO_VISUALIZATION, it.toString()) },
         )
+        if (visuals.showAudioVisualization) {
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            FoliaSegmented(
+                options = MonetAudioStyle.entries,
+                selected = visuals.audioStyle,
+                onSelect = { audioStyle -> onSetting(MonetKeys.AUDIO_STYLE, audioStyle.key) },
+                label = { audioStyle ->
+                    when (audioStyle) {
+                        MonetAudioStyle.BAR -> "柱状"
+                        MonetAudioStyle.LINE -> "线形"
+                    }
+                },
+            )
+        }
 
         Spacer(Modifier.height(FoliaSpacing.md))
         Row(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm)) {
@@ -1040,19 +1176,33 @@ fun PanelLyricsTab(
                     onSetting(LyricStyleKeys.PARTITA_STAGGER_MAX, "100")
                     onSetting(LyricStyleKeys.PARTITA_AVOID_OVERLAP, "false")
                     onSetting(LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT, "translation")
-                    onSetting(MonetKeys.LYRIC_FONT_STYLE, MonetLyricFontStyle.SERIF.key)
+                    onSetting(MonetKeys.LYRIC_FONT_STYLE, MonetVisuals.DEFAULT.lyricFontStyle.key)
                     onSetting(MonetKeys.LYRIC_FONT_SCALE, MonetVisuals.DEFAULT.fontScale.toString())
-                    onSetting(MonetKeys.SHOW_ROMANIZATION, "true")
-                    onSetting(MonetKeys.SHOW_TRANSLATION, "true")
-                    onSetting(MonetKeys.WORD_BOUNCE, "true")
+                    onSetting(MonetKeys.SHOW_ROMANIZATION, MonetVisuals.DEFAULT.showRomanization.toString())
+                    onSetting(MonetKeys.SHOW_TRANSLATION, MonetVisuals.DEFAULT.showTranslation.toString())
+                    onSetting(MonetKeys.MIRROR_LAYOUT, MonetVisuals.DEFAULT.mirrorLayout.toString())
+                    onSetting(MonetKeys.KEYWORD_COLORING, MonetVisuals.DEFAULT.keywordColoringEnabled.toString())
+                    onSetting(MonetKeys.DESCRIPTION_VISIBILITY, MonetVisuals.DEFAULT.descriptionVisibility.key)
+                    onSetting(MonetKeys.CUSTOM_DESCRIPTION, MonetVisuals.DEFAULT.customDescription)
+                    onSetting(MonetKeys.PORTRAIT_SOURCE, MonetVisuals.DEFAULT.portraitSource.key)
+                    onSetting(MonetKeys.PORTRAIT_STYLE, MonetVisuals.DEFAULT.portraitStyle.key)
+                    onSetting(MonetKeys.PORTRAIT_OFFSET_X, MonetVisuals.DEFAULT.portraitOffsetX.toInt().toString())
+                    onSetting(MonetKeys.PORTRAIT_HANGER_VISIBILITY, MonetVisuals.DEFAULT.portraitHangerVisibility.key)
                     onSetting(MonetKeys.BEAT_REACTIVE, "false")
                     onSetting(MonetKeys.BEAT_INTENSITY, "0")
-                    onSetting(MonetKeys.BACKGROUND_LAYOUT, "half")
+                    onSetting(MonetKeys.BACKGROUND_LAYOUT, "full")
                     onSetting(MonetKeys.BACKGROUND_IMAGE, "")
-                    onSetting(MonetKeys.BACKGROUND_DRIFT, "true")
+                    onSetting(MonetKeys.BACKGROUND_DRIFT, MonetVisuals.DEFAULT.backgroundDriftEnabled.toString())
                     onSetting(MonetKeys.BACKGROUND_DRIFT_STRENGTH, MonetVisuals.DEFAULT.backgroundDriftStrength.toString())
-                    onSetting(MonetKeys.BACKGROUND_STREAKS, "true")
-                    onSetting(MonetKeys.SHOW_AUDIO_VISUALIZATION, "true")
+                    onSetting(MonetKeys.BACKGROUND_STREAKS, MonetVisuals.DEFAULT.backgroundStreaksEnabled.toString())
+                    onSetting(MonetKeys.BACKGROUND_BLUR, MonetVisuals.DEFAULT.backgroundBlurPx.toString())
+                    onSetting(MonetKeys.BACKGROUND_OVERLAY_OPACITY, MonetVisuals.DEFAULT.backgroundOverlayOpacity.toString())
+                    onSetting(MonetKeys.BACKGROUND_HALF_PANE_OFFSET_X, MonetVisuals.DEFAULT.backgroundHalfPaneOffsetX.toString())
+                    onSetting(MonetKeys.BACKGROUND_GRAYSCALE, MonetVisuals.DEFAULT.backgroundGrayscale.toString())
+                    onSetting(MonetKeys.BACKGROUND_SATURATION, MonetVisuals.DEFAULT.backgroundSaturation.toString())
+                    onSetting(MonetKeys.BACKGROUND_WASH, MonetVisuals.DEFAULT.backgroundWash.toString())
+                    onSetting(MonetKeys.SHOW_AUDIO_VISUALIZATION, MonetVisuals.DEFAULT.showAudioVisualization.toString())
+                    onSetting(MonetKeys.AUDIO_STYLE, MonetVisuals.DEFAULT.audioStyle.key)
                     onSetting(LyricStyleKeys.TEMPERA_RENDER_SCALE, "global")
                     onSetting(LyricStyleKeys.TEMPERA_RENDER_ANTIALIAS, "global")
                     onSetting(LyricStyleKeys.TEMPERA_CAMERA_INTENSITY, "1")
