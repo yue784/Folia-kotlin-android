@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.style.LyricStyleMath
+import dev.folia.domain.lyrics.style.LyricViewport
 import dev.folia.domain.lyrics.style.SentenceSplitter
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
@@ -137,11 +138,16 @@ private fun TiltLineBlock(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val widthDp = widthPx / density.density
     val heightDp = heightPx / density.density
+    val viewport = LyricViewport(widthDp, heightDp)
     // 上游 clamp(3.125rem, 6.875vw, 5.625rem)；CSS px 与 dp 同量级，这里用 dp/sp。
-    val normalBaseSp = remember(widthDp, visuals.fontScale) {
+    // 竖屏按列宽收下限（与流光同一口径），否则 345dp 列里 50sp 的段会被迫拆成三四行；
+    // 横屏宽度富余，下限不缩，改由下面的高度预算约束最终字号。
+    val normalBaseSp = remember(widthDp, visuals.fontScale, viewport.portraitCompact) {
+        val compact = viewport.portraitCompact
+        val minSp = 3.125f * 16f * visuals.fontScale * compact
         val vw = widthDp * 0.06875f * visuals.fontScale
         val cap = 5.625f * 16f * visuals.fontScale
-        vw.coerceIn(3.125f * 16f * visuals.fontScale, cap)
+        vw.coerceIn(minSp, cap)
     }
     val normalStyle = remember(normalBaseSp, fontFamily) {
         TextStyle(
@@ -179,10 +185,16 @@ private fun TiltLineBlock(
         )
     }
 
-    // 手机适配：行数 × 行高不能超过可用高度，等比例收字号。
-    val lineCount = layout.segments.size.coerceAtLeast(1)
-    val heightCapSp = heightDp / (lineCount * 1.55f)
-    val finalSp = min(layout.fontPx, heightCapSp).coerceAtLeast(18f)
+    // 垂直预算：普通段行高 1.35em，斜体段行高 1.25em 且字符上下错开 ±fontPx/6（多占 1/3 em），
+    // 末段短句还会放大 1.18。按段累加「每 1sp 字号需要多少 sp 高度」，比旧的「段数 × 1.55」
+    // 更贴近真实占用，横屏 253dp 下不会把斜体段裁掉。
+    val heightPerSp = layout.segments.sumOf { seg ->
+        val sizeMul = if (seg.isShortLastLine) 1.18f else 1f
+        val lineMul = if (seg.isTilt) 1.25f + 1f / 3f else 1.35f
+        (sizeMul * lineMul).toDouble()
+    }.toFloat().coerceAtLeast(1f)
+    val heightCapSp = heightDp / heightPerSp
+    val finalSp = min(layout.fontPx, heightCapSp).coerceAtLeast(MIN_TILT_FONT_SP)
 
     val timings = remember(line, layout) { buildSegmentData(line, layout.segments) }
     val (normalColor, tiltColor) = remember(settings.tiltColorScheme, colors) {
@@ -503,3 +515,6 @@ private fun buildTiltLayout(
 
 private const val RESPLIT_THRESHOLD = 1.6f
 private const val SCALE_FLOOR = 0.5f
+
+/** 高度兜底的字号下限（sp）：再小就宁可让末段略挤，也要保持可读。 */
+private const val MIN_TILT_FONT_SP = 18f
