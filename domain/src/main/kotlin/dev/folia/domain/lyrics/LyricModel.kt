@@ -26,6 +26,10 @@ data class ParsedLyricLine(
     val songPart: String? = null,
     /** 副歌标记（上游 `Line.isChorus`）：songPart == "chorus"（chorusOrigin='source' 分支）。 */
     val isChorus: Boolean = false,
+    /** 用户保存的手动分词边界（上游 `Line.wordSegments`）；null / 拼接不等于 [text] 时忽略。 */
+    val wordSegments: List<String>? = null,
+    /** icu-folia 预切分词（上游 `Line.autoWordSegments`）；手动分词无效时使用。 */
+    val autoWordSegments: List<String>? = null,
 )
 
 data class ParsedLyrics(

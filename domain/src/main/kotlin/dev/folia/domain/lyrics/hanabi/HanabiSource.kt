@@ -25,6 +25,10 @@ data class HanabiLine(
     val isChorus: Boolean = false,
     /** 用户/解析器给的段落编号（上游 `Line.blockIndex`）。 */
     val blockIndex: Int? = null,
+    /** 用户保存的手动分词（上游 `Line.wordSegments`）。 */
+    val wordSegments: List<String>? = null,
+    /** icu-folia 预切分词（上游 `Line.autoWordSegments`）。 */
+    val autoWordSegments: List<String>? = null,
 ) {
     /** 视觉结束时刻（上游 `getLineRenderEndTime`）。 */
     val renderEnd: Double get() = LyricGraphemeTiming.buildLineRenderHints(
@@ -41,6 +45,8 @@ fun ParsedLyricLine.toHanabiLine(): HanabiLine = HanabiLine(
     words = words.map { HanabiWord(it.text, it.startMs / 1000.0, it.endMs / 1000.0) },
     songPart = songPart,
     isChorus = isChorus,
+    wordSegments = wordSegments,
+    autoWordSegments = autoWordSegments,
 )
 
 fun List<ParsedLyricLine>.toHanabiLines(): List<HanabiLine> = map { it.toHanabiLine() }

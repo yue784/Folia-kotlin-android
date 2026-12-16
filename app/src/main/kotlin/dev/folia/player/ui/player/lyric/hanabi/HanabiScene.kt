@@ -6,6 +6,7 @@ import dev.folia.domain.lyrics.hanabi.BurstKind
 import dev.folia.domain.lyrics.hanabi.BurstSpec
 import dev.folia.domain.lyrics.hanabi.HanabiCatalog
 import dev.folia.domain.lyrics.hanabi.HanabiColor
+import dev.folia.domain.lyrics.hanabi.HanabiQuality
 import dev.folia.domain.lyrics.hanabi.HanabiRenderQuality
 import dev.folia.domain.lyrics.hanabi.HanabiEase
 import dev.folia.domain.lyrics.hanabi.HanabiLine
@@ -65,7 +66,12 @@ class HanabiScene private constructor(
     private val sparkAmount: Double,
     /** 拼贴纹理的像素密度（上游 createCollageTextureCache 的 resolution）。 */
     private val collageScale: Double = 2.0,
+    /** 画质档（上游 tuning.renderQuality）：只影响烟花辉光的分辨率/级数与环境粒子数量。 */
+    private val renderQuality: HanabiRenderQuality = HanabiRenderQuality.FULL,
 ) {
+
+    /** 烟花辉光的画质参数（上游 hanabiTuning.ts 的 resolveHanabiGlowQuality）：满画质跟渲染分辨率。 */
+    private val glowQuality = HanabiQuality.resolveGlowQuality(width, height, 1.0, renderQuality)
 
     private class BuiltShot(
         val shot: HanabiSceneShot,
@@ -131,18 +137,16 @@ class HanabiScene private constructor(
                 unitCollage?.drawBack(time, stage.rise, batch, stage.sceneMatrix, collageTextures)
             }
 
-            // 烟花层从场景里单独拎出来：先画进离屏，跑一遍「热芯 + 宽光晕」的辉光，再加色贴回。
-            // 上游每个镜头的烟花层各挂一个 bloom（mg/glow.ts）；这里整单元一个全屏层，
-            // 层序与上游一致（烟花在所有字与装饰件之下）。
-            var glowFbo = 0
+            // 烟花层：上游每个镜头的烟花层各挂一个 bloom（mg/glow.ts），滤镜跟着该镜头烟花层的
+            // 包围盒走、各自独立提取 / 降采样 / 合成。这里按镜头分别跑一遍离屏辉光链（与上游每镜头
+            // filter 同构，不同镜头的烟花不会互相串光），画质档决定离屏分辨率与降采样级数；
+            // 层序仍是烟花在所有字与装饰件之下。
             val glowLayer = if (graphicsEnabled && glowAmount > 0.01) glowOrCreate() else null
+            var sceneFbo = 0
             if (glowLayer != null) {
-                glowLayer.ensureSize(width.toInt(), height.toInt())
                 val bound = IntArray(1)
                 GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, bound, 0)
-                glowFbo = bound[0]
-                batch.flushNow()
-                glowLayer.begin()
+                sceneFbo = bound[0]
             }
             for (item in shots) {
                 val visible = time >= item.lifeStart && time <= item.lifeEnd
@@ -155,23 +159,30 @@ class HanabiScene private constructor(
                         amount = sparkAmount, maxParticles = SHOT_PARTICLES,
                     )
                 }
-                item.fireworks?.draw(time, item.bursts, item.launches, batch, stage.shot(item))
-            }
-            if (glowLayer != null) {
-                batch.flushNow()
-                val glowTexture = glowLayer.end(GLOW_THRESHOLD, GLOW_KNEE)
-                // 走 combine（原图 + 辉光 + 峰值压缩 + 预乘叠回），与上游 `mg/glow.ts` 挂 filter 的
-                // 结果等价：烟花层的原图与光晕在**同一次**合成里处理，超过 1 的亮部按最大通道整体缩回，
-                // 只让一小部分转白。之前这里用纯加色叠回，亮部全被硬截断成白块——颜色层次没了，
-                // 看起来就是「白花花的卡通光斑」。
-                glowLayer.composite(
-                    glowTexture,
-                    strength = GLOW_STRENGTH * glowAmount,
-                    tint = GLOW_TINT,
-                    frameBuffer = glowFbo,
-                    opaqueSource = true,
-                )
-                batch.blend(false)
+                val hasFireworks = item.bursts.isNotEmpty() || item.launches.isNotEmpty()
+                if (glowLayer != null && hasFireworks) {
+                    batch.flushNow()
+                    glowLayer.ensureSize(width.toInt(), height.toInt(), glowQuality.scale)
+                    glowLayer.begin()
+                    item.fireworks?.draw(time, item.bursts, item.launches, batch, stage.shot(item))
+                    batch.flushNow()
+                    val glowTexture = glowLayer.end(GLOW_THRESHOLD, GLOW_KNEE)
+                    // 走 combine（原图 + 辉光 + 峰值压缩 + 预乘叠回），与上游 `mg/glow.ts` 挂 filter 的
+                    // 结果等价：烟花层的原图与光晕在**同一次**合成里处理，超过 1 的亮部按最大通道整体缩回，
+                    // 只让一小部分转白。降档时辉光层画小了，这里按场景帧缓冲的尺寸铺满回去。
+                    glowLayer.composite(
+                        glowTexture,
+                        strength = GLOW_STRENGTH * glowAmount,
+                        tint = GLOW_TINT,
+                        frameBuffer = sceneFbo,
+                        opaqueSource = true,
+                        destWidth = width.toInt(),
+                        destHeight = height.toInt(),
+                    )
+                    batch.blend(false)
+                } else {
+                    item.fireworks?.draw(time, item.bursts, item.launches, batch, stage.shot(item))
+                }
             }
 
             for (item in shots) {
@@ -189,10 +200,10 @@ class HanabiScene private constructor(
         }
     }
 
-    /** 烟花层的辉光（GL 线程懒建；整段共用一份）。 */
+    /** 烟花层的辉光（GL 线程懒建；整段复用同一套目标，但每个镜头各跑一遍独立辉光链）。 */
     private fun glowOrCreate(): HanabiBloom {
         glow?.let { return it }
-        val created = HanabiBloom()
+        val created = HanabiBloom(HanabiQuality.glowLevels(glowQuality.levelDrop))
         glow = created
         return created
     }
@@ -479,6 +490,7 @@ class HanabiScene private constructor(
             typeface: android.graphics.Typeface? = null,
             density: Float = 2f,
             layout: HanabiLayoutProfile? = null,
+            icons: List<String> = emptyList(),
         ): HanabiScene {
             val paragraph = program.paragraphs.getOrNull(index) ?: return empty(width, height)
             val seed = "${program.seed}:${paragraph.id}"
@@ -522,6 +534,7 @@ class HanabiScene private constructor(
                 typeface,
                 density,
                 layout,
+                icons,
             )
         }
 
@@ -550,6 +563,7 @@ class HanabiScene private constructor(
             typeface: android.graphics.Typeface? = null,
             density: Float = 2f,
             layout: HanabiLayoutProfile? = null,
+            icons: List<String> = emptyList(),
         ): HanabiScene {
             // 横竖屏布局档位：不显式给时按视口宽高自判（竖屏档恒等上游，横屏档只收宽屏敏感参数）。
             val profile = layout ?: HanabiLayoutProfile.resolve(width.toInt(), height.toInt())
@@ -640,10 +654,7 @@ class HanabiScene private constructor(
                     palette = paletteOf(lead.profile),
                     startTime = startTime,
                     endTime = endTime,
-                    densityIn = min(2.0, tuning.ambient) * when (tuning.renderQuality) {
-                        HanabiRenderQuality.FULL, HanabiRenderQuality.BALANCED -> 1.0
-                        HanabiRenderQuality.LOW -> 0.6
-                    },
+                    densityIn = min(2.0, tuning.ambient) * HanabiQuality.ambientScale(tuning.renderQuality),
                     distantBursts = distantRateOf(shots),
                     unit = unit,
                 )
@@ -751,6 +762,7 @@ class HanabiScene private constructor(
                             amount = min(2.0, tuning.collage),
                             previous = previousRecipe,
                             opening = if (index == 0 && shot.isBridge) opening else null,
+                            icons = icons,
                         ),
                     )
                 } else {
@@ -796,6 +808,7 @@ class HanabiScene private constructor(
                 glowAmount = min(2.0, tuning.glow),
                 sparkAmount = min(2.0, max(0.0, tuning.sparkAmount)),
                 collageScale = min(2.0, max(1.0, density.toDouble())),
+                renderQuality = tuning.renderQuality,
             )
         }
 

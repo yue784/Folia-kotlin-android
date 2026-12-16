@@ -23,7 +23,7 @@ import kotlin.math.max
  * 降采样链 `downs[0..4]` 保持降采样结果纯净；上采样写到独立的 `ups` 链，
  * 每级 `up + same*spread`，最后一次的 `ups[0]`（1/2 分辨率）就是最终辉光。
  */
-class HanabiBloom {
+class HanabiBloom(private val levels: Int = LEVELS) {
 
     private var base: GlRenderTarget? = null
     private val downs = ArrayList<GlRenderTarget>(LEVELS)
@@ -40,15 +40,21 @@ class HanabiBloom {
     /** 场景要画进去的那张全屏目标；段落模糊切换 FBO 之后要重新绑定它。 */
     val sceneTarget: GlRenderTarget? get() = base
 
-    fun ensureSize(w: Int, h: Int) {
-        val safeW = max(1, w)
-        val safeH = max(1, h)
+    /**
+     * 分配或复用的辉光目标。
+     *
+     * @param scale 目标相对全屏的倍率（画质档降档时 < 1：烟花层按更低分辨率离屏，辉光链也跟着变小）
+     */
+    fun ensureSize(w: Int, h: Int, scale: Double = 1.0) {
+        val factor = if (scale.isFinite() && scale > 0.0) scale else 1.0
+        val safeW = max(1, Math.round(w * factor).toInt())
+        val safeH = max(1, Math.round(h * factor).toInt())
         if (base != null && width == safeW && height == safeH) return
         releaseTargets()
         base = GlRenderTarget(safeW, safeH, GLES30.GL_RGBA8, GLES20.GL_UNSIGNED_BYTE)
         var lw = safeW
         var lh = safeH
-        repeat(LEVELS) {
+        repeat(max(1, levels)) {
             lw = max(1, lw / 2)
             lh = max(1, lh / 2)
             downs += GlRenderTarget(lw, lh, GLES30.GL_RGBA8, GLES20.GL_UNSIGNED_BYTE)
@@ -148,10 +154,13 @@ class HanabiBloom {
         tint: FloatArray = floatArrayOf(1f, 1f, 1f),
         frameBuffer: Int = 0,
         opaqueSource: Boolean = true,
+        destWidth: Int = -1,
+        destHeight: Int = -1,
     ) {
         val target = base ?: return
         if (frameBuffer == 0) GlRenderTarget.unbind() else GlRenderTarget.bindFramebuffer(frameBuffer)
-        GLES20.glViewport(0, 0, target.width, target.height)
+        // 画质档把辉光层画小了，合成时要按目标帧缓冲的尺寸铺满（线性采样放大回原尺寸）。
+        GLES20.glViewport(0, 0, if (destWidth > 0) destWidth else target.width, if (destHeight > 0) destHeight else target.height)
         if (opaqueSource) {
             // 全屏层：一次采样 base + glow，走上游的预乘 + 峰值压缩；结果带 alpha，用
             // 预乘混合（ONE, ONE_MINUS_SRC_ALPHA）叠回屏幕上的天空。

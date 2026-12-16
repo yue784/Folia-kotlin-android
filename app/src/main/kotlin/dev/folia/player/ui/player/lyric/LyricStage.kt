@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.hanabi.HanabiRenderQuality
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
@@ -78,6 +79,10 @@ fun LyricStage(
     drumHits: TemperaDrumHits? = null,
     /** 主题字重（调谐用来解析像素横幅的加粗/收细；null 走上游默认 500）。 */
     fontWeight: Int? = null,
+    /** 主题 lyricsIcons（花火拼贴图标贴纸 / 片尾图标）。 */
+    lyricsIcons: List<String> = emptyList(),
+    /** 花火画质档（上游 tuning.renderQuality）；null = 跟随性能模式（精简装饰档用 balanced）。 */
+    renderQuality: HanabiRenderQuality? = null,
     /** 播放页背景透明（调谐着色器的 `uStyle.w`：纸色是否让开给壁纸）。 */
     transparentBackground: Boolean = false,
     modifier: Modifier = Modifier,
@@ -169,6 +174,13 @@ fun LyricStage(
                         wordColors = wordColors,
                         intensity = intensity,
                         fontWeight = fontWeight,
+                        lyricsIcons = lyricsIcons,
+                        renderQuality = renderQuality
+                            ?: if (dev.folia.player.ui.theme.LocalPerformanceMode.current) {
+                                HanabiRenderQuality.BALANCED
+                            } else {
+                                HanabiRenderQuality.FULL
+                            },
                     )
 
                     LyricVisualStyle.SONNET -> SonnetLyrics(

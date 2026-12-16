@@ -4,10 +4,12 @@ import java.text.BreakIterator
 import java.util.Locale
 
 /**
- * 上游 `utils/lyrics/wordSegmentation.ts` 的 `segmentLyricWords` 自动分词部分。
+ * 上游 `utils/lyrics/wordSegmentation.ts` 的 Kotlin 移植。
  *
- * 上游优先级是「用户保存的分词 → icu-folia 预切 → `Intl.Segmenter` 词粒度」；本端模型
- * （`HanabiLine` / `ParsedLyricLine`）没有保存分词与 icu-folia 预切字段，直接走自动分词。
+ * 上游优先级是「用户保存的分词 → icu-folia 预切 → `Intl.Segmenter` 词粒度」；本端
+ * [HanabiLine] / `ParsedLyricLine` 现在带上了 `wordSegments` 与 `autoWordSegments`，
+ * [segmentLyricWords] 按同样优先级取用，失效的旧分词（拼不回原文）自动忽略。
+ *
  * 安卓上的 `BreakIterator.getWordInstance(SIMPLIFIED_CHINESE)` 与浏览器 `Intl.Segmenter` 同为
  * ICU 词典分词；桌面 JVM 没有中文词典时退回确定性启发式（只在单测环境生效）。
  */
@@ -192,6 +194,61 @@ object HanabiWordSegmentation {
         return segmentHeuristic(text)
     }
 
-    /** 一行歌词的词切分（上游 `segmentLyricWords(line)`）。 */
-    fun segmentLyricWords(line: HanabiLine): List<Segment> = segmentTextWords(line.text)
+    /** 上游 `segmentsFromBoundaries`：把裸边界拼回带偏移与 isWordLike 的分段。 */
+    fun segmentsFromBoundaries(boundaries: List<String>): List<Segment> {
+        var cursor = 0
+        return boundaries.map { text ->
+            val part = Segment(text, cursor, isWordLikeText(text))
+            cursor += text.length
+            part
+        }
+    }
+
+    /** 上游 `isValidWordSegmentation`：边界拼回去必须与原文逐字符一致，否则视为过期数据忽略。 */
+    fun isValidWordSegmentation(text: String, boundaries: List<String>?): Boolean =
+        !boundaries.isNullOrEmpty() && boundaries.joinToString("") == text
+
+    /**
+     * 上游 `splitEdgeWhitespace`：把保存的分词边界两端的空白拆成独立段，
+     * 让下游拿到的形状与 `Intl.Segmenter` 一致（空白自成一段）。段内空白与标点保持原样。
+     */
+    fun splitEdgeWhitespace(boundaries: List<String>): List<String> {
+        val out = ArrayList<String>(boundaries.size + 4)
+        for (boundary in boundaries) {
+            var leadEnd = 0
+            while (leadEnd < boundary.length) {
+                val cp = boundary.codePointAt(leadEnd)
+                if (!isJsWhitespace(cp)) break
+                leadEnd += Character.charCount(cp)
+            }
+            var trailStart = boundary.length
+            while (trailStart > leadEnd) {
+                val cp = boundary.codePointBefore(trailStart)
+                if (!isJsWhitespace(cp)) break
+                trailStart -= Character.charCount(cp)
+            }
+            if (leadEnd >= trailStart) {
+                // 整段都是空白：保持原样（空串直接丢弃，与上游 filter(Boolean) 一致）。
+                if (boundary.isNotEmpty()) out += boundary
+                continue
+            }
+            if (leadEnd > 0) out += boundary.substring(0, leadEnd)
+            out += boundary.substring(leadEnd, trailStart)
+            if (trailStart < boundary.length) out += boundary.substring(trailStart)
+        }
+        return out
+    }
+
+    /** 一行歌词的词切分（上游 `segmentLyricWords(line)`）：手动分词 → icu-folia 预切 → 自动分词。 */
+    fun segmentLyricWords(line: HanabiLine): List<Segment> {
+        val manual = line.wordSegments
+        if (manual != null && isValidWordSegmentation(line.text, manual)) {
+            return segmentsFromBoundaries(splitEdgeWhitespace(manual))
+        }
+        val auto = line.autoWordSegments
+        if (auto != null && isValidWordSegmentation(line.text, auto)) {
+            return segmentsFromBoundaries(auto)
+        }
+        return segmentTextWords(line.text)
+    }
 }

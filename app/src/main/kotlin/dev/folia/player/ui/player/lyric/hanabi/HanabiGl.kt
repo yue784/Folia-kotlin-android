@@ -223,6 +223,36 @@ class HanabiBatch(private val maxQuads: Int = 4096) {
         emitQuad(textureId, xs, ys, u0, v0, u1, v1, r, g, b, a)
     }
 
+    /**
+     * 带纹理的凸多边形（扇形三角化，顶点各带 UV）。
+     *
+     * wipe 的多边形蒙版把字格裁成非矩形凸多边形，普通 [quadPoints] 画不出来；
+     * 这里按顶点保留 UV，字形不会被拉伸。
+     */
+    fun texturedPoly(
+        textureId: Int,
+        xs: DoubleArray,
+        ys: DoubleArray,
+        us: FloatArray,
+        vs: FloatArray,
+        r: Float,
+        g: Float,
+        b: Float,
+        a: Float,
+    ) {
+        val n = xs.size
+        if (n < 3 || a <= 0.002f) return
+        if (textureId != texture) {
+            flush()
+            texture = textureId
+        }
+        for (i in 1 until n - 1) {
+            push(xs[0], ys[0], us[0], vs[0], r, g, b, a)
+            push(xs[i], ys[i], us[i], vs[i], r, g, b, a)
+            push(xs[i + 1], ys[i + 1], us[i + 1], vs[i + 1], r, g, b, a)
+        }
+    }
+
     /** 纯色三角形（色块、装饰件的多边形）。 */
     fun triangle(
         x0: Double, y0: Double,
