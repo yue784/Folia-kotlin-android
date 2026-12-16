@@ -85,7 +85,7 @@ class MonetDriftTest {
     @Test
     fun `调参模型默认值与上游一致`() {
         val v = MonetVisuals.DEFAULT
-        assertEquals(MonetBackgroundLayout.HALF_PANE_GRADIENT, v.backgroundLayout)
+        assertEquals(MonetBackgroundLayout.FULL_OVERLAY, v.backgroundLayout)
         assertTrue(v.backgroundDriftEnabled)
         assertEquals(0.5f, v.backgroundDriftStrength, 1e-6f)
         assertTrue(v.backgroundStreaksEnabled)

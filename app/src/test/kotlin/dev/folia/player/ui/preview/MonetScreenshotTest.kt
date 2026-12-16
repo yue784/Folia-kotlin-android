@@ -9,22 +9,21 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.folia.domain.lyrics.LyricAssembler
-import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.FoliaTheme as DomainFoliaTheme
+import dev.folia.domain.model.MonetPortraitStyle
+import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.TimedLine
 import dev.folia.player.ui.player.monet.MonetBackdrop
-import dev.folia.player.ui.player.monet.MonetCoverCard
-import dev.folia.player.ui.player.monet.MonetLyricsRail
+import dev.folia.player.ui.player.monet.MonetPoster
 import dev.folia.player.ui.theme.FoliaColors
 import org.junit.Rule
 import org.junit.Test
@@ -35,8 +34,8 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
 /**
- * 莫奈播放页出图：背景（对角分割 + 取色渐变 + 漂移）+ 歌词轨（逐字 + 双行副字幕）。
- * 只为肉眼验收视觉，不参与发布。
+ * 莫奈海报出图（上游 VisualizerMonet 版式）：背景 + 头部 + 歌词轨 + 描述胶囊 +
+ * 肖像列（仅宽度 ≥768dp，即横屏显示）+ 底部音频条。
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -46,10 +45,14 @@ class MonetScreenshotTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private fun render(name: String, content: @Composable () -> Unit) {
+    private fun render(name: String, advanceMs: Long = 4200, content: @Composable () -> Unit) {
         compose.mainClock.autoAdvance = false
         compose.setContent(content)
-        compose.mainClock.advanceTimeBy(1200)
+        var remaining = advanceMs
+        while (remaining > 0) {
+            compose.mainClock.advanceTimeByFrame()
+            remaining -= 16
+        }
         val view = compose.activity.window.decorView
         val bitmap = Bitmap.createBitmap(
             view.width.coerceAtLeast(1),
@@ -61,7 +64,6 @@ class MonetScreenshotTest {
         File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    /** 造一张「封面」：暖冷对角渐变 + 几块色斑，接近真实专辑图的观感。 */
     private fun syntheticCover(w: Int = 1024, h: Int = 1024): Bitmap {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
@@ -100,79 +102,72 @@ class MonetScreenshotTest {
         return ParsedLyrics(lines = lines, isWordByWord = true)
     }
 
-    @Test
-    fun monetPlayerMock() = render("monet-player") {
-        val colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT)
+    @Composable
+    private fun PosterStage(
+        positionMs: Long,
+        colors: FoliaColors,
+        visuals: MonetVisuals = MonetVisuals.DEFAULT,
+        cover: Bitmap = syntheticCover(),
+    ) {
+        val clock = remember { mutableLongStateOf(positionMs) }
         Box(Modifier.fillMaxSize().background(colors.background)) {
             MonetBackdrop(
-                cover = syntheticCover().asImageBitmap(),
+                cover = cover.asImageBitmap(),
                 colors = colors,
+                visuals = visuals,
                 modifier = Modifier.fillMaxSize(),
             )
-            MonetLyricsRail(
+            MonetPoster(
                 lyrics = sampleLyrics(),
-                // 第 2 行第 5 个字刚唱到 250ms：pulse 落在 sin 弧的峰顶，
-                // 正好能验「整字点亮 + 弹起」，而不是一道扫过去的亮暗边界。
-                positionMs = 5_250,
-                playing = false,
-                colors = colors,
+                clock = clock,
                 title = "手写的从前",
                 artist = "周杰伦",
+                album = "哎呦，不错哦",
+                themeName = "午夜墨染",
+                themeDescription = null,
+                colors = colors,
+                visuals = visuals,
+                fontStyle = DomainFoliaTheme.MIDNIGHT.fontStyle,
+                fontWeight = null,
+                animationIntensity = AnimationIntensity.NORMAL,
+                lyricsIcons = listOf("Sparkles", "Music", "Star"),
+                cover = cover.asImageBitmap(),
+                coverKey = "mock-cover",
+                wordColors = emptyList(),
+                frames = null,
+                onSeek = {},
+                onPortraitOffsetChange = {},
                 modifier = Modifier.fillMaxSize(),
             )
         }
     }
 
-    /** 跳动峰值：第 2 行第 6 个字（“的”）刚唱到 210ms，sin 弧到顶，验它确实抬高、放大。 */
     @Test
-    fun monetPlayerBounce() = render("monet-player-bounce") {
-        val colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT)
-        Box(Modifier.fillMaxSize().background(colors.background)) {
-            MonetBackdrop(
-                cover = syntheticCover().asImageBitmap(),
-                colors = colors,
-                modifier = Modifier.fillMaxSize(),
-            )
-            MonetLyricsRail(
-                lyrics = sampleLyrics(),
-                positionMs = 5_710,
-                playing = false,
-                colors = colors,
-                title = "手写的从前",
-                artist = "周杰伦",
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+    fun monetPlayerMock() = render("monet-player") {
+        PosterStage(positionMs = 5_250, colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT))
+    }
+
+    @Test
+    fun monetPlayerLight() = render("monet-player-light") {
+        PosterStage(positionMs = 5_250, colors = FoliaColors.from(DomainFoliaTheme.DAYLIGHT))
     }
 
     @Test
     @Config(qualifiers = "w852dp-h393dp-xxhdpi")
     fun monetPlayerLandscape() = render("monet-player-landscape") {
-        val colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT)
-        val cover = syntheticCover().asImageBitmap()
-        Box(Modifier.fillMaxSize().background(colors.background)) {
-            MonetBackdrop(
-                cover = cover,
-                colors = colors,
-                modifier = Modifier.fillMaxSize(),
-            )
-            MonetLyricsRail(
-                lyrics = sampleLyrics(),
-                positionMs = 5_250,
-                playing = false,
-                colors = colors,
-                title = "手写的从前",
-                artist = "周杰伦",
-                modifier = Modifier.fillMaxSize(),
-            )
-            MonetCoverCard(
-                cover = cover,
-                placeholder = colors.coverPlaceholder,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 64.dp)
-                    .size(width = 264.dp, height = 306.dp),
-            )
-        }
+        PosterStage(positionMs = 5_250, colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT))
+    }
+
+    @Test
+    @Config(qualifiers = "w852dp-h393dp-xxhdpi")
+    fun monetPlayerLandscapeMirrored() = render("monet-player-landscape-mirrored") {
+        PosterStage(
+            positionMs = 5_250,
+            colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT),
+            visuals = MonetVisuals.DEFAULT.copy(
+                mirrorLayout = true,
+                portraitStyle = MonetPortraitStyle.RECTANGULAR,
+            ),
+        )
     }
 }
