@@ -15,6 +15,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.beatfx.BeatEffectIds
+import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.domain.lyrics.hanabi.HanabiRenderQuality
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.FontStyle as FoliaFontStyle
@@ -97,6 +99,8 @@ fun LyricStage(
     coverImage: ImageBitmap? = null,
     /** 莫奈肖像拖动位置写回（-150..0）。 */
     onPortraitOffsetChange: (Float) -> Unit = {},
+    /** 智能动感设置：各样式按效果 id 取自己的强度（0..2）。 */
+    smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
     modifier: Modifier = Modifier,
 ) {
     val clock = rememberLyricClock(positionMs, playing)
@@ -193,16 +197,21 @@ fun LyricStage(
                         next = nextSong,
                         beatsMs = beatsMs,
                         downbeatsMs = downbeatsMs,
+                        beatBurstsStrength = smartBeat.strengthOf(BeatEffectIds.HANABI_BEAT_BURSTS),
+                        beatPulseStrength = smartBeat.strengthOf(BeatEffectIds.HANABI_BEAT_PULSE),
                         wordColors = wordColors,
                         intensity = intensity,
                         fontWeight = fontWeight,
                         lyricsIcons = lyricsIcons,
                         renderQuality = renderQuality
+                            ?: styleSettings.hanabiRenderQuality
+                                .let { key -> HanabiRenderQuality.entries.firstOrNull { it.key == key } }
                             ?: if (dev.folia.player.ui.theme.LocalPerformanceMode.current) {
                                 HanabiRenderQuality.BALANCED
                             } else {
                                 HanabiRenderQuality.FULL
                             },
+                        styleSettings = styleSettings,
                     )
 
                     LyricVisualStyle.SONNET -> SonnetLyrics(
@@ -215,6 +224,9 @@ fun LyricStage(
                         settings = styleSettings,
                         songKey = songKey,
                         intensity = intensity,
+                        beatsMs = beatsMs,
+                        downbeatsMs = downbeatsMs,
+                        beatStrength = smartBeat.strengthOf(BeatEffectIds.SONNET_LENS_TEAR),
                     )
 
                     LyricVisualStyle.TEMPERA -> TemperaLyrics(
@@ -237,6 +249,7 @@ fun LyricStage(
                         albumId = albumId,
                         loadCover = loadCover,
                         drumHits = drumHits,
+                        beatStrength = smartBeat.strengthOf(BeatEffectIds.TEMPERA_INK_FLASH),
                     )
 
                     LyricVisualStyle.DIORAMA -> DioramaLyrics(
@@ -254,6 +267,7 @@ fun LyricStage(
                         downbeatsMs = downbeatsMs,
                         durationMs = durationMs,
                         realtime = realtime,
+                        beatStrength = smartBeat.strengthOf(BeatEffectIds.DIORAMA_RIPPLE),
                     )
 
                     LyricVisualStyle.TUNE -> TuneLyrics(
@@ -271,6 +285,7 @@ fun LyricStage(
                         beatsMs = beatsMs,
                         downbeatsMs = downbeatsMs,
                         realtime = realtime,
+                        beatStrength = smartBeat.strengthOf(BeatEffectIds.TUNE_ACTOR_BEAT),
                     )
 
                     else -> LumiereLyrics(
@@ -443,6 +458,10 @@ fun LyricStage(
                         fontFamily = fontFamily,
                         wordColors = wordColors,
                         title = title,
+                        coverImage = coverImage,
+                        coverUrl = coverUrl,
+                        songKey = songKey,
+                        tuning = styleSettings.toCappellaTuning(),
                     )
                 }
 
@@ -481,6 +500,8 @@ fun LyricStage(
                         colors = colors,
                         fontFamily = fontFamily,
                         wordColors = wordColors,
+                        beatStrength = smartBeat.strengthOf(BeatEffectIds.PENDOLO_DRUMHEAD),
+                        drumHits = drumHits,
                     )
                 }
 

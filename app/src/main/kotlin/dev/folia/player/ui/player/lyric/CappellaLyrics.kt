@@ -1,6 +1,8 @@
 package dev.folia.player.ui.player.lyric
 
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -34,11 +36,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -49,47 +55,48 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.cappella.CappellaAvatarSource
+import dev.folia.domain.lyrics.cappella.CappellaMath
+import dev.folia.domain.lyrics.cappella.CappellaPackImage
+import dev.folia.domain.lyrics.cappella.CappellaTuning
 import dev.folia.domain.lyrics.style.LyricViewport
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.WordColor
+import dev.folia.player.ui.player.lyric.cappella.CappellaBuiltinAssets
+import dev.folia.player.ui.player.lyric.cappella.CappellaImageRef
+import dev.folia.player.ui.player.lyric.cappella.CappellaImageStore
+import dev.folia.player.ui.player.lyric.cappella.rememberCappellaImage
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * 群唱（上游 `cappella/`）。
  *
  * 歌词被编排成一条**确定性**的聊天流（`cappellaMessages.ts`）：
- *  - 首条是曲名消息，恒在右上（头像索引 8，`side: 'right'`，`cappellaMessages.ts:44-50`），
- *    字号用 `baseFontSize`、内边距用 inactive 档（`CappellaMessageRow.tsx:53-59`）；
+ *  - 首条是曲名消息，恒在右上（头像索引 8，`side: 'right'`）；
  *  - 每行一条歌词，左右侧由 `sideSequence` 轮转，按 FNV-1a 以 `sideFlipChance` 翻面，
- *    每 `forceRightEveryLines` 行强制右侧并把序列游标复位（`cappellaMessages.ts:95-105,186-188`）；
- *  - 短句（去空白后 ≤12 字）有 `shortLineCarryChance` 的概率**沿用上一条的发送者**，
- *    侧别与头像都不变（`cappellaMessages.ts:96-99`）；
- *  - 间奏 `......` 在上游会换成表情图；本端没有表情图资源，等价于
- *    `showEmoMessages=false` 的分支，仍然渲染成普通气泡（`cappellaMessages.ts:52,142-151`）。
+ *    每 `forceRightEveryLines` 行强制右侧并把序列游标复位；
+ *  - 短句（去空白后 ≤12 字）有 `shortLineCarryChance` 的概率沿用上一条的发送者；
+ *  - 间奏 `......` 在开启表情消息时换成表情图；普通行尾按概率追加「表情回应」
+ *    （`randomEmoChance` / `minLinesBetweenRandomEmos` / `maxRandomEmoRatio`），
+ *    同一首歌每次渲染结果一致；
+ *  - 头像来源：封面 3×3 网格裁切（默认）/ 内置头像图集 / 主题渐变 / 自定义头像包；
+ *    表情包同理支持内置 9 张与自定义导入。
  *
- * 视口（`VisualizerCappella.tsx:173-174`）：容器 `items-start justify-center`，即**顶对齐**；
- * 内列 `max-w-4xl`（896）+ `gap-3`（12）。上游底部 `pb-36` 是给字幕层让位，
- * 本端由 [LyricStage] 的 `bottomPad` 承担，这里只按内容区高度取窗口。
- * 可见条数从最新往回累加估算高度，至少留 2 条、最多 20 条（`cappellaMessageLayout.ts:94-123`）。
- *
- * 气泡（`CappellaMessageRow.tsx:219-327` + `cappellaIntensity.ts`）：
- *  - 行宽上限 68%（≥640 宽）/78%，气泡宽度上限 `maxTextWidth + paddingX*2 + 2`；
- *  - 圆角 24，指向侧的下角收成 6（`rounded-3xl` + `rounded-br-md`/`rounded-bl-md`）；
- *  - active 字号 ×1.34、内边距 20×16、高 64、scale 1.12（以底边为原点，向上溢出）；
- *    非 active 字号 ×0.94、内边距 16×12、高 44；已唱 opacity 0.82、scale 0.92；
- *  - 右侧底色 `accent→primary 18%` @0.94、文字取背景色；左侧按头像索引在
- *    `secondary→accent (0.18+tone*0.62)` 之间取色；
- *  - 正文逐字淡入：每个字素的出现时刻来自词时间轴，淡入时长 = 该字素时长（≥40ms），
- *    默认 220ms（`cappellaReveal.ts:115-150`）。
+ * 逐字出现：每个字符按词时间轴算出出现时刻（`cappellaReveal.ts`），只渲染已出现的
+ * 前缀字符并按淡入时长算透明度（`ActiveCappellaText`），不再整句占位透明。
  */
 @Composable
 internal fun CappellaLyrics(
@@ -104,6 +111,10 @@ internal fun CappellaLyrics(
     fontFamily: FontFamily,
     wordColors: List<WordColor> = emptyList(),
     title: String = "",
+    coverImage: ImageBitmap? = null,
+    coverUrl: String? = null,
+    songKey: String = "",
+    tuning: CappellaTuning = CappellaTuning.DEFAULT,
 ) {
     if (lyrics == null || lyrics.lines.isEmpty()) {
         LyricWaiting(colors, widthPx)
@@ -114,6 +125,7 @@ internal fun CappellaLyrics(
     if (widthPx <= 0 || heightPx <= 0) return
 
     val density = LocalDensity.current
+    val context = LocalContext.current
     val measurer = rememberTextMeasurer(cacheSize = 96)
     val widthDp = widthPx / density.density
     val heightDp = heightPx / density.density
@@ -122,41 +134,97 @@ internal fun CappellaLyrics(
     val sequencing = remember(intensity) { cappellaSequencing(intensity) }
     val motion = remember(intensity) { cappellaMotion(intensity) }
 
-    // `VisualizerCappella.tsx:88-91`：18 * lyricsFontScale 夹在 15..26；面板宽上限 896，
+    // `VisualizerCappella.tsx`：18 * lyricsFontScale 夹在 15..26；面板宽上限 896，
     // 气泡组占 68%（≥640）/78%，再扣掉头像 40 与间距 12 后的余量（源码写死 56）。
-    // 群唱是气泡列表，字号本身不溢出，但横屏矮视口要显示更多条、竖屏窄列要压住换行高度，
-    // 都会用到字号——按统一度量的 compact 收一档，下限放到 14 保住可读。
     val baseFont = (18f * visuals.fontScale * viewport.compact).coerceIn(14f, 26f)
     val maxPanelWidth = min(widthDp - 32f, 896f).coerceAtLeast(1f)
     val bubbleGroupRatio = if (widthDp >= 640f) 0.68f else 0.78f
     val maxTextWidth = max(96f, maxPanelWidth * bubbleGroupRatio - 56f)
 
-    // —— 消息流（标题 + 每行一条）——
-    val rows = remember(lines, title, sequencing) {
-        buildCappellaRows(lines, title, sequencing)
+    val resolvedTuning = remember(tuning) { tuning.resolved() }
+    val builtinAvatars = remember {
+        CappellaBuiltinAssets.avatars(context.applicationContext)
+    }
+    val builtinEmojis = remember {
+        CappellaBuiltinAssets.emojis(context.applicationContext)
+    }
+    val emoPool = remember(resolvedTuning.emojiPackSource, resolvedTuning.customEmojiImages, builtinEmojis) {
+        if (resolvedTuning.emojiPackSource == CappellaTuning.EMOJI_SOURCE_CUSTOM &&
+            resolvedTuning.customEmojiImages.isNotEmpty()
+        ) {
+            resolvedTuning.customEmojiImages
+        } else {
+            builtinEmojis
+        }
+    }
+    val avatarSeed = songKey.takeIf { it.isNotBlank() } ?: title.ifBlank { "cappella" }
+    val hasCover = coverImage != null || !coverUrl.isNullOrBlank()
+    val renderContext = remember(resolvedTuning, avatarSeed, coverImage, hasCover, builtinAvatars, emoPool) {
+        CappellaRenderContext(
+            tuning = resolvedTuning,
+            avatarSeed = avatarSeed,
+            coverImage = coverImage,
+            hasCover = hasCover,
+            builtinAvatars = builtinAvatars,
+            emoPool = emoPool,
+        )
+    }
+
+    // —— 消息流（标题 + 歌词 / 间奏表情 / 随机回应表情）——
+    val rows = remember(lines, title, sequencing, resolvedTuning.showEmoMessages, emoPool.size) {
+        buildCappellaRows(
+            lines = lines,
+            title = title,
+            sequencing = sequencing,
+            showEmoMessages = resolvedTuning.showEmoMessages,
+            emoPoolSize = emoPool.size,
+        )
     }
 
     val textStyleFor = { font: Float ->
         TextStyle(fontFamily = fontFamily, fontSize = font.sp, lineHeight = (font * 1.45f).sp)
     }
 
-    // 可见窗口：从最新一条往回累加，`usableHeight = heightDp`（字幕的让位已由外层扣掉）。
-    // 横屏矮视口只保底 1 条，避免两三条把 253dp 撑破；正常竖屏/平板仍保底 2 条。
+    // 候选消息：标题恒在；emo 在激活时刻后出现；歌词行过行首后出现。
+    // derivedStateOf 只在候选集合变化时通知重组（每帧的 clock 读取不会触发整列表重组）。
+    val candidateIndices by remember(rows) {
+        derivedStateOf {
+            val now = clock.value
+            val lineIndex = findLineIndex(lines, now)
+            rows.mapIndexedNotNull { i, row ->
+                val visible = when (row.kind) {
+                    CappellaKind.TITLE -> true
+                    CappellaKind.EMO -> now >= row.activationStartMs
+                    CappellaKind.LYRIC -> row.lineIndex <= lineIndex
+                }
+                if (visible) i else null
+            }
+        }
+    }
+
+    // 可见窗口：从最新一条往回累加估算高度，至少留 2 条（矮横屏 1 条）、最多 20 条。
     val minVisible = if (viewport.shortLandscape) 1 else 2
-    val visible = remember(index, heightDp, baseFont, maxTextWidth, rows, motion, minVisible) {
+    val visible = remember(candidateIndices, heightDp, baseFont, maxTextWidth, rows, motion, minVisible) {
+        val now = clock.value
+        val lineIndex = index
         val usable = heightDp
         val picked = ArrayDeque<Int>()
         var acc = 0f
-        for (i in rows.indices.reversed()) {
+        for (i in candidateIndices.asReversed()) {
             val row = rows[i]
-            if (row.lineIndex > index) continue
-            val active = row.lineIndex == index && row.lineIndex >= 0
+            val active = isCappellaRowActive(row, now, lineIndex)
             val h = estimateCappellaHeight(
                 row = row,
                 isActive = active,
                 motion = motion,
                 measurer = measurer,
-                style = textStyleFor(baseFont * if (active) motion.activeFontMultiplier else motion.inactiveFontMultiplier),
+                style = textStyleFor(
+                    when {
+                        row.kind == CappellaKind.TITLE -> baseFont
+                        active -> baseFont * motion.activeFontMultiplier
+                        else -> baseFont * motion.inactiveFontMultiplier
+                    },
+                ),
                 maxTextWidth = maxTextWidth,
                 density = density.density,
             )
@@ -182,26 +250,42 @@ internal fun CappellaLyrics(
         ) {
             visible.forEach { i ->
                 val row = rows.getOrNull(i) ?: return@forEach
-                val isActive = row.lineIndex == index && row.lineIndex >= 0
-                val isPassed = row.lineIndex >= 0 && row.lineIndex < index
-                CappellaBubble(
-                    row = row,
-                    isActive = isActive,
-                    isPassed = isPassed,
-                    clock = clock,
-                    colors = colors,
-                    fontFamily = fontFamily,
-                    baseFont = baseFont,
-                    maxTextWidth = maxTextWidth,
-                    motion = motion,
-                )
+                if (row.kind == CappellaKind.EMO) {
+                    CappellaEmoRow(
+                        row = row,
+                        clock = clock,
+                        colors = colors,
+                        fontFamily = fontFamily,
+                        motion = motion,
+                        renderContext = renderContext,
+                    )
+                } else {
+                    CappellaBubbleRow(
+                        row = row,
+                        currentLineIndex = index,
+                        clock = clock,
+                        colors = colors,
+                        fontFamily = fontFamily,
+                        baseFont = baseFont,
+                        maxTextWidth = maxTextWidth,
+                        motion = motion,
+                        renderContext = renderContext,
+                    )
+                }
             }
         }
     }
 }
 
-/** 聊天流里的一行：标题（`lineIndex = -1`）或某句歌词。 */
+private enum class CappellaKind { TITLE, LYRIC, EMO }
+
+private enum class CappellaSide { LEFT, RIGHT }
+
+/** 聊天流里的一条消息：标题、某句歌词、或表情（间奏 / 随机回应）。 */
 private data class CappellaRow(
+    val key: Int,
+    val kind: CappellaKind,
+    /** 标题为 -1；歌词与表情为对应歌词行下标。 */
     val lineIndex: Int,
     val text: String,
     val side: CappellaSide,
@@ -209,12 +293,22 @@ private data class CappellaRow(
     val startMs: Long,
     val endMs: Long,
     val line: ParsedLyricLine?,
+    val emoPoolIndex: Int = -1,
+    val activationStartMs: Long = Long.MIN_VALUE,
+    val activationEndMs: Long = Long.MAX_VALUE,
 )
 
-private enum class CappellaSide { LEFT, RIGHT }
+private data class CappellaRenderContext(
+    val tuning: CappellaTuning,
+    val avatarSeed: String,
+    val coverImage: ImageBitmap?,
+    val hasCover: Boolean,
+    val builtinAvatars: List<CappellaPackImage>,
+    val emoPool: List<CappellaPackImage>,
+)
 
 /**
- * `buildCappellaMessages` 的等价实现（不含表情图分支）。
+ * `buildCappellaMessages` 的等价实现。
  *
  * 光标规则照抄源码：强制右侧后 `sideSequenceCursor = 0`；沿用发送者时游标与左侧头像都不前进。
  */
@@ -222,61 +316,188 @@ private fun buildCappellaRows(
     lines: List<ParsedLyricLine>,
     title: String,
     sequencing: CappellaSequencing,
+    showEmoMessages: Boolean,
+    emoPoolSize: Int,
 ): List<CappellaRow> {
-    val rows = ArrayList<CappellaRow>(lines.size + 1)
+    val showEmo = showEmoMessages && emoPoolSize > 0
+    val rows = ArrayList<CappellaRow>(lines.size * 2 + 1)
     if (title.isNotBlank()) {
         rows += CappellaRow(
+            key = 0,
+            kind = CappellaKind.TITLE,
             lineIndex = -1,
             text = title,
             side = CappellaSide.RIGHT,
-            avatarIndex = 8,
+            avatarIndex = CappellaMath.RIGHT_AVATAR_INDEX,
             startMs = Long.MIN_VALUE,
             endMs = Long.MIN_VALUE,
             line = null,
         )
     }
+    if (lines.isEmpty()) {
+        if (showEmo) {
+            val emoIndex = CappellaMath.pickStableEmoIndex(
+                emoPoolSize,
+                "no-lyrics",
+                title,
+                sequencing.forceRightEveryLines,
+            )
+            if (emoIndex >= 0) {
+                rows += CappellaRow(
+                    key = rows.size,
+                    kind = CappellaKind.EMO,
+                    lineIndex = 0,
+                    text = CappellaMath.INTERLUDE_TEXT,
+                    side = CappellaSide.RIGHT,
+                    avatarIndex = CappellaMath.RIGHT_AVATAR_INDEX,
+                    startMs = 0L,
+                    endMs = 0L,
+                    line = null,
+                    emoPoolIndex = emoIndex,
+                    activationStartMs = 0L,
+                    activationEndMs = 999_999L,
+                )
+            }
+        }
+        return rows
+    }
+
     var sideCursor = 0
     var leftAvatarCursor = 0
     var lastSide: CappellaSide? = null
     var lastAvatar = 0
+    var randomEmoCount = 0
+    var messagesSinceRandomEmo = Int.MAX_VALUE / 2
+    val randomEmoCap = (lines.size * sequencing.maxRandomEmoRatio).toInt()
 
     lines.forEachIndexed { i, line ->
-        val isShort = line.text.replace(Regex("\\s"), "").length <= 12
+        val nextLine = lines.getOrNull(i + 1)
+        val compactChars = line.text.replace(Regex("\\s"), "")
+        val isShort = compactChars.codePointCount(0, compactChars.length) <= CappellaMath.SHORT_LINE_CHAR_LIMIT
         val forceRight = (i + 1) % sequencing.forceRightEveryLines == 0
         val carry = !forceRight && isShort && lastSide != null &&
-            seededUnit("carry", line.startMs, i) <= sequencing.shortLineCarryChance
+            CappellaMath.seededUnit("carry", line.startMs, i) <= sequencing.shortLineCarryChance
         val base = sequencing.sideSequence[sideCursor % sequencing.sideSequence.size]
-        val flip = !forceRight && seededUnit("flip", line.startMs, i) < sequencing.sideFlipChance
+        val flip = !forceRight && CappellaMath.seededUnit("flip", line.startMs, i) < sequencing.sideFlipChance
         val resolved = if (flip) base.inverse() else base
 
         val side: CappellaSide
         val avatar: Int
         when {
-            forceRight -> { side = CappellaSide.RIGHT; avatar = 8 }
-            carry -> { side = lastSide!!; avatar = lastAvatar }
+            forceRight -> {
+                side = CappellaSide.RIGHT
+                avatar = CappellaMath.RIGHT_AVATAR_INDEX
+            }
+            carry -> {
+                side = lastSide!!
+                avatar = lastAvatar
+            }
             else -> {
                 side = resolved
-                avatar = if (resolved == CappellaSide.LEFT) leftAvatarCursor else 8
+                avatar = if (resolved == CappellaSide.LEFT) leftAvatarCursor else CappellaMath.RIGHT_AVATAR_INDEX
             }
         }
-        rows += CappellaRow(
-            lineIndex = i,
-            text = line.text,
-            side = side,
-            avatarIndex = avatar,
-            startMs = line.startMs,
-            endMs = line.endMs,
-            line = line,
-        )
+
+        val isInterlude = line.text == CappellaMath.INTERLUDE_TEXT
+        val interludeEmo = if (isInterlude && showEmo) {
+            CappellaMath.pickStableEmoIndex(emoPoolSize, "interlude", line.startMs, i)
+        } else {
+            -1
+        }
+        val renderEnd = cappellaLineRenderEndMs(line)
+        val effectiveRenderEnd = min(renderEnd, nextLine?.startMs ?: Long.MAX_VALUE)
+        if (isInterlude && interludeEmo >= 0) {
+            rows += CappellaRow(
+                key = rows.size,
+                kind = CappellaKind.EMO,
+                lineIndex = i,
+                text = line.text,
+                side = side,
+                avatarIndex = avatar,
+                startMs = line.startMs,
+                endMs = line.endMs,
+                line = line,
+                emoPoolIndex = interludeEmo,
+                activationStartMs = line.startMs,
+                activationEndMs = max(line.startMs + 120L, effectiveRenderEnd),
+            )
+        } else {
+            rows += CappellaRow(
+                key = rows.size,
+                kind = CappellaKind.LYRIC,
+                lineIndex = i,
+                text = line.text,
+                side = side,
+                avatarIndex = avatar,
+                startMs = line.startMs,
+                endMs = line.endMs,
+                line = line,
+            )
+        }
+        messagesSinceRandomEmo = (messagesSinceRandomEmo + 1).coerceAtMost(Int.MAX_VALUE / 2)
+
+        val rawDuration = (line.endMs - line.startMs).coerceAtLeast(0L)
+        val canAppendRandomEmo = !isInterlude &&
+            showEmo &&
+            sequencing.randomEmoChance > 0.0 &&
+            randomEmoCount < randomEmoCap &&
+            messagesSinceRandomEmo >= sequencing.minLinesBetweenRandomEmos &&
+            rawDuration >= 180L
+        if (canAppendRandomEmo) {
+            val score = CappellaMath.seededUnit(
+                "random-emo",
+                line.startMs,
+                line.endMs,
+                i,
+                sequencing.randomEmoChance,
+            )
+            if (score < sequencing.randomEmoChance) {
+                val sideKey = if (side == CappellaSide.RIGHT) "right" else "left"
+                val reactionImage = CappellaMath.pickStableEmoIndex(
+                    emoPoolSize,
+                    "reaction",
+                    line.startMs,
+                    line.endMs,
+                    i,
+                    sideKey,
+                )
+                if (reactionImage >= 0) {
+                    rows += CappellaRow(
+                        key = rows.size,
+                        kind = CappellaKind.EMO,
+                        lineIndex = i,
+                        text = line.text,
+                        side = side,
+                        avatarIndex = avatar,
+                        startMs = line.startMs,
+                        endMs = line.endMs,
+                        line = line,
+                        emoPoolIndex = reactionImage,
+                        activationStartMs = line.endMs,
+                        activationEndMs = max(line.endMs + 80L, effectiveRenderEnd),
+                    )
+                    randomEmoCount += 1
+                    messagesSinceRandomEmo = 0
+                }
+            }
+        }
+
         when {
-            forceRight -> { sideCursor = 0; lastSide = null; lastAvatar = 0 }
+            forceRight -> {
+                sideCursor = 0
+                lastSide = null
+                lastAvatar = 0
+            }
             !carry -> {
                 if (side == CappellaSide.LEFT) leftAvatarCursor += 1
                 sideCursor += 1
                 lastSide = side
                 lastAvatar = avatar
             }
-            else -> { lastSide = side; lastAvatar = avatar }
+            else -> {
+                lastSide = side
+                lastAvatar = avatar
+            }
         }
     }
     return rows
@@ -285,34 +506,66 @@ private fun buildCappellaRows(
 private fun CappellaSide.inverse(): CappellaSide =
     if (this == CappellaSide.LEFT) CappellaSide.RIGHT else CappellaSide.LEFT
 
-/** FNV-1a（`cappellaMessages.ts:12-19`）。逐 UTF-16 码元异或、乘 16777619。 */
-private fun fnv1a(input: String): UInt {
-    var hash = 2166136261u
-    input.forEach { ch ->
-        hash = hash xor ch.code.toUInt()
-        hash *= 16777619u
+/**
+ * `getLineRenderEndTime`（`renderHints.ts`）：行末之后还能保留多久。
+ * 时长阈值：<100ms micro（无转场）、<180ms short（快速）、其余 normal。
+ */
+private fun cappellaLineRenderEndMs(line: ParsedLyricLine): Long {
+    val raw = (line.endMs - line.startMs).coerceAtLeast(0L)
+    if (raw < 100L) return max(line.endMs, line.startMs + 67L)
+    val short = raw < 180L
+    val hold = if (short) 30L else 60L
+    val enter = if (short) {
+        (raw * 0.45).toLong().coerceIn(45L, 60L)
+    } else {
+        (max(raw, 120L) * 0.34).toLong().coerceIn(220L, 420L)
     }
-    return hash
+    val exit = if (short) {
+        (raw * 0.22).toLong().coerceIn(30L, 40L)
+    } else {
+        (max(raw, 120L) * 0.18).toLong().coerceIn(180L, 320L)
+    }
+    val lastWordEnd = line.words.lastOrNull()?.endMs ?: line.endMs
+    val linePassStart = max(lastWordEnd, line.startMs) + hold
+    val exitStart = if (short) {
+        maxOf(line.startMs + enter + 10L, linePassStart, line.endMs - exit)
+    } else {
+        maxOf(linePassStart, line.endMs - exit)
+    }
+    return max(line.endMs, exitStart + exit)
 }
 
-private fun seededUnit(vararg parts: Any): Double =
-    fnv1a(parts.joinToString("|")).toDouble() / 4294967295.0
+private fun isCappellaRowActive(row: CappellaRow, now: Long, currentLineIndex: Int): Boolean =
+    when (row.kind) {
+        CappellaKind.EMO -> now >= row.activationStartMs && now < row.activationEndMs
+        CappellaKind.LYRIC -> row.lineIndex == currentLineIndex && row.lineIndex >= 0
+        CappellaKind.TITLE -> false
+    }
+
+private fun isCappellaRowPassed(row: CappellaRow, now: Long, currentLineIndex: Int): Boolean =
+    when (row.kind) {
+        CappellaKind.EMO -> now >= row.activationEndMs
+        CappellaKind.LYRIC -> row.lineIndex >= 0 && row.lineIndex < currentLineIndex
+        CappellaKind.TITLE -> false
+    }
 
 @Composable
-private fun CappellaBubble(
+private fun CappellaBubbleRow(
     row: CappellaRow,
-    isActive: Boolean,
-    isPassed: Boolean,
+    currentLineIndex: Int,
     clock: State<Long>,
     colors: FoliaColors,
     fontFamily: FontFamily,
     baseFont: Float,
     maxTextWidth: Float,
     motion: CappellaMotion,
+    renderContext: CappellaRenderContext,
 ) {
-    val isRight = row.side == CappellaSide.RIGHT
-    val isTitle = row.lineIndex < 0
     val now = clock.value
+    val isActive = isCappellaRowActive(row, now, currentLineIndex)
+    val isPassed = isCappellaRowPassed(row, now, currentLineIndex)
+    val isRight = row.side == CappellaSide.RIGHT
+    val isTitle = row.kind == CappellaKind.TITLE
     val fontSize = when {
         isActive -> baseFont * motion.activeFontMultiplier
         isTitle -> baseFont
@@ -322,17 +575,16 @@ private fun CappellaBubble(
     val padY = if (isActive) motion.activePaddingY else motion.inactivePaddingY
     val minHeight = if (isActive) motion.activeMinHeight else motion.inactiveMinHeight
 
-    // `getBubbleColors`（`cappellaMessageLayout.ts:152-169`）
+    // `getBubbleColors`（`cappellaMessageLayout.ts`）
+    val tone = (row.avatarIndex % 9) / 8f
     val bg: Color = if (isRight) {
         lerpColor(colors.accent, colors.primary, 0.18f).copy(alpha = 0.94f)
     } else {
-        val tone = (row.avatarIndex % 9) / 8f
         lerpColor(colors.secondary, colors.accent, 0.18f + tone * 0.62f)
     }
     val borderColor: Color = if (isRight) {
         lerpColor(colors.accent, colors.primary, 0.34f).copy(alpha = 0.3f)
     } else {
-        val tone = (row.avatarIndex % 9) / 8f
         lerpColor(colors.secondary, colors.accent, min(0.18f + tone * 0.62f + 0.18f, 1f))
             .copy(alpha = 0.26f)
     }
@@ -345,15 +597,15 @@ private fun CappellaBubble(
         RoundedCornerShape(24.dp, 24.dp, 24.dp, 6.dp)
     }
 
-    // 进场：源码 `initial={{opacity:0, y:rowEnterY, scale:rowEnterScale}}`，0.32s ease-out，
-    // 从行首开始算，这样任意一帧都能直接由时间求值（不依赖动画引擎状态）。
+    // 进场：源码 `initial={{opacity:0, y:rowEnterY, scale:rowEnterScale}}`，ease-out，
+    // 从行首开始算，这样任意一帧都能直接由时间求值。
     val enter = if (isTitle) 1f else (((now - row.startMs) / motion.rowEnterDurationMs.toFloat())).coerceIn(0f, 1f)
     val enterEase = 1f - (1f - enter) * (1f - enter)
     val rowAlpha = if (isTitle) 1f else enterEase
     val rowOffset = if (isTitle) 0f else motion.rowEnterY * (1f - enterEase)
     val rowScale = if (isTitle) 1f else 1f + (motion.rowEnterScale - 1f) * (1f - enterEase)
 
-    // 气泡本体的 scale：active 1.12 / passed 0.92 / 其它 1（`CappellaMessageRow.tsx:221-226`）。
+    // 气泡本体的 scale：active 1.12 / passed 0.92 / 其它 1。
     val bubbleTarget = when {
         isActive -> motion.activeScale
         isPassed -> motion.passedScale
@@ -368,12 +620,13 @@ private fun CappellaBubble(
         0f
     }
 
-    val visibleText: AnnotatedString = if (isActive && row.line != null) {
-        cappellaRevealText(row.line, now, textColor, fontSize)
+    val line = row.line
+    val revealPlan = remember(line) { line?.let { cappellaRevealPlan(it) } }
+    val visibleText: AnnotatedString = if (isActive && revealPlan != null) {
+        cappellaRevealText(revealPlan, now, textColor)
     } else {
         AnnotatedString(row.text)
     }
-
     val timestamp = if (isTitle) null else formatCappellaTime(row.endMs)
     val showTimestamp = !isTitle && (isPassed || now >= row.endMs)
 
@@ -390,7 +643,7 @@ private fun CappellaBubble(
         verticalAlignment = Alignment.Bottom,
     ) {
         if (!isRight) {
-            CappellaAvatar(colors)
+            CappellaAvatar(row, renderContext, colors)
             Spacer(Modifier.width(12.dp))
         }
         Box(
@@ -412,6 +665,7 @@ private fun CappellaBubble(
                 motion = motion,
                 accent = colors.accent,
                 maxWidth = maxTextWidth + padX * 2 + 2,
+                minWidth = if (isActive) 72f else 0f,
                 padX = padX,
                 padY = padY,
                 minHeight = minHeight,
@@ -432,7 +686,172 @@ private fun CappellaBubble(
         }
         if (isRight) {
             Spacer(Modifier.width(12.dp))
-            CappellaAvatar(colors)
+            CappellaAvatar(row, renderContext, colors)
+        }
+    }
+}
+
+@Composable
+private fun CappellaEmoRow(
+    row: CappellaRow,
+    clock: State<Long>,
+    colors: FoliaColors,
+    fontFamily: FontFamily,
+    motion: CappellaMotion,
+    renderContext: CappellaRenderContext,
+) {
+    val now = clock.value
+    val isRight = row.side == CappellaSide.RIGHT
+    val isActive = now >= row.activationStartMs && now < row.activationEndMs
+    val isPassed = now >= row.activationEndMs
+
+    val enter = (((now - row.activationStartMs) / motion.rowEnterDurationMs.toFloat())).coerceIn(0f, 1f)
+    val enterEase = 1f - (1f - enter) * (1f - enter)
+    val rowAlpha = enterEase
+    val rowOffset = motion.rowEnterY * (1f - enterEase)
+    val rowScale = 1f + (motion.rowEnterScale - 1f) * (1f - enterEase)
+    val imageEnterScale = motion.emoEnterScale + (1f - motion.emoEnterScale) * enterEase
+
+    val targetSize = if (isActive) motion.emoActiveSize else motion.emoInactiveSize
+    val animatedSize by animateDpAsState(
+        targetValue = targetSize.dp,
+        animationSpec = tween(
+            durationMillis = motion.emoSizeTransitionMs,
+            easing = LinearOutSlowInEasing,
+        ),
+        label = "cappella-emo-size",
+    )
+    val scaleTarget = when {
+        isActive -> motion.activeScale
+        isPassed -> motion.passedScale
+        else -> 1f
+    }
+    val innerScale = 1f + (scaleTarget - 1f) * enterEase
+    val innerAlpha = if (isPassed) motion.passedOpacity else 1f
+    val scaleOverflow = if (isActive && motion.activeScale > 1f) {
+        (targetSize * (motion.activeScale - 1f)).toInt().toFloat()
+    } else {
+        0f
+    }
+
+    val poolImage = renderContext.emoPool.getOrNull(row.emoPoolIndex)
+    val emoRef = remember(poolImage) { poolImage?.let { cappellaEmoRef(it) } }
+    val emoBitmap = rememberCappellaImage(emoRef, 512)
+    // CSS `cappella-emo-wiggle 1.9s ease-in-out infinite`：-1.6° → +1.6° → -1.6°。
+    val wigglePhase = ((now % 1900L).toFloat() / 1900f) * 2f * Math.PI.toFloat()
+    val wiggleAngle = -1.6f * cos(wigglePhase)
+
+    val timestampVisible = now >= row.activationEndMs
+    val timestamp = formatCappellaTime(row.endMs)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 48.dp)
+            .graphicsLayer {
+                alpha = rowAlpha
+                translationY = rowOffset.dp.toPx()
+                scaleX = rowScale
+                scaleY = rowScale
+            },
+        horizontalArrangement = if (isRight) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        if (!isRight) {
+            CappellaAvatar(row, renderContext, colors)
+            Spacer(Modifier.width(12.dp))
+        }
+        Box(
+            modifier = Modifier
+                .padding(top = scaleOverflow.dp)
+                .graphicsLayer {
+                    transformOrigin = TransformOrigin(if (isRight) 1f else 0f, 1f)
+                    scaleX = innerScale
+                    scaleY = innerScale
+                    alpha = innerAlpha
+                },
+        ) {
+            CappellaEmoBody(
+                isRight = isRight,
+                sizeDp = animatedSize,
+                timestamp = timestamp.takeIf { timestampVisible },
+                timestampColor = colors.secondary,
+                fontFamily = fontFamily,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer {
+                            scaleX = imageEnterScale
+                            scaleY = imageEnterScale
+                            rotationZ = wiggleAngle
+                        },
+                ) {
+                    val bitmap = emoBitmap
+                    if (bitmap != null) {
+                        Canvas(Modifier.matchParentSize().clip(RoundedCornerShape(16.dp))) {
+                            val w = size.width.roundToInt().coerceAtLeast(1)
+                            val h = size.height.roundToInt().coerceAtLeast(1)
+                            val sw = bitmap.width
+                            val sh = bitmap.height
+                            // objectFit: contain：等比缩放到框内居中。
+                            val scale = min(w.toFloat() / sw, h.toFloat() / sh)
+                            val dw = (sw * scale).roundToInt().coerceAtLeast(1)
+                            val dh = (sh * scale).roundToInt().coerceAtLeast(1)
+                            drawImage(
+                                image = bitmap,
+                                dstOffset = IntOffset((w - dw) / 2, (h - dh) / 2),
+                                dstSize = IntSize(dw, dh),
+                                filterQuality = FilterQuality.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (isRight) {
+            Spacer(Modifier.width(12.dp))
+            CappellaAvatar(row, renderContext, colors)
+        }
+    }
+}
+
+/**
+ * 表情本体 + 外挂时间戳。时间戳 `bottom: -2`、横向 `calc(100% + 8px)`（朝外侧）。
+ */
+@Composable
+private fun CappellaEmoBody(
+    isRight: Boolean,
+    sizeDp: androidx.compose.ui.unit.Dp,
+    timestamp: String?,
+    timestampColor: Color,
+    fontFamily: FontFamily,
+    content: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            Box(modifier = Modifier.size(sizeDp)) { content() }
+            if (timestamp != null) {
+                Text(
+                    text = timestamp,
+                    color = timestampColor.copy(alpha = 0.62f),
+                    fontSize = 11.sp,
+                    fontFamily = fontFamily,
+                    textAlign = if (isRight) TextAlign.End else TextAlign.Start,
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        val emo = measurables[0].measure(constraints)
+        val stamp = measurables.getOrNull(1)?.measure(Constraints())
+        val gapPx = 8.dp.roundToPx()
+        val bottomPx = (-2).dp.roundToPx()
+        layout(emo.width, emo.height) {
+            emo.place(0, 0)
+            if (stamp != null) {
+                val x = if (isRight) -stamp.width - gapPx else emo.width + gapPx
+                stamp.place(x, emo.height - stamp.height - bottomPx)
+            }
         }
     }
 }
@@ -441,8 +860,7 @@ private fun CappellaBubble(
  * 气泡本体 + 外挂时间戳。
  *
  * 时间戳在源码里是气泡的绝对定位子元素：`bottom: 4`，横向 `calc(100% + 8px)`，
- * 也就是贴在气泡朝外那一侧的底角（`CappellaMessageRow.tsx:296-306`）。
- * 用自定义 Layout 贴着气泡外侧摆放，不参与行宽计算，和源码的 absolute 一致。
+ * 也就是贴在气泡朝外那一侧的底角。用自定义 Layout 贴着气泡外侧摆放。
  */
 @Composable
 private fun CappellaBubbleBody(
@@ -454,6 +872,7 @@ private fun CappellaBubbleBody(
     motion: CappellaMotion,
     accent: Color,
     maxWidth: Float,
+    minWidth: Float,
     padX: Float,
     padY: Float,
     minHeight: Float,
@@ -467,7 +886,7 @@ private fun CappellaBubbleBody(
         content = {
             Box(
                 modifier = Modifier
-                    .widthIn(max = maxWidth.dp)
+                    .widthIn(min = minWidth.dp, max = maxWidth.dp)
                     .shadow(
                         elevation = if (isActive) 18.dp else 0.dp,
                         shape = shape,
@@ -511,7 +930,7 @@ private fun CappellaBubbleBody(
     }
 }
 
-/** 气泡内的高光扫过（`CappellaBubbleGlow`，`CappellaBubbleParts.tsx:160-185`）。 */
+/** 气泡内的高光扫过（`CappellaBubbleGlow`，`CappellaBubbleParts.tsx`）。 */
 @Composable
 private fun BoxScope.CappellaBubbleGlow(
     isRight: Boolean,
@@ -545,31 +964,165 @@ private fun BoxScope.CappellaBubbleGlow(
                 0.73f to Color.White.copy(alpha = glowAlpha),
                 0.84f to Color.Transparent,
                 1f to Color.Transparent,
-                start = androidx.compose.ui.geometry.Offset(left, size.height),
-                end = androidx.compose.ui.geometry.Offset(left + span, 0f),
+                start = Offset(left, size.height),
+                end = Offset(left + span, 0f),
             ),
             alpha = motion.glowOpacity,
         )
     }
 }
 
+/** 头像解析结果。 */
+private data class CappellaAvatarTarget(
+    val ref: CappellaImageRef? = null,
+    val useCover: Boolean = false,
+    val gridCrop: Boolean = false,
+    val gridIndex: Int = 0,
+)
+
+private fun resolveCappellaAvatar(
+    row: CappellaRow,
+    renderContext: CappellaRenderContext,
+): CappellaAvatarTarget {
+    val isRight = row.side == CappellaSide.RIGHT
+    val tuning = renderContext.tuning
+    val gridIndex = CappellaMath.avatarGridIndex(row.avatarIndex, isRight)
+    fun packTarget(images: List<CappellaPackImage>): CappellaAvatarTarget {
+        val picked = CappellaMath.pickStableAvatar(
+            images,
+            row.avatarIndex,
+            isRight,
+            renderContext.avatarSeed,
+        )
+        return CappellaAvatarTarget(
+            ref = picked?.let { cappellaAvatarRef(it) },
+            useCover = false,
+            gridCrop = false,
+            gridIndex = row.avatarIndex,
+        )
+    }
+    return when (tuning.avatarSource) {
+        CappellaAvatarSource.COLOR -> CappellaAvatarTarget(
+            ref = null,
+            useCover = false,
+            gridCrop = false,
+            gridIndex = row.avatarIndex,
+        )
+        CappellaAvatarSource.COVER -> if (renderContext.hasCover) {
+            CappellaAvatarTarget(
+                ref = null,
+                useCover = true,
+                gridCrop = true,
+                gridIndex = gridIndex,
+            )
+        } else {
+            packTarget(renderContext.builtinAvatars)
+        }
+        CappellaAvatarSource.CUSTOM -> if (tuning.customAvatarImages.isNotEmpty()) {
+            packTarget(tuning.customAvatarImages)
+        } else {
+            packTarget(renderContext.builtinAvatars)
+        }
+        CappellaAvatarSource.BUILTIN -> packTarget(renderContext.builtinAvatars)
+    }
+}
+
+private fun cappellaAvatarRef(image: CappellaPackImage): CappellaImageRef {
+    val builtinPrefix = "builtin-avatar-"
+    return if (image.id.startsWith(builtinPrefix)) {
+        val name = image.id.removePrefix(builtinPrefix)
+        CappellaImageRef.Asset(
+            CappellaBuiltinAssets.assetPath(CappellaBuiltinAssets.AVATAR_ASSET_DIR, "$name.png"),
+        )
+    } else {
+        CappellaImageRef.File(CappellaImageStore.KIND_AVATAR, image.id)
+    }
+}
+
+private fun cappellaEmoRef(image: CappellaPackImage): CappellaImageRef {
+    val builtinPrefix = "builtin-"
+    return if (image.id.startsWith(builtinPrefix) && !image.id.startsWith("builtin-avatar-")) {
+        val name = image.id.removePrefix(builtinPrefix)
+        CappellaImageRef.Asset(
+            CappellaBuiltinAssets.assetPath(CappellaBuiltinAssets.EMO_ASSET_DIR, "$name.png"),
+        )
+    } else {
+        CappellaImageRef.File(CappellaImageStore.KIND_EMO, image.id)
+    }
+}
+
 @Composable
-private fun CappellaAvatar(colors: FoliaColors) {
-    // 本端无头像图集，走源码 `!avatarUrl` 的分支：secondary 底 + primary→accent 135° 渐变。
+private fun CappellaAvatar(
+    row: CappellaRow,
+    renderContext: CappellaRenderContext,
+    colors: FoliaColors,
+) {
+    val target = remember(row.avatarIndex, row.side, renderContext) {
+        resolveCappellaAvatar(row, renderContext)
+    }
+    val refBitmap = rememberCappellaImage(target.ref, 256)
+    val image: ImageBitmap? = if (target.useCover) renderContext.coverImage else refBitmap
     Box(
         modifier = Modifier
             .size(40.dp)
             .clip(CircleShape)
-            .background(colors.secondary)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(colors.primary, colors.accent),
-                    start = androidx.compose.ui.geometry.Offset.Zero,
-                    end = androidx.compose.ui.geometry.Offset.Infinite,
-                ),
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape),
-    )
+            .background(colors.secondary),
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val bitmap = image
+            if (bitmap != null) {
+                val w = size.width.roundToInt().coerceAtLeast(1)
+                val h = size.height.roundToInt().coerceAtLeast(1)
+                val sw = bitmap.width
+                val sh = bitmap.height
+                if (target.gridCrop) {
+                    // 3×3 九宫格：取格 (col/3, row/3) 铺满 40dp 圆。
+                    val (col, gridRow) = CappellaMath.avatarGridCell(target.gridIndex)
+                    val left = (sw * col / CappellaMath.AVATAR_GRID_SIZE)
+                    val top = (sh * gridRow / CappellaMath.AVATAR_GRID_SIZE)
+                    val cellW = (sw / CappellaMath.AVATAR_GRID_SIZE).coerceAtLeast(1)
+                    val cellH = (sh / CappellaMath.AVATAR_GRID_SIZE).coerceAtLeast(1)
+                    drawImage(
+                        image = bitmap,
+                        srcOffset = IntOffset(left, top),
+                        srcSize = IntSize(
+                            cellW.coerceAtMost(sw - left).coerceAtLeast(1),
+                            cellH.coerceAtMost(sh - top).coerceAtLeast(1),
+                        ),
+                        dstOffset = IntOffset.Zero,
+                        dstSize = IntSize(w, h),
+                        filterQuality = FilterQuality.Medium,
+                    )
+                } else {
+                    // background-size: cover; center：取居中方形再铺满。
+                    val side = min(sw, sh)
+                    val left = (sw - side) / 2
+                    val top = (sh - side) / 2
+                    drawImage(
+                        image = bitmap,
+                        srcOffset = IntOffset(left, top),
+                        srcSize = IntSize(side, side),
+                        dstOffset = IntOffset.Zero,
+                        dstSize = IntSize(w, h),
+                        filterQuality = FilterQuality.Medium,
+                    )
+                }
+            } else {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(colors.primary, colors.accent),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height),
+                    ),
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+        )
+    }
 }
 
 private fun formatCappellaTime(ms: Long): String {
@@ -579,32 +1132,122 @@ private fun formatCappellaTime(ms: Long): String {
     return "$minutes:${seconds.toString().padStart(2, '0')}"
 }
 
-/**
- * 当前行正文：每个字素按自己的出现时刻淡入（`cappellaReveal.ts` + `ActiveCappellaText`）。
- *
- * 未到时刻的字素直接不输出，正在淡入的字素给一个中间 alpha，
- * 这样不依赖动画引擎，任何一帧都能由 `now` 直接算出。
- */
-private fun cappellaRevealText(
-    line: ParsedLyricLine,
-    nowMs: Long,
-    color: Color,
-    fontSize: Float,
-): AnnotatedString {
-    val chars = cappellaCodePoints(line.text)
-    if (chars.isEmpty()) return AnnotatedString("")
-    val reveal = cappellaRevealTimes(line, chars)
-    val fade = cappellaFadeDurations(line, chars)
-    return buildAnnotatedString {
-        chars.forEachIndexed { i, ch ->
-            val start = reveal.getOrElse(i) { Long.MAX_VALUE }
-            if (nowMs < start) return@forEachIndexed
-            val duration = fade.getOrElse(i) { 220L }.coerceAtLeast(1L)
-            val alpha = ((nowMs - start).toFloat() / duration).coerceIn(0f, 1f)
-            withStyle(SpanStyle(color = color.copy(alpha = alpha))) { append(ch) }
-        }
+/** 一行歌词的逐字时间表：字符（按码点）、出现时刻（毫秒）、淡入时长。 */
+internal data class CappellaRevealPlan(
+    val characters: List<String>,
+    val revealTimes: LongArray,
+    val fadeDurationsMs: IntArray,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CappellaRevealPlan) return false
+        return characters == other.characters &&
+            revealTimes.contentEquals(other.revealTimes) &&
+            fadeDurationsMs.contentEquals(other.fadeDurationsMs)
+    }
+
+    override fun hashCode(): Int {
+        var result = characters.hashCode()
+        result = 31 * result + revealTimes.contentHashCode()
+        result = 31 * result + fadeDurationsMs.contentHashCode()
+        return result
     }
 }
+
+/**
+ * 计算逐字出现时间表（`cappellaReveal.ts`）。
+ *
+ * 词时间按 `line.text.indexOf(word.text)` 对齐（词文本带空白时再试 trim）；
+ * 词间空隙跟随后一个词出现；尾随未匹配字符挂在最后已解析时刻；
+ * 所有词都匹配不上时**回退为整行均匀铺开**，而不是全部压到行尾（否则整行会一直空着）。
+ */
+internal fun cappellaRevealPlan(line: ParsedLyricLine): CappellaRevealPlan {
+    val chars = cappellaCodePoints(line.text)
+    val n = chars.size
+    if (n == 0) {
+        return CappellaRevealPlan(emptyList(), LongArray(0), IntArray(0))
+    }
+    val start = line.startMs
+    val end = max(line.endMs, start)
+    val times = LongArray(n) { Long.MAX_VALUE }
+    var hasResolved = false
+    var previousWordEndChar = 0
+    var searchCursor = 0
+    var lastResolvedReveal = start
+
+    line.words.forEach { word ->
+        val idx = cappellaFindWordIndex(line.text, word.text, searchCursor)
+        if (idx < 0) return@forEach
+        val startChar = cappellaCodePointCount(line.text, idx)
+        val endChar = cappellaCodePointCount(line.text, idx + word.text.length)
+        val wordStart = word.startMs.coerceAtLeast(start).coerceAtMost(end)
+        val wordEnd = max(word.endMs, word.startMs).coerceAtLeast(wordStart).coerceAtMost(end)
+        // 词间字符（空格 / 粘连标点）跟随后一个词一起出现。
+        for (c in previousWordEndChar until min(startChar, n)) {
+            if (times[c] == Long.MAX_VALUE) times[c] = wordStart
+        }
+        val count = (endChar - startChar).coerceAtLeast(1)
+        val span = (wordEnd - wordStart).coerceAtLeast(1L)
+        for (k in 0 until count) {
+            val target = startChar + k
+            if (target >= n) break
+            val t = wordStart + span * k / count
+            times[target] = t
+            if (t > lastResolvedReveal) lastResolvedReveal = t
+            hasResolved = true
+        }
+        searchCursor = idx + word.text.length
+        previousWordEndChar = max(previousWordEndChar, min(endChar, n))
+    }
+
+    if (!hasResolved) {
+        val duration = (end - start).coerceAtLeast(1L)
+        for (i in 0 until n) {
+            times[i] = start + duration * i / n
+        }
+    } else {
+        val trailing = lastResolvedReveal
+        for (i in previousWordEndChar until n) {
+            if (times[i] == Long.MAX_VALUE) times[i] = trailing
+        }
+        var prev = start
+        for (i in 0 until n) {
+            if (times[i] == Long.MAX_VALUE) times[i] = prev
+            prev = times[i]
+        }
+    }
+
+    // 夹到行时间范围并保证单调，否则二分可见字数会出错。
+    var last = start
+    for (i in 0 until n) {
+        var t = times[i].coerceIn(start, end)
+        if (t < last) t = last
+        times[i] = t
+        last = t
+    }
+
+    val fades = IntArray(n) { 220 }
+    for (i in 0 until n) {
+        val next = if (i + 1 < n) times[i + 1] else end
+        fades[i] = (next - times[i]).coerceAtLeast(40L).coerceAtMost(1000L).toInt()
+    }
+    return CappellaRevealPlan(chars, times, fades)
+}
+
+private fun cappellaFindWordIndex(text: String, wordText: String, from: Int): Int {
+    if (wordText.isEmpty()) return -1
+    var idx = text.indexOf(wordText, from)
+    if (idx >= 0) return idx
+    val trimmed = wordText.trim()
+    if (trimmed.isNotEmpty() && trimmed != wordText) {
+        idx = text.indexOf(trimmed, from)
+        if (idx >= 0) return idx
+    }
+    return -1
+}
+
+private fun cappellaCodePointCount(text: String, endIndex: Int): Int =
+    text.codePointCount(0, endIndex.coerceIn(0, text.length))
 
 /** `Array.from(line.fullText)`：按码点切，不按字素簇（源码即如此）。 */
 private fun cappellaCodePoints(text: String): List<String> {
@@ -618,58 +1261,42 @@ private fun cappellaCodePoints(text: String): List<String> {
     return out
 }
 
-/**
- * 每个码点的出现时刻：把词时间按词内码点数均分；
- * 两个词之间的空隙（空格 / 粘连标点）跟着**后一个**词一起出现；
- * 词尾未覆盖到的字符挂在最后一个已解析时刻上（`cappellaReveal.ts:33-87`）。
- */
-private fun cappellaRevealTimes(line: ParsedLyricLine, chars: List<String>): LongArray {
-    val times = LongArray(chars.size) { Long.MAX_VALUE }
-    if (line.words.isEmpty()) {
-        val step = ((line.endMs - line.startMs).coerceAtLeast(1L)) / chars.size.coerceAtLeast(1)
-        chars.indices.forEach { i -> times[i] = line.startMs + step * i }
-        return times
-    }
-    var searchFrom = 0
-    var prevEndChar = 0
-    var lastResolved = line.startMs
-    var hasResolved = false
-    line.words.forEach { word ->
-        val idx = line.text.indexOf(word.text, searchFrom)
-        if (idx < 0) return@forEach
-        val startChar = cappellaCodePoints(line.text.substring(0, idx)).size
-        val endChar = cappellaCodePoints(line.text.substring(0, idx + word.text.length)).size
-        var c = prevEndChar
-        while (c < startChar && c < times.size) { times[c] = word.startMs; c++ }
-        val count = (endChar - startChar).coerceAtLeast(1)
-        val span = (word.endMs - word.startMs).coerceAtLeast(1L)
-        for (k in 0 until count) {
-            val target = startChar + k
-            if (target >= times.size) break
-            val t = word.startMs + span * k / count
-            times[target] = t
-            if (t > lastResolved) lastResolved = t
-            hasResolved = true
+/** 当前时刻已出现的字符数（`getCharacterCountAtTime`，revealTimes 单调 → 二分）。 */
+private fun cappellaRevealCount(times: LongArray, nowMs: Long): Int {
+    var low = 0
+    var high = times.size
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        if (times[mid] <= nowMs) {
+            low = mid + 1
+        } else {
+            high = mid
         }
-        searchFrom = idx + word.text.length
-        prevEndChar = endChar
     }
-    val trailing = if (hasResolved) lastResolved else line.endMs
-    for (i in prevEndChar until times.size) times[i] = trailing
-    // 兜底：仍有未解析的（词文本对不上）挂到行尾。
-    for (i in times.indices) if (times[i] == Long.MAX_VALUE) times[i] = line.endMs
-    return times
+    return low
 }
 
-/** 每个码点的淡入时长 = 该字素在词里的时长，夹在 40ms..∞，默认 220ms。 */
-private fun cappellaFadeDurations(line: ParsedLyricLine, chars: List<String>): LongArray {
-    val out = LongArray(chars.size) { 220L }
-    val reveal = cappellaRevealTimes(line, chars)
-    for (i in chars.indices) {
-        val next = reveal.getOrNull(i + 1) ?: line.endMs
-        out[i] = max((next - reveal[i]).coerceAtLeast(40L).coerceAtMost(600L), 40L)
+/**
+ * 当前行正文：只渲染已出现的字素前缀，每个字素按自己的淡入时长从透明淡入。
+ * 不依赖动画引擎，任何一帧都能由 `now` 直接求出（`ActiveCappellaText`）。
+ */
+private fun cappellaRevealText(
+    plan: CappellaRevealPlan,
+    nowMs: Long,
+    color: Color,
+): AnnotatedString {
+    val count = cappellaRevealCount(plan.revealTimes, nowMs)
+    if (count <= 0) return AnnotatedString("")
+    return buildAnnotatedString {
+        for (i in 0 until count) {
+            val elapsed = (nowMs - plan.revealTimes[i]).coerceAtLeast(0L)
+            val duration = plan.fadeDurationsMs.getOrElse(i) { 220 }.coerceAtLeast(1).toLong()
+            val alpha = (elapsed.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+            withStyle(SpanStyle(color = color.copy(alpha = alpha))) {
+                append(plan.characters[i])
+            }
+        }
     }
-    return out
 }
 
 private fun estimateCappellaHeight(
@@ -681,6 +1308,15 @@ private fun estimateCappellaHeight(
     maxTextWidth: Float,
     density: Float,
 ): Float {
+    if (row.kind == CappellaKind.EMO) {
+        val imageSize = if (isActive) motion.emoActiveSize else motion.emoInactiveSize
+        val overflow = if (isActive && motion.activeScale > 1f) {
+            kotlin.math.ceil(imageSize * (motion.activeScale - 1f)).toFloat()
+        } else {
+            0f
+        }
+        return imageSize + overflow + 48f + 12f
+    }
     val padY = if (isActive) motion.activePaddingY else motion.inactivePaddingY
     val minHeight = if (isActive) motion.activeMinHeight else motion.inactiveMinHeight
     if (row.text.isBlank()) return max(minHeight, 44f) + 12f
@@ -706,6 +1342,9 @@ private data class CappellaSequencing(
     val shortLineCarryChance: Double,
     val sideSequence: List<CappellaSide>,
     val sideFlipChance: Double,
+    val randomEmoChance: Double,
+    val minLinesBetweenRandomEmos: Int,
+    val maxRandomEmoRatio: Double,
 )
 
 private data class CappellaMotion(
@@ -728,6 +1367,10 @@ private data class CappellaMotion(
     val glowRightAlpha: Float,
     val glowLeftAlpha: Float,
     val activeShadowAlpha: Float,
+    val emoActiveSize: Float,
+    val emoInactiveSize: Float,
+    val emoEnterScale: Float,
+    val emoSizeTransitionMs: Int,
 )
 
 /** `cappellaIntensity.ts`：三档只差参数，编排与动效结构一致。 */
@@ -737,18 +1380,27 @@ private fun cappellaSequencing(intensity: AnimationIntensity): CappellaSequencin
         shortLineCarryChance = 0.92,
         sideSequence = listOf(CappellaSide.LEFT, CappellaSide.LEFT, CappellaSide.RIGHT, CappellaSide.LEFT, CappellaSide.RIGHT),
         sideFlipChance = 0.08,
+        randomEmoChance = 0.0,
+        minLinesBetweenRandomEmos = 6,
+        maxRandomEmoRatio = 0.0,
     )
     AnimationIntensity.CHAOTIC -> CappellaSequencing(
         forceRightEveryLines = 3,
         shortLineCarryChance = 0.36,
         sideSequence = listOf(CappellaSide.LEFT, CappellaSide.RIGHT, CappellaSide.RIGHT, CappellaSide.LEFT, CappellaSide.RIGHT, CappellaSide.LEFT),
         sideFlipChance = 0.42,
+        randomEmoChance = 0.22,
+        minLinesBetweenRandomEmos = 2,
+        maxRandomEmoRatio = 1.0 / 6.0,
     )
     AnimationIntensity.NORMAL -> CappellaSequencing(
         forceRightEveryLines = 5,
         shortLineCarryChance = 0.68,
         sideSequence = listOf(CappellaSide.LEFT, CappellaSide.RIGHT, CappellaSide.LEFT, CappellaSide.RIGHT, CappellaSide.RIGHT),
         sideFlipChance = 0.18,
+        randomEmoChance = 0.1,
+        minLinesBetweenRandomEmos = 3,
+        maxRandomEmoRatio = 1.0 / 8.0,
     )
 }
 
@@ -761,6 +1413,7 @@ private fun cappellaMotion(intensity: AnimationIntensity): CappellaMotion = when
         activeMinHeight = 58f, inactiveMinHeight = 44f,
         glowOpacity = 0.26f, glowDurationS = 2.2f, glowRightAlpha = 0.26f, glowLeftAlpha = 0.14f,
         activeShadowAlpha = 0.24f,
+        emoActiveSize = 132f, emoInactiveSize = 96f, emoEnterScale = 0.74f, emoSizeTransitionMs = 220,
     )
     AnimationIntensity.CHAOTIC -> CappellaMotion(
         rowEnterY = 30f, rowEnterScale = 0.968f, rowEnterDurationMs = 380,
@@ -770,6 +1423,7 @@ private fun cappellaMotion(intensity: AnimationIntensity): CappellaMotion = when
         activeMinHeight = 68f, inactiveMinHeight = 42f,
         glowOpacity = 0.52f, glowDurationS = 1.35f, glowRightAlpha = 0.42f, glowLeftAlpha = 0.24f,
         activeShadowAlpha = 0.42f,
+        emoActiveSize = 178f, emoInactiveSize = 122f, emoEnterScale = 0.54f, emoSizeTransitionMs = 280,
     )
     AnimationIntensity.NORMAL -> CappellaMotion(
         rowEnterY = 22f, rowEnterScale = 0.98f, rowEnterDurationMs = 320,
@@ -779,5 +1433,6 @@ private fun cappellaMotion(intensity: AnimationIntensity): CappellaMotion = when
         activeMinHeight = 64f, inactiveMinHeight = 44f,
         glowOpacity = 0.4f, glowDurationS = 1.8f, glowRightAlpha = 0.34f, glowLeftAlpha = 0.18f,
         activeShadowAlpha = 0.34f,
+        emoActiveSize = 160f, emoInactiveSize = 110f, emoEnterScale = 0.6f, emoSizeTransitionMs = 250,
     )
 }

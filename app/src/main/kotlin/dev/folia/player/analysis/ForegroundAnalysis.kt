@@ -7,13 +7,19 @@ import dev.folia.data.analysis.AudioPcmDecoder
 import dev.folia.data.analysis.BeatAnalysisRunner
 import dev.folia.data.analysis.BeatOnnxRunner
 import dev.folia.data.analysis.FoliaFeatureDatabase
+import dev.folia.data.analysis.HeavyAnalysisRunner
 import dev.folia.data.analysis.LightweightAnalysisRunner
 import dev.folia.data.analysis.RoomAudioFeatureRepository
+import dev.folia.data.analysis.ScnetSeparator
 import dev.folia.data.online.EncryptedAudioCache
+import dev.folia.domain.analysis.AnalysisStatus
 import dev.folia.domain.analysis.MelFrontend
 import dev.folia.domain.analysis.TrackMeta
+import dev.folia.domain.lyrics.beatfx.SmartBeatMode
+import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.domain.repository.SettingsRepository
 import dev.folia.player.di.ApplicationScope
+import dev.folia.player.integration.RunLog
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -114,6 +120,19 @@ class ForegroundAnalysis @Inject constructor(
     /** 同一文件在队列里只保留一份：缓存事件、首播触发、启动扫描会重复投递同一首。 */
     private val queued = ConcurrentHashMap.newKeySet<String>()
 
+    /** 重型分离（鼓点）队列：与轻量/节拍分开，几分钟的推理不挡住下一首的过渡分析。 */
+    private val heavyQueued = ConcurrentHashMap.newKeySet<String>()
+    private val heavyQueue = Channel<Work>(Channel.UNLIMITED)
+    private val heavyMutex = Mutex()
+
+    /** 最近一次播放请求：用户把智能动感切到「开启」时，立刻给当前这首补算鼓点。 */
+    @Volatile
+    private var lastPlayback: Work? = null
+
+    /** 智能动感模式是否为「开启」（只有开启才新触发重型分析；只用已分析不触发）。 */
+    @Volatile
+    private var smartBeatOn = false
+
     private val _state = MutableStateFlow(ForegroundAnalysisState())
     val state: StateFlow<ForegroundAnalysisState> = _state.asStateFlow()
 
@@ -148,16 +167,29 @@ class ForegroundAnalysis @Inject constructor(
         started = true
         scope.launch {
             cache.storedAudio.collect { ready ->
-                offer(Work(ready.trackId, ready.fileName))
+                val work = Work(ready.trackId, ready.fileName)
+                offer(work)
+                // 下载完成时如果智能动感是「开启」，进程内直接补算鼓点，不等 WorkManager。
+                if (smartBeatOn) offerHeavy(work)
             }
         }
         // 设置是「热」的：用户拨开关后，下一次投递就按新语义走，不必重启进程。
         scope.launch {
             settings.values.collect { values ->
                 modelEnabled = values[BEAT_MODEL_KEY]?.toBoolean() == true
+                val beat = SmartBeatSettings.fromSettings(values)
+                val active = beat.mode == SmartBeatMode.ON
+                if (active != smartBeatOn) {
+                    smartBeatOn = active
+                    RunLog.i(TAG_RUN, "智能动感模式：${beat.mode.key}")
+                }
+                if (active) lastPlayback?.let { offerHeavy(it) }
             }
         }
         scope.launch {
+            // 上一进程被杀留下的 PROCESSING 重型条目在冷启动时不可能还在跑，立刻退回 PENDING。
+            runCatching { repository.resetProcessingHeavy() }
+                .onSuccess { if (it > 0) RunLog.i(TAG_RUN, "回收残留重型任务 $it 条") }
             delay(STARTUP_SCAN_DELAY_MS)
             requeueAfterRuntimeChange()
             scanCached()
@@ -175,11 +207,33 @@ class ForegroundAnalysis @Inject constructor(
                 .onFailure { Log.w(TAG, "模型预热失败（将在分析时重试）", it) }
         }
         scope.launch { consume() }
+        scope.launch { consumeHeavy() }
     }
 
     /** 用户点「立即分析」：立刻把磁盘上所有已缓存曲目排进队列，不等启动延迟。 */
     fun analyzeAllCached() {
         scope.launch { scanCached() }
+    }
+
+    /**
+     * 播放页当前曲目进入分析：轻量/节拍走原队列；重型（鼓点）只在智能动感「开启」时
+     * 进程内立即补算——国产 ROM 上 WorkManager 的重型任务经常长期不唤醒，只靠它的话
+     * 时计「仿真鼓面」永远没有鼓点数据。
+     */
+    fun offerPlayback(
+        trackId: String,
+        fileName: String?,
+        uri: String?,
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+    ) {
+        if (fileName == null && uri == null) return
+        val work = Work(trackId, fileName, uri, title, artist, album, durationMs)
+        lastPlayback = work
+        if (fileName != null) offer(work)
+        if (smartBeatOn) offerHeavy(work)
     }
 
     /**
@@ -282,17 +336,19 @@ class ForegroundAnalysis @Inject constructor(
      */
     private suspend fun analyze(work: Work): Boolean {
         decoder.purgeTemp()
+        // 本地 content:// 曲目：轻量/节拍仍由 WorkManager 链路处理；这里只负责重型鼓点。
+        val fileName = work.fileName ?: return true
 
         // ① 轻量：流式解码，BPM / 首尾静音 / VAD / 段落很快就能用，优先跑。
         _state.value = _state.value.copy(stage = AnalysisStage.DECODING)
         val light = LightweightAnalysisRunner(cache, repository, decoder)
         if (light.needsAnalysis(work.trackId)) {
-            val ok = light.analyze(work.trackId, work.fileName) != null
+            val ok = light.analyze(work.trackId, fileName) != null
             Log.i(TAG, "轻量 ${work.trackId} -> ${if (ok) "OK" else "无结果"}")
         } else if (light.needsSections(work.trackId)) {
             // 从旧版本升级上来的曲目：dsp 早就 COMPLETED，但没有段落。
             // 走单独的补算入口，避免重写 dsp 把模型拍点冲掉。
-            val ok = light.analyzeSections(work.trackId, work.fileName)
+            val ok = light.analyzeSections(work.trackId, fileName)
             Log.i(TAG, "段落补算 ${work.trackId} -> ${if (ok) "OK" else "无结果"}")
         }
 
@@ -302,7 +358,76 @@ class ForegroundAnalysis @Inject constructor(
             _state.value = _state.value.copy(stage = AnalysisStage.IDLE)
             return true
         }
-        return runBeat(work.trackId, work.fileName)
+        return runBeat(work.trackId, fileName)
+    }
+
+    private fun offerHeavy(work: Work) {
+        if (work.fileName == null && work.uri == null) return
+        if (!heavyQueued.add(work.trackId)) return
+        if (heavyQueue.trySend(work).isFailure) heavyQueued.remove(work.trackId)
+    }
+
+    private suspend fun consumeHeavy() {
+        for (work in heavyQueue) {
+            heavyMutex.withLock {
+                try {
+                    runHeavy(work)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "重型分析失败 ${work.trackId}", e)
+                    RunLog.w(TAG_RUN, "鼓点异常 ${work.trackId.take(24)}：${e.message ?: e.javaClass.simpleName}")
+                } finally {
+                    heavyQueued.remove(work.trackId)
+                }
+            }
+        }
+    }
+
+    /**
+     * 单首重型分离。状态机由 [HeavyAnalysisRunner] 负责（抢占 / 完成 / 失败 / 取消退回），
+     * 这里只负责资源生命周期与日志。超时取消时 Runner 会在 NonCancellable 里把条目退回 PENDING，
+     * 下次播放 / 开启智能动感还能重来。
+     */
+    private suspend fun runHeavy(work: Work) {
+        if (!smartBeatOn) return
+        val profile = runCatching { repository.get(work.trackId) }.getOrNull()
+        if (profile?.heavy?.status == AnalysisStatus.COMPLETED) return
+
+        val heavyDecoder = AudioPcmDecoder(File(context.cacheDir, HEAVY_TEMP_DIR))
+        heavyDecoder.purgeTemp()
+        val runner = HeavyAnalysisRunner(
+            context = context,
+            cache = cache,
+            repository = repository,
+            decoder = heavyDecoder,
+            separator = ScnetSeparator(context.assets),
+        )
+        try {
+            RunLog.i(TAG_RUN, "鼓点开始 ${work.trackId.take(24)}")
+            val outcome = withTimeout(HEAVY_TIMEOUT_MS) {
+                runner.analyze(work.trackId, work.fileName, work.uri, work.meta)
+            }
+            when (outcome) {
+                is HeavyAnalysisRunner.Outcome.Done ->
+                    RunLog.i(TAG_RUN, "鼓点完成 ${work.trackId.take(24)}：${outcome.drumHits} 个 / ${outcome.segments} 段")
+                is HeavyAnalysisRunner.Outcome.Failed ->
+                    RunLog.w(TAG_RUN, "鼓点失败 ${work.trackId.take(24)}：${outcome.reason}")
+                HeavyAnalysisRunner.Outcome.Skipped ->
+                    RunLog.i(TAG_RUN, "鼓点跳过 ${work.trackId.take(24)}")
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.w(TAG, "重型分析超时（${HEAVY_TIMEOUT_MS / 1000}s）${work.trackId}")
+            RunLog.w(TAG_RUN, "鼓点超时 ${work.trackId.take(24)}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "重型分析异常 ${work.trackId}", e)
+            RunLog.w(TAG_RUN, "鼓点异常 ${work.trackId.take(24)}：${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            runCatching { runner.close() }
+            runCatching { heavyDecoder.purgeTemp() }
+        }
     }
 
     /** 把失败原因写进状态：设置页直接展示，不必连电脑抓 logcat。 */
@@ -393,11 +518,23 @@ class ForegroundAnalysis @Inject constructor(
         return FloatArray(bytes.size / 4).also { buffer.asFloatBuffer().get(it) }
     }
 
-    private data class Work(val trackId: String, val fileName: String)
+    private data class Work(
+        val trackId: String,
+        val fileName: String? = null,
+        val uri: String? = null,
+        val title: String = "",
+        val artist: String = "",
+        val album: String = "",
+        val durationMs: Long = 0L,
+    ) {
+        val meta: TrackMeta get() = TrackMeta(trackId, title, artist, album, durationMs)
+    }
 
     private companion object {
         const val TAG = "FoliaAnalysis"
+        const val TAG_RUN = "Analysis"
         const val TEMP_DIR = "analysis-tmp"
+        const val HEAVY_TEMP_DIR = "heavy-tmp"
         const val MEL_ASSET = "beat_mel_fb.bin"
 
         /** 设置键：节拍模型开关（SettingsSchema 里的 `beat_model_enabled`）。 */
@@ -423,5 +560,8 @@ class ForegroundAnalysis @Inject constructor(
 
         /** 20 分钟上限：与 BeatAnalysisWorker 一致，超长整轨解码会把进程内存推向危险。 */
         const val MAX_SAMPLES = 20 * 60 * 48_000
+
+        /** 重型分离单首上限：3–6 分钟的歌通常 1–3 分钟算完，给 8 分钟留余量并及时释放。 */
+        const val HEAVY_TIMEOUT_MS = 8 * 60_000L
     }
 }

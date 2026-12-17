@@ -27,21 +27,31 @@ class HeavyAnalysisWorker(
 
     override suspend fun doWork(): Result {
         val trackId = inputData.getString(KEY_TRACK_ID) ?: return Result.failure()
-        val fileName = inputData.getString(KEY_FILE_NAME) ?: return Result.failure()
+        val fileName = inputData.getString(KEY_FILE_NAME)
+        val uri = inputData.getString(KEY_URI)
+        if (fileName == null && uri == null) return Result.failure()
 
         val context = applicationContext
         val decoder = AudioPcmDecoder(File(context.cacheDir, LightweightAnalysisWorker.TEMP_DIR))
         decoder.purgeTemp()
 
         val runner = HeavyAnalysisRunner(
+            context = context,
             cache = EncryptedAudioCache(context),
             repository = RoomAudioFeatureRepository(FoliaFeatureDatabase.get(context).profiles()),
             decoder = decoder,
             separator = ScnetSeparator(context.assets),
         )
+        val meta = dev.folia.domain.analysis.TrackMeta(
+            trackId = trackId,
+            title = inputData.getString(KEY_TITLE) ?: "",
+            artist = inputData.getString(KEY_ARTIST) ?: "",
+            album = inputData.getString(KEY_ALBUM) ?: "",
+            durationMs = inputData.getLong(KEY_DURATION_MS, 0L),
+        )
 
         return try {
-            when (val outcome = runner.analyze(trackId, fileName)) {
+            when (val outcome = runner.analyze(trackId, fileName, uri, meta)) {
                 is HeavyAnalysisRunner.Outcome.Done -> Result.success()
                 // 不需要跑：已完成、文件没了、或没抢到。都不是「失败」。
                 HeavyAnalysisRunner.Outcome.Skipped -> Result.success()
@@ -57,6 +67,11 @@ class HeavyAnalysisWorker(
     companion object {
         const val KEY_TRACK_ID = "trackId"
         const val KEY_FILE_NAME = "fileName"
+        const val KEY_URI = "uri"
+        const val KEY_TITLE = "title"
+        const val KEY_ARTIST = "artist"
+        const val KEY_ALBUM = "album"
+        const val KEY_DURATION_MS = "durationMs"
 
         private const val MAX_ATTEMPTS = 2
     }

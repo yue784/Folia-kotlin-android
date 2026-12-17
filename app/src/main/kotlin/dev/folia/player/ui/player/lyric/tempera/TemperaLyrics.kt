@@ -87,6 +87,8 @@ fun TemperaLyrics(
     albumId: Long = -1L,
     loadCover: (suspend (Long, Int) -> Bitmap?)? = null,
     drumHits: TemperaDrumHits? = null,
+    /** 智能动感「墨染奥行」（tempera.inkFlash）效果强度 0..2，0 表示关闭。 */
+    beatStrength: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -267,12 +269,8 @@ fun TemperaLyrics(
         }
     }
 
-    // 智能动感「墨染奥行」：上游效果强度 0..2，页面开关 + 强度映射（关闭为 0）。
-    val inkStrength = if (visuals.beatReactive) {
-        (visuals.beatIntensity.toDouble() * 2.0).coerceIn(0.0, 2.0)
-    } else {
-        0.0
-    }
+    // 智能动感「墨染奥行」：上游效果强度 0..2（SmartBeatSettings.strengthOf 已夹取并处理开关）。
+    val inkStrength = if (beatStrength.isFinite()) beatStrength.toDouble().coerceIn(0.0, 2.0) else 0.0
 
     val activeLineIndex = remember(lyrics, positionMs) {
         val lines = lyrics?.lines.orEmpty()

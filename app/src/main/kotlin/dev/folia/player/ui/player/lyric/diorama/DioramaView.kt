@@ -35,8 +35,8 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
         val fontStyleKey: String,
         val fontWeight: Int,
         val lyricsFontScale: Double,
-        val beatReactive: Boolean,
-        val beatIntensity: Float,
+        /** 智能动感 `diorama.ripple` 的效果强度 0..2（0 = 关闭）。 */
+        val beatStrength: Float,
         val showLyrics: Boolean,
     )
 
@@ -93,7 +93,7 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
                 typeface = resolveTypeface()
                 sceneRenderer = DioramaSceneRenderer(DioramaTextRasterizer(typeface), queryAniso())
                 sceneRenderer!!.setup()
-                beatClock.setIntensities(styleConfig?.beatReactive ?: false, styleConfig?.beatIntensity ?: 0f)
+                beatClock.setStrength((styleConfig?.beatStrength ?: 0f).toDouble())
                 broken = false
             } catch (t: Throwable) {
                 broken = true
@@ -157,7 +157,7 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
                 //  - 开关关闭 → stop()，让 isBeatFxReady 回到 false，粒子退回频段 onset（上游 stopBeatFx）。
                 val beats = beatsMsPayload
                 val downbeats = downbeatsMsPayload
-                if (cfg.beatReactive) {
+                if (cfg.beatStrength > 0f) {
                     if (input.seed != beatSeedKey) {
                         beatSeedKey = input.seed
                         beatClock.beginTrack(input.seed, wall)
@@ -170,7 +170,7 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
                         installedDownbeats = downbeats
                         beatClock.setEvents(input.seed, beats, downbeats, wall)
                     }
-                    beatClock.setIntensities(true, cfg.beatIntensity)
+                    beatClock.setStrength(cfg.beatStrength.toDouble())
                 } else {
                     if (beatSeedKey != null) {
                         beatSeedKey = null
@@ -178,7 +178,7 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
                         installedBeats = null
                         installedDownbeats = null
                     }
-                    beatClock.setIntensities(false, 0f)
+                    beatClock.setStrength(0.0)
                 }
                 val heard = if (playing) now else null
                 beatClock.step(heard, wall)
@@ -206,8 +206,7 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
                     fontWeight = cfg.fontWeight,
                     beatsMs = beatsMsPayload,
                     downbeatsMs = downbeatsMsPayload,
-                    beatReactive = cfg.beatReactive,
-                    beatIntensity = cfg.beatIntensity,
+                    beatStrength = cfg.beatStrength,
                     durationMs = durationMsPayload,
                 )
 

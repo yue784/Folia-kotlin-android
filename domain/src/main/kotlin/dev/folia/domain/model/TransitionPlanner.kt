@@ -40,6 +40,14 @@ data class TrackTiming(
     val vocalRanges: List<dev.folia.domain.analysis.VocalRange> = emptyList(),
     /** 段落粗分（P3）：慢速明暗编排的依据，见 [dev.folia.domain.analysis.TrackSection]。 */
     val sections: List<dev.folia.domain.analysis.TrackSection> = emptyList(),
+    /**
+     * 重型分离（鼓点）是否已经算完。
+     *
+     * 投递分析时不能只看拍网格：拍点可能早已是 MODEL（旧版本 / 别的入口算过），
+     * 而鼓点还没算——只按 beatSource 跳过投递的话，重型任务永远不会被排上，
+     * 时计「仿真鼓面」就永远没有数据。
+     */
+    val heavyComplete: Boolean = false,
 ) {
     val beatMs: Float get() = if (bpm > 0f) 60_000f / bpm else 0f
     val hasBeat: Boolean get() = bpm > 0f && beatGridMs.isNotEmpty()

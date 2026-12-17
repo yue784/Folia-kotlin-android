@@ -26,6 +26,9 @@ import dev.folia.domain.repository.RestoreTrack
 import dev.folia.domain.repository.SettingsRepository
 import dev.folia.domain.repository.ScratchpadRepository
 import dev.folia.player.integration.CoverLoader
+import dev.folia.player.integration.RunLog
+import dev.folia.domain.lyrics.beatfx.BeatEffectIds
+import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.player.integration.LibraryCatalog
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -180,16 +183,25 @@ class PlayerViewModel @Inject constructor(
 
 
     init {
-        // 花火随拍：当前曲目的拍点落库后推给歌词层。用 flatMapLatest 语义的手动 collect，
-        // 换歌时取消上一首的观察，避免旧档案覆盖新曲。
+        // 花火随拍 / 凝彩墨染 / 时计鼓面：当前曲目的拍点与鼓点落库后推给歌词层。
+        // 用 flatMapLatest 语义的手动 collect，换歌时取消上一首的观察，避免旧档案覆盖新曲。
+        // 注意这里必须用 [Track.stableId]：分析结果（Room 主键）按 stableId 写入
+        // （本地曲目是 `local:<sha256>`，在线曲目是 `online:<provider>:<mediaId>`），
+        // 用 MediaStore 的 [Track.id] 去查本地曲目永远查不到，鼓点会一直为空。
         var beatJob: kotlinx.coroutines.Job? = null
         viewModelScope.launch {
-            snapshot.map { it.currentTrack?.id }.distinctUntilChanged().collect { id ->
+            snapshot.map { it.currentTrack?.stableId }.distinctUntilChanged().collect { id ->
                 beatJob?.cancel()
                 _hanabiBeats.value = BeatGrid()
                 _temperaDrumHits.value = null
                 if (id == null) return@collect
+                val smart = SmartBeatSettings.fromSettings(settingsValues.value)
+                RunLog.i(
+                    "SmartBeat",
+                    "曲目 ${id.take(24)} 模式=${smart.mode.key} 鼓面强度=${smart.strengthOf(BeatEffectIds.PENDOLO_DRUMHEAD)}",
+                )
                 beatJob = launch {
+                    var lastLogged = ""
                     featureRepo.observe(id).distinctUntilChanged().collect { profile ->
                         val dsp = profile?.dsp
                         _hanabiBeats.value = if (dsp == null) BeatGrid() else
@@ -200,6 +212,13 @@ class PlayerViewModel @Inject constructor(
                             strengths = DoubleArray(hits.size) { hits[it].strength.toDouble() },
                             kinds = IntArray(hits.size) { hits[it].kind },
                         )
+                        // 只记变化，便于真机日志定位「没鼓点」是没分析、失败还是空结果。
+                        val heavy = profile?.heavy
+                        val signature = "${heavy?.status}:${hits.size}:${heavy?.lastError.orEmpty().take(60)}"
+                        if (profile != null && signature != lastLogged) {
+                            lastLogged = signature
+                            RunLog.i("Analysis", "鼓点 ${id.take(24)}：${hits.size} 个，状态=${heavy?.status} ${heavy?.lastError.orEmpty().take(60)}")
+                        }
                     }
                 }
             }

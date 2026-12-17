@@ -290,9 +290,11 @@ class Media3Player(
         featureRepository?.let { repo ->
             scope.launch {
                 repo.changes.collect { change ->
-                    // 段落也算「这首的特征变了」：不一致刷新的话，补算完的段落要等重启才生效。
+                    // 段落 / 重型鼓点也算「这首的特征变了」：不刷新的话，补算完的结果
+                    // （尤其鼓点数量与 heavyComplete）要等重启才生效。
                     if (change.section != FeatureSection.DSP &&
-                        change.section != FeatureSection.SECTIONS
+                        change.section != FeatureSection.SECTIONS &&
+                        change.section != FeatureSection.HEAVY
                     ) {
                         return@collect
                     }
@@ -498,6 +500,7 @@ class Media3Player(
                 confidence = dsp.beatConfidence,
                 vocalRanges = profile.vad.vocalActiveRanges,
                 sections = profile.sections,
+                heavyComplete = profile.heavy.status == dev.folia.domain.analysis.AnalysisStatus.COMPLETED,
             )
         }
     }
@@ -594,7 +597,9 @@ class Media3Player(
             val candidate = tracks[i]
             val id = candidate.stableId
             val timing = timingCache[id] ?: continue
-            if (timing.beatSource == dev.folia.domain.analysis.BeatSource.MODEL) continue
+            // 拍点已经是模型结果、但鼓点还没算完时仍要投一次：
+            // 宿主回调同时负责节拍与重型两条链，漏投的话时计「仿真鼓面」拿不到鼓点。
+            if (timing.beatSource == dev.folia.domain.analysis.BeatSource.MODEL && timing.heavyComplete) continue
             if (!beatRequested.add(id)) continue
             callback(candidate)
         }

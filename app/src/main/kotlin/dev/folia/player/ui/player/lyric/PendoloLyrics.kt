@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -33,6 +34,8 @@ import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.WordColor
+import dev.folia.domain.lyrics.pendolo.PendoloBeatFx
+import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
 import kotlin.math.PI
@@ -79,6 +82,10 @@ internal fun PendoloLyrics(
     colors: FoliaColors,
     fontFamily: FontFamily,
     wordColors: List<WordColor> = emptyList(),
+    /** 智能动感 `pendolo.drumhead` 效果强度 0..2，0 表示关闭。 */
+    beatStrength: Float = 0f,
+    /** 整曲鼓点时间线：表盘当鼓面（底鼓鼓起、军鼓倾、镲片亮刻度）。 */
+    drumHits: TemperaDrumHits? = null,
 ) {
     if (lyrics == null || lyrics.lines.isEmpty()) {
         LyricWaiting(colors, widthPx)
@@ -94,25 +101,28 @@ internal fun PendoloLyrics(
     val heightDp = heightPx / density.density
     val densityScale = density.density
 
-    // `DEFAULT_PENDOLO_TUNING`：wheelCenterX=0、wheelCenterY=0.5、arcRadius=0.42、arcAngleDeg=100。
-    val centerX = widthDp * 0f
+    // 上游 `DEFAULT_PENDOLO_TUNING`：wheelCenterX=0、wheelCenterY=0.5、arcRadius=0.42、arcAngleDeg=100。
+    val centerX = widthDp * settings.pendoloWheelCenterX
     val centerY = heightDp * 0.5f
-    val baseRadius = min(widthDp, heightDp) * 0.42f
+    val baseRadius = min(widthDp, heightDp) * settings.pendoloArcRadius
     val lyricRadius = baseRadius + min(widthDp, heightDp) * 0.06f
     val maxItemX = centerX + baseRadius
     val availableTextWidth = max(140f, min(widthDp * 0.46f, widthDp - maxItemX - 48f))
 
-    val arcRad = (100f * PI / 180f).toFloat()
+    val arcRad = (settings.pendoloArcAngleDeg * PI / 180f).toFloat()
     val stepRad = arcRad / 8f
     val stepDeg = stepRad * 180f / PI.toFloat()
 
-    // 棘轮：spring(180*snappiness / (18+4/snappiness) / mass 0.8)，snappiness 默认 2 →
-    // 阻尼比 = 20 / (2*sqrt(360*0.8)) ≈ 0.59，欠阻尼，跳一格会略微过冲。
+    // 棘轮：spring(180*snappiness / (18+4/snappiness) / mass 0.8)。
+    val snappiness = settings.pendoloTickSnappiness.coerceIn(0.5f, 2f)
+    val tickStiffness = 180f * snappiness
+    val tickDamping = 18f + 4f / snappiness
+    val tickDampingRatio = (tickDamping / (2f * kotlin.math.sqrt(tickStiffness * 0.8f))).coerceIn(0.1f, 1f)
     val animIndex by animateFloatAsState(
         targetValue = index.toFloat(),
         animationSpec = spring(
-            dampingRatio = 0.59f,
-            stiffness = 360f,
+            dampingRatio = tickDampingRatio,
+            stiffness = tickStiffness,
         ),
         label = "pendoloTick",
     )
@@ -187,6 +197,28 @@ internal fun PendoloLyrics(
         val cy = centerY * densityScale
         val r = baseRadius * densityScale
 
+        // 智能动感 `pendolo.drumhead`：表盘当鼓面（按当前时间从鼓点表重算包络，可安全拖动进度）。
+        val drumFx = PendoloBeatFx.frame(drumHits, now / 1000.0, beatStrength)
+        if (drumFx.glow > 0.005) {
+            val haloR = r * 2.6f
+            val haloColor = colors.accent.copy(alpha = (0.30 * drumFx.glow).toFloat().coerceIn(0f, 0.6f))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(haloColor, Color.Transparent),
+                    center = Offset(cx, cy),
+                    radius = haloR,
+                ),
+                radius = haloR,
+                center = Offset(cx, cy),
+            )
+        }
+        withTransform({
+            translate(drumFx.shakeX.toFloat() * densityScale, drumFx.shakeY.toFloat() * densityScale)
+            translate(drumFx.tiltPx.toFloat() * densityScale, 0f)
+            translate(cx, cy)
+            scale(drumFx.swellScale.toFloat(), drumFx.swellScale.toFloat())
+            translate(-cx, -cy)
+        }) {
         drawPendoloClockwork(
             centerX = cx,
             centerY = cy,
@@ -198,6 +230,7 @@ internal fun PendoloLyrics(
             secondGearAngle = motion.secondAngle,
             colors = colors,
             densityScale = densityScale,
+            tickLight = drumFx.tickLight.toFloat(),
         )
 
         // 歌词：以整数句为锚构建防重叠角度表（`pendoloGeometry.ts:63-79`）：
@@ -248,6 +281,7 @@ internal fun PendoloLyrics(
                 maxWidthPx = (textWidth * densityScale).toInt(),
                 scale = scale,
             )
+        }
         }
     }
 }
@@ -311,6 +345,7 @@ private fun DrawScope.drawPendoloClockwork(
     secondGearAngle: Float,
     colors: FoliaColors,
     densityScale: Float,
+    tickLight: Float = 0f,
 ) {
     val m = 0.6f // showGearDecor 默认 'subtle'
     fun primary(a: Float) = colors.primary.copy(alpha = a * m)
@@ -335,7 +370,7 @@ private fun DrawScope.drawPendoloClockwork(
         val outer = baseRadius * 1.15f
         val len = (if (isMajor) 12f else 6f) * densityScale
         drawLine(
-            color = if (isMajor) accent(0.35f) else primary(0.15f),
+            color = if (isMajor) accent(0.35f + 0.55f * tickLight) else primary(0.15f + 0.35f * tickLight),
             start = Offset(centerX + outer * cos(angle), centerY + outer * sin(angle)),
             end = Offset(centerX + (outer + len) * cos(angle), centerY + (outer + len) * sin(angle)),
             strokeWidth = (if (isMajor) 1.5f else 1f) * densityScale,

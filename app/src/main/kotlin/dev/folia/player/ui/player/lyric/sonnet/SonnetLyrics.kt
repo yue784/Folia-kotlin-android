@@ -4,20 +4,25 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Paint as ComposePaint
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path as ComposePath
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -33,6 +38,7 @@ import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.sonnet.SonnetBeatFx
 import dev.folia.domain.lyrics.sonnet.SonnetCamera
 import dev.folia.domain.lyrics.sonnet.SonnetCameraState
 import dev.folia.domain.lyrics.sonnet.SonnetLayout
@@ -43,6 +49,7 @@ import dev.folia.domain.lyrics.sonnet.SonnetProgram
 import dev.folia.domain.lyrics.sonnet.SonnetProgramCompiler
 import dev.folia.domain.lyrics.sonnet.SonnetRandom
 import dev.folia.domain.lyrics.sonnet.SonnetRole
+import dev.folia.domain.lyrics.sonnet.SonnetShot
 import dev.folia.domain.lyrics.sonnet.SonnetShotKind
 import dev.folia.domain.lyrics.sonnet.SonnetTransitions
 import dev.folia.domain.lyrics.sonnet.SonnetTuning
@@ -53,6 +60,8 @@ import com.composables.icons.lucide.Speaker
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.player.ui.player.monet.toFontFamily
 import dev.folia.player.ui.theme.FoliaColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -87,6 +96,10 @@ fun SonnetLyrics(
     settings: LyricStyleSettings,
     songKey: String,
     intensity: AnimationIntensity = AnimationIntensity.NORMAL,
+    /** 整曲节拍表（智能动感 `sonnet.lensTear`：镜头推近 / 轻摆 / 撕裂 / 辉光）。 */
+    beatsMs: List<Long> = emptyList(),
+    downbeatsMs: List<Long> = emptyList(),
+    beatStrength: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -98,10 +111,28 @@ fun SonnetLyrics(
                 ?: Typeface.DEFAULT_BOLD
         }.getOrElse { Typeface.DEFAULT_BOLD }
     }
-    val program = remember(lyrics, songKey) {
-        lyrics?.let { SonnetProgramCompiler.compile(it, songKey.ifEmpty { "sonnet" }) }
+    // 歌词编译（ICU 分词 + 段落/镜头切分）放到后台线程，并且保留上一首已编译好的节目：
+    // 切歌解析/编译期间继续显示旧场景，完成后由下面的换歌遮盖接替，主线程不再被编译卡住。
+    val compiled by produceState<SonnetCompiledProgram?>(null, lyrics, songKey) {
+        val targetLyrics = lyrics
+        val targetKey = songKey
+        val compiledProgram = if (targetLyrics == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                SonnetProgramCompiler.compile(targetLyrics, targetKey.ifEmpty { "sonnet" })
+            }
+        }
+        value = SonnetCompiledProgram(compiledProgram, targetKey)
     }
-    val tuning = remember { SonnetTuning() }
+    var displayed by remember { mutableStateOf<SonnetCompiledProgram?>(null) }
+    // 后台编译期间 `compiled` 保留旧值，完成后才更新：画面一直有节目可画，不会出现空帧。
+    // 这里直接切到新节目，不再叠上游那层「主题底色全屏遮盖」——深色主题下它本身就是一次黑闪。
+    LaunchedEffect(compiled) {
+        compiled?.let { displayed = it }
+    }
+    val program = displayed?.program
+    val tuning = remember(settings) { settings.toSonnetTuning() }
     val flowerPainter = rememberVectorPainter(Lucide.Flower)
     val speakerPainter = rememberVectorPainter(Lucide.Speaker)
     val widthDp = (widthPx / density.density).toDouble()
@@ -132,27 +163,6 @@ fun SonnetLyrics(
     val paragraphIndex = activeInfo?.paragraphIndex ?: 0
     val shot = active?.shots?.getOrNull(shotIndex)
 
-    // 原版 MG 素材计划：sceneSeed → shotSeed，HUD / geo / fixedGeo / 粒子与主题图标。
-    val mgPlan = remember(
-        program?.seed, shot?.kind, paragraphIndex, shotIndex, widthDp, heightDp,
-        colors.primary, colors.secondary,
-    ) {
-        if (program == null || shot == null) {
-            null
-        } else {
-            SonnetMgPlanner.build(
-                kind = shot.kind,
-                programSeed = program.seed,
-                paragraphIndex = paragraphIndex,
-                shotIndex = shotIndex,
-                widthDp = widthDp,
-                heightDp = heightDp,
-                primary = colors.primary,
-                secondary = colors.secondary,
-            )
-        }
-    }
-
     val paint = remember(typeface) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.typeface = typeface
@@ -175,105 +185,120 @@ fun SonnetLyrics(
         if (program == null) 0L else SonnetRandom.hash("${program.seed}:sonnet-p$paragraphIndex")
     }
     val sceneSeed = (sceneHash xor (sceneHash ushr 32)).toInt()
-    val placements = remember(program, active, shot, widthPx, heightPx, density, tuning, typeface) {
-        if (program == null || shot == null) {
-            emptyList()
-        } else {
-            SonnetLayout.placements(
-                shot = shot,
-                lines = program.lines,
-                widthDp = widthDp,
-                heightDp = heightDp,
-                tuning = tuning,
-                measureText = { text, fontDp ->
-                    paint.textSize = (fontDp * density.density).toFloat()
-                    (paint.measureText(text) / density.density).toDouble()
-                },
-            )
-        }
-    }
-
-    // 引导线与开放画框：每个非装饰 segment 一套；坐标相对 placement 中心。
-    val guideInstances = remember(placements, sceneHash) {
-        placements.filter { it.role != SonnetRole.DECORATION }.mapIndexed { index, placement ->
-            SonnetGuideInstance(placement, (sceneHash + index * 97L).toInt())
-        }
-    }
-    val frameInstances = remember(placements, sceneHash, widthDp, heightDp, shot) {
-        if (shot == null) {
-            emptyList()
-        } else {
-            placements.filter { it.role != SonnetRole.DECORATION }.mapIndexedNotNull { index, placement ->
-                SonnetFrameDecor.create(
-                    placement = placement,
-                    seed = (sceneHash + index * 193L).toInt(),
-                    width = widthDp,
-                    height = heightDp,
-                    shotStartTime = shot.start,
-                    shotEndTime = shot.end,
-                )
-            }
-        }
-    }
-
-    // 文字背后的固定几何：上游 buildSonnetTextFixedGeo（每段按 textSeed 概率生成，与开放画框互斥）。
-    val textBgPlans = remember(
-        placements, active?.kind, widthDp, heightDp,
-        colors.primary, colors.secondary, colors.accent, tuning.showFixedGeo,
+    val sceneCache = remember(
+        program, widthPx, heightPx, widthDp, heightDp, density.density,
+        tuning, typeface, colors.primary, colors.secondary, colors.accent,
     ) {
-        if (shot == null || !tuning.showFixedGeo || tuning.showOnlyText) {
-            emptyList()
+        SonnetSceneCache()
+    }
+    val sceneKey = "$paragraphIndex:$shotIndex"
+    // 当前镜头场景（排版落点、MG 计划、引导线、画框、文字底几何）整包按镜头缓存：
+    // 镜头/段落切换时命中预取的场景，主线程不再同步跑排版与几何生成。
+    val prepared = remember(sceneKey, sceneCache, program, active, shot) {
+        if (program == null || active == null || shot == null) {
+            null
         } else {
-            placements.mapNotNull { placement ->
-                if (placement.role == SonnetRole.DECORATION || !placement.segment.wordLike || placement.glyphs.isEmpty()) {
-                    return@mapNotNull null
-                }
-                val textSeed = placement.segment.text.sumOf { it.code } + placement.segmentIndex * 13
-                val isChorusEffect = active?.kind == SonnetParagraphKind.CHORUS || (textSeed % 100) < 35
-                val shapeThreshold = if (isChorusEffect) 26 else 15
-                val hasFrameDecor = SonnetFrameDecor.resolveSpec(placement.segment).applied
-                if ((textSeed % 100) >= shapeThreshold || hasFrameDecor) return@mapNotNull null
-                val plan = SonnetTextFixedGeo.build(
-                    seed = textSeed,
-                    isChorusEffect = isChorusEffect,
-                    fontSize = placement.fontDp,
-                    layoutWidth = widthDp,
-                    primary = colors.primary,
-                    secondary = colors.secondary,
-                    accent = colors.accent,
-                )
-                val first = placement.glyphs.first()
-                SonnetTextBgPlan(
-                    placement = placement,
-                    graphics = plan.graphics,
-                    extraRotation = plan.rotation,
-                    startTime = first.startTime,
-                    settleTime = first.settleTime,
-                    zDepth = -0.5 - (textSeed % 5) * 0.1,
-                    emphasis = placement.role == SonnetRole.HERO || placement.role == SonnetRole.SEMI_HERO,
+            sceneCache.getOrBuild(sceneKey) {
+                buildSonnetScene(
+                    program = program,
+                    paragraph = active,
+                    paragraphIndex = paragraphIndex,
+                    shot = shot,
+                    shotIndex = shotIndex,
+                    widthDp = widthDp,
+                    heightDp = heightDp,
+                    density = density.density,
+                    tuning = tuning,
+                    colors = colors,
+                    typeface = typeface,
+                    sceneHash = sceneHash,
                 )
             }
         }
     }
+    // 对齐上游 sceneCache 的邻居预建：在后台线程预排下一个镜头、下一段首镜、上一段末镜，
+    // 让段落/镜头边界的那一帧只需要取缓存。
+    LaunchedEffect(
+        sceneCache, program, active, shot, paragraphIndex, shotIndex,
+        widthPx, heightPx, tuning, typeface,
+        colors.primary, colors.secondary, colors.accent,
+    ) {
+        val p = program ?: return@LaunchedEffect
+        val para = active ?: return@LaunchedEffect
+        val targets = ArrayList<Triple<Int, SonnetShot, Int>>(3)
+        para.shots.getOrNull(shotIndex + 1)?.let { targets += Triple(paragraphIndex, it, shotIndex + 1) }
+        p.paragraphs.getOrNull(paragraphIndex + 1)?.let { next ->
+            next.shots.firstOrNull()?.let { targets += Triple(paragraphIndex + 1, it, 0) }
+        }
+        p.paragraphs.getOrNull(paragraphIndex - 1)?.let { prev ->
+            prev.shots.lastOrNull()?.let { targets += Triple(paragraphIndex - 1, it, prev.shots.lastIndex) }
+        }
+        if (targets.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.Default) {
+            for ((targetParagraphIndex, targetShot, targetShotIndex) in targets) {
+                val key = "$targetParagraphIndex:$targetShotIndex"
+                if (sceneCache.peek(key) == null) {
+                    val targetParagraph = p.paragraphs[targetParagraphIndex]
+                    sceneCache.put(
+                        key,
+                        buildSonnetScene(
+                            program = p,
+                            paragraph = targetParagraph,
+                            paragraphIndex = targetParagraphIndex,
+                            shot = targetShot,
+                            shotIndex = targetShotIndex,
+                            widthDp = widthDp,
+                            heightDp = heightDp,
+                            density = density.density,
+                            tuning = tuning,
+                            colors = colors,
+                            typeface = typeface,
+                            sceneHash = SonnetRandom.hash("${p.seed}:sonnet-p$targetParagraphIndex"),
+                        ),
+                    )
+                }
+            }
+        }
+    }
 
-    // fast-blur 转场的图层模糊：真正应用上游的 blur 半径（glitch 仍在图层侧待接）。
-    val transitionBlur by remember(program, activeInfo, tuning.enableTransitions) {
+    // 转场种子只依赖 program / 段落下标，预先算好，避免每帧重算字符串哈希。
+    val transitionSeed = remember(program, paragraphIndex) {
+        if (program == null) 0L else SonnetTransitions.sceneSeed(program, paragraphIndex)
+    }
+    // 整层转场透明度：由场景自身的 graphicsLayer 合成，不再用全屏 Canvas.saveLayer。
+    // 真机上带 alpha 的全屏离屏层在部分机型（HONOR / Android 17）会让整个图层区域合成成纯黑，
+    // 正好覆盖「退场 + 入场」约 0.4s 的转场窗口；换成 RenderNode 图层 alpha 后，淡出时正常
+    // 露出下层 MonetBackdrop，语义仍与上游一致（只淡出场景，外框/主题标签保持不透明）。
+    val sceneAlpha = remember(
+        program, paragraphIndex, shotIndex, transitionSeed,
+        tuning.enableTransitions, clock,
+    ) {
         derivedStateOf {
-            val p = program ?: return@derivedStateOf 0f
-            val info = activeInfo ?: return@derivedStateOf 0f
-            val frame = SonnetTransitions.sceneFrame(
+            val p = program ?: return@derivedStateOf 1f
+            SonnetTransitions.sceneFrame(
                 program = p,
-                paragraphIndex = info.paragraphIndex,
-                visibleShotIndex = info.shotIndex,
+                paragraphIndex = paragraphIndex,
+                visibleShotIndex = shotIndex,
                 time = clock.value / 1000.0,
                 enabled = tuning.enableTransitions,
-            )
-            if (frame.blur > 0.01) frame.blur.toFloat() else 0f
+                seed = transitionSeed,
+            ).alpha.toFloat().coerceIn(0f, 1f)
         }
     }
-    val sceneModifier = if (transitionBlur > 0.01f) modifier.blur(transitionBlur.dp) else modifier
-    Canvas(sceneModifier) {
+    // 逐字宽度缓存：drawPlacement 每帧画多份字层，不再反复 measureText。
+    val glyphWidthCache = remember { HashMap<Long, Float>() }
+    Box(modifier = modifier.fillMaxSize()) {
+    Canvas(
+        Modifier
+            .matchParentSize()
+            .graphicsLayer { alpha = sceneAlpha.value },
+    ) {
         val now = clock.value / 1000.0
+        val beatFrame = if (beatStrength > 0f) {
+            SonnetBeatFx.frame(beatsMs, downbeatsMs, now, beatStrength)
+        } else {
+            SonnetBeatFx.Frame()
+        }
         val accent = colors.accent
         val primary = colors.primary
         val secondary = colors.secondary
@@ -298,37 +323,17 @@ fun SonnetLyrics(
             )
         }
 
-        if (active == null || shot == null) {
-            if (!showOnlyText && tuning.outerFrameMode == "full") {
-                drawOuterFrame(primary, widthPx.toFloat(), heightPx.toFloat(), density.density)
-            }
+        if (active == null || shot == null || prepared == null) {
             return@Canvas
         }
-        // 原版段落/镜头转场：fast-blur / mono-glitch / camera-pull 共用一套时间函数；
-        // 当前渲染先应用 alpha（模糊与撕裂后续在图层侧补）。
-        val transition = program?.let {
-            SonnetTransitions.sceneFrame(
-                program = it,
-                paragraphIndex = paragraphIndex,
-                visibleShotIndex = shotIndex,
-                time = now,
-                enabled = tuning.enableTransitions,
-            )
-        }
-        val alpha = (transition?.alpha ?: 1.0).toFloat()
-        if (alpha <= 0.002f) {
-            if (!showOnlyText && tuning.outerFrameMode == "full") {
-                drawOuterFrame(primary, widthPx.toFloat(), heightPx.toFloat(), density.density)
-            }
-            return@Canvas
-        }
+        val scene = prepared
 
         // 镜头状态完全按上游 `updateSonnetShot`：基础位置（0.5/0.48 + 镜头偏移）、
         // hero 作为 pivot、焦点跟踪、间隙漂移、揭示后的呼吸。
         val camera = SonnetCamera.state(
             shot = shot,
             shotIndex = shotIndex,
-            placements = placements,
+            placements = scene.placements,
             time = now,
             widthDp = widthDp,
             heightDp = heightDp,
@@ -341,33 +346,28 @@ fun SonnetLyrics(
 
         // 上游 `updateTime`：rawProgress 覆盖该 shot 的歌词时长；最后一 cue 之外再至少
         // 铺到 95% 的镜头时长，避免长音时 MG 早早画完僵住。
-        val lastCueStart = placements.asSequence()
-            .filter { it.role != SonnetRole.DECORATION && it.glyphs.isNotEmpty() }
-            .map { it.segment.start }
-            .maxOrNull()
         val targetFinish = minOf(
             shot.end,
-            maxOf(lastCueStart ?: shot.start, shot.start + (shot.end - shot.start) * 0.95),
+            maxOf(scene.lastCueStart ?: shot.start, shot.start + (shot.end - shot.start) * 0.95),
         )
         val drawDuration = maxOf(1.0, targetFinish - shot.start)
         val mgProgress = ((now - shot.start) / drawDuration).coerceIn(0.0, 1.0)
 
-        val needLayer = alpha < 0.999f
-        if (needLayer) {
-            drawContext.canvas.saveLayer(
-                Rect(0f, 0f, widthPx.toFloat(), heightPx.toFloat()),
-                ComposePaint().apply { this.alpha = (alpha * 255).toInt().coerceIn(0, 255) / 255f },
-            )
-        }
         // 子节点坐标以布局中心为 0；容器按下式变换：pos + R*S*(child - pivot)。
+        val beatZoom = beatFrame.zoom.toFloat()
+        val beatRotDeg = (beatFrame.rotationRad * 180.0 / PI).toFloat()
+        val beatTearX = SonnetBeatFx.tearOffset(beatFrame.tear, now, 0).toFloat() * density.density
         withTransform({
-            translate((camera.positionX * density.density).toFloat(), (camera.positionY * density.density).toFloat())
-            rotate((camera.rotation * 180.0 / PI).toFloat())
-            scale(camera.scale.toFloat(), camera.scale.toFloat())
+            translate(
+                (camera.positionX * density.density).toFloat() + beatTearX,
+                (camera.positionY * density.density).toFloat(),
+            )
+            rotate((camera.rotation * 180.0 / PI).toFloat() + beatRotDeg)
+            scale(camera.scale.toFloat() * beatZoom, camera.scale.toFloat() * beatZoom)
             translate((-camera.pivotX * density.density).toFloat(), (-camera.pivotY * density.density).toFloat())
         }) {
             // 原版 MG 素材层（geo → fixedGeo → bg → 粒子/主题图标）在场景中心坐标系。
-            mgPlan?.let { plan ->
+            scene.mgPlan?.let { plan ->
                 drawSonnetMgLayers(
                     plan = plan,
                     rawProgress = mgProgress,
@@ -386,7 +386,7 @@ fun SonnetLyrics(
             }
             // 原版引导线：在镜头容器内、原点平移到 placement 中心；默认不旋转。
             if (!showOnlyText && tuning.showGuide) {
-                guideInstances.forEach { guide ->
+                scene.guideInstances.forEach { guide ->
                     if (now >= guide.startTime && now <= guide.endTime) {
                         val progress = ((now - guide.startTime) / maxOf(0.001, guide.endTime - guide.startTime))
                             .coerceIn(0.0, 1.0)
@@ -409,7 +409,7 @@ fun SonnetLyrics(
             }
             // 原版开放画框：文字之前绘制；跟随 showFixedGeo 与 showOnlyText。
             if (!showOnlyText && tuning.showFixedGeo) {
-                frameInstances.forEach { frame ->
+                scene.frameInstances.forEach { frame ->
                     if (now >= frame.startTime) {
                         val progress = ((now - frame.startTime) / maxOf(0.001, frame.endTime - frame.startTime))
                             .coerceIn(0.0, 1.0)
@@ -436,7 +436,7 @@ fun SonnetLyrics(
             }
             if (!showOnlyText && tuning.showFixedGeo) {
                 drawTextBgShapes(
-                    plans = textBgPlans,
+                    plans = scene.textBgPlans,
                     now = now,
                     density = density.density,
                     motionScale = camera.motionScale,
@@ -448,7 +448,7 @@ fun SonnetLyrics(
                     shotKind = shot.kind,
                 )
             }
-            placements.forEach { placement ->
+            scene.placements.forEach { placement ->
                 if (placement.role == SonnetRole.DECORATION && !tuning.showGiantDecorativeText) {
                     return@forEach
                 }
@@ -468,15 +468,180 @@ fun SonnetLyrics(
                     canvasWidth = widthPx,
                     canvasHeight = heightPx,
                     shotDuration = shot.end - shot.start,
+                    glyphWidthCache = glyphWidthCache,
                 )
             }
         }
-        if (needLayer) drawContext.canvas.restore()
-        if (!showOnlyText && tuning.outerFrameMode == "full") {
-            drawOuterFrame(primary, widthPx.toFloat(), heightPx.toFloat(), density.density)
-            drawThemeLabel(labelPaint, primary, density.density, heightPx)
+        // 重拍辉光（上游 sonnetBeatFx 的 halo flare）：在镜头之上叠一层径向光晕。
+        if (beatFrame.flare > 0.01) {
+            val radius = maxOf(widthPx, heightPx).toFloat() * 0.72f
+            val glow = accent.copy(alpha = (0.42 * beatFrame.flare).toFloat().coerceIn(0f, 1f))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(glow, Color.Transparent),
+                    center = Offset(cx, cy),
+                    radius = radius,
+                ),
+                radius = radius,
+                center = Offset(cx, cy),
+            )
         }
     }
+    // 外框与主题标签属于常显舞台框架，不随场景转场淡出（与上游一致）。
+    // 单独一层 Canvas 绘制，避免被场景层的 graphicsLayer alpha 波及。
+    Canvas(Modifier.matchParentSize()) {
+        if (!tuning.showOnlyText && tuning.outerFrameMode == "full") {
+            drawOuterFrame(colors.primary, widthPx.toFloat(), heightPx.toFloat(), density.density)
+            drawThemeLabel(labelPaint, colors.primary, density.density, heightPx)
+        }
+    }
+    }
+}
+
+/** 后台编译完成、等待上屏的一份节目（含它对应的 seed，二者必须成对切换）。 */
+private data class SonnetCompiledProgram(
+    val program: SonnetProgram?,
+    val songKey: String,
+)
+
+/** 单个镜头场景的全部静态数据；与逐帧时间无关，可按镜头缓存。 */
+private data class SonnetSceneData(
+    val placements: List<SonnetPlacement>,
+    val mgPlan: SonnetMgPlan?,
+    val guideInstances: List<SonnetGuideInstance>,
+    val frameInstances: List<SonnetFrameDecorInstance>,
+    val textBgPlans: List<SonnetTextBgPlan>,
+    val lastCueStart: Double?,
+)
+
+/** 上游 sceneCache 的轻量等价物：按 "段落:镜头" 缓存场景，供后台预建、主线程直接取。 */
+private class SonnetSceneCache {
+    private val entries = object : LinkedHashMap<String, SonnetSceneData>(8, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, SonnetSceneData>?,
+        ): Boolean = size > 12
+    }
+
+    @Synchronized
+    fun peek(key: String): SonnetSceneData? = entries[key]
+
+    @Synchronized
+    fun put(key: String, value: SonnetSceneData) {
+        entries[key] = value
+    }
+
+    fun getOrBuild(key: String, build: () -> SonnetSceneData): SonnetSceneData {
+        peek(key)?.let { return it }
+        val built = build()
+        put(key, built)
+        return built
+    }
+}
+
+/** 纯函数：为一个镜头的排版、MG 计划、引导线、画框与文字底几何一次性算好。 */
+private fun buildSonnetScene(
+    program: SonnetProgram,
+    paragraph: SonnetParagraph,
+    paragraphIndex: Int,
+    shot: SonnetShot,
+    shotIndex: Int,
+    widthDp: Double,
+    heightDp: Double,
+    density: Float,
+    tuning: SonnetTuning,
+    colors: FoliaColors,
+    typeface: Typeface,
+    sceneHash: Long,
+): SonnetSceneData {
+    // 独立画笔：预建跑在后台线程，不与绘制线程共用 Paint。
+    val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.typeface = typeface
+        isSubpixelText = true
+        textAlign = Paint.Align.LEFT
+    }
+    val placements = SonnetLayout.placements(
+        shot = shot,
+        lines = program.lines,
+        widthDp = widthDp,
+        heightDp = heightDp,
+        tuning = tuning,
+        measureText = { text, fontDp ->
+            measurePaint.textSize = (fontDp * density).toFloat()
+            (measurePaint.measureText(text) / density).toDouble()
+        },
+    )
+    val lastCueStart = placements.asSequence()
+        .filter { it.role != SonnetRole.DECORATION && it.glyphs.isNotEmpty() }
+        .map { it.segment.start }
+        .maxOrNull()
+    val guideInstances = placements
+        .filter { it.role != SonnetRole.DECORATION }
+        .mapIndexed { index, placement ->
+            SonnetGuideInstance(placement, (sceneHash + index * 97L).toInt())
+        }
+    val frameInstances = placements
+        .filter { it.role != SonnetRole.DECORATION }
+        .mapIndexedNotNull { index, placement ->
+            SonnetFrameDecor.create(
+                placement = placement,
+                seed = (sceneHash + index * 193L).toInt(),
+                width = widthDp,
+                height = heightDp,
+                shotStartTime = shot.start,
+                shotEndTime = shot.end,
+            )
+        }
+    val textBgPlans = if (!tuning.showFixedGeo || tuning.showOnlyText) {
+        emptyList()
+    } else {
+        placements.mapNotNull { placement ->
+            if (placement.role == SonnetRole.DECORATION || !placement.segment.wordLike || placement.glyphs.isEmpty()) {
+                return@mapNotNull null
+            }
+            val textSeed = placement.segment.text.sumOf { it.code } + placement.segmentIndex * 13
+            val isChorusEffect = paragraph.kind == SonnetParagraphKind.CHORUS || (textSeed % 100) < 35
+            val shapeThreshold = if (isChorusEffect) 26 else 15
+            val hasFrameDecor = SonnetFrameDecor.resolveSpec(placement.segment).applied
+            if ((textSeed % 100) >= shapeThreshold || hasFrameDecor) return@mapNotNull null
+            val plan = SonnetTextFixedGeo.build(
+                seed = textSeed,
+                isChorusEffect = isChorusEffect,
+                fontSize = placement.fontDp,
+                layoutWidth = widthDp,
+                primary = colors.primary,
+                secondary = colors.secondary,
+                accent = colors.accent,
+            )
+            val first = placement.glyphs.first()
+            SonnetTextBgPlan(
+                placement = placement,
+                graphics = plan.graphics,
+                extraRotation = plan.rotation,
+                startTime = first.startTime,
+                settleTime = first.settleTime,
+                zDepth = -0.5 - (textSeed % 5) * 0.1,
+                emphasis = placement.role == SonnetRole.HERO || placement.role == SonnetRole.SEMI_HERO,
+            )
+        }
+    }
+    val mgPlan = SonnetMgPlanner.build(
+        kind = shot.kind,
+        programSeed = program.seed,
+        paragraphIndex = paragraphIndex,
+        shotIndex = shotIndex,
+        widthDp = widthDp,
+        heightDp = heightDp,
+        primary = colors.primary,
+        secondary = colors.secondary,
+    )
+    return SonnetSceneData(
+        placements = placements,
+        mgPlan = mgPlan,
+        guideInstances = guideInstances,
+        frameInstances = frameInstances,
+        textBgPlans = textBgPlans,
+        lastCueStart = lastCueStart,
+    )
 }
 
 /** 当前段落 + 镜头下标；只在切换时变化。 */
@@ -569,6 +734,7 @@ private fun DrawScope.drawPlacement(
     canvasWidth: Int,
     canvasHeight: Int,
     shotDuration: Double,
+    glyphWidthCache: MutableMap<Long, Float>,
 ) {
     if (placement.glyphs.isEmpty()) return
     val fontPx = placement.fontDp.toFloat() * density
@@ -583,15 +749,11 @@ private fun DrawScope.drawPlacement(
     paint.clearShadowLayer()
     if (!isDecoration) {
         paint.color = bodyColor.toArgb()
-        paint.setShadowLayer(
-            max(12f, fontPx * 0.18f),
-            0f,
-            0f,
-            withAlpha(glowColor.toArgb(), 0.30f),
-        )
     } else {
         paint.color = accent.toArgb()
     }
+    val shadowRadius = max(12f, fontPx * 0.18f)
+    val shadowColor = withAlpha(glowColor.toArgb(), 0.30f)
 
     // 半英雄回声：沿排版法线偏移的两层空心副本，只在入场最初一小段出现。
     val ghostDuration = min(0.7, max(0.4, shotDuration * 0.12 + 0.1))
@@ -633,18 +795,20 @@ private fun DrawScope.drawPlacement(
         if (glyphAlpha <= 2) return@forEachIndexed
 
         // Chromatic aberration：入场时沿对角分离，随后收回到很小的基础偏移。
+        // 色散副本不带文字阴影（带阴影会让每个字多画 2 次大半径模糊，且画面上也过脏）。
         if (!isDecoration) {
             val caOffset = (fontPx * if (emphasis) 0.025f else 0.010f) *
                 (1f - SonnetCamera.easeInOut(p).toFloat() * 0.8f)
+            paint.clearShadowLayer()
             drawGlyphLayer(
                 paint, glyph.char, x - caOffset, y + caOffset * 0.5f, fontPx, x, y,
                 rotation, scaleF, (glyphAlpha * if (emphasis) 0.8f else 0.5f).toInt(),
-                0xFF00FFFF.toInt(),
+                0xFF00FFFF.toInt(), glyphWidthCache,
             )
             drawGlyphLayer(
                 paint, glyph.char, x + caOffset, y - caOffset * 0.5f, fontPx, x, y,
                 rotation, scaleF, (glyphAlpha * if (emphasis) 0.8f else 0.5f).toInt(),
-                0xFFFF0044.toInt(),
+                0xFFFF0044.toInt(), glyphWidthCache,
             )
         }
 
@@ -673,22 +837,26 @@ private fun DrawScope.drawPlacement(
                     paint.alpha = (alpha * envelope * baseAlpha).toInt().coerceIn(0, 255)
                     drawGlyphLayer(
                         paint, glyph.char, x + dirX, y + dirY, fontPx, x + dirX, y + dirY,
-                        rotation, scaleF, paint.alpha, glowColor.toArgb(),
+                        rotation, scaleF, paint.alpha, glowColor.toArgb(), glyphWidthCache,
                     )
                 }
                 paint.style = ghostPaintStyle
                 paint.strokeWidth = ghostStroke
                 paint.color = ghostColor
-                paint.setShadowLayer(
-                    max(12f, fontPx * 0.18f), 0f, 0f, withAlpha(glowColor.toArgb(), 0.30f),
-                )
             }
         }
 
+        // 只有主字层带辉光阴影。
+        if (!isDecoration) {
+            paint.setShadowLayer(shadowRadius, 0f, 0f, shadowColor)
+        } else {
+            paint.clearShadowLayer()
+        }
         drawGlyphLayer(
             paint, glyph.char, x, y, fontPx, x, y,
-            rotation, scaleF, glyphAlpha, bodyColor.toArgb(),
+            rotation, scaleF, glyphAlpha, bodyColor.toArgb(), glyphWidthCache,
         )
+        paint.clearShadowLayer()
     }
     paint.alpha = 255
     paint.clearShadowLayer()
@@ -709,12 +877,14 @@ private fun DrawScope.drawGlyphLayer(
     scale: Float,
     alpha: Int,
     color: Int,
+    widthCache: MutableMap<Long, Float>,
 ) {
     if (alpha <= 2) return
     paint.textSize = fontPx
     paint.color = color
     paint.alpha = alpha
-    val measured = paint.measureText(char)
+    val key = (char.hashCode().toLong() shl 32) xor fontPx.toBits().toLong()
+    val measured = widthCache.getOrPut(key) { paint.measureText(char) }
     drawIntoCanvas { canvas ->
         val native = canvas.nativeCanvas
         native.save()

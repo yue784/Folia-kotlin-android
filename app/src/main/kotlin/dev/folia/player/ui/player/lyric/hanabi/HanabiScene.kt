@@ -487,6 +487,7 @@ class HanabiScene private constructor(
             opening: HanabiCollage.Opening? = null,
             beatsMs: List<Long> = emptyList(),
             downbeatsMs: List<Long> = emptyList(),
+            beatBurstsStrength: Double = 0.0,
             typeface: android.graphics.Typeface? = null,
             density: Float = 2f,
             layout: HanabiLayoutProfile? = null,
@@ -523,7 +524,7 @@ class HanabiScene private constructor(
                 )
             }
             val beatShells = HanabiBeat.shells(
-                beatsMs, downbeatsMs, seed, 1.0,
+                beatsMs, downbeatsMs, seed, beatBurstsStrength,
             )
             return build(
                 shotData, width, height, seed, program.seed, theme, tuning, textures,

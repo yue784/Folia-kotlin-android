@@ -46,7 +46,9 @@ class MonetLyricsViewModel @Inject constructor(
     sealed interface State {
         data object Idle : State
         data object Loading : State
-        data class Ready(val lyrics: ParsedLyrics) : State
+
+        /** [trackId] 与 [lyrics] 成对出现：渲染层必须用同一首的 seed 去编译同一首的歌词。 */
+        data class Ready(val lyrics: ParsedLyrics, val trackId: String) : State
         data class Empty(val message: String) : State
     }
 
@@ -80,12 +82,17 @@ class MonetLyricsViewModel @Inject constructor(
 
         job = viewModelScope.launch {
             prefetchedMap[track.id]?.let {
-                _state.value = State.Ready(it)
+                _state.value = State.Ready(it, track.id)
                 return@launch
             }
-            _state.value = State.Loading
+            // 切歌解析期间保留上一首的 Ready：把状态置成 Loading/空歌词会让舞台整段消失，
+            // 在深色背景上就是一下黑闪。新歌词解析完成后与新的 trackId 一起原子替换，
+            // 期间由舞台层做换歌淡入淡出（对齐上游 swapSong）。
+            if (_state.value !is State.Ready) {
+                _state.value = State.Loading
+            }
             _state.value = when (val loaded = loadLyrics(track)) {
-                is LyricLoad.Ready -> State.Ready(loaded.lyrics)
+                is LyricLoad.Ready -> State.Ready(loaded.lyrics, track.id)
                 is LyricLoad.None -> State.Empty(loaded.message)
             }
         }

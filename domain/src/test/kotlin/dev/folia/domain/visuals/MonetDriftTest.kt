@@ -92,8 +92,5 @@ class MonetDriftTest {
         assertTrue(v.keywordColoringEnabled)
         assertEquals(1.2f, v.fontScale, 1e-6f)
         assertTrue(v.showAudioVisualization)
-        // 智能动感预留位默认关闭。
-        assertFalse(v.beatReactive)
-        assertEquals(0f, v.beatIntensity, 1e-6f)
     }
 }
