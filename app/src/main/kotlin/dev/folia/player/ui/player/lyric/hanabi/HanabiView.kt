@@ -50,6 +50,10 @@ class HanabiPrepared(
     /** 整曲节拍表（毫秒）：随拍烟花用。没有分析结果时为空，退化成不随拍。 */
     val beatsMs: List<Long> = emptyList(),
     val downbeatsMs: List<Long> = emptyList(),
+    /** 智能动感 `hanabi.beatBursts` 效果强度 0..2，0 表示关闭。 */
+    val beatBurstsStrength: Double = 0.0,
+    /** 智能动感 `hanabi.beatPulse` 效果强度 0..2，0 表示关闭。 */
+    val beatPulseStrength: Double = 0.0,
     /** 主题 lyricsIcons 里解析得到的 lucide 图标名（已去重、过滤无效项）。 */
     val icons: List<String> = emptyList(),
 )
@@ -309,8 +313,17 @@ private class HanabiRenderer(
 
         val spinTurn = if (p.tuning.textOnly) 0.0 else p.tuning.spin * HanabiScene.spinDirection(p.program.seed)
         // 随拍推镜（上游 `hanabi.beatPulse`）：每拍整层轻推一下，小节第一拍推得更深、左右交替轻摆。
-        val pulse = dev.folia.domain.lyrics.hanabi.HanabiBeat.pulse(p.beatsMs, p.downbeatsMs, time)
-        val pulseTransform = dev.folia.domain.lyrics.hanabi.HanabiBeat.pulseTransform(pulse[0], pulse[1], pulse[2])
+        val beatPulseStrength = p.beatPulseStrength
+        val pulseTransform = if (beatPulseStrength > 0.0) {
+            val pulse = dev.folia.domain.lyrics.hanabi.HanabiBeat.pulse(p.beatsMs, p.downbeatsMs, time)
+            dev.folia.domain.lyrics.hanabi.HanabiBeat.pulseTransform(
+                pulse[0] * beatPulseStrength,
+                pulse[1] * beatPulseStrength,
+                pulse[2],
+            )
+        } else {
+            doubleArrayOf(1.0, 0.0)
+        }
         val beatScale = pulseTransform[0]
         val beatTilt = pulseTransform[1]
         var probedScene: HanabiScene? = null
@@ -535,6 +548,7 @@ private class HanabiRenderer(
                 },
                 beatsMs = p.beatsMs,
                 downbeatsMs = p.downbeatsMs,
+                beatBurstsStrength = p.beatBurstsStrength,
                 typeface = p.typeface,
                 density = density,
                 icons = p.icons,

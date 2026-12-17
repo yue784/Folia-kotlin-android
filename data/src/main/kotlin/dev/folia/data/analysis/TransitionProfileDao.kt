@@ -273,7 +273,31 @@ interface TransitionProfileDao {
     suspend fun heavyQueue(limit: Int, maxAttempts: Int): List<TransitionProfileEntity>
 
     /**
-     * 原子抢占：只有当前状态是 PENDING/FAILED 才改成 PROCESSING。
+     * 进程启动时把所有残留的 PROCESSING 退回 PENDING。
+     *
+     * WorkManager 与前台分析器都在同一个进程里跑重型推理；进程一旦被杀 / 崩溃，
+     * 没来得及走 CancellationException 清理的条目会永久停在 PROCESSING。
+     * 新进程启动时不可能有仍存活的重型任务，所以这时可以安全地全部回收。
+     */
+    @Query(
+        """
+        UPDATE track_feature_profile
+        SET heavyStatus = 'PENDING', updatedAtMs = :now
+        WHERE heavyStatus = 'PROCESSING'
+        """,
+    )
+    suspend fun resetProcessingHeavy(now: Long): Int
+
+    /**
+     * 原子抢占：PENDING/FAILED 直接抢；**陈旧的 PROCESSING 也可以回收**。
+     *
+     * 为什么必须能回收：重型推理动辄几分钟，进程被系统杀掉 / 用户划掉 App 时
+     * `CancellationException` 的清理代码根本没机会执行，行会永久停在 PROCESSING。
+     * 只认 PENDING/FAILED 的话，之后 `claimHeavy` 永远返回 0，Worker 把「没抢到」
+     * 当成 Skipped 成功退出，这首歌的鼓点就再也不会被算出来。
+     *
+     * 只有 `updatedAtMs` 早于 `staleBefore` 的 PROCESSING 才视为「上一任已经不在」；
+     * 正在跑的条目 `updatedAtMs` 接近当前时间，不会被并发抢走。
      *
      * 返回受影响行数——1 表示「这次归我跑」，0 表示已被别人抢走。
      */
@@ -281,10 +305,13 @@ interface TransitionProfileDao {
         """
         UPDATE track_feature_profile
         SET heavyStatus = 'PROCESSING', updatedAtMs = :now
-        WHERE trackId = :trackId AND heavyStatus IN ('PENDING', 'FAILED')
+        WHERE trackId = :trackId AND (
+            heavyStatus IN ('PENDING', 'FAILED')
+            OR (heavyStatus = 'PROCESSING' AND updatedAtMs < :staleBefore)
+        )
         """,
     )
-    suspend fun claimHeavy(trackId: String, now: Long): Int
+    suspend fun claimHeavy(trackId: String, now: Long, staleBefore: Long): Int
 
     /**
      * schema 版本升级后的重置：把整行退回「全 PENDING」，让新算法重算。

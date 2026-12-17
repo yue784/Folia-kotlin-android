@@ -15,8 +15,8 @@ import dev.folia.domain.lyrics.diorama.DioramaBeatTriggers
  *    忘记 lastTime，恢复后重新同步；
  *  - [firedBeats] / [firedDownbeats] 单调只增（跨歌、跨 seek 都不清零），供 [DioramaBeatCounter] 差分；
  *  - 强度：上游 `setBeatFxIntensities(beatStrength, beatStrength)`，其中 beatStrength 来自
- *    `liveBeatEffectStrength(settings,'beats')`；本端以「智能动感开关 × 律动强度 × 2」镜像
- *    项目里 Tempera 的 `inkStrength = if (beatReactive) (beatIntensity * 2).coerceIn(0, 2) else 0` 先例。
+ *    `liveBeatEffectStrength(settings,'beats')`；本端直接取智能动感设置里 `diorama.ripple`
+ *    的效果强度（0..2，0 = 关闭；见 `SmartBeatSettings.strengthOf`）。
  */
 internal class DioramaBeatClock {
 
@@ -124,14 +124,13 @@ internal class DioramaBeatClock {
     }
 
     /**
-     * 设置轻拍/重拍强度（上游 `setBeatFxIntensities(beatStrength, beatStrength)`）。
-     * 上游 beatStrength 是「节拍效果在屏幕上的强度」；本端以智能动感开关 × 律动强度 × 2 映射，
-     * 与 Tempera 的 `inkStrength` 先例一致。
+     * 设置效果强度 0..2（上游 `setBeatFxIntensities(beatStrength, beatStrength)`）。
+     * 强度来自智能动感设置里 `diorama.ripple` 的效果强度；0 即关闭（不再乘任何系数）。
      */
-    fun setIntensities(beatReactive: Boolean, beatIntensity: Float) {
-        val strength = if (beatReactive) (beatIntensity.toDouble() * 2.0).coerceIn(0.0, 2.0) else 0.0
-        intensityBeat = strength
-        intensityDownbeat = strength
+    fun setStrength(strength: Double) {
+        val clamped = if (strength.isFinite()) strength.coerceIn(0.0, 2.0) else 0.0
+        intensityBeat = clamped
+        intensityDownbeat = clamped
     }
 
     /** 是否就绪（上游 `isBeatFxReady`）：有曲目且事件已安装，或仍在切歌保持期内。 */

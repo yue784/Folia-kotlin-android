@@ -1,5 +1,9 @@
 package dev.folia.domain.model
 
+import dev.folia.domain.lyrics.cappella.CappellaAvatarSource
+import dev.folia.domain.lyrics.cappella.CappellaPackImage
+import dev.folia.domain.lyrics.cappella.CappellaStyleCodec
+import dev.folia.domain.lyrics.cappella.CappellaTuning
 import dev.folia.domain.lyrics.tempera.TemperaColorMode
 import dev.folia.domain.lyrics.tempera.TemperaLayerImage
 import dev.folia.domain.lyrics.tempera.TemperaLayerImageAlign
@@ -13,6 +17,10 @@ import dev.folia.domain.lyrics.diorama.DioramaGeometryVisibility
 import dev.folia.domain.lyrics.diorama.DioramaTuning
 import dev.folia.domain.lyrics.diorama.resolveDioramaMoteCircumference
 import dev.folia.domain.lyrics.diorama.resolveDioramaMoteRadial
+import dev.folia.domain.lyrics.hanabi.HanabiColorMode
+import dev.folia.domain.lyrics.hanabi.HanabiRenderQuality
+import dev.folia.domain.lyrics.hanabi.HanabiTuning
+import dev.folia.domain.lyrics.sonnet.SonnetTuning
 import dev.folia.domain.lyrics.tune.TuneCharacter
 import dev.folia.domain.lyrics.tune.TuneSceneChoice
 import dev.folia.domain.lyrics.tune.TuneTuning
@@ -199,6 +207,51 @@ object LyricStyleKeys {
     const val DIORAMA_GRADIENT_ENABLED = "diorama_gradient_enabled"
     const val DIORAMA_GRADIENT_INTENSITY = "diorama_gradient_intensity"
     const val DIORAMA_KEYWORD_COLORING_ENABLED = "diorama_keyword_coloring_enabled"
+
+    // ---- sonnet（上游 `sonnet_tuning` 的扁平化键）----
+    const val SONNET_CAMERA_INTENSITY = "sonnet_camera_intensity"
+    const val SONNET_TYPOGRAPHY_MOTION = "sonnet_typography_motion"
+    const val SONNET_MG_DENSITY = "sonnet_mg_density"
+    const val SONNET_OUTER_FRAME_MODE = "sonnet_outer_frame_mode"
+    const val SONNET_SHOW_ONLY_TEXT = "sonnet_show_only_text"
+    const val SONNET_SHOW_GUIDE = "sonnet_show_guide"
+    const val SONNET_SHOW_BACKGROUND_MG = "sonnet_show_background_mg"
+    const val SONNET_SHOW_FIXED_GEO = "sonnet_show_fixed_geo"
+    const val SONNET_SHOW_GIANT_DECORATIVE_TEXT = "sonnet_show_giant_decorative_text"
+    const val SONNET_SHOW_BACKGROUND_DECOR = "sonnet_show_background_decor"
+    const val SONNET_ENABLE_TRANSITIONS = "sonnet_enable_transitions"
+
+    // ---- hanabi（上游 `hanabi_tuning` 的扁平化键）----
+    const val HANABI_COLOR_MODE = "hanabi_color_mode"
+    const val HANABI_SPARK_AMOUNT = "hanabi_spark_amount"
+    const val HANABI_ORNAMENT_AMOUNT = "hanabi_ornament_amount"
+    const val HANABI_TEXT_MOTION = "hanabi_text_motion"
+    const val HANABI_BLOCK_OPACITY = "hanabi_block_opacity"
+    const val HANABI_RISE_SPEED = "hanabi_rise_speed"
+    const val HANABI_SPIN = "hanabi_spin"
+    const val HANABI_AMBIENT = "hanabi_ambient"
+    const val HANABI_GLOW = "hanabi_glow"
+    const val HANABI_BLOOM = "hanabi_bloom"
+    const val HANABI_CHORUS_BLOOM = "hanabi_chorus_bloom"
+    const val HANABI_LAUNCHES = "hanabi_launches"
+    const val HANABI_OVERLAY_FRAME = "hanabi_overlay_frame"
+    const val HANABI_TEXT_ONLY = "hanabi_text_only"
+    const val HANABI_SKY = "hanabi_sky"
+    const val HANABI_COLLAGE = "hanabi_collage"
+    const val HANABI_RENDER_QUALITY = "hanabi_render_quality"
+
+    // ---- pendolo（上游 `pendolo_tuning` 的扁平化键）----
+    const val PENDOLO_WHEEL_CENTER_X = "pendolo_wheel_center_x"
+    const val PENDOLO_ARC_RADIUS = "pendolo_arc_radius"
+    const val PENDOLO_ARC_ANGLE_DEG = "pendolo_arc_angle_deg"
+    const val PENDOLO_TICK_SNAPPINESS = "pendolo_tick_snappiness"
+
+    // ---- cappella（上游 `cappella_tuning` 的扁平化键）----
+    const val CAPPELLA_SHOW_EMO_MESSAGES = "cappella_show_emo_messages"
+    const val CAPPELLA_EMOJI_PACK_SOURCE = "cappella_emoji_pack_source"
+    const val CAPPELLA_AVATAR_SOURCE = "cappella_avatar_source"
+    const val CAPPELLA_CUSTOM_AVATAR_PACK = "cappella_custom_avatar_pack"
+    const val CAPPELLA_CUSTOM_EMOJI_PACK = "cappella_custom_emoji_pack"
 
     // ---- tune（上游 `tune_tuning` 的扁平化键）----
     const val TUNE_CHARACTER = "tune_character"
@@ -412,14 +465,69 @@ data class LyricStyleSettings(
     val dioramaGradientIntensity: Float = 1f,
     val dioramaKeywordColoringEnabled: Boolean = true,
 
+    // ---- sonnet（默认值逐项取自上游 `DEFAULT_SONNET_TUNING`）----
+    val sonnetCameraIntensity: Float = 1f,
+    val sonnetTypographyMotion: Float = 1f,
+    val sonnetMgDensity: Float = 1f,
+    val sonnetOuterFrameMode: String = "full",
+    val sonnetShowOnlyText: Boolean = false,
+    val sonnetShowGuide: Boolean = true,
+    val sonnetShowBackgroundMg: Boolean = true,
+    val sonnetShowFixedGeo: Boolean = true,
+    val sonnetShowGiantDecorativeText: Boolean = true,
+    val sonnetShowBackgroundDecor: Boolean = true,
+    val sonnetEnableTransitions: Boolean = true,
+
+    // ---- hanabi（默认值逐项取自上游 `DEFAULT_HANABI_TUNING`）----
+    val hanabiColorMode: HanabiColorMode = HanabiColorMode.MIXED,
+    val hanabiSparkAmount: Float = 1f,
+    val hanabiOrnamentAmount: Float = 1f,
+    val hanabiTextMotion: Float = 1f,
+    val hanabiBlockOpacity: Float = 1f,
+    val hanabiRiseSpeed: Float = 1f,
+    val hanabiSpin: Float = 1f,
+    val hanabiAmbient: Float = 1f,
+    val hanabiGlow: Float = 1f,
+    val hanabiBloom: Float = 0.8f,
+    val hanabiChorusBloom: Float = 1.3f,
+    val hanabiLaunches: Boolean = true,
+    val hanabiOverlayFrame: Boolean = true,
+    val hanabiTextOnly: Boolean = false,
+    val hanabiSky: Float = 0.85f,
+    val hanabiCollage: Float = 1f,
+    /** 画质档：空串表示跟随性能模式（上游默认 full）。 */
+    val hanabiRenderQuality: String = "",
+
+    // ---- pendolo（默认值逐项取自上游 `DEFAULT_PENDOLO_TUNING`）----
+    val pendoloWheelCenterX: Float = 0f,
+    val pendoloArcRadius: Float = 0.42f,
+    val pendoloArcAngleDeg: Float = 100f,
+    val pendoloTickSnappiness: Float = 2f,
+
     // ---- tune（默认值逐项取自上游 `DEFAULT_TUNE_TUNING`）----
     val tuneCharacter: TuneCharacter = TuneCharacter.ORIGINAL,
     val tuneScene: TuneSceneChoice = TuneSceneChoice.AUTO,
     val tuneKeywordColors: Boolean = true,
 
+    // ---- cappella（默认值逐项取自上游 `DEFAULT_CAPPELLA_TUNING`）----
+    val cappellaShowEmoMessages: Boolean = true,
+    val cappellaEmojiPackSource: String = CappellaTuning.EMOJI_SOURCE_BUILTIN,
+    val cappellaAvatarSource: CappellaAvatarSource = CappellaAvatarSource.COVER,
+    val cappellaCustomAvatarImages: List<CappellaPackImage> = emptyList(),
+    val cappellaCustomEmojiImages: List<CappellaPackImage> = emptyList(),
+
     /** 底部共享字幕的档位字符串（见 `SubtitleLayout`），默认 `translation`。 */
     val subtitleOverlayLayout: String = "translation",
 ) {
+    /** 转成群唱渲染用的 [CappellaTuning]。 */
+    fun toCappellaTuning(): CappellaTuning = CappellaTuning(
+        showEmoMessages = cappellaShowEmoMessages,
+        emojiPackSource = cappellaEmojiPackSource,
+        avatarSource = cappellaAvatarSource,
+        customAvatarImages = cappellaCustomAvatarImages,
+        customEmojiImages = cappellaCustomEmojiImages,
+    )
+
     /** 转成凝彩渲染用的 [TemperaTuning]。 */
     fun toTemperaTuning(): TemperaTuning = TemperaTuning(
         render = TemperaRenderOverride(
@@ -450,6 +558,42 @@ data class LyricStyleSettings(
         postProcessRgbShift = temperaPostProcessRgbShift,
         postProcessVignette = temperaPostProcessVignette,
         postProcessLensDistortion = temperaPostProcessLensDistortion,
+    )
+
+    /** 转成商籁渲染用的 [SonnetTuning]。 */
+    fun toSonnetTuning(): SonnetTuning = SonnetTuning(
+        cameraIntensity = sonnetCameraIntensity.toDouble(),
+        typographyMotion = sonnetTypographyMotion.toDouble(),
+        showOnlyText = sonnetShowOnlyText,
+        showGuide = sonnetShowGuide,
+        showBackgroundMg = sonnetShowBackgroundMg,
+        showFixedGeo = sonnetShowFixedGeo,
+        showBackgroundDecor = sonnetShowBackgroundDecor,
+        showGiantDecorativeText = sonnetShowGiantDecorativeText,
+        enableTransitions = sonnetEnableTransitions,
+        outerFrameMode = sonnetOuterFrameMode,
+        mgDensity = sonnetMgDensity.toDouble(),
+    )
+
+    /** 转成花火渲染用的 [HanabiTuning]；[renderQuality] 由调用方决定（设置 > 性能模式）。 */
+    fun toHanabiTuning(renderQuality: HanabiRenderQuality = HanabiRenderQuality.FULL): HanabiTuning = HanabiTuning(
+        colorMode = hanabiColorMode,
+        sparkAmount = hanabiSparkAmount.toDouble(),
+        ornamentAmount = hanabiOrnamentAmount.toDouble(),
+        textMotion = hanabiTextMotion.toDouble(),
+        blockOpacity = hanabiBlockOpacity.toDouble(),
+        riseSpeed = hanabiRiseSpeed.toDouble(),
+        spin = hanabiSpin.toDouble(),
+        ambient = hanabiAmbient.toDouble(),
+        glow = hanabiGlow.toDouble(),
+        bloom = hanabiBloom.toDouble(),
+        chorusBloom = hanabiChorusBloom.toDouble(),
+        launches = hanabiLaunches,
+        overlayFrame = hanabiOverlayFrame,
+        textOnly = hanabiTextOnly,
+        sky = hanabiSky.toDouble(),
+        collage = hanabiCollage.toDouble(),
+        renderQuality = renderQuality,
     )
 
     /** 转成调谐渲染用的 [TuneTuning]。 */
@@ -791,6 +935,140 @@ data class LyricStyleSettings(
                     LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED,
                     base.dioramaKeywordColoringEnabled,
                 ),
+                sonnetCameraIntensity = rangeIn(
+                    LyricStyleKeys.SONNET_CAMERA_INTENSITY,
+                    base.sonnetCameraIntensity,
+                    0f,
+                    2f,
+                ),
+                sonnetTypographyMotion = rangeIn(
+                    LyricStyleKeys.SONNET_TYPOGRAPHY_MOTION,
+                    base.sonnetTypographyMotion,
+                    0f,
+                    2f,
+                ),
+                sonnetMgDensity = rangeIn(
+                    LyricStyleKeys.SONNET_MG_DENSITY,
+                    base.sonnetMgDensity,
+                    0f,
+                    2f,
+                ),
+                sonnetOuterFrameMode = settings[LyricStyleKeys.SONNET_OUTER_FRAME_MODE]
+                    ?.takeIf { it == "none" || it == "frame" || it == "full" }
+                    ?: base.sonnetOuterFrameMode,
+                sonnetShowOnlyText = boolOr(
+                    LyricStyleKeys.SONNET_SHOW_ONLY_TEXT,
+                    base.sonnetShowOnlyText,
+                ),
+                sonnetShowGuide = boolOr(LyricStyleKeys.SONNET_SHOW_GUIDE, base.sonnetShowGuide),
+                sonnetShowBackgroundMg = boolOr(
+                    LyricStyleKeys.SONNET_SHOW_BACKGROUND_MG,
+                    base.sonnetShowBackgroundMg,
+                ),
+                sonnetShowFixedGeo = boolOr(
+                    LyricStyleKeys.SONNET_SHOW_FIXED_GEO,
+                    base.sonnetShowFixedGeo,
+                ),
+                sonnetShowGiantDecorativeText = boolOr(
+                    LyricStyleKeys.SONNET_SHOW_GIANT_DECORATIVE_TEXT,
+                    base.sonnetShowGiantDecorativeText,
+                ),
+                sonnetShowBackgroundDecor = boolOr(
+                    LyricStyleKeys.SONNET_SHOW_BACKGROUND_DECOR,
+                    base.sonnetShowBackgroundDecor,
+                ),
+                sonnetEnableTransitions = boolOr(
+                    LyricStyleKeys.SONNET_ENABLE_TRANSITIONS,
+                    base.sonnetEnableTransitions,
+                ),
+                hanabiColorMode = settings[LyricStyleKeys.HANABI_COLOR_MODE]
+                    ?.let { key -> HanabiColorMode.entries.firstOrNull { it.key == key } }
+                    ?: base.hanabiColorMode,
+                hanabiSparkAmount = rangeIn(
+                    LyricStyleKeys.HANABI_SPARK_AMOUNT,
+                    base.hanabiSparkAmount,
+                    0f,
+                    2f,
+                ),
+                hanabiOrnamentAmount = rangeIn(
+                    LyricStyleKeys.HANABI_ORNAMENT_AMOUNT,
+                    base.hanabiOrnamentAmount,
+                    0f,
+                    2f,
+                ),
+                hanabiTextMotion = rangeIn(
+                    LyricStyleKeys.HANABI_TEXT_MOTION,
+                    base.hanabiTextMotion,
+                    0f,
+                    2f,
+                ),
+                hanabiBlockOpacity = rangeIn(
+                    LyricStyleKeys.HANABI_BLOCK_OPACITY,
+                    base.hanabiBlockOpacity,
+                    0f,
+                    1f,
+                ),
+                hanabiRiseSpeed = rangeIn(
+                    LyricStyleKeys.HANABI_RISE_SPEED,
+                    base.hanabiRiseSpeed,
+                    0f,
+                    2f,
+                ),
+                hanabiSpin = rangeIn(LyricStyleKeys.HANABI_SPIN, base.hanabiSpin, 0f, 2f),
+                hanabiAmbient = rangeIn(
+                    LyricStyleKeys.HANABI_AMBIENT,
+                    base.hanabiAmbient,
+                    0f,
+                    2f,
+                ),
+                hanabiGlow = rangeIn(LyricStyleKeys.HANABI_GLOW, base.hanabiGlow, 0f, 2f),
+                hanabiBloom = rangeIn(LyricStyleKeys.HANABI_BLOOM, base.hanabiBloom, 0f, 2f),
+                hanabiChorusBloom = rangeIn(
+                    LyricStyleKeys.HANABI_CHORUS_BLOOM,
+                    base.hanabiChorusBloom,
+                    0f,
+                    2f,
+                ),
+                hanabiLaunches = boolOr(LyricStyleKeys.HANABI_LAUNCHES, base.hanabiLaunches),
+                hanabiOverlayFrame = boolOr(
+                    LyricStyleKeys.HANABI_OVERLAY_FRAME,
+                    base.hanabiOverlayFrame,
+                ),
+                hanabiTextOnly = boolOr(LyricStyleKeys.HANABI_TEXT_ONLY, base.hanabiTextOnly),
+                hanabiSky = rangeIn(LyricStyleKeys.HANABI_SKY, base.hanabiSky, 0f, 1f),
+                hanabiCollage = rangeIn(
+                    LyricStyleKeys.HANABI_COLLAGE,
+                    base.hanabiCollage,
+                    0f,
+                    2f,
+                ),
+                hanabiRenderQuality = settings[LyricStyleKeys.HANABI_RENDER_QUALITY]
+                    ?.takeIf { key -> HanabiRenderQuality.entries.any { it.key == key } }
+                    ?: base.hanabiRenderQuality,
+                pendoloWheelCenterX = rangeIn(
+                    LyricStyleKeys.PENDOLO_WHEEL_CENTER_X,
+                    base.pendoloWheelCenterX,
+                    -0.2f,
+                    0.4f,
+                ),
+                pendoloArcRadius = rangeIn(
+                    LyricStyleKeys.PENDOLO_ARC_RADIUS,
+                    base.pendoloArcRadius,
+                    0.25f,
+                    0.8f,
+                ),
+                pendoloArcAngleDeg = rangeIn(
+                    LyricStyleKeys.PENDOLO_ARC_ANGLE_DEG,
+                    base.pendoloArcAngleDeg,
+                    40f,
+                    160f,
+                ),
+                pendoloTickSnappiness = rangeIn(
+                    LyricStyleKeys.PENDOLO_TICK_SNAPPINESS,
+                    base.pendoloTickSnappiness,
+                    0.5f,
+                    2f,
+                ),
                 tuneCharacter = settings[LyricStyleKeys.TUNE_CHARACTER]
                     ?.let { TuneCharacter.fromId(it) } ?: base.tuneCharacter,
                 tuneScene = settings[LyricStyleKeys.TUNE_SCENE]
@@ -799,6 +1077,26 @@ data class LyricStyleSettings(
                     LyricStyleKeys.TUNE_KEYWORD_COLORS,
                     base.tuneKeywordColors,
                 ),
+                cappellaShowEmoMessages = boolOr(
+                    LyricStyleKeys.CAPPELLA_SHOW_EMO_MESSAGES,
+                    base.cappellaShowEmoMessages,
+                ),
+                cappellaEmojiPackSource = settings[LyricStyleKeys.CAPPELLA_EMOJI_PACK_SOURCE]
+                    ?.takeIf { it == CappellaTuning.EMOJI_SOURCE_BUILTIN || it == CappellaTuning.EMOJI_SOURCE_CUSTOM }
+                    ?: base.cappellaEmojiPackSource,
+                cappellaAvatarSource = settings[LyricStyleKeys.CAPPELLA_AVATAR_SOURCE]
+                    ?.let { CappellaAvatarSource.fromKey(it) }
+                    ?: base.cappellaAvatarSource,
+                cappellaCustomAvatarImages = if (settings.containsKey(LyricStyleKeys.CAPPELLA_CUSTOM_AVATAR_PACK)) {
+                    CappellaStyleCodec.decodePack(settings[LyricStyleKeys.CAPPELLA_CUSTOM_AVATAR_PACK])
+                } else {
+                    base.cappellaCustomAvatarImages
+                },
+                cappellaCustomEmojiImages = if (settings.containsKey(LyricStyleKeys.CAPPELLA_CUSTOM_EMOJI_PACK)) {
+                    CappellaStyleCodec.decodePack(settings[LyricStyleKeys.CAPPELLA_CUSTOM_EMOJI_PACK])
+                } else {
+                    base.cappellaCustomEmojiImages
+                },
             )
         }
     }

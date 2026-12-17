@@ -95,6 +95,14 @@ object SonnetTransitions {
         )
     }
 
+    /** 某段落的转场随机种子（只依赖 program.seed / 段落起点 / 段落下标，可预先缓存）。 */
+    fun sceneSeed(program: SonnetProgram, paragraphIndex: Int): Long {
+        val paragraph = program.paragraphs.getOrNull(paragraphIndex) ?: return 0L
+        return SonnetRandom.hash(
+            "${program.seed}:${paragraph.start}:$paragraphIndex:transition-frame",
+        )
+    }
+
     /** 段落场景当前的转场帧：优先镜头转场，其次段落入场/出场。 */
     fun sceneFrame(
         program: SonnetProgram,
@@ -103,15 +111,32 @@ object SonnetTransitions {
         time: Double,
         enabled: Boolean = true,
     ): SonnetTransitionFrame {
+        val seed = sceneSeed(program, paragraphIndex)
         val paragraph = program.paragraphs.getOrNull(paragraphIndex) ?: return IDLE
-        val seed = SonnetRandom.hash(
-            "${program.seed}:${paragraph.start}:$paragraphIndex:transition-frame",
-        )
+        return sceneFrame(program, paragraphIndex, visibleShotIndex, time, enabled, seed)
+    }
+
+    /** 同上，使用调用方缓存的 [seed]（避免每帧重算字符串哈希）。 */
+    fun sceneFrame(
+        program: SonnetProgram,
+        paragraphIndex: Int,
+        visibleShotIndex: Int,
+        time: Double,
+        enabled: Boolean,
+        seed: Long,
+    ): SonnetTransitionFrame {
+        val paragraph = program.paragraphs.getOrNull(paragraphIndex) ?: return IDLE
         val previous = program.paragraphs.getOrNull(paragraphIndex - 1)
-        val enterDuration = previous?.transitionDuration ?: 0.0
-        val entering = enabled && previous != null &&
+        // 上游 enterDuration 来自上一段 `transitionOut` 的实际区间（夹在段落自身时长内）。
+        val enterDuration = if (previous != null && previous.transitionDuration > 0) {
+            val transitionStart = max(previous.start, paragraph.start - previous.transitionDuration)
+            max(0.16, min(0.3, paragraph.start - transitionStart))
+        } else {
+            0.0
+        }
+        val entering = enabled && previous != null && previous.transitionDuration > 0 &&
             time >= paragraph.start && time <= paragraph.start + enterDuration
-        val paragraphFrame = if (entering && previous != null) {
+        val paragraphFrame = if (entering) {
             effectFrame(
                 previous.transition,
                 enter = true,
@@ -121,12 +146,12 @@ object SonnetTransitions {
         } else {
             val next = program.paragraphs.getOrNull(paragraphIndex + 1)
             if (enabled && next != null && paragraph.transitionDuration > 0) {
-                val transitionStart = next.start - paragraph.transitionDuration
+                val transitionStart = max(paragraph.start, next.start - paragraph.transitionDuration)
                 if (time >= transitionStart) {
                     effectFrame(
                         paragraph.transition,
                         enter = false,
-                        progress = (time - transitionStart) / max(0.001, paragraph.transitionDuration),
+                        progress = (time - transitionStart) / max(0.001, next.start - transitionStart),
                         seed = seed,
                     )
                 } else {

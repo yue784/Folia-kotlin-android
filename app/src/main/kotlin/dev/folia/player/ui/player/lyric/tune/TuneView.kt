@@ -76,8 +76,7 @@ internal class TuneView(context: Context) : GlTextureView(context) {
         val character: TuneCharacter,
         val scene: TuneSceneChoice,
         val keywordColors: Boolean,
-        val beatReactive: Boolean,
-        val beatIntensity: Float,
+        val beatStrength: Float,
         val calm: Boolean,
         val transparent: Boolean,
     )
@@ -300,7 +299,7 @@ internal class TuneView(context: Context) : GlTextureView(context) {
                 }
 
                 val nowSec = positionMs / 1000.0
-                val beat = stepBeatFx(song.seed, cfg.beatReactive, cfg.beatIntensity, wall, nowSec, playing)
+                val beat = stepBeatFx(song.seed, cfg.beatStrength, wall, nowSec, playing)
                 val realtime = audio
                 val silent = realtime.rms <= 0f && realtime.bass <= 0f && realtime.mid <= 0f &&
                     realtime.treble <= 0f && realtime.bands.all { it <= 0f }
@@ -354,17 +353,16 @@ internal class TuneView(context: Context) : GlTextureView(context) {
 
         /**
          * 上游 beatFxLive 的调谐子集：节拍表来自当前曲目的 beatsMs/downbeatsMs，切歌保持 1500ms 就绪，
-         * 暂停时 heard 为 null；效果强度按本端既有先例「智能动感开关 × 律动强度 × 2」映射（同 DioramaBeatClock）。
+         * 暂停时 heard 为 null；效果强度直接取智能动感 `tune.actorBeat` 的 0..2。
          */
         private fun stepBeatFx(
             songKey: String,
-            beatReactive: Boolean,
-            beatIntensity: Float,
+            beatStrength: Float,
             nowWallMs: Long,
             nowSec: Double,
             playingAudio: Boolean,
         ): BeatState {
-            if (!beatReactive) {
+            if (beatStrength <= 0f) {
                 if (beatTrackKey != null) {
                     beatTrackKey = null
                     beatInstalledKey = null
@@ -400,7 +398,7 @@ internal class TuneView(context: Context) : GlTextureView(context) {
             val ready = beatTrackKey != null &&
                 (beatMarks.isNotEmpty() || (beatHoldUntilMs > 0 && nowWallMs < beatHoldUntilMs))
             beatHeardAt = if (playingAudio) nowSec else null
-            val strength = (beatIntensity.toDouble() * 2.0).coerceIn(0.0, 2.0)
+            val strength = beatStrength.toDouble().coerceIn(0.0, 2.0)
             val playing = ready
             return BeatState(
                 playing = playing,

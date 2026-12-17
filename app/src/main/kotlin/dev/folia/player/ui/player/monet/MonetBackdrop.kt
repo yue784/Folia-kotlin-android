@@ -134,20 +134,7 @@ fun MonetBackdrop(
     Canvas(modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
-        val beat = if (visuals.beatReactive) {
-            (frames?.value?.beatEnvelope ?: 0f) * visuals.beatIntensity
-        } else {
-            0f
-        }
-        val basePose = if (driftEnabled) track.poseAt(progress()) else MonetDriftPose(0f, 0f, track.minScale)
-        val pose = if (beat > 0f) {
-            basePose.copy(
-                translateYPercent = basePose.translateYPercent - 3f * beat,
-                scale = basePose.scale * (1f + 0.08f * beat),
-            )
-        } else {
-            basePose
-        }
+        val pose = if (driftEnabled) track.poseAt(progress()) else MonetDriftPose(0f, 0f, track.minScale)
 
         val fallbackGradient = Brush.linearGradient(
             colors = listOf(

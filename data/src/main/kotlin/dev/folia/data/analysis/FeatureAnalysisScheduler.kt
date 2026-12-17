@@ -66,17 +66,31 @@ class FeatureAnalysisScheduler(
      * 注意这里**没有** `requiresCharging`：很多设备的 USB 充电状态判断不可靠，
      * 加上它会让命中率掉到个位数，等于功能形同虚设。
      */
-    fun enqueueHeavy(trackId: String, fileName: String) {
+    fun enqueueHeavy(
+        trackId: String,
+        fileName: String? = null,
+        uri: String? = null,
+        title: String = "",
+        artist: String = "",
+        album: String = "",
+        durationMs: Long = 0L,
+    ) {
+        if (fileName == null && uri == null) return
+        val input = androidx.work.Data.Builder()
+            .putString(HeavyAnalysisWorker.KEY_TRACK_ID, trackId)
+            .putString(HeavyAnalysisWorker.KEY_TITLE, title)
+            .putString(HeavyAnalysisWorker.KEY_ARTIST, artist)
+            .putString(HeavyAnalysisWorker.KEY_ALBUM, album)
+            .putLong(HeavyAnalysisWorker.KEY_DURATION_MS, durationMs)
+        fileName?.let { input.putString(HeavyAnalysisWorker.KEY_FILE_NAME, it) }
+        uri?.let { input.putString(HeavyAnalysisWorker.KEY_URI, it) }
         val request = OneTimeWorkRequestBuilder<HeavyAnalysisWorker>()
-            .setInputData(
-                workDataOf(
-                    HeavyAnalysisWorker.KEY_TRACK_ID to trackId,
-                    HeavyAnalysisWorker.KEY_FILE_NAME to fileName,
-                ),
-            )
+            .setInputData(input.build())
+            // 重型任务只读本地文件（加密缓存或 content://），不产生网络流量：
+            // 不再要求 Wi-Fi，只保留电量约束。否则移动网络 / 离线用户永远拿不到鼓点，
+            // 时计的「鼓面」动感会一直没反应。
             .setConstraints(
                 Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.UNMETERED)
                     .setRequiresBatteryNotLow(true)
                     .build(),
             )

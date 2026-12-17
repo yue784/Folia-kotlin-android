@@ -47,6 +47,8 @@ fun DioramaLyrics(
     downbeatsMs: List<Long> = emptyList(),
     durationMs: Long = 0L,
     realtime: State<RealtimeFrame>? = null,
+    /** 智能动感 `diorama.ripple` 的效果强度 0..2（0 = 关闭）。 */
+    beatStrength: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -75,7 +77,7 @@ fun DioramaLyrics(
     // 主题色/字色/字体/调参变化时投递样式快照。
     LaunchedEffect(
         primaryHex, accentHex, secondaryHex, backgroundHex, wordColors,
-        fontStyleKey, visuals.fontScale, visuals.beatReactive, visuals.beatIntensity,
+        fontStyleKey, visuals.fontScale, beatStrength,
         styleSettings,
     ) {
         view.setStyleConfig(
@@ -88,8 +90,7 @@ fun DioramaLyrics(
                 fontStyleKey = fontStyleKey,
                 fontWeight = fontWeight,
                 lyricsFontScale = visuals.fontScale.toDouble(),
-                beatReactive = visuals.beatReactive,
-                beatIntensity = visuals.beatIntensity,
+                beatStrength = beatStrength,
                 // 上游 `showText` 是外部 props（默认 true），本端无独立的「主歌词显隐」状态源；
                 // `subtitleOverlayLayout == "off"` 只关 LyricStage 的共享字幕层，不作用于 3D 歌词，
                 // 故此处恒 true（与上游调用方默认传值一致）。平台差异已登记在对照文档。

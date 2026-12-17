@@ -177,8 +177,13 @@ class RoomAudioFeatureRepository(
         return updated > 0
     }
 
-    override suspend fun claimHeavy(trackId: String): Boolean =
-        dao.claimHeavy(trackId, clock()) > 0
+    override suspend fun claimHeavy(trackId: String): Boolean {
+        val now = clock()
+        // 超过这个时长仍停在 PROCESSING 的条目视为上一任已死（进程被杀等），允许回收重跑。
+        // 比单曲最长推理时间宽一档，避免把仍在正常跑的条目抢走。
+        val staleBefore = now - STALE_HEAVY_PROCESSING_MS
+        return dao.claimHeavy(trackId, now, staleBefore) > 0
+    }
 
     /** 没有行 = 还没建骨架，等同于「需要节拍分析」。 */
     override suspend fun needsBeat(trackId: String): Boolean =
@@ -205,6 +210,9 @@ class RoomAudioFeatureRepository(
      */
     suspend fun requeueFailedBeats(): Int = dao.requeueFailedBeats(clock())
 
+    /** 启动时回收上一进程残留的 PROCESSING 重型条目。返回回收数量。 */
+    suspend fun resetProcessingHeavy(): Int = dao.resetProcessingHeavy(clock())
+
     override suspend fun heavyQueue(limit: Int, maxAttempts: Int): List<TrackMeta> =
         dao.heavyQueue(limit, maxAttempts).map { it.toMeta() }
 
@@ -214,5 +222,10 @@ class RoomAudioFeatureRepository(
 
     override suspend fun clear() {
         dao.deleteAll()
+    }
+
+    private companion object {
+        /** 重型分析单曲最长预计耗时约几分钟，15 分钟还没回写视为「上一任已死」。 */
+        const val STALE_HEAVY_PROCESSING_MS = 15L * 60L * 1000L
     }
 }

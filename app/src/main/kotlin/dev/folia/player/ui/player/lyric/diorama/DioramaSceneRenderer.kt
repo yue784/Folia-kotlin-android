@@ -295,7 +295,7 @@ internal class DioramaSceneRenderer(
             meshProgram.begin(proj, fog)
             drawActiveUnits(activeEntry, units, unitRasters, placedUnits, activeFit, unitLife,
                 now, delta, elapsedTime, powerEnv, damped!!, keywordColors, tuning, beatClock,
-                prepared.beatReactive, camPos)
+                prepared.beatStrength > 0f, camPos)
             meshProgram.end()
         }
     }

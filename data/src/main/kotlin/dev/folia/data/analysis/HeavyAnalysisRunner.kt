@@ -8,7 +8,10 @@ import dev.folia.domain.analysis.Resampler
 import dev.folia.domain.analysis.StemFeatureExtractor
 import dev.folia.domain.analysis.StemFeatureMerger
 import dev.folia.domain.analysis.Stft
+import dev.folia.domain.analysis.TrackMeta
+import dev.folia.domain.repository.AudioKey
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -33,6 +36,7 @@ import kotlin.coroutines.coroutineContext
  *  2. 输出缓冲在循环里复用，不每段新分配。
  */
 class HeavyAnalysisRunner(
+    private val context: android.content.Context,
     private val cache: EncryptedAudioCache,
     private val repository: AudioFeatureRepository,
     private val decoder: AudioPcmDecoder,
@@ -51,18 +55,33 @@ class HeavyAnalysisRunner(
         data class Failed(val reason: String) : Outcome
     }
 
-    suspend fun analyze(trackId: String, fileName: String): Outcome = withContext(Dispatchers.Default) {
-        val encrypted = cache.cachedFile(fileName) ?: return@withContext Outcome.Skipped
-        val key = cache.cipherFor(fileName) ?: return@withContext Outcome.Skipped
+    suspend fun analyze(
+        trackId: String,
+        fileName: String? = null,
+        uri: String? = null,
+        meta: TrackMeta = TrackMeta(trackId, "", "", "", 0L),
+    ): Outcome = withContext(Dispatchers.Default) {
+        val encrypted: File?
+        val key: AudioKey?
+        val localUri: android.net.Uri?
+        when {
+            fileName != null -> {
+                encrypted = cache.cachedFile(fileName) ?: return@withContext Outcome.Skipped
+                key = cache.cipherFor(fileName) ?: return@withContext Outcome.Skipped
+                localUri = null
+            }
+            uri != null -> {
+                encrypted = null
+                key = null
+                localUri = android.net.Uri.parse(uri)
+            }
+            else -> return@withContext Outcome.Skipped
+        }
 
-        // 没有骨架行时先建一条：`claimHeavy` 是 `UPDATE ... WHERE heavyStatus='PENDING'`，
+        // 没有骨架行时先建一条：`claimHeavy` 是 `UPDATE ... WHERE heavyStatus IN ('PENDING','FAILED')`，
         // 没有行就更新 0 行。重型任务与轻量任务是并发投递的，谁先跑不确定——
         // 以前遇到「重型先跑」就直接 Skipped，这首要等下次冷启动扫描才会被重新安排。
-        val profile = repository.get(trackId) ?: repository.ensure(
-            // 标题留空：缓存事件只带 provider/media id，等播放时由 loadTiming 回填，
-            // 这里猜一个反而会写错。
-            dev.folia.domain.analysis.TrackMeta(trackId, "", "", "", 0L),
-        )
+        val profile = repository.get(trackId) ?: repository.ensure(meta)
         if (profile.heavy.status == AnalysisStatus.COMPLETED) return@withContext Outcome.Skipped
 
         // 抢占：两个 Worker 同时醒来时只有一个真正开跑，避免同一首被并行算两遍。
@@ -70,7 +89,11 @@ class HeavyAnalysisRunner(
 
         val attempts = profile.heavy.attempts + 1
         try {
-            val decoded = decodeAll(encrypted, key)
+            val decoded = if (encrypted != null && key != null) {
+                decodeAll(encrypted, key)
+            } else {
+                decoder.decodeAllUri(context, localUri!!)
+            }
             if (decoded == null) {
                 return@withContext fail(trackId, attempts, "解码失败或音频为空")
             }
@@ -109,20 +132,32 @@ class HeavyAnalysisRunner(
                     lastError = "",
                 ),
             )
+            android.util.Log.i("FoliaHeavy", "重型完成 $trackId：${merged.drumHits.size} 鼓点 / ${placements.size} 段")
             Outcome.Done(drumHits = merged.drumHits.size, segments = placements.size)
         } catch (e: kotlinx.coroutines.CancellationException) {
-            // 被取消（用户清缓存、系统杀任务）：退回 PENDING，下次还能重来。
-            repository.putHeavy(
-                trackId,
-                HeavyFeatures(status = AnalysisStatus.PENDING, attempts = attempts, lastError = "cancelled"),
-            )
+            // 被取消（超时、用户清缓存、系统回收任务）：退回 PENDING，下次还能重来。
+            // 必须用 NonCancellable：此时协程已是取消态，直接调 Room 的挂起方法会立刻再抛
+            // CancellationException，写库根本没发生——条目就永久卡在 PROCESSING，再也抢不到。
+            withContext(NonCancellable) {
+                runCatching {
+                    repository.putHeavy(
+                        trackId,
+                        HeavyFeatures(status = AnalysisStatus.PENDING, attempts = attempts, lastError = "cancelled"),
+                    )
+                }
+            }
             throw e
+        } catch (e: OutOfMemoryError) {
+            // 输出张量 62 MB + 中间态，低内存机器上可能直接 OOM。把「崩进程」降级成一次失败记录，
+            // 否则 Worker 既不重试也不留原因，鼓点永远是空的。
+            fail(trackId, attempts, "内存不足：${e.message ?: "OutOfMemoryError"}")
         } catch (e: Exception) {
             fail(trackId, attempts, e.message ?: e.javaClass.simpleName)
         }
     }
 
     private suspend fun fail(trackId: String, attempts: Int, reason: String): Outcome {
+        android.util.Log.w("FoliaHeavy", "重型失败 $trackId：$reason")
         repository.putHeavy(
             trackId,
             HeavyFeatures(

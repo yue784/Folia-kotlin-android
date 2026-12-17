@@ -65,12 +65,6 @@ data class MonetVisuals(
     /** 左右镜像布局（上游默认 false）。 */
     val mirrorLayout: Boolean = false,
 
-    // ---- 本端复用的全局动效/智能动感接线 ----
-    /** 是否让视觉层随拍点律动；默认关（上游无此扩展）。 */
-    val beatReactive: Boolean = false,
-    /** 律动强度 0..1。 */
-    val beatIntensity: Float = 0f,
-
     // ---- 兼容旧键（上游 showDescription / showPortraitDragHanger 由 visibility 派生）----
     val showDescription: Boolean = true,
     val showPortraitDragHanger: Boolean = true,
@@ -144,8 +138,6 @@ data class MonetVisuals(
                 showPortraitDragHanger = hangerVisibility != MonetChromeVisibility.HIDDEN,
                 portraitOffsetX = float(MonetKeys.PORTRAIT_OFFSET_X, -150f, 0f, base.portraitOffsetX),
                 mirrorLayout = flag(MonetKeys.MIRROR_LAYOUT, base.mirrorLayout),
-                beatReactive = flag(MonetKeys.BEAT_REACTIVE, base.beatReactive),
-                beatIntensity = float(MonetKeys.BEAT_INTENSITY, 0f, 1f, base.beatIntensity),
                 showAudioVisualization = flag(MonetKeys.SHOW_AUDIO_VISUALIZATION, base.showAudioVisualization),
                 customBackgroundUri = settings[MonetKeys.BACKGROUND_IMAGE]?.takeIf { it.isNotBlank() },
             )
@@ -180,8 +172,6 @@ enum class MonetPortraitSource(val key: String) { COVER("cover"), NONE("none") }
 
 /** 设置键名（全端对齐上游 `monetTuning` / `monetBackgroundTuning` 字段名）。 */
 object MonetKeys {
-    const val BEAT_REACTIVE = "lyric_beat_reactive"
-    const val BEAT_INTENSITY = "lyric_beat_intensity"
     const val BACKGROUND_LAYOUT = "monet_background_layout"
     const val BACKGROUND_DRIFT = "monet_background_drift"
     const val BACKGROUND_DRIFT_STRENGTH = "monet_background_drift_strength"

@@ -59,6 +59,7 @@ import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricStyleKeys
 import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.domain.model.MonetBackgroundLayout
+import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.RepeatMode
@@ -273,6 +274,9 @@ fun PlayerScreen(
     // 莫奈歌词轨：复用既有本地/在线歌词数据源，加载带逐字时间轴的 ParsedLyrics。
     val monetLyricsViewModel: MonetLyricsViewModel = hiltViewModel()
     val monetLyricsState by monetLyricsViewModel.state.collectAsStateWithLifecycle()
+    // 歌词与 seed 必须取自同一首：切歌解析期间保留上一首的 Ready，避免 stage 拿到
+    // 旧歌词 + 新 songKey 重编译，或直接拿到 null 让整段画面消失。
+    val monetLyricsReady = monetLyricsState as? MonetLyricsViewModel.State.Ready
     LaunchedEffect(track?.id) { monetLyricsViewModel.load(track) }
     // 实时频谱只拿 State 对象、不在组合阶段读值：背景 / 封面卡 / 歌词各自在绘制或图层阶段读，
     // 这样 50fps 的频谱不会把整个播放页重组一遍。
@@ -345,6 +349,8 @@ fun PlayerScreen(
     val transparentBackground = settings["transparent_player_background"] == "true"
     // 莫奈视觉参数：歌词页签写、这里读，键与解析规则集中在 MonetVisuals.fromSettings。
     val monetVisuals = remember(settings) { MonetVisuals.fromSettings(settings) }
+    // 智能动感：全局模式 + 逐效果设置（旧版全局开关在新键缺席时自动折叠）。
+    val smartBeat = remember(settings) { SmartBeatSettings.fromSettings(settings) }
     // 歌词样式：莫奈 / 流光 / 静止 / 倾诉。样式自己的调参在 LyricStyleSettings。
     val lyricStyle = remember(settings) { LyricVisualStyle.fromKey(settings[LyricStyleKeys.STYLE]) }
 
@@ -438,7 +444,7 @@ fun PlayerScreen(
                 }
                 // 歌词层：按设置分发到莫奈 / 流光 / 静止 / 倾诉，叠加在背景之上、控件之下。
                 LyricStage(
-                    lyrics = (monetLyricsState as? MonetLyricsViewModel.State.Ready)?.lyrics,
+                    lyrics = monetLyricsReady?.lyrics,
                     positionMs = snapshot.positionMs,
                     playing = snapshot.status == PlaybackStatus.PLAYING,
                     style = lyricStyle,
@@ -451,7 +457,7 @@ fun PlayerScreen(
                     colors = FoliaTheme.colors,
                     wordColors = activeTheme.wordColors,
                     onSeek = { viewModel.seekTo(it) },
-                    songKey = track?.id.orEmpty(),
+                    songKey = monetLyricsReady?.trackId ?: track?.id.orEmpty(),
                     nextSong = nextSong,
                     beatsMs = hanabiBeats.beatsMs,
                     downbeatsMs = hanabiBeats.downbeatsMs,
@@ -475,6 +481,7 @@ fun PlayerScreen(
                         )
                     },
                     modifier = Modifier.fillMaxSize(),
+                    smartBeat = smartBeat,
                 )
             }
 
@@ -631,6 +638,7 @@ fun PlayerScreen(
                             style = lyricStyle,
                             styleSettings = lyricStyleSettings,
                             onSetting = { key, value -> settingsViewModel.set(key, value) },
+                            smartBeat = smartBeat,
                         )
 
                         PanelTab.AI_DIRECTOR -> PanelPlaceholderTab(

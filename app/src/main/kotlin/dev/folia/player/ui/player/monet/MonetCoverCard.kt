@@ -7,18 +7,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.model.MonetVisuals
-import dev.folia.domain.model.RealtimeFrame
 
 /**
  * 横屏右侧的封面卡片。
@@ -33,27 +29,13 @@ fun MonetCoverCard(
     cover: ImageBitmap?,
     placeholder: Color,
     visuals: MonetVisuals = MonetVisuals.DEFAULT,
-    /** 智能动感：在图层阶段读，每帧只更新这个卡片的变换。 */
-    frames: State<RealtimeFrame>? = null,
     modifier: Modifier = Modifier,
 ) {
-    val liftPx = with(LocalDensity.current) { 3.dp.toPx() }
     // 圆角要「一眼是卡」：264dp 宽的封面用 20dp 圆角，接近实体唱片的圆角观感；
     // 10dp 在两米外看就是直角。
     val shape = RoundedCornerShape(20.dp)
     Box(
         modifier = modifier
-            .graphicsLayer {
-                val beat = if (visuals.beatReactive) {
-                    (frames?.value?.beatEnvelope ?: 0f) * visuals.beatIntensity
-                } else {
-                    0f
-                }
-                val s = 1f + 0.022f * beat
-                scaleX = s
-                scaleY = s
-                translationY = -liftPx * beat
-            }
             .shadow(
                 elevation = 24.dp,
                 shape = shape,

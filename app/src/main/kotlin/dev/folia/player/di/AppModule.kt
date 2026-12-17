@@ -90,6 +90,7 @@ import dev.folia.domain.repository.ThemeRepository
 import dev.folia.domain.tone.ToneController
 import dev.folia.domain.tone.ToneSession
 import dev.folia.engine.Media3Player
+import dev.folia.player.analysis.ForegroundAnalysis
 import dev.folia.player.integration.AppCoverLoader
 import dev.folia.player.integration.CoverLoader
 import kotlinx.coroutines.CoroutineScope
@@ -122,6 +123,7 @@ object AppModule {
         settings: SettingsRepository,
         featureRepository: AudioFeatureRepository,
         analysisScheduler: FeatureAnalysisScheduler,
+        foregroundAnalysis: ForegroundAnalysis,
         @ApplicationScope scope: CoroutineScope,
     ): Media3Player {
         // 静音裁剪需要特征库：首尾静音长度由轻量分析写库，这里只负责查与缓存。
@@ -162,6 +164,27 @@ object AppModule {
                                         durationMs = track.durationMs,
                                     ),
                                 )
+                                // 重型分离（鼓点）：时计「鼓面」动感与凝彩续拍依赖它。
+                                // 缓存已落盘时随播放补投一次（已完成的会直接跳过）。
+                                analysisScheduler.enqueueHeavy(
+                                    trackId = track.stableId,
+                                    fileName = fileName,
+                                    title = track.title,
+                                    artist = track.artist,
+                                    album = track.album,
+                                    durationMs = track.durationMs,
+                                )
+                                // 进程内重型兜底：国产 ROM 的 WorkManager 常被长期延后，
+                                // 智能动感开启时由前台分析器立刻给当前这首算鼓点。
+                                foregroundAnalysis.offerPlayback(
+                                    trackId = track.stableId,
+                                    fileName = fileName,
+                                    uri = null,
+                                    title = track.title,
+                                    artist = track.artist,
+                                    album = track.album,
+                                    durationMs = track.durationMs,
+                                )
                             }
                         }
 
@@ -175,6 +198,25 @@ object AppModule {
                                     album = track.album,
                                     durationMs = track.durationMs,
                                 ),
+                            )
+                            // 本地曲目同样投重型分析：直接从 content:// 解码 PCM，不再只认加密缓存。
+                            analysisScheduler.enqueueHeavy(
+                                trackId = track.stableId,
+                                uri = track.uri,
+                                title = track.title,
+                                artist = track.artist,
+                                album = track.album,
+                                durationMs = track.durationMs,
+                            )
+                            // 本地曲目没有缓存事件，进程内重型只能由播放回调触发。
+                            foregroundAnalysis.offerPlayback(
+                                trackId = track.stableId,
+                                fileName = null,
+                                uri = track.uri,
+                                title = track.title,
+                                artist = track.artist,
+                                album = track.album,
+                                durationMs = track.durationMs,
                             )
                         }
                     }
@@ -396,6 +438,10 @@ object AppModule {
             analysisScheduler.enqueueLightweight(
                 "online:${ref.providerId}:${ref.mediaId}",
                 fileName,
+            )
+            analysisScheduler.enqueueHeavy(
+                trackId = "online:${ref.providerId}:${ref.mediaId}",
+                fileName = fileName,
             )
             return@OnlineAudioResolver ResolvedAudio(Uri.fromFile(file).toString())
         }
