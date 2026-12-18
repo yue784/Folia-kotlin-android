@@ -48,7 +48,7 @@ import kotlin.math.sqrt
 @UnstableApi
 class FoliaDspAudioProcessor : BaseAudioProcessor() {
 
-    private val prescriptionRef = AtomicReference(Prescription())
+    private val prescriptionRef = AtomicReference(Prescription().sanitized())
 
     /**
      * 交叉淡化 / 起播淡入的增益目标，定点整数存（`Float` 非原子）。10000 = 1.0。
@@ -187,9 +187,16 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
     /** xorshift 状态：给 TPDF 抖动提供无分配、无锁的伪随机数。 */
     private var rngState = 0x9E3779B9.toInt()
 
-    /** 由播放器控制层在配方变化时调用；任意线程安全。 */
+    /**
+     * 由播放器控制层在配方变化时调用；任意线程安全。
+     *
+     * 合法性夹取与列表拷贝在**调用线程**做一次，`queueInput` 里只读不可变快照。
+     * 以前每个音频块都调 `sanitized()`：会在实时线程上反复分配 Prescription /
+     * PeqBand / List，攒到一次 GC 就是一声「卡顿抽搐」，也违背本类
+     * 「queueInput 里不分配对象」的实时安全约定。
+     */
     fun setPrescription(prescription: Prescription) {
-        prescriptionRef.set(prescription)
+        prescriptionRef.set(prescription.sanitized())
     }
 
     /**
@@ -526,7 +533,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         inputBuffer.order(ByteOrder.nativeOrder())
         output.order(ByteOrder.nativeOrder())
 
-        val p = prescriptionRef.get().sanitized()
+        val p = prescriptionRef.get()
         // 消费主线程下发的目标：本块的线性步进在这里一次算好，循环里只做加法。
         beginGainBlock()
         // 滤波截止频率也按块推进：扫频与收尾「扫回全开」都在这里完成，
@@ -715,9 +722,13 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
     private fun ensureCoefficients(p: Prescription) {
         if (p == applied) return
 
-        val bands = p.peq.take(MAX_PEQ_BANDS)
+        // 用下标遍历而不是 `take(...)`：seek / flush 会把 applied 清空，下一次
+        // queueInput 仍要在实时线程上重算一次系数，不要再顺带分配一个列表。
+        val bands = p.peq
         activePeqCount = 0
-        for (band in bands) {
+        val count = minOf(bands.size, MAX_PEQ_BANDS)
+        for (i in 0 until count) {
+            val band = bands[i]
             if (!band.enabled) continue
             configureBand(peqL[activePeqCount], band)
             configureBand(peqR[activePeqCount], band)
@@ -788,19 +799,28 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         return (x / Int.MAX_VALUE.toFloat()) * DITHER_LSB
     }
 
-    private fun isNeutral(p: Prescription): Boolean =
-        abs(p.replayGainDb) <= EPSILON &&
-            abs(p.preampDb) <= EPSILON &&
-            p.peq.none { it.enabled } &&
-            p.crossfeed <= EPSILON &&
-            abs(p.width - 1f) <= EPSILON &&
-            abs(p.bassDb) <= EPSILON &&
-            abs(p.trebleDb) <= EPSILON &&
-            p.loudnessAmount <= EPSILON &&
-            p.monoMode == MonoMode.STEREO &&
-            abs(p.balance) <= EPSILON &&
-            !p.limiterEnabled &&
-            !p.ditherEnabled
+    /**
+     * 配方是否全中性（快速路径判据）。
+     *
+     * 用下标循环而不是 `peq.none {}`：后者每次调用都会创建一个迭代器对象，
+     * 而本函数在音频线程里每块都要跑一次。
+     */
+    private fun isNeutral(p: Prescription): Boolean {
+        if (abs(p.replayGainDb) > EPSILON) return false
+        if (abs(p.preampDb) > EPSILON) return false
+        val bands = p.peq
+        for (i in bands.indices) if (bands[i].enabled) return false
+        if (p.crossfeed > EPSILON) return false
+        if (abs(p.width - 1f) > EPSILON) return false
+        if (abs(p.bassDb) > EPSILON) return false
+        if (abs(p.trebleDb) > EPSILON) return false
+        if (p.loudnessAmount > EPSILON) return false
+        if (p.monoMode != MonoMode.STEREO) return false
+        if (abs(p.balance) > EPSILON) return false
+        if (p.limiterEnabled) return false
+        if (p.ditherEnabled) return false
+        return true
+    }
 
     /**
      * 单路过渡滤波器（Direct Form I）。

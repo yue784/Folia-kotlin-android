@@ -152,7 +152,7 @@ internal class DioramaBeatClock {
         currentWallMs = nowWallMs
         val dtSec = if (lastStepAtMs == null) 0.0 else
             ((nowWallMs - lastStepAtMs!!).coerceAtLeast(0L)) / 1000.0
-        val boundedDt = minOf(0.1, dtSec)
+        val boundedDt = minOf(0.5, dtSec)
         lastStepAtMs = nowWallMs
 
         stepClock(this, heardTime, boundedDt)

@@ -134,7 +134,7 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
             val sr = sceneRenderer ?: run { DioramaGl.clearTransparent(0f); return }
             try {
                 val wall = SystemClock.elapsedRealtime()
-                val dt = if (lastWallMs == 0L) 0.0 else min(0.1, max(0.0, (wall - lastWallMs) / 1000.0))
+                val dt = if (lastWallMs == 0L) 0.0 else min(0.5, max(0.0, (wall - lastWallMs) / 1000.0))
                 lastWallMs = wall
 
                 clock.anchor(positionMs / 1000.0)

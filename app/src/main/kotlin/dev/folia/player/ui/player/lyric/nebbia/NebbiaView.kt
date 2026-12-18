@@ -123,7 +123,7 @@ private class NebbiaRenderer(
 
         val now = System.nanoTime() / 1_000_000_000.0
         val playing = view.playing
-        val dt = if (!playing) 0.0 else min(0.1, max(0.0, now - lastNow))
+        val dt = if (!playing) 0.0 else min(0.5, max(0.0, now - lastNow))
         lastNow = now
         if (playing) sceneTime = (sceneTime + dt) % 3600
 

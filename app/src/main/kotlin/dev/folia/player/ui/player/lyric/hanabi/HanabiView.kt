@@ -236,7 +236,7 @@ private class HanabiRenderer(
 
         val now = System.nanoTime() / 1_000_000_000.0
         val playing = view.playing
-        val dt = if (!playing) 0.0 else min(0.1, max(0.0, now - lastNow))
+        val dt = if (!playing) 0.0 else min(0.5, max(0.0, now - lastNow))
         lastNow = now
         // 快照只是锚点：positionMs 是几百毫秒一跳的阶梯值，逐帧外推才看得到上升、开花、写字。
         clock.anchor(view.positionMs / 1000.0)

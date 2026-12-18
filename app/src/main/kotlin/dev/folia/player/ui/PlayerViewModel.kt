@@ -172,9 +172,6 @@ class PlayerViewModel @Inject constructor(
     /** 连续自动跳过不可播放曲目的次数；播成功一首就清零，防止整库坏文件时无限跳。 */
     private var consecutiveAutoSkips = 0
 
-    /** 播放淡入的协程：换歌时从 0 升到用户音量，用户自己拖音量则立即让位。 */
-    private var fadeJob: Job? = null
-
     /** 「准备中」提示的守卫协程：出声 / 失败 / 超时任一发生就收掉。 */
     private var preparingJob: Job? = null
 
@@ -241,43 +238,6 @@ class PlayerViewModel @Inject constructor(
                     else -> Unit
                 }
             }
-        }
-    }
-
-    init {
-        // `playback_fade`：每首开始时把输出音量从 0 拉到用户音量（sonnet 的 playbackFade）。
-        // 只在**换歌**时淡入：暂停后继续不重新淡入（否则每次按播放都像换了首歌）。
-        viewModelScope.launch {
-            var pending = false
-            var lastId: String? = null
-            player.snapshot.collect { state ->
-                val id = state.currentTrack?.id
-                if (id != null && id != lastId) {
-                    lastId = id
-                    pending = true
-                }
-                if (pending && state.status == PlaybackStatus.PLAYING) {
-                    pending = false
-                    if (settingsValues.value["playback_fade"] != "false") fadeIn()
-                }
-            }
-        }
-    }
-
-    /**
-     * 200ms 线性淡入（12 步）。步数不用再细：人耳在这个时长内分辨不出更细的
-     * 音量台阶，只是多一倍主线程调度。音量由 ExoPlayer.setVolume 纯 JVM 调用。
-     */
-    private fun fadeIn() {
-        fadeJob?.cancel()
-        val target = _volume.value
-        fadeJob = viewModelScope.launch {
-            val steps = FADE_STEPS
-            for (step in 1..steps) {
-                player.setVolume(target * step / steps)
-                delay(FADE_STEP_MS)
-            }
-            player.setVolume(target)
         }
     }
 
@@ -513,7 +473,7 @@ class PlayerViewModel @Inject constructor(
 
     fun setVolume(value: Float) {
         _volume.value = value.coerceIn(0f, 1f)
-        fadeJob?.cancel()
+        // 音量立即生效；淡入淡出统一由播放引擎的 DSP 处理（见 CrossfadeEngine）。
         player.setVolume(_volume.value)
     }
 
@@ -828,9 +788,6 @@ class PlayerViewModel @Inject constructor(
             PlaybackStatus.PAUSED,
             PlaybackStatus.PREPARING,
         )
-        /** 淡入总时长 ≈ 12 × 18ms ≈ 216ms。 */
-        const val FADE_STEPS = 12
-        const val FADE_STEP_MS = 18L
 
         /** 一次连续失败最多自动跳这么多次（4 首连坏基本可以判定是目录/解码问题，停下来更诚实）。 */
         const val MAX_AUTO_SKIPS = 3

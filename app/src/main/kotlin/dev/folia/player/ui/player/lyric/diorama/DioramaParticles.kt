@@ -419,7 +419,7 @@ void main() {
         primary: Rgb, accent: Rgb, secondary: Rgb, background: Rgb,
     ) {
         if (!isReady()) return
-        val dt = min(delta, 0.1)
+        val dt = min(delta, 0.5)
         checkReset(resetKey)
 
         // 上游频段是 0..255，这里已经是 0..1（去掉 /255）。
