@@ -256,7 +256,7 @@ private class LumiereRenderer(
         // 预编译的数据与尺寸无关；尺寸变了由 onSurfaceChanged 拆掉场景按新像素重建。
         val now = System.nanoTime() / 1_000_000_000.0
         val playing = view.playing
-        val dt = if (!playing) 0.0 else min(0.1, max(0.0, now - lastNow))
+        val dt = if (!playing) 0.0 else min(0.5, max(0.0, now - lastNow))
         lastNow = now
         if (playing) sceneTime = (sceneTime + dt) % 3600
         playClock.anchor(view.positionMs / 1000.0)

@@ -177,21 +177,22 @@ class Media3Player(
 
     /**
      * 缓冲策略：默认值（50s 起播缓冲 / 断流后 5s 才续）对在线流太保守，弱网下体感是
-     * 「点了半天才响」。这里按主流音乐 App 的取舍收紧：
-     *  - 15s 起播缓冲：够扛住一次网络抖动，又不会为了攒满 50s 干等；
-     *  - 1.5s 即可出声 / 断流 3s 续播：首播更快，卡顿恢复也更跟手；
-     *  - 上限 60s：长曲与持续弱网下不会频繁二次缓冲。
+     * 「点了半天才响」。按主流音乐 App 的取舍收紧：
+     *  - 起播只需 300 ms 缓冲、断流恢复 800 ms：点开就响；seek 之后也会因为
+     *    `bufferForPlaybackMs` 重新攒满 1.5 s 才出声——之前拖动进度条松手后的
+     *    「顿一下再响」主要来自这里；
+     *  - 维持 10 s 最低缓冲、30 s 上限：持续弱网下有足够余量，又不会一次预读 60 s 占内存；
+     *  - 起播阶段优先按「时间」而非「字节」判断缓冲是否够：不同码率下等待更一致。
      *
      * 两路播放器共用同一份参数，过渡换边时缓冲行为一致。
      */
     private fun loadControl(): DefaultLoadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            /* minBufferMs = */ 15_000,
-            /* maxBufferMs = */ 60_000,
-            /* bufferForPlaybackMs = */ 1_500,
-            /* bufferForPlaybackAfterRebufferMs = */ 3_000,
+            /* minBufferMs = */ 10_000,
+            /* maxBufferMs = */ 30_000,
+            /* bufferForPlaybackMs = */ 300,
+            /* bufferForPlaybackAfterRebufferMs = */ 800,
         )
-        // 起播阶段优先按「时间」而非「字节」判断缓冲是否够：不同码率下等待更一致。
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 

@@ -230,7 +230,7 @@ internal class TemperaRenderer(
             }
             if (lastNowSec == 0.0) lastNowSec = now
             val playing = view.playing
-            val dt = if (playing) max(0.0, min(0.1, now - lastNowSec)) else 0.0
+            val dt = if (playing) max(0.0, min(0.5, now - lastNowSec)) else 0.0
             lastNowSec = now
             playClock.anchor(view.positionMs / 1000.0)
             if (playing) playClock.advance(dt)
@@ -644,7 +644,7 @@ internal class TemperaRenderer(
             depthOn = on
             clearScenes()
         }
-        val dt = depthMixAt?.let { max(0.0, min(0.1, nowSec - it)) } ?: 0.0
+        val dt = depthMixAt?.let { max(0.0, min(0.5, nowSec - it)) } ?: 0.0
         depthMixAt = nowSec
         val step = dt / DEPTH_EASE_SECONDS
         depthMix = if (depthOn) min(1.0, depthMix + step) else max(0.0, depthMix - step)
