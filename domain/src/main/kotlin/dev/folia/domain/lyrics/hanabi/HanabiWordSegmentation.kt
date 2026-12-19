@@ -1,5 +1,6 @@
 package dev.folia.domain.lyrics.hanabi
 
+import dev.folia.domain.lyrics.icuFolia.IcuFolia
 import java.text.BreakIterator
 import java.util.Locale
 
@@ -7,11 +8,12 @@ import java.util.Locale
  * 上游 `utils/lyrics/wordSegmentation.ts` 的 Kotlin 移植。
  *
  * 上游优先级是「用户保存的分词 → icu-folia 预切 → `Intl.Segmenter` 词粒度」；本端
- * [HanabiLine] / `ParsedLyricLine` 现在带上了 `wordSegments` 与 `autoWordSegments`，
+ * [HanabiLine] / `ParsedLyricLine` 带 `wordSegments` 与 `autoWordSegments`，
  * [segmentLyricWords] 按同样优先级取用，失效的旧分词（拼不回原文）自动忽略。
  *
- * 安卓上的 `BreakIterator.getWordInstance(SIMPLIFIED_CHINESE)` 与浏览器 `Intl.Segmenter` 同为
- * ICU 词典分词；桌面 JVM 没有中文词典时退回确定性启发式（只在单测环境生效）。
+ * 默认自动分词（上游 `Intl.Segmenter` + icu-folia 烘焙）来自 [IcuFolia]：中文 jieba、
+ * 日文 BudouX、英文连字符复合、虚词附着；引擎就绪前退回系统 ICU `BreakIterator`，
+ * 桌面 JVM 连中文词典都没有时才退回确定性双字启发式（只影响无引擎环境与单测）。
  */
 object HanabiWordSegmentation {
 
@@ -184,9 +186,13 @@ object HanabiWordSegmentation {
         return pieces
     }
 
-    /** 自动分词：ICU 词典分词（与上游 `Intl.Segmenter` 词粒度同源），失败退回启发式。 */
+    /** 自动分词：icu-folia → ICU 词典分词 → 确定性启发式。 */
     fun segmentTextWords(text: String): List<Segment> {
         if (text.isEmpty()) return emptyList()
+        IcuFolia.segment(text)?.let { boundaries ->
+            val segments = segmentsFromBoundaries(boundaries)
+            if (segments.joinToString("") { it.text } == text) return segments
+        }
         if (icuChineseAvailable) {
             val result = runCatching { segmentByBreakIterator(text) }.getOrNull()
             if (result != null && result.joinToString("") { it.text } == text) return result

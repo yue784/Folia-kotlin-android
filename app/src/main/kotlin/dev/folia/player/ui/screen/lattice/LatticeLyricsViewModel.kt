@@ -79,24 +79,82 @@ class LatticeLyricsViewModel @Inject constructor(
             val values = settings.values.first()
             val order = resolveFormatOrder(values)
             val offsetMs = values[GLOBAL_OFFSET_KEY]?.toLongOrNull() ?: 0L
+            val keepWordTiming = values[KEEP_PROVIDER_WORD_TIMING_KEY] != "false"
+            val autoBest = values[AUTO_USE_BEST_LYRIC_KEY] != "false"
+            val preferred = values[LYRIC_MATCH_PRIORITY_KEY]?.takeIf { it.isNotBlank() }
+            val localPriority = values[LOCAL_LYRICS_PRIORITY_KEY] ?: "local"
 
             val local = withContext(Dispatchers.IO) {
-                localLyrics.resolve(track, order)?.toTimedLines()
+                localLyrics.resolve(track, order)
+            }?.takeIf { it.lines.isNotEmpty() }
+            val localLines = local?.let { parsed ->
+                val lines = if (keepWordTiming) parsed.lines else parsed.lines.map { it.copy(words = emptyList()) }
+                lines.map { TimedLine(timeMs = it.startMs, text = it.text) }
             }
-            if (!local.isNullOrEmpty()) {
-                _state.value = LatticeLyricsState.Ready(decorate(local, offsetMs))
-                return@launch
+
+            // 本地文件曲：可跨平台匹配在线歌词；按「本地歌词优先」决定先后。
+            suspend fun matchedLines(): List<TimedLine>? {
+                val result = runCatching {
+                    online.matchLyrics(
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        durationMs = track.durationMs,
+                        preferredProviderId = preferred,
+                        autoUseBest = autoBest,
+                        keepProviderWordTiming = keepWordTiming,
+                    )
+                }.getOrNull() ?: return null
+                if (result.isPureMusic) return emptyList()
+                val parsed = result.parsed
+                val lines = if (parsed != null && parsed.lines.isNotEmpty()) {
+                    parsed.lines.map { TimedLine(timeMs = it.startMs, text = it.text) }
+                } else {
+                    result.lyrics.orEmpty()
+                }
+                return lines
             }
 
             val song = track.toOnlineSong()
             if (song == null) {
-                _state.value = LatticeLyricsState.Empty("本地歌曲暂无歌词")
+                if (localPriority == "online") {
+                    val online = matchedLines()
+                    if (!online.isNullOrEmpty()) {
+                        _state.value = LatticeLyricsState.Ready(decorate(online, offsetMs))
+                        return@launch
+                    }
+                    if (!localLines.isNullOrEmpty()) {
+                        _state.value = LatticeLyricsState.Ready(decorate(localLines, offsetMs))
+                        return@launch
+                    }
+                    _state.value = LatticeLyricsState.Empty("暂无歌词")
+                    return@launch
+                }
+                if (!localLines.isNullOrEmpty()) {
+                    _state.value = LatticeLyricsState.Ready(decorate(localLines, offsetMs))
+                    return@launch
+                }
+                val online = matchedLines()
+                if (!online.isNullOrEmpty()) {
+                    _state.value = LatticeLyricsState.Ready(decorate(online, offsetMs))
+                } else {
+                    _state.value = LatticeLyricsState.Empty("本地歌曲暂无歌词")
+                }
+                return@launch
+            }
+            if (!localLines.isNullOrEmpty()) {
+                _state.value = LatticeLyricsState.Ready(decorate(localLines, offsetMs))
                 return@launch
             }
 
             _state.value = try {
                 val result = online.getLyrics(song)
-                val lines = result.lyrics.orEmpty()
+                val parsed = result.parsed
+                val lines = if (parsed != null && parsed.lines.isNotEmpty()) {
+                    parsed.lines.map { TimedLine(timeMs = it.startMs, text = it.text) }
+                } else {
+                    result.lyrics.orEmpty()
+                }
                 when {
                     result.isPureMusic -> LatticeLyricsState.Empty("纯音乐，无歌词")
                     lines.isEmpty() -> LatticeLyricsState.Empty("暂无歌词")
@@ -144,5 +202,9 @@ class LatticeLyricsViewModel @Inject constructor(
     private companion object {
         const val FORMAT_ORDER_KEY = "local_lyric_format_order"
         const val GLOBAL_OFFSET_KEY = "global_lyric_timeline_offset_ms"
+        const val KEEP_PROVIDER_WORD_TIMING_KEY = "keep_provider_word_timing"
+        const val AUTO_USE_BEST_LYRIC_KEY = "auto_use_best_lyric"
+        const val LYRIC_MATCH_PRIORITY_KEY = "lyric_match_priority"
+        const val LOCAL_LYRICS_PRIORITY_KEY = "local_lyrics_priority"
     }
 }

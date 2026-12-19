@@ -34,6 +34,7 @@ import javax.inject.Singleton
 class LibraryCatalog @Inject constructor(
     private val library: MusicLibrary,
     @ApplicationContext private val context: Context,
+    private val localCovers: LocalCoverStore,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -55,7 +56,9 @@ class LibraryCatalog @Inject constructor(
         if (_scanning.value) return
         scope.launch {
             _scanning.value = true
-            _tracks.value = runCatching { library.loadTracks() }.getOrDefault(emptyList())
+            val loaded = runCatching { library.loadTracks() }.getOrDefault(emptyList())
+            localCovers.updateTracks(loaded)
+            _tracks.value = loaded
             _scanning.value = false
             _lastScanAt.value = System.currentTimeMillis()
         }

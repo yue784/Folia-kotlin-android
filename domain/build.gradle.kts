@@ -12,4 +12,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    // 桌面单测用完整 ICU（泰/老/柬词典、字素簇），与线上浏览器 Intl.Segmenter 词边界一致。
+    testImplementation("com.ibm.icu:icu4j:74.2")
 }

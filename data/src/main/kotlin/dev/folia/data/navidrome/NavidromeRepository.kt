@@ -1,6 +1,12 @@
 package dev.folia.data.navidrome
 
+import dev.folia.data.lyrics.LyricTextRules
+import dev.folia.domain.lyrics.LyricFormatDetection
+import dev.folia.domain.lyrics.LyricParsers
+import dev.folia.domain.lyrics.NavidromeStructuredLyrics
+import dev.folia.domain.lyrics.toTimedLines
 import dev.folia.domain.model.OnlineArtist
+import dev.folia.domain.model.OnlineLyricsResult
 import dev.folia.domain.model.OnlineAudioSource
 import dev.folia.domain.model.OnlineErrorCode
 import dev.folia.domain.model.OnlinePage
@@ -9,6 +15,7 @@ import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.PlaybackSourceRef
 import dev.folia.domain.model.ProviderCapabilities
+import dev.folia.domain.repository.OnlineLyricsProvider
 import dev.folia.domain.repository.OnlineMusicProvider
 import dev.folia.domain.repository.OnlinePlaybackProvider
 import dev.folia.domain.repository.OnlineSearchProvider
@@ -76,6 +83,37 @@ class NavidromeRepository(
         )
     }
 
+    /**
+     * Navidrome 歌词：优先 OpenSubsonic `getLyricsBySongId` 结构化歌词（逐字/翻译/罗马音），
+     * 拿不到再退旧 `getLyrics(artist, title)` 的纯文本并按内容嗅探解析。
+     */
+    suspend fun lyrics(song: OnlineSong): OnlineLyricsResult {
+        val config = config() ?: return OnlineLyricsResult()
+        val id = song.sourceRef.mediaId
+        if (id.isNotBlank()) {
+            val structured = runCatching { client.getStructuredLyrics(config, id) }.getOrNull()
+            if (!structured.isNullOrEmpty()) {
+                val parsed = NavidromeStructuredLyrics.parseCollection(structured)
+                if (parsed != null && parsed.lines.isNotEmpty()) {
+                    if (LyricTextRules.isPureMusicLyricLines(parsed.lines.map { it.text })) {
+                        return OnlineLyricsResult(isPureMusic = true)
+                    }
+                    return OnlineLyricsResult(lyrics = parsed.toTimedLines(), parsed = parsed)
+                }
+            }
+        }
+        val artist = song.artists.firstOrNull()?.name.orEmpty()
+        val legacy = runCatching { client.getLegacyLyrics(config, artist, song.name) }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return OnlineLyricsResult()
+        if (LyricTextRules.isPureMusicLyricText(legacy)) return OnlineLyricsResult(isPureMusic = true)
+        val parsed = runCatching {
+            LyricParsers.parse(legacy, LyricFormatDetection.detect(legacy))
+        }.getOrNull() ?: return OnlineLyricsResult()
+        if (parsed.lines.isEmpty()) return OnlineLyricsResult()
+        return OnlineLyricsResult(lyrics = parsed.toTimedLines(), parsed = parsed)
+    }
+
     fun audioSource(song: OnlineSong): OnlineAudioSource? {
         val config = config() ?: return null
         val mediaId = song.sourceRef.mediaId
@@ -129,6 +167,7 @@ class NavidromeProvider(private val repository: NavidromeRepository) : OnlineMus
     override val capabilities: ProviderCapabilities = ProviderCapabilities(
         search = true,
         playback = true,
+        lyrics = true,
     )
 
     /** 没配置服务器就不出现在搜索来源里（设置页仍能配置它）。 */
@@ -139,8 +178,10 @@ class NavidromeProvider(private val repository: NavidromeRepository) : OnlineMus
             repository.searchSongs(query, limit, offset)
     }
 
-    /** Subsonic 有歌词接口（`getLyrics` / `getLyricsBySongId`），但这一版没接：不声明，就不给假歌词。 */
-    override val lyrics: dev.folia.domain.repository.OnlineLyricsProvider? = null
+    /** OpenSubsonic `getLyricsBySongId` 结构化歌词（逐字/翻译/罗马音），旧 `getLyrics` 兜底。 */
+    override val lyrics: OnlineLyricsProvider? = object : OnlineLyricsProvider {
+        override suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult = repository.lyrics(song)
+    }
 
     override val playback: OnlinePlaybackProvider = object : OnlinePlaybackProvider {
         override suspend fun getAudioSource(song: OnlineSong): OnlineAudioSource? =

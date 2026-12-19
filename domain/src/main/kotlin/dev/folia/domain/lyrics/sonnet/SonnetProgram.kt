@@ -5,8 +5,6 @@ import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.style.LyricLayoutUnit
 import dev.folia.domain.lyrics.style.SemanticLayout
-import java.text.BreakIterator
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -65,9 +63,9 @@ object SonnetProgramCompiler {
         // 不做云阶那种 CJK 语义合词：原版一屏里「有 / 轻 / 狂 / 有人 / 在」的逐词大字
         // 正是靠这个粒度撑起来的；合词后会变成两三字一块，观感完全不同。
         // 标点仍然贴到前一个词上。
-        // 上游 `segmentLyricWords` 用 ICU 词粒度（安卓上 `BreakIterator` 就是 ICU 词典）：
+        // 上游 `segmentLyricWords` 用 ICU 词粒度 + icu-folia（中文 jieba / 日文 BudouX）：
         // 「不会有人总是过得去」应切成「不会有|人|总是|过得|去」而不是逐字。
-        // 桌面 JVM 不分中文，拿不到多段时退回逐词（解析器给的词）。
+        // 引擎未就绪退回 ICU / 启发式；仍拿不到多段时退回逐词（解析器给的词）。
         val icuUnits = icuWordSegments(line.text)?.let { SemanticLayout.buildSegmentedUnits(line, it) }
         val units = (icuUnits ?: SemanticLayout.buildPostLyricLayoutUnits(line, semantic = false, sticky = true))
             .ifEmpty {
@@ -327,25 +325,16 @@ object SonnetProgramCompiler {
     }
 
     /**
-     * ICU 词切分。返回 null 表示这个 JVM 的 BreakIterator 对中文不分词（桌面 JDK），
-     * 调用方会退回逐词；安卓 ICU 会返回真正的词典词段。
+     * 词切分：统一走 icu-folia（[dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords]），
+     * 中文为词、日文为文节；引擎未就绪时退回系统 ICU，再不行退回启发式。
+     * 返回 null 表示这行没有分出多于一段（单字/空行），调用方会退回逐词。
      */
     private fun icuWordSegments(text: String): List<String>? {
         if (text.isEmpty()) return null
-        return runCatching {
-            val iterator = BreakIterator.getWordInstance(Locale.SIMPLIFIED_CHINESE)
-            iterator.setText(text)
-            val segments = ArrayList<String>()
-            var start = iterator.first()
-            var end = iterator.next()
-            while (end != BreakIterator.DONE) {
-                val segment = text.substring(start, end)
-                if (segment.isNotBlank()) segments += segment
-                start = end
-                end = iterator.next()
-            }
-            if (segments.size <= 1 && text.length > 1) null else segments
-        }.getOrNull()
+        val segments = dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords(text)
+            .map { it.text }
+            .filter { it.isNotBlank() }
+        return if (segments.size <= 1 && text.length > 1) null else segments
     }
 
     private fun medianOr(values: List<Double>, fallback: Double): Double {

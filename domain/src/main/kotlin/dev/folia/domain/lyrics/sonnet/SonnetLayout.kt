@@ -26,7 +26,11 @@ object SonnetLayout {
     private const val MAX_FONT_DP = 112.0
 
     /** 上游全局收放阶梯。 */
-    private val FIT_LADDER = doubleArrayOf(1.0, 0.92, 0.84, 0.76, 0.68, 0.6, 0.52, 0.44, 0.36, 0.28)
+    // 末几档给多字词（jieba/ICU 词粒度）留出收放余量：逐字时长词只有 1 字，词粒度下
+// hero 可能一次占 2~3 字宽，横屏或 TYPE_IMPACT（5.5 倍字号）需要更小的一档才能留在安全区内。
+    private val FIT_LADDER = doubleArrayOf(
+        1.0, 0.92, 0.84, 0.76, 0.68, 0.6, 0.52, 0.44, 0.36, 0.28, 0.24, 0.20, 0.16, 0.12, 0.08,
+    )
 
     /** 当前全局收放系数；间距也要一起缩，否则横屏时「盒子小了、缝还在」仍会出界。 */
     private var fitScale = 1.0

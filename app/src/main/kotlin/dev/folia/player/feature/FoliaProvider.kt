@@ -516,7 +516,17 @@ class FoliaProvider : ContentProvider() {
 
     private fun coverUriOf(track: Track): String? = when {
         !track.coverUrl.isNullOrBlank() -> track.coverUrl
-        track.albumId >= 0 -> "content://media/external/audio/albumart/${track.albumId}"
+        track.albumId >= 0 -> {
+            // 本地封面识别落盘的缓存（内嵌 / 同目录 / 在线匹配）优先于可能为空的 albumart 通道。
+            val cached = context?.filesDir?.let {
+                java.io.File(it, "local-covers/a_${track.albumId}.img")
+            }
+            if (cached != null && cached.isFile && cached.length() > 0) {
+                Uri.fromFile(cached).toString()
+            } else {
+                "content://media/external/audio/albumart/${track.albumId}"
+            }
+        }
         else -> null
     }
 

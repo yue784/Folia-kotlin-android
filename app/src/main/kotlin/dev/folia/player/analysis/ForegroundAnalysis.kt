@@ -363,6 +363,8 @@ class ForegroundAnalysis @Inject constructor(
 
     private fun offerHeavy(work: Work) {
         if (work.fileName == null && work.uri == null) return
+        // 在线占位地址不是音频文件；没有加密缓存时投进去只会得到「解码失败或音频为空」。
+        if (work.fileName == null && work.uri?.startsWith("folia-online://") == true) return
         if (!heavyQueued.add(work.trackId)) return
         if (heavyQueue.trySend(work).isFailure) heavyQueued.remove(work.trackId)
     }
@@ -393,6 +395,18 @@ class ForegroundAnalysis @Inject constructor(
         if (!smartBeatOn) return
         val profile = runCatching { repository.get(work.trackId) }.getOrNull()
         if (profile?.heavy?.status == AnalysisStatus.COMPLETED) return
+        // 环境性失败（OOM / 解码失败）重试两次就够，别每次切歌都再喂一次 62MB 张量。
+        if ((profile?.heavy?.attempts ?: 0) >= HEAVY_MAX_ATTEMPTS) {
+            RunLog.i(TAG_RUN, "鼓点跳过 ${work.trackId.take(24)}：失败已达上限")
+            return
+        }
+        if (!HeavyAnalysisRunner.hasEnoughHeap()) {
+            RunLog.i(
+                TAG_RUN,
+                "鼓点跳过 ${work.trackId.take(24)}：内存不足（可用 ${HeavyAnalysisRunner.availableHeapBytes() / (1024 * 1024)} MB）",
+            )
+            return
+        }
 
         val heavyDecoder = AudioPcmDecoder(File(context.cacheDir, HEAVY_TEMP_DIR))
         heavyDecoder.purgeTemp()
@@ -563,5 +577,8 @@ class ForegroundAnalysis @Inject constructor(
 
         /** 重型分离单首上限：3–6 分钟的歌通常 1–3 分钟算完，给 8 分钟留余量并及时释放。 */
         const val HEAVY_TIMEOUT_MS = 8 * 60_000L
+
+        /** 与 WorkManager 的重型 Worker 一致：环境性失败最多再试两次。 */
+        const val HEAVY_MAX_ATTEMPTS = 2
     }
 }

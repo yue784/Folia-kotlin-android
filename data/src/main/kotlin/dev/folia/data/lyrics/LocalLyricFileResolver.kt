@@ -23,8 +23,8 @@ import java.nio.charset.CodingErrorAction
  *  - 主歌词按用户格式优先级取第一个，翻译取 `.t.lrc` / `.t.vtt`；
  *  - 解码顺序：BOM → 严格 UTF-8 → GB18030 兜底，换行统一为 `\n`。
  *
- * 唯一未实现：**加密 KRC**（字节以 `krc1` 开头，需 XOR+zlib 解密，密钥来自上游库），遇到时返回 null，
- * 不当错误处理——同名的明文歌词或在线歌词仍会兜底。纯逻辑依赖 [LocalLyricSidecar]，不做 UI 决策。
+ * 加密 KRC（字节以 `krc1` 开头）按上游 XOR+zlib 解密后继续解析（[LyricCrypto.krcDecrypt]）；
+ * 解密失败按无歌词处理，同名的明文歌词或在线歌词仍会兜底。
  */
 class LocalLyricFileResolver {
 
@@ -64,11 +64,12 @@ class LocalLyricFileResolver {
         if (!file.isFile) return null
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         if (bytes.isEmpty()) return null
-        // 加密 KRC（"krc1" 魔数）：本仓库没有解密库，跳过。
+        // 加密 KRC（"krc1" 魔数）：跳过 4 字节头、XOR 解密并 zlib 解压。
         if (bytes.size >= 4 && bytes[0] == 0x6B.toByte() && bytes[1] == 0x72.toByte() &&
             bytes[2] == 0x63.toByte() && bytes[3] == 0x31.toByte()
         ) {
-            return null
+            val decrypted = runCatching { LyricCrypto.krcDecrypt(bytes) }.getOrNull() ?: return null
+            return normalizeLineEndings(decrypted)
         }
         return normalizeLineEndings(decode(bytes))
     }

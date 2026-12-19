@@ -1,5 +1,9 @@
 package dev.folia.data.online
 
+import dev.folia.data.lyrics.LyricTextRules
+import dev.folia.domain.lyrics.LyricFormatDetection
+import dev.folia.domain.lyrics.LyricParsers
+import dev.folia.domain.lyrics.toTimedLines
 import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlineArtist
 import dev.folia.domain.model.OnlineAudioSource
@@ -488,13 +492,62 @@ class NeteaseProvider(
                 put("lv", -1)
                 put("kv", -1)
                 put("tv", -1)
+                put("rv", -1)
+                // yv/ytv/yrv 请求逐字 YRC 及其翻译/罗马音（对齐上游 song/lyric/v1 的 yv=1）。
+                put("yv", -1)
+                put("ytv", -1)
+                put("yrv", -1)
             }
             val json = NeteaseWeApi.post("/weapi/song/lyric", payload, cookie()).json
-            val text = json.optJSONObject("lrc")?.optString("lyric").orEmpty()
-            if (text.isBlank()) return OnlineLyricsResult(isPureMusic = true)
-            val lines = parseLrcLines(text)
-            return OnlineLyricsResult(lyrics = lines.takeIf { it.isNotEmpty() })
+            return extractLyrics(json)
         }
+    }
+
+    /**
+     * 照搬上游 `extractNeteaseLyricPayload` + `neteaseLyricsOf`：
+     * 优先 YRC 逐字轨（带自己的 ytlrc/yromalrc），否则用 LRC 按内容嗅探格式；
+     * 纯音乐标记（顶层或各分支 pureMusic）或纯音乐提示文本直接判纯音乐；
+     * `uncollected` / `nolyric` 视为无歌词。
+     */
+    private fun extractLyrics(json: JSONObject): OnlineLyricsResult {
+        fun branchText(name: String): String? =
+            json.optJSONObject(name)?.optString("lyric")?.takeIf { it.isNotBlank() }
+        fun nestedText(name: String): String? =
+            json.optJSONObject("lrc")?.optJSONObject(name)?.optString("lyric")?.takeIf { it.isNotBlank() }
+
+        val mainLrc = branchText("lrc")
+        val yrcLrc = branchText("yrc") ?: nestedText("yrc")
+        val ytlrc = branchText("ytlrc") ?: nestedText("ytlrc")
+        val yromalrc = branchText("yromalrc") ?: nestedText("yromalrc")
+        val tlyric = branchText("tlyric")
+        val romalrc = branchText("romalrc") ?: nestedText("romalrc")
+        val transLrc = if (yrcLrc != null && ytlrc != null) ytlrc else tlyric
+        val romanizationLrc = if (yrcLrc != null && yromalrc != null) yromalrc else romalrc
+
+        fun flagged(name: String): Boolean = json.optJSONObject(name)?.optBoolean("pureMusic", false) == true
+        val pureFlag = json.optBoolean("pureMusic", false) ||
+            listOf("lrc", "yrc", "ytlrc", "tlyric").any(::flagged)
+        if (pureFlag || LyricTextRules.isPureMusicLyricText(mainLrc)) {
+            return OnlineLyricsResult(isPureMusic = true)
+        }
+        if (json.optBoolean("uncollected", false) || json.optBoolean("nolyric", false)) {
+            return OnlineLyricsResult()
+        }
+        if (mainLrc == null && yrcLrc == null) return OnlineLyricsResult()
+
+        val parsed = if (yrcLrc != null) {
+            LyricParsers.parseYrc(yrcLrc, transLrc.orEmpty(), romanizationLrc.orEmpty())
+        } else {
+            LyricParsers.parse(
+                mainLrc!!,
+                LyricFormatDetection.detect(mainLrc),
+                transLrc.orEmpty(),
+                romanizationLrc.orEmpty(),
+            )
+        }
+        if (parsed.lines.isEmpty()) return OnlineLyricsResult()
+        val lines = parsed.toTimedLines()
+        return OnlineLyricsResult(lyrics = lines, parsed = parsed)
     }
 
     private fun httpsUrl(url: String): String {

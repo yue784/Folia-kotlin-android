@@ -1,5 +1,7 @@
 package dev.folia.domain.model
 
+import dev.folia.domain.lyrics.ParsedLyrics
+
 /**
  * 在线音乐的数据形状。
  *
@@ -111,6 +113,12 @@ data class OnlineLyricsResult(
     val isPureMusic: Boolean = false,
     /** 实际给出歌词的平台 id；跨源回退时与歌曲自身平台不同。null 表示就是歌曲所属平台。 */
     val sourceProviderId: String? = null,
+    /**
+     * 带逐字时间轴 / 翻译 / 罗马音的完整解析结果。
+     * 网易云 YRC、酷狗 KRC、QQ QRC 与 Navidrome 结构化歌词走这里；只有行级时保持 null，
+     * 调用方仍可用 [lyrics]（`parsed.toTimedLines()` 的同一份数据）。
+     */
+    val parsed: ParsedLyrics? = null,
 )
 
 /**

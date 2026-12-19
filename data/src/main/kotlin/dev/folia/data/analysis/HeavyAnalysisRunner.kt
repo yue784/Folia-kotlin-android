@@ -71,6 +71,11 @@ class HeavyAnalysisRunner(
                 localUri = null
             }
             uri != null -> {
+                // 在线占位地址不是可解码的音频文件；只有已落盘的加密缓存（fileName）能分析。
+                if (uri.startsWith("folia-online://")) {
+                    android.util.Log.w("FoliaHeavy", "跳过在线占位 uri：$trackId")
+                    return@withContext Outcome.Skipped
+                }
                 encrypted = null
                 key = null
                 localUri = android.net.Uri.parse(uri)
@@ -88,6 +93,15 @@ class HeavyAnalysisRunner(
         if (!repository.claimHeavy(trackId)) return@withContext Outcome.Skipped
 
         val attempts = profile.heavy.attempts + 1
+        // 推理缓冲（输入 15MB + 输出 62MB）+ 整轨 PCM 约需 110MB 以上连续堆；
+        // 可用堆不够时直接落一条可读的失败，不要再走到 FloatArray 分配处把进程拖进 OOM。
+        if (!hasEnoughHeap()) {
+            return@withContext fail(
+                trackId,
+                attempts,
+                "可用内存不足（${availableHeapBytes() / (1024 * 1024)} MB），跳过鼓点分析",
+            )
+        }
         try {
             val decoded = if (encrypted != null && key != null) {
                 decodeAll(encrypted, key)
@@ -245,10 +259,21 @@ class HeavyAnalysisRunner(
         return out
     }
 
-    private companion object {
+    companion object {
         const val MODEL_SAMPLE_RATE = 44100
 
         /** 2 分钟 @44.1k ≈ 21 MB；多数歌一次分配就够，避免频繁扩容。 */
         const val INITIAL_CAPACITY = 44100 * 120
+
+        /** 一次分离要同时持有 PCM、输入谱、输出谱，低于这个可用量就别开跑。 */
+        private const val MIN_FREE_HEAP_BYTES = 144L * 1024L * 1024L
+
+        /** 当前 Java 堆里还能分配多少（近似值，足够做「要不要开跑」的判断）。 */
+        fun availableHeapBytes(): Long {
+            val runtime = Runtime.getRuntime()
+            return runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+        }
+
+        fun hasEnoughHeap(): Boolean = availableHeapBytes() >= MIN_FREE_HEAP_BYTES
     }
 }

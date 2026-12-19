@@ -273,6 +273,11 @@ fun SettingsScreen(
                                     )
                                 }
 
+                                "ai-service" -> AiServiceSettingsSection(
+                                    values = values,
+                                    onSet = settingsViewModel::set,
+                                )
+
                                 "lx-sources" -> LxSourceSettings()
 
                                 "help" -> dev.folia.player.ui.settings.help.HelpPage()

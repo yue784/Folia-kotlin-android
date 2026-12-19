@@ -359,31 +359,47 @@ object SettingsSchema {
     )
 
     // ---- 音乐 / 歌词 ----
-    // 与上游 LyricsPage.tsx 的 8 项对齐。本端歌词层已接入（Lattice 卡内歌词 + 本地多格式识别），
-    // 能真实生效的两项不再标 unavailable：首选本地歌词格式、整段时间轴偏移。
-    // 其余项保留但写明本端为什么不能生效——都是「本地歌曲不做在线歌词匹配 / 在线歌词只有行级时间轴 /
-    // 无逐字模型 / 无 AI」这些客观事实，不是没做。
+    // 与上游 LyricsPage.tsx 的 8 项对齐。本端歌词层已接入：首选本地歌词格式、整段时间轴偏移、
+    // AI 自动断句，以及「自动选择最佳歌词 / 匹配优先来源 / 保留音源逐字 / 本地与在线优先级」四项
+    // 均已真实生效（本地歌曲可按歌名歌手匹配多平台在线歌词，逐字/翻译/罗马音随 ParsedLyrics 保留）。
     // 上游第 8 项「歌词过滤」是一行打开正则对话框的工具入口，本端没有那个对话框，故不列此项。
     private val lyrics = SettingsPage(
         id = "lyrics", group = "音乐", title = "歌词",
         specs = listOf(
-            toggle("auto_use_best_lyric", "自动选择最佳歌词", true,
-                unavailable = "本地歌曲不做在线歌词匹配，没有「本地/在线两份」可挑"),
-            select(
-                "lyric_match_priority", "歌词匹配优先来源", "local",
-                opts("local" to "本地", "online" to "在线"),
-                unavailable = "本端无跨音源歌词候选，来源固定为本地 sidecar 或当前音源本身",
+            toggle(
+                "auto_use_best_lyric", "自动选择最佳歌词", true,
+                subtitle = "本地歌曲跨平台搜索在线歌词并优先采用逐字歌词；关闭时只问优先来源（或第一个可用平台）",
             ),
-            toggle("keep_provider_word_timing", "保留音源逐字时序", true,
-                unavailable = "在线歌词只提供行级时间轴，没有逐字时序可保留"),
-            seg("local_lyrics_priority", "本地歌词优先", "local", opts("local" to "本地", "online" to "在线"),
-                unavailable = "本地/在线二选一需本地歌同时具备在线匹配歌词，本端未做该匹配"),
+            select(
+                "lyric_match_priority", "歌词匹配优先来源", "netease",
+                opts(
+                    "netease" to "网易云音乐",
+                    "kugou" to "酷狗音乐",
+                    "qq" to "QQ 音乐",
+                    "navidrome" to "Navidrome",
+                    "feiniu" to "飞牛",
+                    "lxmusic" to "洛雪音源",
+                ),
+                subtitle = "多个歌词源都存在匹配歌词时，优先采用该来源的结果",
+            ),
+            toggle(
+                "keep_provider_word_timing", "保留音源逐字时序", true,
+                subtitle = "优先采用平台自带的逐字歌词时间轴；关闭后按行时长均匀估算逐字轴",
+            ),
+            seg(
+                "local_lyrics_priority", "本地歌词优先", "local",
+                opts("local" to "本地", "online" to "在线"),
+                subtitle = "本地歌曲同时有本地歌词与在线匹配歌词时先用哪一份，缺失时再用另一份",
+            ),
             slider(
                 "global_lyric_timeline_offset_ms", "整段歌词时间轴偏移", 0f, -3000f, 3000f, 100f, unit = "ms",
                 subtitle = "把整首歌词整体提前（负数）或延后（正数）；对本地与在线歌词同时生效",
             ),
-            toggle("auto_ai_lyric_segmentation", "AI 自动断句", false,
-                unavailable = "本端不含 AI 断句能力"),
+            toggle(
+                "auto_ai_lyric_segmentation", "AI 自动断句", false,
+                subtitle = "播放含中文或日文歌词、且还没有保存分词的歌曲时，自动用 AI 给歌词分词；" +
+                    "只影响按词排版的歌词样式，每首歌只自动跑一次，会消耗 AI 请求额度",
+            ),
             select(
                 "local_lyric_format_order", "首选本地歌词格式", "lrc",
                 opts("lrc" to "LRC", "vtt" to "VTT", "ttml" to "TTML", "qrc" to "QRC", "yrc" to "YRC", "krc" to "KRC"),
@@ -460,6 +476,15 @@ object SettingsSchema {
         specs = emptyList(),
     )
 
+    // ---- 连接 / AI 服务 ----
+    // 页面条目不是设置项，是连接表单（接口地址 / API 密钥 / 模型 + 保存），
+    // 由 SettingsScreen 的 "ai-service" 分支画（对应上游 `AiProviderSettings.tsx`）。
+    // 歌词页的「AI 自动断句」使用这份连接。
+    private val aiService = SettingsPage(
+        id = "ai-service", group = "连接", title = "AI 服务",
+        specs = emptyList(),
+    )
+
     // ---- 连接 / 洛雪音源 ----
     // 同样不是设置项：音源是一张可增删的列表（导入 / 启用 / 重试 / 删除），
     // 由 SettingsScreen 的 "lx-sources" 分支画（见 LxSourceSettings）。
@@ -499,7 +524,7 @@ object SettingsSchema {
     val groups: List<String> = listOf("界面", "音乐", "连接", "应用", "高级", "帮助")
 
     val pages: List<SettingsPage> = listOf(
-        appearance, player, home, graphics, playback, lyrics, integration, lxSources, general, interaction, storage, mods, developer, help,
+        appearance, player, home, graphics, playback, lyrics, integration, aiService, lxSources, general, interaction, storage, mods, developer, help,
     )
 
     fun pagesOf(group: String): List<SettingsPage> = pages.filter { it.group == group }

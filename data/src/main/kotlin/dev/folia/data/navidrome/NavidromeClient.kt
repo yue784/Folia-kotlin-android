@@ -3,6 +3,11 @@ package dev.folia.data.navidrome
 import dev.folia.data.online.md5Hex
 import dev.folia.domain.account.PasswordLoginError
 import dev.folia.domain.account.passwordErrorOf
+import dev.folia.domain.lyrics.StructuredLyric
+import dev.folia.domain.lyrics.StructuredLyricAgent
+import dev.folia.domain.lyrics.StructuredLyricCue
+import dev.folia.domain.lyrics.StructuredLyricCueLine
+import dev.folia.domain.lyrics.StructuredLyricLine
 import dev.folia.domain.model.OnlineErrorCode
 import dev.folia.domain.model.OnlineProviderError
 import kotlinx.coroutines.Dispatchers
@@ -153,6 +158,107 @@ class NavidromeClient {
         }
         val songs = root.optJSONObject("searchResult3")?.optJSONArray("song") ?: JSONArray()
         return NavidromeSearchResult(songs = parseSongs(songs))
+    }
+
+    /**
+     * `getLyricsBySongId`（OpenSubsonic）：结构化歌词，含 `line` 行级与 `cueLine` 逐字时间；
+     * 请求带 `enhanced=true` 让服务端带回 `line` 内的增强 LRC/内嵌翻译。
+     */
+    suspend fun getStructuredLyrics(config: NavidromeConfig, songId: String): List<StructuredLyric>? {
+        val response = runCatching {
+            request(config, "getLyricsBySongId", mapOf("id" to songId, "enhanced" to "true"))
+        }.getOrNull() ?: return null
+        val body = response.json ?: return null
+        val root = body.optJSONObject("subsonic-response") ?: return null
+        if (root.optString("status") != "ok") return null
+        val container = root.optJSONObject("lyricsList")?.opt("structuredLyrics") ?: return null
+        val array = when (container) {
+            is JSONArray -> container
+            is JSONObject -> JSONArray().put(container)
+            else -> return null
+        }
+        return parseStructuredLyrics(array)
+    }
+
+    /** 旧 `getLyrics(artist, title)` 接口：返回纯文本（通常是带时间戳的 LRC）。 */
+    suspend fun getLegacyLyrics(config: NavidromeConfig, artist: String, title: String): String? {
+        val response = runCatching {
+            request(config, "getLyrics", mapOf("artist" to artist, "title" to title))
+        }.getOrNull() ?: return null
+        val root = response.json?.optJSONObject("subsonic-response") ?: return null
+        if (root.optString("status") != "ok") return null
+        return root.optJSONObject("lyrics")?.optString("value")?.takeIf { it.isNotBlank() }
+    }
+
+    private fun parseStructuredLyrics(array: JSONArray): List<StructuredLyric> {
+        val out = ArrayList<StructuredLyric>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val lines = ArrayList<StructuredLyricLine>()
+            item.optJSONArray("line")?.let { lineArray ->
+                for (lineIndex in 0 until lineArray.length()) {
+                    val line = lineArray.optJSONObject(lineIndex) ?: continue
+                    lines += StructuredLyricLine(
+                        startMs = line.longOrNull("start"),
+                        value = line.optString("value"),
+                    )
+                }
+            }
+            val cueLines = ArrayList<StructuredLyricCueLine>()
+            item.optJSONArray("cueLine")?.let { cueArray ->
+                for (cueIndex in 0 until cueArray.length()) {
+                    val cueLine = cueArray.optJSONObject(cueIndex) ?: continue
+                    val cues = ArrayList<StructuredLyricCue>()
+                    cueLine.optJSONArray("cue")?.let { inner ->
+                        for (innerIndex in 0 until inner.length()) {
+                            val cue = inner.optJSONObject(innerIndex) ?: continue
+                            cues += StructuredLyricCue(
+                                startMs = cue.longOrNull("start"),
+                                endMs = cue.longOrNull("end"),
+                                value = cue.optString("value"),
+                            )
+                        }
+                    }
+                    cueLines += StructuredLyricCueLine(
+                        index = cueLine.optInt("index", cueIndex),
+                        startMs = cueLine.longOrNull("start"),
+                        endMs = cueLine.longOrNull("end"),
+                        value = cueLine.optString("value"),
+                        agentId = cueLine.optString("agentId").takeIf { it.isNotBlank() },
+                        cue = cues,
+                    )
+                }
+            }
+            val agents = ArrayList<StructuredLyricAgent>()
+            item.optJSONArray("agents")?.let { agentArray ->
+                for (agentIndex in 0 until agentArray.length()) {
+                    val agent = agentArray.optJSONObject(agentIndex) ?: continue
+                    val id = agent.optString("id")
+                    if (id.isBlank()) continue
+                    agents += StructuredLyricAgent(
+                        id = id,
+                        role = agent.optString("role").takeIf { it.isNotBlank() },
+                    )
+                }
+            }
+            out += StructuredLyric(
+                displayTitle = item.optString("displayTitle").takeIf { it.isNotBlank() },
+                displayArtist = item.optString("displayArtist").takeIf { it.isNotBlank() },
+                kind = item.optString("kind").takeIf { it.isNotBlank() },
+                synced = item.optBoolean("synced", false),
+                offsetMs = item.longOrNull("offset"),
+                line = lines,
+                cueLine = cueLines,
+                agents = agents,
+            )
+        }
+        return out
+    }
+
+    private fun JSONObject.longOrNull(key: String): Long? {
+        if (!has(key) || isNull(key)) return null
+        val value = opt(key)
+        return (value as? Number)?.toLong() ?: (value as? String)?.trim()?.toLongOrNull()
     }
 
     /**

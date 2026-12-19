@@ -301,129 +301,14 @@ object TemperaProgramCompiler {
 
     private data class WordPiece(val segment: String, val index: Int, val isWordLike: Boolean)
 
-    private fun isWordLikeText(text: String): Boolean = !isPunctuationOnly(text)
-
     /**
-     * 安卓上的 `BreakIterator.getWordInstance(CHINESE)` 与浏览器 `Intl.Segmenter` 同为 ICU 词典分词；
-     * 桌面 JVM 不带中文词典，会把整句当一个词。启动时探测一次，探测失败才退回
-     * `SemanticLayout` 同款的「双字 + 虚词单字」启发式，保证桌面测试也能得到细粒度分段。
+     * `segmentLyricWords`：统一走 icu-folia（[dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords]），
+     * 中文 jieba、日文 BudouX；引擎未就绪时退回系统 ICU，再不行退回启发式。
      */
-    private val icuChineseAvailable: Boolean by lazy {
-        runCatching {
-            val probe = "灯火一盏一盏亮起"
-            val iterator = BreakIterator.getWordInstance(Locale.SIMPLIFIED_CHINESE)
-            iterator.setText(probe)
-            var start = iterator.first()
-            var end = iterator.next()
-            var count = 0
-            while (end != BreakIterator.DONE) {
-                if (end > start) count += 1
-                start = end
-                end = iterator.next()
-            }
-            count > 1
-        }.getOrDefault(false)
-    }
-
-    private val SINGLE_CHAR_WORDS = setOf(
-        '的', '了', '是', '在', '和', '就', '都', '也', '不', '很', '又', '还', '而', '与',
-        '或', '及', '等', '把', '被', '让', '给', '对', '从', '到', '向', '这', '那', '哪',
-        '谁', '啊', '呀', '吧', '呢', '吗', '哦', '嗯',
-    )
-
-    private fun isCjkCodePoint(cp: Int): Boolean = when (cp) {
-        in 0x4E00..0x9FA5,
-        in 0x3040..0x30FF,
-        in 0xAC00..0xD7AF,
-        in 0x3400..0x4DBF,
-        in 0xF900..0xFAFF,
-        -> true
-        else -> false
-    }
-
-    private fun segmentByBreakIterator(text: String): List<WordPiece> {
-        val iterator = BreakIterator.getWordInstance(Locale.SIMPLIFIED_CHINESE)
-        iterator.setText(text)
-        val pieces = ArrayList<WordPiece>()
-        var start = iterator.first()
-        var end = iterator.next()
-        while (end != BreakIterator.DONE) {
-            val segment = text.substring(start, end)
-            if (segment.isNotEmpty()) {
-                pieces += WordPiece(segment, start, isWordLikeText(segment))
-            }
-            start = end
-            end = iterator.next()
-        }
-        return pieces
-    }
-
-    /** 桌面 jvm 无中文词典时的确定性启发式（与 `SemanticLayout.segmentWords` 同一规则）。 */
-    private fun segmentHeuristic(text: String): List<WordPiece> {
-        if (text.isEmpty()) return emptyList()
-        val pieces = ArrayList<WordPiece>()
-        var i = 0
-        while (i < text.length) {
-            val cp = text.codePointAt(i)
-            val count = Character.charCount(cp)
-            val start = i
-            when {
-                isCjkCodePoint(cp) -> {
-                    val single = text[i] in SINGLE_CHAR_WORDS
-                    val nextIsCjk = i + count < text.length && isCjkCodePoint(text.codePointAt(i + count))
-                    val nextSingle = nextIsCjk && text[i + count] in SINGLE_CHAR_WORDS
-                    if (single || !nextIsCjk || nextSingle) {
-                        i += count
-                    } else {
-                        val second = Character.charCount(text.codePointAt(i + count))
-                        i += count + second
-                    }
-                }
-
-                cp == ' '.code || cp == '\t'.code || cp == '\n'.code || cp == '\r'.code ||
-                    cp == '\u00A0'.code || Character.isWhitespace(cp) -> {
-                    i += count
-                    while (i < text.length) {
-                        val c = text.codePointAt(i)
-                        if (!(c == ' '.code || c == '\t'.code || c == '\n'.code || c == '\r'.code ||
-                                c == '\u00A0'.code || Character.isWhitespace(c))
-                        ) break
-                        i += Character.charCount(c)
-                    }
-                }
-
-                Character.isLetterOrDigit(cp) -> {
-                    i += count
-                    while (i < text.length) {
-                        val c = text.codePointAt(i)
-                        if (!Character.isLetterOrDigit(c) || isCjkCodePoint(c)) break
-                        i += Character.charCount(c)
-                    }
-                }
-
-                else -> {
-                    i += count
-                    while (i < text.length) {
-                        val c = text.codePointAt(i)
-                        if (isCjkCodePoint(c) || Character.isLetterOrDigit(c) || Character.isWhitespace(c)) break
-                        i += Character.charCount(c)
-                    }
-                }
-            }
-            val segment = text.substring(start, i)
-            pieces += WordPiece(segment, start, isWordLikeText(segment))
-        }
-        return pieces
-    }
-
-    /** `segmentLyricWords`（本端没有用户保存的分词 / icu-folia 预切，直接走自动切分）。 */
     private fun segmentLyricWords(text: String): List<WordPiece> {
         if (text.isEmpty()) return emptyList()
-        if (icuChineseAvailable) {
-            val result = runCatching { segmentByBreakIterator(text) }.getOrNull()
-            if (result != null && result.joinToString("") { it.segment } == text) return result
-        }
-        return segmentHeuristic(text)
+        return dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords(text)
+            .map { WordPiece(it.text, it.index, it.isWordLike) }
     }
 
     // ─── 字素 → 渲染段（上游 `buildTemperaSegments`） ─────────────────────
