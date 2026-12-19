@@ -448,6 +448,10 @@ internal object QqApi {
     suspend fun search(http: QqHttp, cookie: String, keyword: String, limit: Int, page: Int): List<OnlineSong> {
         val desktop = runCatching { desktopSearch(http, cookie, keyword, limit, page) }.getOrNull().orEmpty()
         if (desktop.isNotEmpty()) return desktop
+        // 桌面版搜索对未登录请求常回空：先试匿名精简客户端搜索（结果带 mid + 数字 songid，
+        // 歌词 GetPlayLyricInfo 可直接用），再退回只有 mid 的 smartbox 联想。
+        val lite = runCatching { liteSearch(http, keyword, limit, page) }.getOrNull().orEmpty()
+        if (lite.isNotEmpty()) return lite
         val hits = runCatching { smartbox(http, cookie, keyword) }.getOrNull().orEmpty()
         if (hits.isEmpty()) return emptyList()
         val picked = hits.take(limit.coerceIn(1, 30))
@@ -512,6 +516,64 @@ internal object QqApi {
         return songs(list)
     }
 
+    /**
+     * 匿名精简客户端搜索（`music.search.SearchCgiService/DoSearchForQQMusicLite`）：
+     * 返回 `body.item_song`，字段与详情接口的 `track_info` 同形，能同时拿到 songmid 与数字 songid。
+     */
+    private suspend fun liteSearch(http: QqHttp, keyword: String, limit: Int, page: Int): List<OnlineSong> {
+        val query = keyword.trim().take(60)
+        if (query.isEmpty()) return emptyList()
+        val param = JSONObject().apply {
+            put("search_id", (Math.random() * 1e14).toLong().toString())
+            put("remoteplace", "search.android.keyboard")
+            put("query", query)
+            put("search_type", 7)
+            put("num_per_page", limit.coerceIn(1, 20))
+            put("page_num", page.coerceAtLeast(1))
+            put("highlight", 0)
+            put("nqc_flag", 0)
+            put("page_id", 1)
+            put("grp", 1)
+        }
+        val payload = JSONObject().apply {
+            put("comm", liteComm())
+            put(
+                "request",
+                JSONObject().apply {
+                    put("module", "music.search.SearchCgiService")
+                    put("method", "DoSearchForQQMusicLite")
+                    put("param", param)
+                },
+            )
+        }
+        val response = runCatching {
+            http.postJson("$MUSICU?format=json", payload.toString(), mapOf("Content-Type" to "application/json"))
+        }.getOrNull() ?: return emptyList()
+        val body = runCatching { JSONObject(response.text) }.getOrNull() ?: return emptyList()
+        if (body.optInt("code", -1) != 0) return emptyList()
+        val request = body.optJSONObject("request") ?: return emptyList()
+        if (request.optInt("code", -1) != 0) return emptyList()
+        val items = request.optJSONObject("data")
+            ?.optJSONObject("body")
+            ?.optJSONArray("item_song")
+            ?: return emptyList()
+        return songs(items)
+    }
+
+    /** 与 QqProvider 的歌词请求同一套匿名 lite comm。 */
+    private fun liteComm(): JSONObject = JSONObject().apply {
+        put("ct", 11)
+        put("cv", "1003006")
+        put("v", "1003006")
+        put("os_ver", "15")
+        put("phonetype", "24122RKC7C")
+        put("rom", "Redmi/miro/miro:15/AE3A.240806.005/OS2.0.102.0.VOMCNXM:user/release-keys")
+        put("tmeAppID", "qqmusiclight")
+        put("nettype", "NETWORK_WIFI")
+        put("udid", "0")
+        put("uid", "0")
+    }
+
     private data class Hit(val mid: String, val name: String, val singer: String)
 
     /** `smartbox_new`：游客可用的联想接口，一次最多十来条。 */
@@ -548,7 +610,7 @@ internal object QqApi {
     }
 
     /** `get_song_detail_yqq`：单首详情。列表里逗号拼多个 mid 会被回 404，只能逐首问。 */
-    private suspend fun detail(http: QqHttp, cookie: String, mid: String): OnlineSong? {
+    suspend fun detail(http: QqHttp, cookie: String, mid: String): OnlineSong? {
         val payload = JSONObject().apply {
             put("comm", JSONObject().apply { put("ct", 24); put("cv", 0) })
             put(
@@ -834,6 +896,9 @@ internal object QqApi {
         val mediaMid = item.optJSONObject("file")?.optString("media_mid")?.takeIf { it.isNotBlank() }
             ?: firstString(item, "strMediaMid", "media_mid", "mediaMid")
             ?: ""
+        // 数字 songID 是歌词接口 GetPlayLyricInfo 的必填参数（songID）；mid 是播放/歌曲 id。
+        val songId = firstString(item, "songid", "songId", "songID")
+            ?: firstString(item, "id")?.takeIf { it.all(Char::isDigit) }
         val interval = firstInt(item, "interval", "songInterval", "duration")
         // QQ 的 `interval` 是秒；个别接口直接给毫秒。
         val durationMs = if (interval > 1000) interval.toLong() else interval.toLong() * 1000L
@@ -860,6 +925,7 @@ internal object QqApi {
                     put("mid", mid)
                     if (mediaMid.isNotBlank()) put("mediaMid", mediaMid)
                     albumMid?.takeIf { it.isNotBlank() }?.let { put("albumMid", it) }
+                    songId?.takeIf { it.isNotBlank() }?.let { put("songId", it) }
                 },
             ),
         )

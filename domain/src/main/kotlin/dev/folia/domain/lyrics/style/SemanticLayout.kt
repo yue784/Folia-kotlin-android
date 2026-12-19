@@ -117,89 +117,16 @@ object SemanticLayout {
 
 
     /**
-     * 上游 `Intl.Segmenter(granularity: 'word')` 的等价物。
+     * 上游 `Intl.Segmenter(granularity: 'word')` 的等价物：统一走 icu-folia
+     * （[dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords]），
+     * 中文 jieba、日文 BudouX，比本文件原先的双字启发式准确；引擎未就绪时自动退回 ICU / 启发式。
      *
-     * **为什么不用 `java.text.BreakIterator`**：它在桌面 JDK 上对中文是「整串一个词」——
-     * 词典分词器只在 Android 的 ICU 与浏览器的 `Intl.Segmenter` 里有。实测
-     * `getWordInstance(CHINESE)` 把「灯火一盏一盏亮起」原样返回一段，云阶会因此只得到一块、
-     * 退化成一行流光。所以这里自己做一遍：CJK 按双字切（吃掉常见虚词作单字词），
-     * 拉丁/数字按连续段，标点与空白各自成段。
-     *
-     * 双字切不是真分词，但和 ICU 的结果在中文歌词上高度重合（`灯火/一盏/一盏/亮起`、
-     * `夜色/落在/窗台/上`），而云阶只关心「块的长度是否参差」，不关心词性。
-     * 若某个分段边界落在解析词的内部，[mapSegmentsToWords] 会把这个词整体并进来。
+     * 云阶只关心「块的长度是否参差」；若某个分段边界落在解析词的内部，
+     * [mapSegmentsToWords] 会把这个词整体并进来。
      */
-    private fun segmentWords(text: String): List<Segment> {
-        if (text.isEmpty()) return emptyList()
-        val segments = ArrayList<Segment>()
-        var i = 0
-        while (i < text.length) {
-            val cp = text.codePointAt(i)
-            val count = Character.charCount(cp)
-            when {
-                isCjkCodePoint(cp) -> {
-                    // 常见虚词单独成段；否则两字一段（尾部不足两字时单独一段）。
-                    val single = text[i] in SINGLE_CHAR_WORDS
-                    val nextIsCjk = i + count < text.length && isCjkCodePoint(text.codePointAt(i + count))
-                    val nextSingle = nextIsCjk && text[i + count] in SINGLE_CHAR_WORDS
-                    if (single || !nextIsCjk || nextSingle) {
-                        segments += Segment(text.substring(i, i + count), true)
-                        i += count
-                    } else {
-                        val second = Character.charCount(text.codePointAt(i + count))
-                        segments += Segment(text.substring(i, i + count + second), true)
-                        i += count + second
-                    }
-                }
-
-                Character.isLetterOrDigit(cp) -> {
-                    var j = i
-                    while (j < text.length) {
-                        val c = text.codePointAt(j)
-                        if (!Character.isLetterOrDigit(c) || isCjkCodePoint(c)) break
-                        j += Character.charCount(c)
-                    }
-                    segments += Segment(text.substring(i, j), true)
-                    i = j
-                }
-
-                else -> {
-                    // 标点、空白、符号：连续一段，`isWordLike = false`，之后会被贴到前一个单元。
-                    var j = i
-                    while (j < text.length) {
-                        val c = text.codePointAt(j)
-                        if (isCjkCodePoint(c) || Character.isLetterOrDigit(c)) break
-                        j += Character.charCount(c)
-                    }
-                    segments += Segment(text.substring(i, j), false)
-                    i = j
-                }
-            }
-        }
-        return segments
-    }
-
-    private fun isCjkCodePoint(cp: Int): Boolean = when (cp) {
-        in 0x4E00..0x9FA5, // 汉字
-        in 0x3040..0x30FF, // 平假名 / 片假名
-        in 0xAC00..0xD7AF, // 谚文音节
-        in 0x3400..0x4DBF, // 汉字扩展 A
-        in 0xF900..0xFAFF, // 兼容汉字
-        -> true
-        else -> false
-    }
-
-    /**
-     * 强虚词：遇到它们就断开，避免把「的了」「是在」当成一个词。
-     *
-     * 刻意收得很窄——只收几乎不会作为双字词首字的那些。像「过」「会」「上」放进来虽然更准，
-     * 却会把「吹过」「会面」「窗台」这类正常双字词拆开，得不偿失。
-     */
-    private val SINGLE_CHAR_WORDS = setOf(
-        '的', '了', '是', '在', '和', '就', '都', '也', '不', '很', '又', '还', '而', '与',
-        '或', '及', '等', '把', '被', '让', '给', '对', '从', '到', '向', '这', '那', '哪',
-        '谁', '啊', '呀', '吧', '呢', '吗', '哦', '嗯',
-    )
+    private fun segmentWords(text: String): List<Segment> =
+        dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords(text)
+            .map { Segment(it.text, it.isWordLike) }
 
     /**
      * 上游 `mapSegmentsToWords`：把分段结果对回解析器的词。

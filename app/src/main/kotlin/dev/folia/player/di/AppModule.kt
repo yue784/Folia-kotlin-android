@@ -27,6 +27,9 @@ import dev.folia.data.DataStoreSettingsRepository
 import dev.folia.data.DataStoreThemeRepository
 import dev.folia.data.MediaStoreMusicLibrary
 import dev.folia.data.lyrics.LocalLyricFileResolver
+import dev.folia.data.lyrics.OnlineLyricCache
+import dev.folia.data.lyrics.LyricSegmentationAiClient
+import dev.folia.data.lyrics.LyricSegmentationStore
 import dev.folia.data.analysis.BeatAnalysisRequest
 import dev.folia.data.analysis.FeatureAnalysisScheduler
 import dev.folia.data.analysis.FoliaFeatureDatabase
@@ -63,6 +66,7 @@ import dev.folia.domain.repository.HudProjectionRepository
 import dev.folia.domain.repository.FavoritesRepository
 import dev.folia.domain.repository.LibrarySuiteRepository
 import dev.folia.domain.repository.LibraryWallLookRepository
+import dev.folia.domain.repository.LyricSegmentationRepository
 import dev.folia.domain.repository.MusicLibrary
 import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlineArtist
@@ -314,8 +318,10 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideCoverLoader(@ApplicationContext context: Context): CoverLoader =
-        AppCoverLoader(context)
+    fun provideCoverLoader(
+        @ApplicationContext context: Context,
+        localFallback: dev.folia.player.integration.LocalCoverStore,
+    ): CoverLoader = AppCoverLoader(context, localFallback)
 
     @Provides
     @Singleton
@@ -383,6 +389,19 @@ object AppModule {
     @Provides
     @Singleton
     fun provideLocalLyricFileResolver(): LocalLyricFileResolver = LocalLyricFileResolver()
+
+    /** 每首歌保存的分词记录（独立 DataStore 文件，按 songKey 归档）。 */
+    @Provides
+    @Singleton
+    fun provideLyricSegmentationRepository(
+        @ApplicationContext context: Context,
+    ): LyricSegmentationRepository = LyricSegmentationStore(context)
+
+    /** AI 歌词分词：读设置里的 AI 服务连接（ai_api_url / ai_api_key / ai_api_model）。 */
+    @Provides
+    @Singleton
+    fun provideLyricSegmentationAiClient(settings: SettingsRepository): LyricSegmentationAiClient =
+        LyricSegmentationAiClient(settings)
 
     /**
      * 在线音乐门面（契约 01 §2）：平台清单与注册只在这一个地方发生。
@@ -509,6 +528,8 @@ object AppModule {
     @Provides
     @Singleton
     fun provideOnlineMusicFacade(
+        @ApplicationContext context: Context,
+        @ApplicationScope scope: CoroutineScope,
         device: KugouDeviceIdentity,
         navidrome: NavidromeRepository,
         kugouAccount: KugouAccountStore,
@@ -533,7 +554,8 @@ object AppModule {
         OnlineProviderRegistry.register(FeiniuProvider(feiniuSessions, feiniuApi))
         // 洛雪音源：免登录，读各家网页端的公开接口（当前接的是酷我）。
         OnlineProviderRegistry.register(LxMusicProvider(lxSources))
-        return OnlineMusicRepository()
+        // 在线歌词磁盘缓存：先读缓存再后台刷新（见 OnlineLyricCache）。
+        return OnlineMusicRepository(OnlineLyricCache(context), scope)
     }
 
     /**

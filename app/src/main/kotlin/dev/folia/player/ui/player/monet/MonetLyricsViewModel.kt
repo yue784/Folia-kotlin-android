@@ -1,22 +1,33 @@
 package dev.folia.player.ui.player.monet
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.folia.data.lyrics.LocalLyricFileResolver
+import dev.folia.data.lyrics.LyricSegmentationAiClient
 import dev.folia.domain.lyrics.LocalLyricFileFormat
+import dev.folia.domain.lyrics.icuFolia.IcuFolia
 import dev.folia.domain.lyrics.LocalLyricFormatOrder
 import dev.folia.domain.lyrics.LyricAssembler
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.segmentation.AiServiceSettings
+import dev.folia.domain.lyrics.segmentation.AutoLyricSegmentation
+import dev.folia.domain.lyrics.segmentation.LyricSegmentation
+import dev.folia.domain.lyrics.segmentation.LyricSegmentationRecord
+import dev.folia.domain.lyrics.segmentation.LyricSegmentationSource
 import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlineArtist
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSourceRef
 import dev.folia.domain.model.Track
+import dev.folia.domain.repository.LyricSegmentationRepository
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.domain.repository.SettingsRepository
+import dev.folia.player.integration.RunLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +52,10 @@ class MonetLyricsViewModel @Inject constructor(
     private val online: OnlineMusicFacade,
     private val settings: SettingsRepository,
     private val localLyrics: LocalLyricFileResolver,
+    /** 每首歌保存的 AI / 手动分词记录。 */
+    private val segmentations: LyricSegmentationRepository,
+    /** AI 歌词分词（对应上游「AI 自动断句」）。 */
+    private val segmentationAi: LyricSegmentationAiClient,
 ) : ViewModel() {
 
     sealed interface State {
@@ -69,6 +84,42 @@ class MonetLyricsViewModel @Inject constructor(
     private var job: Job? = null
     private var loadedTrackId: String? = null
 
+    /** 本会话里已经为哪些曲目发起过自动分词（对齐上游「每首歌只自动跑一次」）。 */
+    private val autoSegmentationAttempted = mutableSetOf<String>()
+
+    init {
+        // icu-folia 词典/模型异步就绪：如果当前已经显示的是就绪前加载的歌词，
+        // 补烘焙一次 autoWordSegments（对应上游对 isIcuFoliaReady 的晚到重烘焙）。
+        viewModelScope.launch {
+            IcuFolia.ready.collect { ready ->
+                if (!ready) return@collect
+                val current = _state.value as? State.Ready ?: return@collect
+                val baked = runCatching { IcuFolia.bake(current.lyrics) }
+                    .onFailure { RunLog.w(TAG, "ICU 晚到烘焙失败：${it.message ?: it.javaClass.simpleName}") }
+                    .getOrDefault(current.lyrics)
+                if (baked !== current.lyrics) {
+                    _state.value = State.Ready(baked, current.trackId)
+                }
+            }
+        }
+        // 播放中才把「AI 自动断句」从关拨到开：当前这首已经加载好的歌词不会再走一遍 load，
+        // 在开关打开的那一刻补一次判定（对应上游 hook 对 enabled 的响应）。
+        viewModelScope.launch {
+            var wasEnabled = false
+            settings.values.collect { values ->
+                val enabled = values[KEY_AUTO_SEGMENTATION] == "true"
+                if (enabled && !wasEnabled) {
+                    val ready = _state.value as? State.Ready
+                    if (ready != null) {
+                        val record = runCatching { segmentations.load(ready.trackId) }.getOrNull()
+                        maybeAutoSegment(ready.trackId, ready.lyrics, hasRecord = record != null)
+                    }
+                }
+                wasEnabled = enabled
+            }
+        }
+    }
+
     fun load(track: Track?) {
         if (track == null) {
             job?.cancel()
@@ -81,8 +132,8 @@ class MonetLyricsViewModel @Inject constructor(
         job?.cancel()
 
         job = viewModelScope.launch {
-            prefetchedMap[track.id]?.let {
-                _state.value = State.Ready(it, track.id)
+            prefetchedMap[track.id]?.let { cached ->
+                showLyrics(track.id, cached)
                 return@launch
             }
             // 切歌解析期间保留上一首的 Ready：把状态置成 Loading/空歌词会让舞台整段消失，
@@ -91,11 +142,106 @@ class MonetLyricsViewModel @Inject constructor(
             if (_state.value !is State.Ready) {
                 _state.value = State.Loading
             }
-            _state.value = when (val loaded = loadLyrics(track)) {
-                is LyricLoad.Ready -> State.Ready(loaded.lyrics, track.id)
-                is LyricLoad.None -> State.Empty(loaded.message)
+            val loaded = try {
+                loadLyrics(track)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                RunLog.e(TAG, "歌词加载异常 ${track.id.take(36)}", error)
+                LyricLoad.None("歌词加载失败：${error.message ?: error.javaClass.simpleName}")
+            }
+            when (loaded) {
+                is LyricLoad.Ready -> showLyrics(track.id, loaded.lyrics)
+                is LyricLoad.None -> {
+                    RunLog.w(TAG, "歌词为空 ${track.id.take(36)}：${loaded.message}")
+                    _state.value = State.Empty(loaded.message)
+                }
             }
         }
+    }
+
+    /**
+     * 发布一首歌的歌词：先把已保存的分词记录贴到仍匹配的行上（上游 `applyLyricWordSegmentation`），
+     * 再按「AI 自动断句」的开关决定要不要发起一次 AI 分词。
+     */
+    private suspend fun showLyrics(trackId: String, lyrics: ParsedLyrics) {
+        // 先烘焙 icu-folia 预切（未就绪时原样返回，等 ready 流再补），再贴 AI/手动分词记录；
+        // 用户保存的 wordSegments 优先级更高，bake 不会覆盖它。
+        // 分词是可选的润色，绝不能让一次分词异常把歌词整个卡在 Loading。
+        val baked = runCatching { withContext(Dispatchers.Default) { IcuFolia.bake(lyrics) } }
+            .onFailure { RunLog.w(TAG, "ICU 烘焙失败：${it.message ?: it.javaClass.simpleName}") }
+            .getOrDefault(lyrics)
+        val record = runCatching { segmentations.load(trackId) }.getOrNull()
+        val withSegmentation = if (record != null) {
+            val lines = LyricSegmentation.apply(baked.lines, record)
+            if (lines === baked.lines) baked else baked.copy(lines = lines)
+        } else {
+            baked
+        }
+        _state.value = State.Ready(withSegmentation, trackId)
+        RunLog.i(TAG, "歌词就绪 ${trackId.take(36)}：${withSegmentation.lines.size} 行")
+        maybeAutoSegment(trackId, baked, hasRecord = record != null)
+    }
+
+    /**
+     * 「AI 自动断句」（对应上游 `useAutoLyricSegmentation`）：设置打开、这首歌没有保存过分词、
+     * 本会话还没为它试过、歌词是中文 / 日文、并且填了 AI 服务密钥时，才发起一次分词。
+     *
+     * 只影响按词排版的样式（花火等走 `HanabiWordSegmentation.segmentLyricWords` 的样式读
+     * `wordSegments`）。每首歌每个会话只试一次，失败后不会在重试循环里反复花钱。
+     */
+    private fun maybeAutoSegment(trackId: String, lyrics: ParsedLyrics, hasRecord: Boolean) {
+        if (hasRecord || autoSegmentationAttempted.contains(trackId)) return
+        viewModelScope.launch {
+            val values = settings.values.first()
+            if (values[KEY_AUTO_SEGMENTATION] != "true") return@launch
+            if (AiServiceSettings.configOf(values) == null) return@launch
+            val lines = AutoLyricSegmentation.pickLines(
+                enabled = true,
+                hasRecord = hasRecord,
+                alreadyAttempted = autoSegmentationAttempted.contains(trackId),
+                lyrics = lyrics,
+            ) ?: return@launch
+            if (!autoSegmentationAttempted.add(trackId)) return@launch
+            runAutoSegmentation(trackId, lines)
+        }
+    }
+
+    /** 调一次 AI 分词，成功则写盘并把结果贴到仍停在这一首的当前歌词上。 */
+    private suspend fun runAutoSegmentation(trackId: String, lines: List<ParsedLyricLine>) {
+        val result = try {
+            segmentationAi.segment(lines.map { it.text })
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "AI 自动断句失败：${error.message ?: error.javaClass.simpleName}")
+            return
+        }
+        val boundaries = LinkedHashMap<String, List<String>>()
+        lines.forEachIndexed { index, line ->
+            val row = result.boundaries.getOrNull(index) ?: return@forEachIndexed
+            if (LyricSegmentation.isValidBoundaries(line.text, row)) {
+                boundaries[LyricSegmentation.lineKey(line)] = row
+            }
+        }
+        if (boundaries.isEmpty()) return
+        val record = LyricSegmentationRecord(
+            songKey = trackId,
+            updatedAt = System.currentTimeMillis(),
+            source = LyricSegmentationSource.AI,
+            lines = boundaries,
+        )
+        runCatching { segmentations.save(record) }
+            .onFailure { Log.w(TAG, "AI 分词记录保存失败：${it.message}") }
+        // 歌曲已经切走也照样落盘（请求已经花掉，下次播到直接生效）；还停在这一首才刷新画面。
+        val current = _state.value
+        if (current is State.Ready && current.trackId == trackId) {
+            val nextLines = LyricSegmentation.apply(current.lyrics.lines, record)
+            if (nextLines !== current.lyrics.lines) {
+                _state.value = State.Ready(current.lyrics.copy(lines = nextLines), trackId)
+            }
+        }
+        Log.i(TAG, "AI 自动断句完成：$trackId ${boundaries.size} 行")
     }
 
     /** 后台预解析下一首，只成功时入缓存；失败留给真正切过去时重试。 */
@@ -121,32 +267,125 @@ class MonetLyricsViewModel @Inject constructor(
         val values = settings.values.first()
         val order = resolveFormatOrder(values)
         val offsetMs = values[GLOBAL_OFFSET_KEY]?.toLongOrNull() ?: 0L
+        val keepWordTiming = values[KEY_KEEP_PROVIDER_WORD_TIMING] != "false"
+        val autoBest = values[KEY_AUTO_USE_BEST_LYRIC] != "false"
+        val preferred = values[KEY_LYRIC_MATCH_PRIORITY]?.takeIf { it.isNotBlank() }
+        val localPriority = values[KEY_LOCAL_LYRICS_PRIORITY] ?: "local"
 
+        val onlineRef = OnlineTrackUri.parse(track.uri)
+        RunLog.i(
+            TAG,
+            "开始解析 ${track.id.take(36)}：在线=${onlineRef != null} " +
+                "平台=${onlineRef?.providerId ?: "-"} 文件=${track.fileName.take(20)}",
+        )
         val local = withContext(Dispatchers.IO) {
             localLyrics.resolve(track, order)
-        }
-        if (local != null && local.lines.isNotEmpty()) {
-            return LyricLoad.Ready(assembleLocal(local, offsetMs))
+        }?.takeIf { it.lines.isNotEmpty() }
+
+        val song = track.toOnlineSong()
+        if (song != null) {
+            // 在线曲：本地 sidecar（若有）优先，否则走平台歌词（仓库内已带磁盘缓存与跨源回退）。
+            if (local != null) return LyricLoad.Ready(assembleParsed(local, offsetMs, keepWordTiming))
+            return loadOnlineLyrics(song, offsetMs, keepWordTiming, preferred, autoBest)
         }
 
-        val song = track.toOnlineSong() ?: return LyricLoad.None("本地歌曲暂无歌词")
-        return try {
-            val result = online.getLyrics(song)
-            val lines = result.lyrics.orEmpty()
-            when {
-                result.isPureMusic -> LyricLoad.None("纯音乐，无歌词")
-                lines.isEmpty() -> LyricLoad.None("暂无歌词")
-                else -> LyricLoad.Ready(LyricAssembler.fromTimedLines(lines, offsetMs))
+        // 本地文件曲：本地 sidecar 与「歌名+歌手+时长严格匹配」的在线歌词按设置决定先后。
+        suspend fun onlineMatched(): LyricLoad? {
+            val result = runCatching {
+                online.matchLyrics(
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    durationMs = track.durationMs,
+                    preferredProviderId = preferred,
+                    autoUseBest = autoBest,
+                    keepProviderWordTiming = keepWordTiming,
+                )
+            }.getOrNull() ?: return null
+            if (result.isPureMusic) return LyricLoad.None("纯音乐，无歌词")
+            result.parsed?.takeIf { it.lines.isNotEmpty() }?.let {
+                return LyricLoad.Ready(assembleParsed(it, offsetMs, keepWordTiming))
             }
-        } catch (error: Exception) {
-            LyricLoad.None(error.message?.takeIf { it.isNotBlank() } ?: "歌词加载失败")
+            val lines = result.lyrics?.takeIf { it.isNotEmpty() } ?: return null
+            return LyricLoad.Ready(assembleTimedLines(lines, offsetMs, keepWordTiming))
         }
+
+        if (localPriority == "online") {
+            onlineMatched()?.let { return it }
+            if (local != null) return LyricLoad.Ready(assembleParsed(local, offsetMs, keepWordTiming))
+            return LyricLoad.None("暂无歌词")
+        }
+        if (local != null) return LyricLoad.Ready(assembleParsed(local, offsetMs, keepWordTiming))
+        onlineMatched()?.let { return it }
+        return LyricLoad.None("本地歌曲暂无歌词")
     }
 
-    private fun assembleLocal(parsed: ParsedLyrics, offsetMs: Long): ParsedLyrics {
-        val shifted: List<ParsedLyricLine> = LyricAssembler.offset(parsed.lines, offsetMs)
+    private suspend fun loadOnlineLyrics(
+        song: OnlineSong,
+        offsetMs: Long,
+        keepWordTiming: Boolean,
+        preferred: String?,
+        autoBest: Boolean,
+    ): LyricLoad = try {
+        val result = online.getLyrics(song)
+        val lines = result.lyrics.orEmpty()
+        val parsed = result.parsed
+        when {
+            result.isPureMusic -> LyricLoad.None("纯音乐，无歌词")
+            parsed != null && parsed.lines.isNotEmpty() ->
+                LyricLoad.Ready(assembleParsed(parsed, offsetMs, keepWordTiming))
+            lines.isNotEmpty() -> LyricLoad.Ready(assembleTimedLines(lines, offsetMs, keepWordTiming))
+            else -> {
+                // 平台按 id 取词失败时再按「歌名 + 歌手 + 时长」严格匹配一次：
+                // 队列 uri 缺身份参数、hash 失效、该平台没有这份歌词时都能兜住。
+                RunLog.w(TAG, "平台歌词为空，改用歌名匹配：${song.sourceRef.providerId} ${song.name.take(20)}")
+                val matched = runCatching {
+                    online.matchLyrics(
+                        title = song.name,
+                        artist = song.artists.firstOrNull()?.name.orEmpty(),
+                        album = song.album?.name.orEmpty(),
+                        durationMs = song.durationMs,
+                        preferredProviderId = preferred ?: song.sourceRef.providerId,
+                        autoUseBest = autoBest,
+                        keepProviderWordTiming = keepWordTiming,
+                    )
+                }.getOrNull()
+                when {
+                    matched?.isPureMusic == true -> LyricLoad.None("纯音乐，无歌词")
+                    matched?.parsed?.lines?.isNotEmpty() == true ->
+                        LyricLoad.Ready(assembleParsed(matched.parsed!!, offsetMs, keepWordTiming))
+                    !matched?.lyrics.isNullOrEmpty() ->
+                        LyricLoad.Ready(assembleTimedLines(matched.lyrics.orEmpty(), offsetMs, keepWordTiming))
+                    else -> LyricLoad.None("暂无歌词")
+                }
+            }
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        RunLog.e(TAG, "在线歌词加载异常 ${song.sourceRef.providerId}", error)
+        LyricLoad.None(error.message?.takeIf { it.isNotBlank() } ?: "歌词加载失败")
+    }
+
+    private fun assembleTimedLines(
+        lines: List<dev.folia.domain.model.TimedLine>,
+        offsetMs: Long,
+        keepWordTiming: Boolean,
+    ): ParsedLyrics {
+        val assembled = LyricAssembler.fromTimedLines(lines, offsetMs)
+        return assembleParsed(assembled, 0L, keepWordTiming)
+    }
+
+    /** 解析好的逐字歌词（YRC/QRC/KRC/结构化）：保留已有时轴与翻译/罗马音，仅补偏移和缺的逐字。 */
+    private fun assembleParsed(parsed: ParsedLyrics, offsetMs: Long, keepWordTiming: Boolean): ParsedLyrics {
+        // 「保留音源逐字时序」关闭：丢弃平台逐字，按行时长重新均匀铺开。
+        val baseLines = if (keepWordTiming) parsed.lines else parsed.lines.map { it.copy(words = emptyList()) }
+        val shifted: List<ParsedLyricLine> = LyricAssembler.offset(baseLines, offsetMs)
         val withWords = LyricAssembler.withEstimatedWords(shifted)
-        return ParsedLyrics(lines = withWords, isWordByWord = withWords.any { it.words.isNotEmpty() })
+        return ParsedLyrics(
+            lines = withWords,
+            isWordByWord = withWords.any { it.words.isNotEmpty() },
+        )
     }
 
     private fun resolveFormatOrder(values: Map<String, String>): List<LocalLyricFileFormat> {
@@ -175,7 +414,13 @@ class MonetLyricsViewModel @Inject constructor(
     }
 
     private companion object {
+        const val TAG = "MonetLyrics"
         const val FORMAT_ORDER_KEY = "local_lyric_format_order"
         const val GLOBAL_OFFSET_KEY = "global_lyric_timeline_offset_ms"
+        const val KEY_AUTO_SEGMENTATION = "auto_ai_lyric_segmentation"
+        const val KEY_AUTO_USE_BEST_LYRIC = "auto_use_best_lyric"
+        const val KEY_LYRIC_MATCH_PRIORITY = "lyric_match_priority"
+        const val KEY_KEEP_PROVIDER_WORD_TIMING = "keep_provider_word_timing"
+        const val KEY_LOCAL_LYRICS_PRIORITY = "local_lyrics_priority"
     }
 }

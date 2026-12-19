@@ -1,5 +1,10 @@
 package dev.folia.data.online
 
+import dev.folia.data.lyrics.LyricTextRules
+import dev.folia.domain.lyrics.LyricDiagnostics
+import dev.folia.domain.lyrics.LyricFormatDetection
+import dev.folia.domain.lyrics.LyricParsers
+import dev.folia.domain.lyrics.toTimedLines
 import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlineArtist
 import dev.folia.domain.model.OnlineAudioSource
@@ -309,26 +314,71 @@ class KugouProvider(
     override val lyrics: OnlineLyricsProvider = object : OnlineLyricsProvider {
         override suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult {
             val hash = song.sourceRef.providerData["hash"] ?: song.sourceRef.mediaId
-            val text = KugouTransport.lyric(hash)
-            return OnlineLyricsResult(lyrics = text?.let(::parseLrcLines))
+            LyricDiagnostics.report("酷狗取词开始 ${song.name.take(20)} hash=${hash.take(10)} duration=${song.durationMs}")
+            val downloaded = KugouTransport.lyric(
+                hash = hash,
+                durationMs = song.durationMs,
+                albumAudioId = song.sourceRef.providerData["albumAudioId"],
+            ) ?: return OnlineLyricsResult()
+            val text = downloaded.text
+            if (LyricTextRules.isPureMusicLyricText(text)) {
+                LyricDiagnostics.report("酷狗取词：纯音乐 ${hash.take(10)}")
+                return OnlineLyricsResult(isPureMusic = true)
+            }
+            // KRC 行级时间标签 `[start,duration]`；否则按 LRC（含增强 LRC）解析。
+            val format = when {
+                KRC_TIMED_LINE.containsMatchIn(text) -> dev.folia.domain.lyrics.LyricFormat.KRC
+                downloaded.encryptedKrc -> dev.folia.domain.lyrics.LyricFormat.KRC
+                else -> LyricFormatDetection.detect(text)
+            }
+            val parsed = runCatching { LyricParsers.parse(text, format) }.getOrNull()
+                ?: return OnlineLyricsResult().also {
+                    LyricDiagnostics.report("酷狗取词解析异常 ${hash.take(10)} format=$format")
+                }
+            if (parsed.lines.isEmpty()) {
+                LyricDiagnostics.report("酷狗取词解析为空 ${hash.take(10)} format=$format")
+                return OnlineLyricsResult()
+            }
+            LyricDiagnostics.report("酷狗取词完成 ${hash.take(10)}：${parsed.lines.size} 行 format=$format")
+            return OnlineLyricsResult(lyrics = parsed.toTimedLines(), parsed = parsed)
         }
     }
 
-    /** 搜索条目的字段映射（`kugouProvider.ts:310-388` 的 Kotlin 等价物）。 */
-    private fun normalize(raw: JSONObject): OnlineSong? {
-        val hash = firstString(raw, "FileHash", "fileHash", "hash", "Hash", "audio_hash")?.uppercase()
+    /**
+     * 搜索条目的字段映射（`kugouProvider.ts:310-388` 的 Kotlin 等价物）。
+     *
+     * 上游 `normalizeKugouSong` 同时认扁平行与「`base` / `audio_info` / `album_info`」嵌套行；
+     * 搜索接口换版或某些关键词会回嵌套结构，只读顶层会让整页结果丢掉 hash / 歌手 / 时长。
+     */
+    internal fun normalize(raw: JSONObject): OnlineSong? {
+        val base = raw.optJSONObject("base")
+        val audio = raw.optJSONObject("audio_info") ?: raw.optJSONObject("audioInfo")
+        val nestedAlbum = raw.optJSONObject("album_info") ?: raw.optJSONObject("albumInfo")
+
+        val hashRaw = firstString(raw, "FileHash", "fileHash", "hash", "Hash", "HASH", "audio_hash", "audioHash", "kgHash")
+            ?: audio?.let { firstString(it, "hash", "hash_128", "FileHash", "filehash") }
+            ?: base?.let { firstString(it, "hash", "FileHash", "filehash") }
             ?: return null
+        val hash = hashRaw.uppercase()
         if (hash.length != 32) return null
 
         val rawTitle = firstString(
             raw,
             "SongName", "songname", "songName",
-            "ori_audio_name", "OriSongName", "FileName", "name",
-        ) ?: return null
+            "ori_audio_name", "OriSongName", "FileName", "filename", "name", "audio_name",
+        )
+            ?: audio?.let { firstString(it, "ori_audio_name", "OriSongName", "audio_name", "audioName", "songName", "name") }
+            ?: base?.let { firstString(it, "SongName", "songname", "songName", "audio_name", "audioName", "ori_audio_name") }
+            ?: return null
 
-        val artists = normalizeArtists(raw)
-        val albumName = firstString(raw, "AlbumName", "album_name", "albumName", "albumname") ?: ""
+        val artists = normalizeArtists(raw, base, audio)
+        val albumName = firstString(raw, "AlbumName", "album_name", "albumName", "albumname")
+            ?: nestedAlbum?.let { firstString(it, "name", "album_name", "albumName") }
+            ?: base?.let { firstString(it, "album_name", "albumName") }
+            ?: ""
         val albumId = firstString(raw, "AlbumID", "album_id", "albumId")
+            ?: nestedAlbum?.let { firstString(it, "album_id", "albumId", "id") }
+            ?: base?.let { firstString(it, "album_id", "albumId", "AlbumID") }
 
         // 歌名里带「歌手 - 歌名」而歌手字段为空时拆开（`normalizeKugouTitleAndArtists`）。
         val (title, finalArtists) = if (artists.isEmpty()) {
@@ -337,7 +387,11 @@ class KugouProvider(
             rawTitle.trim() to artists
         }
 
-        val durationRaw = firstLong(raw, "Duration", "duration", "timelen", "timelength")
+        val durationRaw = firstLong(raw, "Duration", "duration", "timelen", "timeLength", "timelength", "time_length")
+            .takeIf { it > 0L }
+            ?: audio?.let { firstLong(it, "duration", "timelength", "duration_128") }?.takeIf { it > 0L }
+            ?: base?.let { firstLong(it, "duration", "timelength") }?.takeIf { it > 0L }
+            ?: 0L
         val durationMs = when {
             durationRaw <= 0L -> 0L
             durationRaw < 10_000L -> durationRaw * 1000
@@ -364,36 +418,46 @@ class KugouProvider(
                     albumId?.let { put("albumId", it) }
                     // `MixSongID` 才是酷狗的 album_audio_id（搜索接口不返回同名段，
                     // 两者数值一致：`kugou.js` 的 `albumAudioId` 就是从这里取的）。
-                    // 取会员地址时它是必填项，缺了 `/v5/url` 只会回「需要验证」。
-                    firstString(raw, "album_audio_id", "albumAudioId", "MixSongID", "mix_song_id")
-                        ?.let { put("albumAudioId", it) }
+                    // 取会员地址时它是必填项，缺了 `/v5/url` 只会回「需要验证」；
+                    // 歌词检索也用它缩小候选，绝不能拿 `audio_id` 兜底（会 404 无候选）。
+                    val aaid = firstString(
+                        raw, "album_audio_id", "albumAudioId", "MixSongID", "mixsongid", "mixSongId", "mix_song_id",
+                    )
+                        ?: base?.let {
+                            firstString(it, "album_audio_id", "albumAudioId", "MixSongID", "mixsongid", "mixSongId")
+                        }
+                        ?: audio?.let { firstString(it, "album_audio_id", "albumAudioId", "mixsongid", "mixSongId") }
+                    aaid?.let { put("albumAudioId", it) }
                 },
             ),
         )
     }
 
-    /** `normalizeArtists`：逐个候选试到有结果为止，空数组不能挡住后面的字段。 */
-    private fun normalizeArtists(raw: JSONObject): List<OnlineArtist> {
-        for (key in ARTIST_ARRAY_KEYS) {
-            val value = raw.opt(key) ?: continue
-            val list = when (value) {
-                is JSONArray -> (0 until value.length()).mapNotNull { value.optJSONObject(it) ?: value.optString(it).takeIf(String::isNotBlank) }
-                is String -> listOf(value)
-                is JSONObject -> listOf(value)
-                else -> continue
-            }
-            val artists = list.mapNotNull { entry ->
-                val name = when (entry) {
-                    is String -> entry.trim()
-                    is JSONObject -> firstString(entry, *ARTIST_NAME_KEYS) ?: ""
-                    else -> ""
+    /** `normalizeArtists`：逐个候选试到有结果为止，空数组不能挡住后面的字段（顶层优先，其次 `base` / `audio_info`）。 */
+    private fun normalizeArtists(raw: JSONObject, base: JSONObject? = null, audio: JSONObject? = null): List<OnlineArtist> {
+        val sources = listOfNotNull(raw, base, audio)
+        for (source in sources) {
+            for (key in ARTIST_ARRAY_KEYS) {
+                val value = source.opt(key) ?: continue
+                val list = when (value) {
+                    is JSONArray -> (0 until value.length()).mapNotNull { value.optJSONObject(it) ?: value.optString(it).takeIf(String::isNotBlank) }
+                    is String -> listOf(value)
+                    is JSONObject -> listOf(value)
+                    else -> continue
                 }
-                name.takeIf { it.isNotBlank() }?.let { OnlineArtist(name = it) }
+                val artists = list.mapNotNull { entry ->
+                    val name = when (entry) {
+                        is String -> entry.trim()
+                        is JSONObject -> firstString(entry, *ARTIST_NAME_KEYS) ?: ""
+                        else -> ""
+                    }
+                    name.takeIf { it.isNotBlank() }?.let { OnlineArtist(name = it) }
+                }
+                if (artists.isNotEmpty()) return artists
             }
-            if (artists.isNotEmpty()) return artists
         }
         // 兜底：`SingerName` 这类整串字段按分隔符拆。
-        val joined = firstString(raw, *ARTIST_STRING_KEYS) ?: return emptyList()
+        val joined = sources.firstNotNullOfOrNull { source -> firstString(source, *ARTIST_STRING_KEYS) } ?: return emptyList()
         return joined.split('、', ',', '&', '/')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -458,6 +522,7 @@ class KugouProvider(
     }
 
     private companion object {
+        val KRC_TIMED_LINE = Regex("^\\s*\\[\\d+,\\d+]", RegexOption.MULTILINE)
         val ARTIST_ARRAY_KEYS = listOf(
             "authors", "artists", "singerinfo", "SingerList", "singer_list",
             "Singers", "singers", "artist_list", "author_list", "artistList",

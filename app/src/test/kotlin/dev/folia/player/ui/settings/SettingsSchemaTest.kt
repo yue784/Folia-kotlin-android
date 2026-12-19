@@ -32,7 +32,11 @@ class SettingsSchemaTest {
 
     @Test
     fun wired_items_are_not_marked_unavailable() {
-        listOf("queue_default_behavior", "playback_fade", "remember_home_card_position").forEach { id ->
+        listOf(
+            "queue_default_behavior", "playback_fade", "remember_home_card_position",
+            // 歌词页四项此前标不适用，现在都已接线（本地匹配 / 来源偏好 / 逐字开关 / 本地在线优先）。
+            "auto_use_best_lyric", "lyric_match_priority", "keep_provider_word_timing", "local_lyrics_priority",
+        ).forEach { id ->
             val spec = specs.firstOrNull { it.id == id }
             assertNotNull("缺少设置项 $id", spec)
             assertNull("$id 已经接线，不应标成不适用", spec!!.unavailable)

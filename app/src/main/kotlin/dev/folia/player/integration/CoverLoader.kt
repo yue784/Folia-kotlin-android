@@ -29,7 +29,10 @@ interface CoverLoader {
  * 播放页 / 首页 / 网格 / 墙面都只依赖 `CoverLoader` 接口，不再各自拼装
  * "在线优先 + 本地回落"的分支——这正是此前每个主题各写一套的原因。
  */
-class AppCoverLoader(context: Context) : CoverLoader {
+class AppCoverLoader(
+    context: Context,
+    private val localFallback: LocalCoverStore,
+) : CoverLoader {
 
     private val local = MediaStoreCoverLoader(context)
 
@@ -40,7 +43,8 @@ class AppCoverLoader(context: Context) : CoverLoader {
             val url = OnlineCoverStore.urlFor(albumId) ?: return null
             return RemoteCoverLoader.load(url, sizePx)
         }
-        return local.load(albumId, sizePx)
+        // 本地歌：先走 MediaStore albumart；缺失时走本地封面识别（内嵌 / 同目录 / 在线匹配）。
+        return local.load(albumId, sizePx) ?: localFallback.load(albumId, sizePx)
     }
 }
 

@@ -249,6 +249,32 @@ interface OnlineMusicFacade {
 
     suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult
 
+    /**
+     * 本地歌曲的在线歌词匹配：按歌名 / 歌手 / 时长在已注册且可用的歌词平台里找候选。
+     *
+     * [preferredProviderId] 是设置里的「歌词匹配优先来源」；[autoUseBest] 打开时跨平台搜索并
+     * 优先逐字歌词，关闭时只问优先平台/第一个可用平台。[keepProviderWordTiming] 关闭时不再
+     * 为平台自带逐字加权重。
+     */
+    suspend fun matchLyrics(
+        title: String,
+        artist: String,
+        album: String = "",
+        durationMs: Long = 0L,
+        preferredProviderId: String? = null,
+        autoUseBest: Boolean = true,
+        keepProviderWordTiming: Boolean = true,
+    ): OnlineLyricsResult? = null
+
+    /** 本地歌曲的在线元数据匹配（封面补全用）：同样按歌名/歌手/时长严格匹配，返回带封面的候选。 */
+    suspend fun matchOnlineSong(
+        title: String,
+        artist: String,
+        album: String = "",
+        durationMs: Long = 0L,
+        preferredProviderId: String? = null,
+    ): OnlineSong? = null
+
     /** 已登录平台的歌单；未登录 / 不支持时返回空表，不抛错（首页墙不该因为一个平台失败而整面空）。 */
     suspend fun playlists(providerId: String): List<OnlinePlaylist>
 

@@ -1,5 +1,8 @@
 package dev.folia.data.online
 
+import dev.folia.data.lyrics.LyricCrypto
+import dev.folia.data.lyrics.LyricTextRules
+import dev.folia.domain.lyrics.LyricDiagnostics
 import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlineArtist
 import dev.folia.domain.model.OnlineErrorCode
@@ -760,39 +763,118 @@ internal object KugouTransport {
     // 歌词
     // ---------------------------------------------------------------------
 
+    /** 下载到的酷狗歌词：原文 + 是否来自加密 KRC（contenttype == 0）。 */
+    data class DownloadedLyric(
+        val text: String,
+        val encryptedKrc: Boolean,
+    )
+
+    private val KRC_TIMED_LINE = Regex("^\\s*\\[\\d+,\\d+]", RegexOption.MULTILINE)
+    private val LRC_TIMED_LINE = Regex("^\\s*\\[\\d{1,3}:\\d{1,2}(?:[.:]\\d{1,3})?]", RegexOption.MULTILINE)
+
     /**
-     * 歌词。返回带时间轴的 LRC 原文；拿不到返回 null。
+     * 歌词。返回 `fmt=krc` 下载到的原文（contenttype 0 时先按 KRC 解密）；拿不到返回 null。
      *
-     * `krcs/search` 返回候选列表（同一 hash 常有多份，含翻译/罗马音），
-     * 逐个下载到第一份**真的含时间戳**的为止 —— 服务端偶尔 HTTP 200 但内容是
-     * `No Action Found!`，只看状态码会把空文本当成歌词。
+     * `krcs/search` 返回候选列表（同一 hash 常有多份），带上时长与 album_audio_id 缩小范围；
+     * 逐个下载到第一份**真的含时间轴**（KRC/LRC 时间标签或纯音乐提示）的为止 ——
+     * 服务端偶尔回 200 但内容是 `No Action Found!`，只看状态码会把空文本当歌词。
+     * 内嵌 `[language:]` 翻译/罗马音由 [dev.folia.domain.lyrics.LyricParsers.parseKrc] 解析。
      */
-    suspend fun lyric(hash: String): String? {
-        if (!HASH_PATTERN.matches(hash)) return null
-        val search = HttpJson.getJson(
-            "$LYRIC_SEARCH?ver=1&man=yes&client=mobi&hash=$hash&lrctxt=1",
-            headers = LYRIC_HEADERS,
-        )
-        val candidates = search.optJSONArray("candidates") ?: return null
-        for (index in 0 until minOf(candidates.length(), 4)) {
-            val candidate = candidates.optJSONObject(index) ?: continue
-            val id = candidate.optString("id", "")
-            val accessKey = candidate.optString("accesskey", "")
-            if (id.isEmpty() || accessKey.isEmpty()) continue
-            val body = runCatching {
-                HttpJson.getJson(
-                    "$LYRIC_DOWNLOAD?ver=1&client=pc&id=${id.urlEncoded()}" +
-                        "&accesskey=${accessKey.urlEncoded()}&fmt=lrc&charset=utf8",
-                    headers = LYRIC_HEADERS,
-                )
-            }.getOrNull() ?: continue
-            val content = body.optString("content", "")
-            if (content.isEmpty()) continue
-            val text = runCatching {
-                String(Base64.getDecoder().decode(content.replace(Regex("\\s"), "")), Charsets.UTF_8)
-            }.getOrNull() ?: continue
-            if (TIMESTAMP.containsMatchIn(text)) return text
+    suspend fun lyric(hash: String, durationMs: Long = 0L, albumAudioId: String? = null): DownloadedLyric? {
+        val key = hash.take(10)
+        if (!HASH_PATTERN.matches(hash)) {
+            LyricDiagnostics.report("酷狗歌词 hash 非法：${hash.take(16)}")
+            return null
         }
+        val baseQuery = buildString {
+            append("ver=1&man=no&client=mobi&hash=").append(hash.urlEncoded())
+            if (durationMs >= 1) append("&duration=").append(durationMs)
+        }
+        // `album_audio_id` 只是缩小候选的过滤项：字段来源不同（歌单 / 每日推荐 / FM）时这个值可能是
+        // 别的 id（例如 `audio_id`），带上它 `krcs/search` 会直接回 404 无候选——而只按 hash 查本来就能命中。
+        // 与上游一致只认真正的 album_audio_id / mixsongid 字段；同时带参查不到时再省略它按 hash 重试一次，
+        // 兜住旧队列快照里已经存下的错误值。
+        val aaid = albumAudioId?.takeIf { value -> value.isNotBlank() && value.all { it.isDigit() } }
+        val queries = buildList {
+            if (aaid != null) add("$baseQuery&album_audio_id=$aaid" to true)
+            add(baseQuery to false)
+        }
+        var candidates: org.json.JSONArray? = null
+        for ((query, withAlbumAudioId) in queries) {
+            val search = runCatching { HttpJson.getJson("$LYRIC_SEARCH?$query", headers = LYRIC_HEADERS) }
+                .onFailure { LyricDiagnostics.report("酷狗歌词搜索失败 $key：${it.message ?: it.javaClass.simpleName}") }
+                .getOrNull()
+            val found = search?.optJSONArray("candidates")
+            if (found != null && found.length() > 0) {
+                candidates = found
+                break
+            }
+            if (search != null) {
+                val status = search.optInt("status", -1)
+                val errcode = search.optInt("errcode", search.optInt("error_code", -1))
+                if (withAlbumAudioId) {
+                    LyricDiagnostics.report("酷狗歌词带 album_audio_id=$aaid 无候选，改按 hash 重试 $key：status=$status errcode=$errcode")
+                } else {
+                    LyricDiagnostics.report("酷狗歌词无候选 $key：status=$status errcode=$errcode")
+                }
+            }
+        }
+        if (candidates == null || candidates.length() == 0) return null
+        val limit = minOf(candidates.length(), 6)
+        LyricDiagnostics.report("酷狗歌词命中候选 $key：$limit 个")
+        // fmt=krc 是首选（逐字 + 内嵌翻译）；个别设备/账号拿不到时退回旧的 fmt=lrc，
+        // 不因为一次接口语义差异就把整首歌判成「无歌词」。
+        for (format in arrayOf("krc", "lrc")) {
+            for (index in 0 until limit) {
+                val candidate = candidates.optJSONObject(index) ?: continue
+                val id = candidate.optString("id", "")
+                val accessKey = candidate.optString("accesskey", "")
+                if (id.isEmpty() || accessKey.isEmpty()) continue
+                val body = runCatching {
+                    HttpJson.getJson(
+                        "$LYRIC_DOWNLOAD?ver=1&client=pc&id=${id.urlEncoded()}" +
+                            "&accesskey=${accessKey.urlEncoded()}&fmt=$format&charset=utf8",
+                        headers = LYRIC_HEADERS,
+                    )
+                }.getOrNull() ?: continue
+                val status = body.optInt("status", -1)
+                if (status != 200) {
+                    LyricDiagnostics.report("酷狗歌词下载失败 $key/$format#$index：status=$status")
+                    continue
+                }
+                val errcode = if (body.has("errcode")) body.optInt("errcode", -1) else body.optInt("error_code", 0)
+                if (errcode != 0) {
+                    LyricDiagnostics.report("酷狗歌词下载被拒 $key/$format#$index：errcode=$errcode")
+                    continue
+                }
+                val content = body.optString("content", "")
+                if (content.isEmpty()) continue
+                val contentType = body.optInt("contenttype", 1)
+                val bytes = runCatching {
+                    Base64.getDecoder().decode(content.replace(Regex("\\s"), ""))
+                }.getOrNull() ?: continue
+                // contenttype 有时缺失：KRC 密文自带 `krc1` 魔数，嗅探到就按 KRC 解密。
+                val krcEncrypted = contentType == 0 || (bytes.size > 4 &&
+                    bytes[0].toInt() and 0xFF == 0x6B && bytes[1].toInt() and 0xFF == 0x72 &&
+                    bytes[2].toInt() and 0xFF == 0x63 && bytes[3].toInt() and 0xFF == 0x31)
+                val text = runCatching {
+                    if (krcEncrypted) LyricCrypto.krcDecrypt(bytes) else String(bytes, Charsets.UTF_8)
+                }.onFailure {
+                    LyricDiagnostics.report("酷狗歌词解密失败 $key/$format#$index：${it.message ?: it.javaClass.simpleName}")
+                }.getOrNull() ?: continue
+                if (text.isBlank()) continue
+                if (
+                    KRC_TIMED_LINE.containsMatchIn(text) ||
+                    LRC_TIMED_LINE.containsMatchIn(text) ||
+                    LyricTextRules.isPureMusicLyricText(text)
+                ) {
+                    LyricDiagnostics.report("酷狗歌词就绪 $key/$format#$index：${text.length} 字，KRC=$krcEncrypted")
+                    return DownloadedLyric(text, encryptedKrc = krcEncrypted)
+                }
+                LyricDiagnostics.report("酷狗歌词无时间轴 $key/$format#$index：${text.take(24)}")
+            }
+        }
+        LyricDiagnostics.report("酷狗歌词最终无可用内容 $key")
         return null
     }
 
@@ -998,8 +1080,11 @@ internal object KugouTransport {
                 is org.json.JSONArray -> {
                     if (node.length() == 0) continue
                     val first = node.optJSONObject(0) ?: continue
-                    if (firstString(first, "hash", "FileHash", "filehash", "HASH") != null ||
-                        first.optJSONObject("audio_info") != null
+                    val base = first.optJSONObject("base")
+                    val audio = first.optJSONObject("audio_info") ?: first.optJSONObject("audioInfo")
+                    if (firstString(first, "hash", "FileHash", "filehash", "HASH", "kgHash", "audioHash", "audio_hash") != null ||
+                        audio != null ||
+                        base?.let { firstString(it, "hash", "FileHash", "filehash") } != null
                     ) {
                         return node
                     }
@@ -1453,14 +1538,17 @@ internal object KugouTransport {
     }
 
     /** cloudlist 的曲目行 → [OnlineSong]。字段大小写混乱，两套写法都认。 */
-    private fun mapCloudSong(item: JSONObject): OnlineSong? {
+    internal fun mapCloudSong(item: JSONObject): OnlineSong? {
+        val base = item.optJSONObject("base")
         val audio = item.optJSONObject("audio_info") ?: item.optJSONObject("audioInfo")
         val nested = item.optJSONArray("relate_goods")?.optJSONObject(0)
-        // hash 可能在顶层、`audio_info`、`relate_goods[0]` 三处；cloudlist 与 pubsongs 给的位置不同。
+        // hash 可能在顶层、`audio_info`、`relate_goods[0]` 或 `base`；cloudlist 与 pubsongs 给的位置不同。
+        // 上游 `hashOf` 还认 `kgHash` / `audioHash` / `audio_info.hash_128`，这里一并读齐。
         // 只认 128k 的 hash 会把「只有 320 / 无损档」的歌整条丢掉（sonnet：hash128 || hash320 || hashSq）。
-        val hash128 = firstString(item, "hash", "FileHash", "filehash", "HASH", "128hash")
-            ?: audio?.let { firstString(it, "hash", "FileHash", "filehash") }
+        val hash128 = firstString(item, "hash", "FileHash", "filehash", "HASH", "128hash", "kgHash", "audio_hash", "audioHash")
+            ?: audio?.let { firstString(it, "hash", "hash_128", "FileHash", "filehash") }
             ?: nested?.let { firstString(it, "hash", "FileHash") }
+            ?: base?.let { firstString(it, "hash", "FileHash") }
         val hash320 = firstString(item, "320hash", "HQFileHash", "h320hash", "hash_320")
             ?: audio?.let { firstString(it, "hash_320", "320hash") }
             ?: nested?.let { firstString(it, "hash_320") }
@@ -1468,51 +1556,70 @@ internal object KugouTransport {
             ?: audio?.let { firstString(it, "sqhash") }
             ?: nested?.let { firstString(it, "sqhash") }
         val hashCandidates = listOfNotNull(hash128, hash320, hashSq)
-            .map { it.trim().lowercase() }
+            .map { it.trim().uppercase() }
             .filter { it.isNotBlank() }
         // 优先 32 位 hex，其次任意非空（不为了格式细节丢歌）。
+        // 与上游 `hashOf` 及搜索映射一致统一大写：否则同一首歌从搜索与从歌单/FM 进来会得到
+        // 两个大小写不同的曲目 id，缓存、收藏与歌词缓存各记一份。
         val hash = hashCandidates.firstOrNull { HASH_PATTERN.matches(it) }
             ?: hashCandidates.firstOrNull()
             ?: return null
 
         val fileName = firstString(item, "filename", "FileName", "file_name", "name")
-        var name = firstString(item, "audio_name", "songname", "SongName", "song_name")
-            ?: fileName?.substringBeforeLast('.')
-            ?: return null
-        var artist = firstString(
-            item, "singername", "singer_name", "singerName", "author_name", "authorName", "SingerName",
-        )
-        name = name.substringBeforeLast('.', name)
-        // cloudlist 常把「歌手 - 歌名.mp3」整串塞进 filename/name。
+        // 歌名：`audio_name` / `songname` 优先；只有文件名时去掉扩展名（不要对正常歌名做 `substringBeforeLast('.')`，
+        // 那会把「Mr. Blue」这类带点的歌名截断）。
+        val audioName = firstString(item, "audio_name", "songname", "SongName", "song_name", "ori_audio_name", "OriSongName")
+            ?: audio?.let { firstString(it, "audio_name", "songName", "ori_audio_name", "name") }
+            ?: base?.let { firstString(it, "audio_name", "songName", "ori_audio_name", "name") }
+        var name = audioName ?: fileName?.substringBeforeLast('.')?.trim() ?: return null
+        var artists = cloudArtists(item)
+        // cloudlist 常把「歌手 - 歌名.mp3」整串塞进 filename/name；歌名本身带「歌手 - 」前缀时也剥掉。
         if (name.contains(" - ")) {
             val parts = name.split(" - ", limit = 2)
-            if (artist.isNullOrBlank()) artist = parts[0].trim()
-            name = parts[1].trim()
+            if (artists.isEmpty()) {
+                artists = parts[0].split('、', ',', '&', '/')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .map { OnlineArtist(name = it) }
+                name = parts[1].trim()
+            } else if (artists.any { normalizeNameText(it.name) == normalizeNameText(parts[0]) }) {
+                name = parts[1].trim()
+            }
         }
         val albumInfo = item.optJSONObject("album_info") ?: item.optJSONObject("albumInfo")
         val albumName = firstString(item, "album_name", "albumname", "AlbumName")
             ?: albumInfo?.let { firstString(it, "album_name", "albumName", "name") }
             // 开了 show_relate_goods 后，专辑名也可能只出现在 relate_goods[0]。
             ?: nested?.let { firstString(it, "album_name", "albumName", "name", "album") }
+            ?: base?.let { firstString(it, "album_name", "albumName") }
             ?: ""
-        // `timelength` 是毫秒，`duration` 是秒；两个都可能缺。
-        val durationMs = firstInt(item, "timelength").toLong().takeIf { it > 0 }
-            ?: (firstInt(item, "duration").toLong() * 1000L).takeIf { it > 0 }
+        // `timelength` 是毫秒，`duration` 是秒；两个都可能缺。上游还读 `Duration` / `audio_info.duration`。
+        val durationRaw = firstPositiveLong(item, "Duration", "duration", "timelen", "timeLength", "timelength", "time_length")
+            ?: audio?.let { firstPositiveLong(it, "duration", "timelength", "duration_128") }
+            ?: base?.let { firstPositiveLong(it, "duration", "timelength") }
             ?: 0L
+        val durationMs = if (durationRaw in 1 until 10_000L) durationRaw * 1000L else durationRaw
         val albumId = firstString(item, "album_id", "AlbumID", "albumid")
             ?: albumInfo?.let { firstString(it, "album_id", "albumId", "id") }
             ?: nested?.let { firstString(it, "album_id", "albumId", "id") }
-        val albumAudioId = firstString(item, "album_audio_id", "mixsongid", "MixSongID", "audio_id")
-            ?: audio?.let { firstString(it, "album_audio_id", "mixsongid", "audio_id") }
+            ?: base?.let { firstString(it, "album_id", "albumId", "AlbumID") }
+        // 酷狗歌词检索真正的过滤 id 是 `album_audio_id`（部分接口叫 `MixSongID` / `mixsongid` / `mixSongId`）。
+        // 绝不能拿 `audio_id` 兜底：那是音源 id（与 album_audio_id 不同），带上它 `krcs/search` 会 404 无候选；
+        // 上游 `normalizeKugouSong` 同样只认这几个字段，没有 `audio_id`。
+        val albumAudioId = firstString(
+            item, "album_audio_id", "albumAudioId", "MixSongID", "mixsongid", "mixSongId", "mix_song_id",
+        )
+            ?: base?.let {
+                firstString(it, "album_audio_id", "albumAudioId", "MixSongID", "mixsongid", "mixSongId")
+            }
+            ?: audio?.let { firstString(it, "album_audio_id", "albumAudioId", "mixsongid", "mixSongId") }
         // 封面独立于专辑名：专辑名缺了也照样建 album，否则卡片会连图一起丢。
         val cover = extractCover(item, 400)
         return OnlineSong(
             id = hash,
             name = name.trim(),
             // 缺歌手就留空：写死「未知歌手」会让详情补全（按 artists.isEmpty() 判定）不再触发。
-            artists = artist?.trim()?.takeIf { it.isNotBlank() }
-                ?.let { listOf(OnlineArtist(name = it)) }
-                .orEmpty(),
+            artists = artists,
             album = if (albumName.isNotBlank() || cover != null) {
                 OnlineAlbum(id = albumId, name = albumName, coverUrl = cover)
             } else {
@@ -1530,6 +1637,54 @@ internal object KugouTransport {
             ),
         )
     }
+
+    /**
+     * 云歌曲行里的歌手：上游 `normalizeArtists` 的数组形态（`Singers` / `singers` / `singerinfo` /
+     * `authors` / `artists`）优先，其次单串字段（`SingerName` / `singername` / `author_name` …）。
+     * FM / 歌单接口常只给 `authors[].author_name` 或 `singers[].name`，不读数组会让整首歌没有歌手，
+     * 后续按歌名歌手匹配歌词时永远对不上。
+     */
+    private fun cloudArtists(item: JSONObject): List<OnlineArtist> {
+        val base = item.optJSONObject("base")
+        val arrayKeys = listOf(
+            "Singers", "singers", "singerinfo", "SingerList", "singer_list",
+            "authors", "artists", "artist_list", "author_list", "artistList",
+        )
+        for (key in arrayKeys) {
+            val value = item.opt(key) ?: base?.opt(key) ?: continue
+            val entries: List<Any?> = when (value) {
+                is org.json.JSONArray -> (0 until value.length()).map { value.opt(it) }
+                is JSONObject -> listOf(value)
+                else -> continue
+            }
+            val names = entries.mapNotNull { entry ->
+                when (entry) {
+                    is String -> entry.trim().takeIf { it.isNotEmpty() }
+                    is JSONObject -> {
+                        val entryBase = entry.optJSONObject("base")
+                        firstString(entry, "author_name", "authorName", "name", "singername", "singerName", "nickname")
+                            ?: entryBase?.let { firstString(it, "author_name", "authorName", "name", "singername") }
+                    }
+                    else -> null
+                }
+            }
+            if (names.isNotEmpty()) return names.map { OnlineArtist(name = it) }
+        }
+        val joined = firstString(
+            item, "SingerName", "singername", "singerName", "singer_name", "author_name", "authorName",
+            "Singer", "singer", "artist_name", "artistName", "artist",
+        ) ?: base?.let {
+            firstString(it, "SingerName", "singername", "singer_name", "author_name", "authorName", "name")
+        } ?: return emptyList()
+        return joined.split('、', ',', '&', '/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { OnlineArtist(name = it) }
+    }
+
+    /** 全半角/标点/空白不敏感的歌名歌手比较（`normalizeKugouTitleAndArtists` 同口径）。 */
+    private fun normalizeNameText(value: String): String =
+        value.lowercase().replace(Regex("[\\s\\p{Punct}·・]+"), "")
 
     /**
      * 封面字段（`extractKGCover`）：`trans_param.union_cover` 带 `{size}` 占位，
@@ -1604,6 +1759,15 @@ internal object KugouTransport {
 
     private fun firstInt(item: JSONObject, vararg keys: String): Int =
         keys.firstNotNullOfOrNull { key -> item.opt(key)?.toString()?.toIntOrNull() } ?: 0
+
+    /** 第一个可解析为正整数的字段；值为 0 / 空 / 非数字时继续看后面的键。 */
+    private fun firstPositiveLong(item: JSONObject, vararg keys: String): Long? {
+        for (key in keys) {
+            val parsed = item.opt(key)?.toString()?.trim()?.toLongOrNull() ?: continue
+            if (parsed > 0L) return parsed
+        }
+        return null
+    }
 
     // ---------------------------------------------------------------------
     // 内部

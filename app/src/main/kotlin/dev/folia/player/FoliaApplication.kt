@@ -3,6 +3,8 @@ package dev.folia.player
 import android.app.Application
 import dagger.hilt.android.HiltAndroidApp
 import dev.folia.data.FoliaPlaylistMigration
+import dev.folia.domain.lyrics.LyricDiagnostics
+import dev.folia.domain.lyrics.icuFolia.IcuFolia
 import dev.folia.domain.tone.ToneController
 import dev.folia.player.di.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +48,10 @@ class FoliaApplication : Application() {
         super.onCreate()
         // 先装崩溃记录再碰引擎：调音页这类"一进就崩"的问题，靠这份文件定位。
         CrashLog.install(this)
+        // 歌词链路的诊断接到运行日志：下次「播放页没歌词」能直接看到卡在哪一步。
+        LyricDiagnostics.reporter = { RunLog.i("Lyric", it) }
+        // 歌词基础分词（中文 jieba / 日文 BudouX）：后台预热 2MB 词典与模型，就绪前各样式自动退回 ICU。
+        IcuFolia.warmUp()
         toneController.warmUp()
         // 两条链路都只挂订阅，不做重活：
         //  - foreground：进程内直接跑（主路径，不受后台调度策略影响）；

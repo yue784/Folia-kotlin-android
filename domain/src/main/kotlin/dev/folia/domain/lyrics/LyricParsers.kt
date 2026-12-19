@@ -1,5 +1,6 @@
 package dev.folia.domain.lyrics
 
+import java.util.Base64
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToLong
@@ -9,10 +10,9 @@ import kotlin.math.roundToLong
  * `parseLRC` / `parseEnhancedLRC` / `parseVTT` / `parseQRC` / `parseYRC` / `parseKRC`，
  * 以及它们共用的 `parseTimedTextEntries` / `findTranslationsForSortedStartTimes`。
  *
- * 与上游的差异只有两处，且都是「时间单位」：
- *  - 上游内部用秒（Float），这里用毫秒（Long），换算在 `timestampToMs` 一处完成；
- *  - KRC 内嵌的 `[language:...]` 翻译容器需要 JSON 解析依赖，**未移植**（外部 `.t.lrc`
- *    翻译仍生效，行/逐字时间轴不受影响）。这是唯一的功能缺口，已在方法注释里标出。
+ * 与上游的差异只有时间单位：上游内部用秒（Float），这里用毫秒（Long），换算在
+ * `timestampToMs` 一处完成。KRC 内嵌的 `[language:...]` 容器（罗马音 type 0 / 翻译 type 1）
+ * 由 [MiniJson] 解析，外部翻译/罗马音仍可叠加。
  */
 object LyricParsers {
 
@@ -377,11 +377,14 @@ object LyricParsers {
     /**
      * Kugou KRC：与 QRC/YRC 同构，逐字标签是 `<相对毫秒,时长,?>`，且**相对行起点**。
      *
-     * 未移植：内嵌 `[language:base64-json]` 容器（需 JSON 依赖）。外部 `.t.lrc` 翻译仍生效。
+     * 内嵌 `[language:base64-json]` 容器：`content[].type == 0` 是罗马音、`type == 1` 是翻译，
+     * `lyricContent` 按行下标给出（元素是字符串或字符串数组，数组按字拼接）。内嵌缺失时
+     * 再用外部 `.t.lrc` 按时间配对。
      */
     fun parseKrc(content: String, translation: String = "", romanization: String = ""): ParsedLyrics {
         val transEntries = parseTimedTextEntries(translation)
         val romanEntries = parseTimedTextEntries(romanization)
+        val embedded = parseKrcLanguageTag(content)
         val raw = ArrayList<ParsedLyricLine>()
         var isSorted = true
         var lastStart = Long.MIN_VALUE
@@ -421,9 +424,43 @@ object LyricParsers {
         val translations = findTranslations(sorted.map { it.startMs }, transEntries)
         val romanizations = findTranslations(sorted.map { it.startMs }, romanEntries)
         val lines = sorted.mapIndexed { i, line ->
-            line.copy(translation = translations[i], romanization = romanizations[i])
+            line.copy(
+                translation = embedded.translations.getOrNull(i)?.takeIf { it.isNotBlank() } ?: translations[i],
+                romanization = embedded.romanizations.getOrNull(i)?.takeIf { it.isNotBlank() } ?: romanizations[i],
+            )
         }
         return ParsedLyrics(lines = lines, isWordByWord = true)
+    }
+
+    private data class KrcLanguageTracks(
+        val romanizations: List<String> = emptyList(),
+        val translations: List<String> = emptyList(),
+    )
+
+    private val KRC_LANGUAGE_REGEX = Regex("\\[language:([^\\]]*)]")
+
+    /** 解 `[language:base64-json]`：失败/缺失按空轨处理（与上游一样不阻断主歌词）。 */
+    private fun parseKrcLanguageTag(content: String): KrcLanguageTracks {
+        val match = KRC_LANGUAGE_REGEX.find(content) ?: return KrcLanguageTracks()
+        return runCatching {
+            var clean = match.groupValues[1].trim()
+            while (clean.length % 4 != 0) clean += "="
+            val json = MiniJson.parse(String(Base64.getDecoder().decode(clean), Charsets.UTF_8))
+            val root = (json as? Map<*, *>) ?: return KrcLanguageTracks()
+            val tracks = root["content"] as? List<*> ?: return KrcLanguageTracks()
+            fun track(type: Long): List<String> {
+                val entry = tracks.firstOrNull { (it as? Map<*, *>)?.get("type") == type } as? Map<*, *>
+                    ?: return emptyList()
+                val rows = entry["lyricContent"] as? List<*> ?: return emptyList()
+                return rows.map { row ->
+                    when (row) {
+                        is List<*> -> row.joinToString("") { it?.toString().orEmpty() }.trim()
+                        else -> row?.toString().orEmpty().trim()
+                    }
+                }
+            }
+            KrcLanguageTracks(romanizations = track(0L), translations = track(1L))
+        }.getOrDefault(KrcLanguageTracks())
     }
 
     // ---- 共用：翻译/注音按时间配对 ----

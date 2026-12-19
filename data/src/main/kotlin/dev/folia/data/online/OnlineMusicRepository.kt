@@ -1,5 +1,8 @@
 package dev.folia.data.online
 
+import dev.folia.data.lyrics.OnlineLyricCache
+import dev.folia.domain.lyrics.LyricDiagnostics
+import dev.folia.domain.lyrics.LyricSettingsKeys
 import dev.folia.domain.model.ExploreItem
 import dev.folia.domain.model.ExploreItemsPage
 import dev.folia.domain.model.ExplorePage
@@ -16,6 +19,12 @@ import dev.folia.domain.model.RecommendationPreferences
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.OnlineMusicProvider
 import dev.folia.domain.repository.OnlineProviderRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 在线音乐门面实现（对应 sonnet `omni.ts`）。
@@ -23,7 +32,12 @@ import dev.folia.domain.repository.OnlineProviderRegistry
  * 平台清单只从这里取，UI 拿到的永远是 `OnlineMusicProvider` 接口，
  * 不出现 `KugouProvider` 这种具体类型 —— 契约 01 §2 的依赖方向不变式。
  */
-class OnlineMusicRepository : OnlineMusicFacade {
+class OnlineMusicRepository(
+    /** 歌词磁盘缓存（可空，方便单测构造无缓存实例）。 */
+    private val lyricCache: OnlineLyricCache? = null,
+    /** 后台刷新缓存用（应用级作用域）。 */
+    private val scope: CoroutineScope? = null,
+) : OnlineMusicFacade {
 
     override fun providers(): List<OnlineMusicProvider> = OnlineProviderRegistry.list()
 
@@ -150,15 +164,42 @@ class OnlineMusicRepository : OnlineMusicFacade {
      * 回退只在主源**没有歌词**时发生；纯音乐标记直接返回，不去别的平台找一首同名歌。
      */
     override suspend fun getLyrics(song: OnlineSong): OnlineLyricsResult {
+        val key = "get:${song.sourceRef.providerId}:${song.sourceRef.mediaId}:${song.sourceRef.variant.orEmpty()}"
+        val cached = lyricCache?.read(key)
+        if (cached != null && (cached.isPureMusic || cached.hasLyrics())) {
+            LyricDiagnostics.report("歌词缓存命中 ${song.sourceRef.providerId} ${song.sourceRef.mediaId.take(10)}")
+            // 先给缓存；同时后台刷新一次，下次播放拿到最新结果（失败保留旧缓存）。
+            scope?.launch {
+                runCatching { fetchLyrics(song) }.getOrNull()?.let { lyricCache.write(key, it) }
+            }
+            return cached
+        }
+        val fresh = fetchLyrics(song)
+        LyricDiagnostics.report(
+            "歌词取回 ${song.sourceRef.providerId} ${song.sourceRef.mediaId.take(10)}：" +
+                "行=${fresh.lyrics?.size ?: 0} 逐字=${fresh.parsed?.lines?.size ?: 0} 纯音乐=${fresh.isPureMusic}",
+        )
+        lyricCache?.write(key, fresh)
+        return fresh
+    }
+
+    private suspend fun fetchLyrics(song: OnlineSong): OnlineLyricsResult {
         val primary = OnlineProviderRegistry.forSong(song) ?: throw OnlineProviderError(
             code = OnlineErrorCode.UNAVAILABLE,
             message = "未注册的平台：${song.sourceRef.providerId}",
             providerId = song.sourceRef.providerId,
         )
         val primaryLyrics = primary.lyrics
-        val first = runCatching { primaryLyrics?.getLyrics(song) }.getOrNull()
+        val first = runCatching { primaryLyrics?.getLyrics(song) }
+            .onFailure { error ->
+                // 真机上 `ExceptionInInitializerError` 的 message 为空，真正原因在 cause 里，一并带上。
+                val cause = error.cause?.let { "（原因 ${it.javaClass.name}: ${it.message}）" }.orEmpty()
+                LyricDiagnostics.report("主源歌词异常 ${primary.id}：${error.message ?: error.javaClass.simpleName}$cause")
+            }
+            .getOrNull()
         if (first?.isPureMusic == true) return first
-        first?.let { if (!it.lyrics.isNullOrEmpty()) return it }
+        first?.let { if (it.hasLyrics()) return it }
+        LyricDiagnostics.report("主源无歌词，开始跨源回退 ${primary.id} ${song.name.take(20)}")
 
         val query = listOf(song.name, song.artists.firstOrNull()?.name.orEmpty())
             .filter { it.isNotBlank() }
@@ -180,11 +221,191 @@ class OnlineMusicRepository : OnlineMusicFacade {
                 ?.first
                 ?: continue
             val result = runCatching { lyrics.getLyrics(best) }.getOrNull() ?: continue
-            if (!result.lyrics.isNullOrEmpty()) {
+            if (result.hasLyrics()) {
+                LyricDiagnostics.report("跨源歌词命中 ${candidate.id}：${best.name.take(20)}")
                 return result.copy(sourceProviderId = candidate.id)
             }
         }
+        LyricDiagnostics.report("跨源回退结束，无可用歌词 ${song.name.take(20)}")
         return first ?: OnlineLyricsResult()
+    }
+
+    // ---------------------------------------------------------------------
+    // 本地歌曲的在线歌词 / 元数据匹配（歌名 + 歌手 + 时长严格匹配）
+    // ---------------------------------------------------------------------
+
+    override suspend fun matchLyrics(
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        preferredProviderId: String?,
+        autoUseBest: Boolean,
+        keepProviderWordTiming: Boolean,
+    ): OnlineLyricsResult? {
+        if (title.isBlank()) return null
+        val key = listOf(
+            "match", normalizeLyricText(title), normalizeLyricText(artist),
+            durationMs / 1000, preferredProviderId.orEmpty(), autoUseBest, keepProviderWordTiming,
+        ).joinToString("|")
+        val cached = lyricCache?.read(key)
+        if (cached != null) {
+            scope?.launch {
+                runCatching {
+                    fetchMatchLyrics(title, artist, album, durationMs, preferredProviderId, autoUseBest, keepProviderWordTiming)
+                }.getOrNull()?.let { lyricCache.write(key, it) }
+            }
+            return cached
+        }
+        val fresh = fetchMatchLyrics(title, artist, album, durationMs, preferredProviderId, autoUseBest, keepProviderWordTiming)
+        fresh?.let { lyricCache?.write(key, it) }
+        return fresh
+    }
+
+    private suspend fun fetchMatchLyrics(
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        preferredProviderId: String?,
+        autoUseBest: Boolean,
+        keepProviderWordTiming: Boolean,
+    ): OnlineLyricsResult? {
+        val providers = orderedLyricProviders(preferredProviderId)
+        if (providers.isEmpty()) return null
+        if (!autoUseBest) {
+            val provider = providers.first()
+            return matchFromProvider(provider, title, artist, durationMs)?.copy(sourceProviderId = provider.id)
+        }
+        data class Hit(
+            val provider: OnlineMusicProvider,
+            val result: OnlineLyricsResult,
+            val score: Double,
+            val order: Int,
+        )
+
+        val hits = coroutineScope {
+            providers.mapIndexed { index, provider ->
+                async {
+                    val result = runCatching {
+                        withTimeoutOrNull(8_000L) { matchFromProvider(provider, title, artist, durationMs) }
+                    }.getOrNull() ?: return@async null
+                    Hit(provider, result, 1.0, index)
+                }
+            }.awaitAll().filterNotNull()
+        }
+        if (hits.isEmpty()) return null
+        // 规则：优先真正匹配到的；保留平台逐字时逐字加 0.2；再按分数与平台顺序（同分取靠前平台）。
+        val best = hits.maxWithOrNull(
+            compareBy<Hit> { if (keepProviderWordTiming && it.result.parsed?.isWordByWord == true) 1 else 0 }
+                .thenBy { it.score }
+                .thenByDescending { it.order },
+        ) ?: return null
+        return best.result.copy(sourceProviderId = best.provider.id)
+    }
+
+    /** 从一个平台搜索并取最优候选的歌词；没匹配到返回 null。 */
+    private suspend fun matchFromProvider(
+        provider: OnlineMusicProvider,
+        title: String,
+        artist: String,
+        durationMs: Long,
+    ): OnlineLyricsResult? {
+        val search = provider.search ?: return null
+        val lyrics = provider.lyrics ?: return null
+        val query = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ")
+        val matches = runCatching { search.searchSongs(query, MATCH_SEARCH_LIMIT, 0).items }.getOrNull()
+            ?: return null
+        val best = matches
+            .map { it to strictMatchScore(title, artist, durationMs, it) }
+            .filter { it.second != null }
+            .maxByOrNull { it.second ?: 0.0 }
+            ?.first
+            ?: return null
+        val result = runCatching { lyrics.getLyrics(best) }.getOrNull() ?: return null
+        if (result.isPureMusic) return result
+        return result.takeIf { it.hasLyrics() }
+    }
+
+    override suspend fun matchOnlineSong(
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        preferredProviderId: String?,
+    ): OnlineSong? {
+        if (title.isBlank()) return null
+        val providers = orderedMatchProviders(preferredProviderId)
+        if (providers.isEmpty()) return null
+        val query = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ")
+        val candidates = coroutineScope {
+            providers.map { provider ->
+                async {
+                    val search = provider.search ?: return@async emptyList()
+                    runCatching {
+                        withTimeoutOrNull(6_000L) { search.searchSongs(query, MATCH_SEARCH_LIMIT, 0).items }
+                    }.getOrNull().orEmpty()
+                }
+            }.awaitAll().flatten()
+        }
+        return candidates
+            .map { it to strictMatchScore(title, artist, durationMs, it) }
+            .filter { (song, score) -> score != null && !song.album?.coverUrl.isNullOrBlank() }
+            .maxByOrNull { it.second ?: 0.0 }
+            ?.first
+    }
+
+    private fun orderedLyricProviders(preferredProviderId: String?): List<OnlineMusicProvider> {
+        val available = OnlineProviderRegistry.list().filter {
+            it.lyrics != null && it.search != null && it.isReadyForUse
+        }
+        return sortByProviderPreference(available, preferredProviderId, LyricSettingsKeys.DEFAULT_PROVIDER_ORDER)
+    }
+
+    private fun orderedMatchProviders(preferredProviderId: String?): List<OnlineMusicProvider> =
+        sortByProviderPreference(
+            OnlineProviderRegistry.list().filter { it.search != null && it.isReadyForUse },
+            preferredProviderId,
+            LyricSettingsKeys.DEFAULT_PROVIDER_ORDER,
+        )
+
+    private fun sortByProviderPreference(
+        providers: List<OnlineMusicProvider>,
+        preferredProviderId: String?,
+        defaultOrder: List<String>,
+    ): List<OnlineMusicProvider> {
+        val preferred = preferredProviderId?.takeIf { it.isNotBlank() }
+        return providers.sortedWith(compareBy { provider ->
+            when {
+                provider.id == preferred -> -1
+                else -> defaultOrder.indexOf(provider.id).let { if (it < 0) Int.MAX_VALUE / 2 else it }
+            }
+        })
+    }
+
+    /**
+     * 严格匹配打分（0..1）：规范化歌名必须一致；歌手提供了就必须命中；时长差 ≤ 10 秒加分。
+     * 只有歌名包含关系不算命中（避免翻唱 / Live 版错配）。
+     */
+    private fun strictMatchScore(title: String, artist: String, durationMs: Long, candidate: OnlineSong): Double? {
+        val wantTitle = normalizeLyricText(title)
+        val gotTitle = normalizeLyricText(candidate.name)
+        if (wantTitle.isBlank() || gotTitle.isBlank()) return null
+        if (wantTitle != gotTitle) return null
+        var score = 0.7
+        val wantArtist = normalizeLyricText(artist)
+        if (wantArtist.isNotBlank()) {
+            val gotArtists = candidate.artists.joinToString(" ") { normalizeLyricText(it.name) }
+            if (gotArtists.isBlank() || !(gotArtists.contains(wantArtist) || wantArtist.contains(gotArtists))) {
+                return null
+            }
+            score += 0.2
+        }
+        if (durationMs > 0 && candidate.durationMs > 0) {
+            if (kotlin.math.abs(durationMs - candidate.durationMs) > 12_000L) return null
+            score += 0.1
+        }
+        return score
     }
 
     /**
@@ -207,12 +428,17 @@ class OnlineMusicRepository : OnlineMusicFacade {
         return score
     }
 
+    /** 有行级或逐字任一形态即算取到歌词（部分来源只填 `parsed`）。 */
+    private fun OnlineLyricsResult.hasLyrics(): Boolean =
+        !lyrics.isNullOrEmpty() || !parsed?.lines.isNullOrEmpty()
+
     private fun normalizeLyricText(value: String): String =
         value.lowercase().replace(Regex("[\\s\\p{Punct}·・]+"), "")
 
     private companion object {
         const val FALLBACK_SEARCH_LIMIT = 5
         const val FALLBACK_SCORE_THRESHOLD = 0.7
+        const val MATCH_SEARCH_LIMIT = 8
     }
 
     override suspend fun setLiked(providerId: String, mediaId: String, liked: Boolean) {
