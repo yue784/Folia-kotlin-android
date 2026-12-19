@@ -1,5 +1,6 @@
 package dev.folia.player.ui.player.lyric.diorama
 
+import dev.folia.domain.lyrics.LyricGraphemeTiming
 import dev.folia.domain.lyrics.diorama.DioramaConst
 import dev.folia.domain.lyrics.diorama.DioramaFrame
 import dev.folia.domain.lyrics.diorama.DioramaLayoutProfile
@@ -112,7 +113,7 @@ internal class DioramaCameraRig {
 
     /** 读句进度（0..1），字素时间线插值，与上游 resolveWordProgress 同式。 */
     private fun resolveWordProgress(
-        timeline: List<Pair<Long, Long>>,
+        timeline: List<LyricGraphemeTiming.GraphemeTiming>,
         renderEndSeconds: Double,
         lineStartSeconds: Double,
         now: Double,
@@ -122,9 +123,9 @@ internal class DioramaCameraRig {
         if (now <= lineStartSeconds) return 0.0
         var revealed = 0.0
         for (i in timeline.indices) {
-            val (startMs, endMs) = timeline[i]
-            val start = startMs / 1000.0
-            val end = endMs / 1000.0
+            val timing = timeline[i]
+            val start = timing.startMs / 1000.0
+            val end = timing.endMs / 1000.0
             if (now >= end) {
                 revealed = (i + 1).toDouble()
             } else if (now >= start) {
@@ -155,7 +156,7 @@ internal class DioramaCameraRig {
      */
     fun update(
         resolved: ResolvedGlobalLine?,
-        timeline: List<Pair<Long, Long>>,
+        timeline: List<LyricGraphemeTiming.GraphemeTiming>,
         renderEndSeconds: Double,
         now: Double,
         delta: Double,

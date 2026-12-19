@@ -1,6 +1,8 @@
 package dev.folia.player.ui.player.lyric
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -33,7 +36,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +54,7 @@ import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
+import kotlinx.coroutines.delay
 import kotlin.math.max
 
 /** 字号收幅下限：最多收到基准的 0.55，比这还小就宁可让边缘块溢出。 */
@@ -89,14 +95,43 @@ internal fun PartitaLyrics(
     }
     val lines = lyrics.lines
     val index by remember(lines) { derivedStateOf { findLineIndex(lines, clock.value) } }
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer(cacheSize = 128)
+    val modelCache = remember { PartitaLineModelCache() }
+    val fontScale = visuals.fontScale
+    val staggerMin = settings.partitaStaggerMin
+    val staggerMax = settings.partitaStaggerMax
+    val semantic = settings.partitaSemanticLayout
+    val avoidOverlap = settings.partitaAvoidOverlap
+    fun specFor(target: ParsedLyricLine) = PartitaLineSpec(
+        line = target,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        fontScale = fontScale,
+        intensity = intensity,
+        fontFamily = fontFamily,
+        staggerMin = staggerMin,
+        staggerMax = staggerMax,
+        semantic = semantic,
+        avoidOverlap = avoidOverlap,
+    )
+    // 下一行预热：云阶的切块 / 逐块词宽测量 / 宽高两轮收字号都在首帧同步做，放到
+    // 当前行过渡结束后的空闲时间预先算好，换行首帧只取缓存。
+    LaunchedEffect(
+        index, lines, widthPx, heightPx, fontScale, intensity, fontFamily,
+        staggerMin, staggerMax, semantic, avoidOverlap, modelCache, measurer,
+    ) {
+        val next = lines.getOrNull(index + 1) ?: return@LaunchedEffect
+        delay(420)
+        val spec = specFor(next)
+        if (modelCache.peek(spec) == null) {
+            modelCache.getOrBuild(spec) { buildPartitaRender(spec, measurer, density) }
+        }
+    }
 
     AnimatedContent(
         targetState = index,
-        transitionSpec = {
-            // 与流光同一条行容器动效（上游 `activeLineContainerMotion`，normal 档）。
-            (fadeIn(tween(300)) + scaleIn(initialScale = 0.9f, animationSpec = tween(300))) togetherWith
-                (fadeOut(tween(300)) + scaleOut(targetScale = 1.1f, animationSpec = tween(300)))
-        },
+        transitionSpec = PartitaLineTransition,
         label = "partitaLine",
         modifier = Modifier.fillMaxSize(),
     ) { shownIndex ->
@@ -115,37 +150,71 @@ internal fun PartitaLyrics(
                 colors = colors,
                 fontFamily = fontFamily,
                 wordColors = wordColors,
+                cache = modelCache,
+                measurer = measurer,
+                density = density,
             )
         }
     }
 }
 
-@Composable
-private fun PartitaLine(
-    line: ParsedLyricLine,
-    clock: State<Long>,
-    widthPx: Int,
-    heightPx: Int,
-    visuals: MonetVisuals,
-    settings: LyricStyleSettings,
-    intensity: AnimationIntensity,
-    colors: FoliaColors,
-    fontFamily: FontFamily,
-    wordColors: List<WordColor>,
-) {
-    if (widthPx <= 0 || heightPx <= 0) return
-    val density = LocalDensity.current
-    val measurer = rememberTextMeasurer(cacheSize = 32)
+private data class PartitaLineSpec(
+    val line: ParsedLyricLine,
+    val widthPx: Int,
+    val heightPx: Int,
+    val fontScale: Float,
+    val intensity: AnimationIntensity,
+    val fontFamily: FontFamily,
+    val staggerMin: Float,
+    val staggerMax: Float,
+    val semantic: Boolean,
+    val avoidOverlap: Boolean,
+)
 
-    val widthDp = widthPx / density.density
-    val heightDp = heightPx / density.density
+private class PartitaRender(
+    val layout: PartitaLayout.PartitaLineLayout,
+    val chunkWidths: List<Float>,
+    val style: TextStyle,
+    val fontSp: Float,
+    val poseScale: Float,
+    val gaps: FloatArray = FloatArray(0),
+    val columnHeight: Float = 0f,
+    val top: Float = 0f,
+    val wordModels: List<List<ClassicWordModel>> = emptyList(),
+)
+
+private class PartitaLineModelCache {
+    private val entries = object : LinkedHashMap<PartitaLineSpec, PartitaRender>(6, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PartitaLineSpec, PartitaRender>?): Boolean =
+            size > 6
+    }
+
+    fun peek(spec: PartitaLineSpec): PartitaRender? = entries[spec]
+
+    fun getOrBuild(spec: PartitaLineSpec, build: () -> PartitaRender?): PartitaRender? {
+        entries[spec]?.let { return it }
+        val model = build() ?: return null
+        entries[spec] = model
+        return model
+    }
+}
+
+private fun buildPartitaRender(
+    spec: PartitaLineSpec,
+    measurer: TextMeasurer,
+    density: Density,
+): PartitaRender? {
+    val line = spec.line
+    val widthDp = spec.widthPx / density.density
+    val heightDp = spec.heightPx / density.density
+    if (widthDp <= 0f || heightDp <= 0f) return null
     val viewport = LyricViewport(widthDp, heightDp)
 
     // 上游 `densityScale = (totalGraphemes > 40 ? 0.8 : 1) * overlapFit`，字号
     // `clamp(2.5rem, 5.5vw, 4.5rem)` 全乘这个系数：长句先降一档，块才不会撞满整屏。
-    val graphemes = remember(line) { PartitaLayout.lineGraphemeCount(line) }
+    val graphemes = PartitaLayout.lineGraphemeCount(line)
     val densityScale = if (graphemes > 40) 0.8f else 1f
-    val fontScale = visuals.fontScale
+    val fontScale = spec.fontScale
 
     // 云阶的块是竖着码成一列的：竖屏吃紧的是宽度（345dp 列里一块两个字就撑满），
     // 横屏吃紧的是高度（253dp 里码三四块必然溢出）。用统一度量的 `horizontalCompact`
@@ -158,7 +227,7 @@ private fun PartitaLine(
     val poseScale = (fontSp / (4.5f * 16f)).coerceIn(0.35f, 1f)
 
     fun styleFor(sizeSp: Float) = TextStyle(
-        fontFamily = fontFamily,
+        fontFamily = spec.fontFamily,
         fontSize = sizeSp.sp,
         lineHeight = (sizeSp * LyricStyleMath.GLOW_WORD_LINE_HEIGHT).sp,
         fontWeight = FontWeight.Bold,
@@ -167,20 +236,20 @@ private fun PartitaLine(
     /**
      * 排一次版：先切块，再按块内实际字数测量宽度，算出每块多宽。
      *
-     * 上游把这一切放进 `PartitaLayoutCache` 按 key 缓存；这里靠 `remember` 做同一件事——
-     * 每帧只读 `clock`，排版不会重算。
+     * 上游把这一切放进 `PartitaLayoutCache` 按 key 缓存；这里靠行模型缓存做同一件事——
+     * 换行前预热下一行，换行首帧不再测量排版。
      */
     fun layoutAt(sizeSp: Float): PartitaRender {
         val style = styleFor(sizeSp)
         val layout = PartitaLayout.buildLine(
             line = line,
-            intensity = intensity,
+            intensity = spec.intensity,
             // 上游算行数用的是 `window.innerHeight`（整窗），而歌词容器只有 70vh；
             // 这里把歌词区高度还原回窗口口径，否则手机横屏上会少排一行、把字挤成一块。
             areaHeight = heightDp / 0.7f,
-            staggerMin = settings.partitaStaggerMin,
-            staggerMax = settings.partitaStaggerMax,
-            semantic = settings.partitaSemanticLayout,
+            staggerMin = spec.staggerMin,
+            staggerMax = spec.staggerMax,
+            semantic = spec.semantic,
             poseScale = poseScale,
         )
         val widths = layout.chunks.map { chunk ->
@@ -196,13 +265,13 @@ private fun PartitaLine(
             widths[index].sumOf { (it + PartitaLayout.WORD_GAP_REM_PX).toDouble() }.toFloat() +
                 PartitaLayout.CHUNK_PAD_X_PX * 2
         }
-        return PartitaRender(layout, chunkWidths, style, sizeSp)
+        return PartitaRender(layout, chunkWidths, style, sizeSp, poseScale)
     }
 
     // 上游 `partitaOverlap.ts`：打开「避免块重叠」时，相邻两块的间距不再固定 0.6rem，
     // 而是按两块各自朝对方伸出的旋转包围盒撑到刚好不碰。域层 `chunkReach` / `overlapGaps`
     // 已经实现算法，这里负责测量词宽并把它接到列高与块间距上。
-    val avoidOverlap = settings.partitaAvoidOverlap
+    val avoidOverlap = spec.avoidOverlap
 
     /** 每块的基础词宽（按**基准字号**测，块的 `pose.scale` 会在 `chunkReach` 里再乘一次）。 */
     fun baseWordWidths(r: PartitaRender, chunk: PartitaLayout.PartitaChunk): List<Float> {
@@ -267,6 +336,60 @@ private fun PartitaLine(
 
     val style = render.style
     val top = ((heightDp - columnHeight) / 2f).coerceAtLeast(0f)
+    val wordModels = render.layout.chunks.map { chunk ->
+        chunk.words.map { partitaWord ->
+            buildClassicWordModel(partitaWord.text, partitaWord.word, style, measurer, density)
+        }
+    }
+    return PartitaRender(
+        layout = render.layout,
+        chunkWidths = render.chunkWidths,
+        style = style,
+        fontSp = render.fontSp,
+        poseScale = poseScale,
+        gaps = gaps,
+        columnHeight = columnHeight,
+        top = top,
+        wordModels = wordModels,
+    )
+}
+
+@Composable
+private fun PartitaLine(
+    line: ParsedLyricLine,
+    clock: State<Long>,
+    widthPx: Int,
+    heightPx: Int,
+    visuals: MonetVisuals,
+    settings: LyricStyleSettings,
+    intensity: AnimationIntensity,
+    colors: FoliaColors,
+    fontFamily: FontFamily,
+    wordColors: List<WordColor>,
+    cache: PartitaLineModelCache,
+    measurer: TextMeasurer,
+    density: Density,
+) {
+    if (widthPx <= 0 || heightPx <= 0) return
+    val spec = PartitaLineSpec(
+        line = line,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        fontScale = visuals.fontScale,
+        intensity = intensity,
+        fontFamily = fontFamily,
+        staggerMin = settings.partitaStaggerMin,
+        staggerMax = settings.partitaStaggerMax,
+        semantic = settings.partitaSemanticLayout,
+        avoidOverlap = settings.partitaAvoidOverlap,
+    )
+    val render = remember(spec) {
+        cache.getOrBuild(spec) { buildPartitaRender(spec, measurer, density) }
+    } ?: return
+    val style = render.style
+    val top = render.top
+    val gaps = render.gaps
+    val widthDp = widthPx / density.density
 
     // 整行呼吸浮动（上游 `lyricContainerFloat`）：y 四段关键帧 + 极轻微缩放，按强度取幅度与周期。
     val float = remember(intensity) {
@@ -336,19 +459,20 @@ private fun PartitaLine(
                 keywordColoring = visuals.keywordColoringEnabled,
                 intensity = intensity,
                 showGuideLines = settings.partitaGuideLines,
-                poseScale = poseScale,
+                poseScale = render.poseScale,
+                measurer = measurer,
+                wordModels = render.wordModels[index],
             )
             cursor += blockHeight + PartitaLayout.CHUNK_PAD_Y_PX * 2 + gaps[index]
         }
     }
 }
 
-private class PartitaRender(
-    val layout: PartitaLayout.PartitaLineLayout,
-    val chunkWidths: List<Float>,
-    val style: TextStyle,
-    val fontSp: Float,
-)
+// 与流光同一条行容器动效（上游 `activeLineContainerMotion`，normal 档）。
+private val PartitaLineTransition: AnimatedContentTransitionScope<Int>.() -> ContentTransform = {
+    (fadeIn(tween(300)) + scaleIn(initialScale = 0.9f, animationSpec = tween(300))) togetherWith
+        (fadeOut(tween(300)) + scaleOut(targetScale = 1.1f, animationSpec = tween(300)))
+}
 
 /**
  * 一个块：容器负责位移/交错/入场，内部横向排词并画引导线。
@@ -373,31 +497,37 @@ private fun PartitaChunkView(
     intensity: AnimationIntensity,
     showGuideLines: Boolean,
     poseScale: Float,
+    measurer: TextMeasurer,
+    wordModels: List<ClassicWordModel>,
 ) {
-    val now = clock.value
     val firstWord = chunk.words.firstOrNull()?.word ?: return
     val chunkStartMs = firstWord.startMs - LyricStyleMath.GLOW_WORD_LOOKAHEAD_MS
     // 上游 `chunkEndTime = getGlowWordActiveEndTime(最后词, profile)`；normal 档就是词尾。
     val chunkEndMs = chunk.words.last().word.endMs
+    // 逐帧量（进场进度 / 偏移 / 缩放 / 淡入）都在 layout / layer 阶段读时钟：
+    // 旧实现读在组合阶段，每个块每帧重组一次，换行期间两行同时重组造成掉帧。
+    fun entryMixAt(now: Long): Float =
+        if (now >= chunkStartMs) LyricStyleMath.springProgress(now - chunkStartMs) else 0f
 
-    val settled = LyricStyleMath.springProgress(now - chunkStartMs)
-    val entered = now >= chunkStartMs
-    // 上游 `transition: { opacity: { duration: 0.1 } }`：进场后 100ms 淡到位。
-    val chunkAlpha = if (!entered) 0f else ((now - chunkStartMs) / 100f).coerceIn(0f, 1f)
-    val isPassed = now > chunkEndMs
-    val entryMix = if (entered) settled else 0f
-    val offsetX = chunk.offsetX + LyricStyleMath.lerp(chunk.entrySlidePx, 0f, entryMix)
-    val scale = LyricStyleMath.lerp(PartitaLayout.CHUNK_WAITING_SCALE, 1f, entryMix)
-    val left = (areaWidth - chunkWidth) / 2f + offsetX
+    fun alphaAt(now: Long): Float =
+        if (now < chunkStartMs) 0f else ((now - chunkStartMs) / 100f).coerceIn(0f, 1f)
 
     Box(
         modifier = Modifier
-            .offset { IntOffset(left.dp.roundToPx(), (chunkTop + chunk.offsetY).dp.roundToPx()) }
+            .offset {
+                val entryMix = entryMixAt(clock.value)
+                val left = (areaWidth - chunkWidth) / 2f + chunk.offsetX +
+                    LyricStyleMath.lerp(chunk.entrySlidePx, 0f, entryMix)
+                IntOffset(left.dp.roundToPx(), (chunkTop + chunk.offsetY).dp.roundToPx())
+            }
             .graphicsLayer {
+                val now = clock.value
+                val entryMix = entryMixAt(now)
+                val scale = LyricStyleMath.lerp(PartitaLayout.CHUNK_WAITING_SCALE, 1f, entryMix)
                 scaleX = scale
                 scaleY = scale
                 rotationZ = chunk.rotate
-                alpha = chunkAlpha
+                alpha = alphaAt(now)
             },
     ) {
         if (showGuideLines) {
@@ -405,15 +535,15 @@ private fun PartitaChunkView(
                 guideLeft = chunk.guideLeft,
                 chunkWidth = chunkWidth,
                 chunkHeight = chunkHeight,
-                active = entered && !isPassed,
-                passed = isPassed,
+                clock = clock,
+                chunkStartMs = chunkStartMs,
+                chunkEndMs = chunkEndMs,
                 activeColor = keywordColorOf(
                     chunk.words.joinToString(" ") { it.text },
                     wordColors,
                     accentColor,
                     keywordColoring,
                 ),
-                progress = entryMix,
             )
         }
 
@@ -422,12 +552,11 @@ private fun PartitaChunkView(
             // 上游 `items-center`：块内各词缩放不同，按中线对齐才不会一个浮一个沉。
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            chunk.words.forEach { partitaWord ->
+            chunk.words.forEachIndexed { wi, partitaWord ->
+                val wordModel = wordModels.getOrNull(wi) ?: return@forEachIndexed
                 ClassicWord(
-                    text = partitaWord.text,
                     word = partitaWord.word,
                     clock = clock,
-                    style = style,
                     baseX = 0f,
                     baseY = 0f,
                     pose = partitaWord.pose,
@@ -442,6 +571,7 @@ private fun PartitaChunkView(
                     rotationEnabled = true,
                     intensity = intensity,
                     poseScale = poseScale,
+                    model = wordModel,
                 )
             }
         }
@@ -459,17 +589,32 @@ private fun ChunkGuides(
     guideLeft: Boolean,
     chunkWidth: Float,
     chunkHeight: Float,
-    active: Boolean,
-    passed: Boolean,
+    clock: State<Long>,
+    chunkStartMs: Long,
+    chunkEndMs: Long,
     activeColor: Color,
-    progress: Float,
 ) {
+    // 阶段只在等待→进场→唱完三处切换：用 derivedStateOf 只在这几处重组，不再逐帧重组。
+    val phase by remember(chunkStartMs, chunkEndMs) {
+        derivedStateOf {
+            val now = clock.value
+            when {
+                now < chunkStartMs -> 0
+                now <= chunkEndMs -> 1
+                else -> 2
+            }
+        }
+    }
+    val active = phase == 1
+    val passed = phase == 2
     val color = when {
         active -> activeColor
         passed -> Color.White.copy(alpha = 0.22f)
         else -> Color.White.copy(alpha = 0.14f)
     }
-    val grow = progress.coerceIn(0f, 1f)
+    fun growAt(now: Long): Float =
+        (if (now >= chunkStartMs) LyricStyleMath.springProgress(now - chunkStartMs) else 0f)
+            .coerceIn(0f, 1f)
 
     // 上游 `left: -8px` / `right: -8px`：线宽 1px，所以右侧那条的左边在 `chunkWidth + 7`。
     val verticalX = if (guideLeft) -8f else chunkWidth + 7f
@@ -479,6 +624,7 @@ private fun ChunkGuides(
             .offset { IntOffset(verticalX.dp.roundToPx(), (chunkHeight - 16f).dp.roundToPx()) }
             .graphicsLayer {
                 // 上游 `transformOrigin: 'bottom'`：从底部长出来。
+                val grow = growAt(clock.value)
                 transformOrigin = TransformOrigin(0.5f, 1f)
                 scaleY = grow
                 alpha = grow
@@ -493,6 +639,7 @@ private fun ChunkGuides(
             Modifier
                 .offset { IntOffset((verticalX - 1.5f).dp.roundToPx(), (chunkHeight - 16f).dp.roundToPx()) }
                 .graphicsLayer {
+                    val grow = growAt(clock.value)
                     transformOrigin = TransformOrigin(0.5f, 1f)
                     scaleY = grow
                     alpha = grow
@@ -509,6 +656,7 @@ private fun ChunkGuides(
         Modifier
             .offset { IntOffset(horizontalX.dp.roundToPx(), (chunkHeight + 7f).dp.roundToPx()) }
             .graphicsLayer {
+                val grow = growAt(clock.value)
                 transformOrigin = TransformOrigin(if (guideLeft) 0f else 1f, 0.5f)
                 scaleX = grow
                 alpha = grow
@@ -521,6 +669,7 @@ private fun ChunkGuides(
             Modifier
                 .offset { IntOffset(horizontalX.dp.roundToPx(), (chunkHeight + 5.5f).dp.roundToPx()) }
                 .graphicsLayer {
+                    val grow = growAt(clock.value)
                     transformOrigin = TransformOrigin(if (guideLeft) 0f else 1f, 0.5f)
                     scaleX = grow
                     alpha = grow

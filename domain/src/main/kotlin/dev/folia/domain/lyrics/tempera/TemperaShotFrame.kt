@@ -49,9 +49,9 @@ object TemperaShotFrame {
         AnimationIntensity.NORMAL -> 1.0
     }
 
-    /** 镜头结束后滑出的交接用时（与下一个镜头的滑入重叠）。 */
+    /** 镜头结束后滑出的交接用时（与下一个镜头的滑入重叠）。上限收紧到 0.85s，缩短两镜头同时绘制的重叠窗口。 */
     fun resolveShotHandoff(shot: TemperaShot): Double =
-        TemperaMotion.resolveShotPacedDuration(shot.endTime - shot.startTime, 0.3, 0.4, 1.1)
+        TemperaMotion.resolveShotPacedDuration(shot.endTime - shot.startTime, 0.3, 0.4, 0.85)
 
     fun resolveShotExit(shot: TemperaShot, time: Double): Double =
         TemperaEasing.clamp01((time - shot.endTime) / resolveShotHandoff(shot))

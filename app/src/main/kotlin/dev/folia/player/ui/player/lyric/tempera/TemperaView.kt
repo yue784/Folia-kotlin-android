@@ -3,6 +3,7 @@ package dev.folia.player.ui.player.lyric.tempera
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Typeface
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.lyrics.tempera.TemperaCreditsMetadata
 import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.domain.lyrics.tempera.TemperaMeasure
@@ -52,6 +53,10 @@ class TemperaView(context: Context) : GlTextureView(context) {
     @Volatile
     var playing: Boolean = false
 
+    /** 统一音频时钟：有值时逐帧直接读连续播放位置；为 null 时退回快照锚定外推。 */
+    @Volatile
+    var audioClock: AudioClock? = null
+
     /** 歌曲级输入；null 时只画透明底。 */
     @Volatile
     var prepared: TemperaPrepared? = null
@@ -91,6 +96,8 @@ class TemperaView(context: Context) : GlTextureView(context) {
     fun update(positionMs: Long, playing: Boolean) {
         this.positionMs = positionMs
         this.playing = playing
+        setAnimating(playing)
+        invalidateFrame()
     }
 
     override fun onDetachedFromWindow() {

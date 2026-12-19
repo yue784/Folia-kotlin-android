@@ -121,7 +121,6 @@ internal fun CappellaLyrics(
         return
     }
     val lines = lyrics.lines
-    val index by remember(lines) { derivedStateOf { findLineIndex(lines, clock.value) } }
     if (widthPx <= 0 || heightPx <= 0) return
 
     val density = LocalDensity.current
@@ -185,35 +184,69 @@ internal fun CappellaLyrics(
         TextStyle(fontFamily = fontFamily, fontSize = font.sp, lineHeight = (font * 1.45f).sp)
     }
 
-    // 候选消息：标题恒在；emo 在激活时刻后出现；歌词行过行首后出现。
-    // derivedStateOf 只在候选集合变化时通知重组（每帧的 clock 读取不会触发整列表重组）。
-    val candidateIndices by remember(rows) {
+    // 消息流状态：当前行下标 + 表情出现 / 激活位图。
+    // derivedStateOf 每帧算（无分配），但结果只在换行或表情出现/激活/结束时变化，父列表不会逐帧重组。
+    val flow by remember(rows, lines) {
         derivedStateOf {
             val now = clock.value
-            val lineIndex = findLineIndex(lines, now)
-            rows.mapIndexedNotNull { i, row ->
-                val visible = when (row.kind) {
-                    CappellaKind.TITLE -> true
-                    CappellaKind.EMO -> now >= row.activationStartMs
-                    CappellaKind.LYRIC -> row.lineIndex <= lineIndex
+            var appeared = 0L
+            var active = 0L
+            var mul = 1L
+            for (row in rows) {
+                if (row.kind == CappellaKind.EMO) {
+                    if (now >= row.activationStartMs) appeared = appeared or mul
+                    if (now >= row.activationStartMs && now < row.activationEndMs) active = active or mul
+                    mul = mul shl 1
                 }
-                if (visible) i else null
             }
+            CappellaFlow(findLineIndex(lines, now), appeared, active)
+        }
+    }
+    val index = flow.lineIndex
+    val emoOrdinalOfRow = remember(rows) {
+        val out = IntArray(rows.size) { -1 }
+        var n = 0
+        for (i in rows.indices) if (rows[i].kind == CappellaKind.EMO) out[i] = n++
+        out
+    }
+
+    // 候选消息：标题恒在；emo 在激活时刻后出现；歌词行过行首后出现。
+    val candidateIndices = remember(rows, flow.lineIndex, flow.emoAppearedKey) {
+        rows.mapIndexedNotNull { i, row ->
+            val visible = when (row.kind) {
+                CappellaKind.TITLE -> true
+                CappellaKind.EMO -> ((flow.emoAppearedKey ushr emoOrdinalOfRow[i]) and 1L) != 0L
+                CappellaKind.LYRIC -> row.lineIndex <= flow.lineIndex
+            }
+            if (visible) i else null
         }
     }
 
     // 可见窗口：从最新一条往回累加估算高度，至少留 2 条（矮横屏 1 条）、最多 20 条。
+    // 只依赖换行 / 表情状态变化时重算，不再在组合阶段读时钟。
+    // 高度测量缓存：换行时只有新旧活动行状态改变，其余行文本与测量参数都没变，
+    // 旧实现每次换行把候选行全部重新 measure，首帧负担压在过渡那一帧上。
+    val heightCache = remember(rows, baseFont, maxTextWidth, motion, density, fontFamily) {
+        HashMap<Long, Float>()
+    }
     val minVisible = if (viewport.shortLandscape) 1 else 2
-    val visible = remember(candidateIndices, heightDp, baseFont, maxTextWidth, rows, motion, minVisible) {
-        val now = clock.value
-        val lineIndex = index
+    val visible = remember(
+        candidateIndices, heightDp, baseFont, maxTextWidth, rows, motion, minVisible,
+        flow.lineIndex, flow.emoActiveKey, heightCache,
+    ) {
+        val lineIndex = flow.lineIndex
         val usable = heightDp
         val picked = ArrayDeque<Int>()
         var acc = 0f
         for (i in candidateIndices.asReversed()) {
             val row = rows[i]
-            val active = isCappellaRowActive(row, now, lineIndex)
-            val h = estimateCappellaHeight(
+            val active = when (row.kind) {
+                CappellaKind.TITLE -> false
+                CappellaKind.LYRIC -> row.lineIndex == lineIndex
+                CappellaKind.EMO -> ((flow.emoActiveKey ushr emoOrdinalOfRow[i]) and 1L) != 0L
+            }
+            val cacheKey = (i.toLong() shl 1) or (if (active) 1L else 0L)
+            val h = heightCache[cacheKey] ?: estimateCappellaHeight(
                 row = row,
                 isActive = active,
                 motion = motion,
@@ -227,7 +260,7 @@ internal fun CappellaLyrics(
                 ),
                 maxTextWidth = maxTextWidth,
                 density = density.density,
-            )
+            ).also { heightCache[cacheKey] = it }
             if (acc + h > usable && picked.size >= minVisible) break
             acc += h
             picked.addFirst(i)
@@ -250,6 +283,9 @@ internal fun CappellaLyrics(
         ) {
             visible.forEach { i ->
                 val row = rows.getOrNull(i) ?: return@forEach
+                // 可见窗口在换行时会从头裁掉一条、尾部追加一条；没有 key 会按下标复用
+                // 节点，把整列气泡的 row 参数整体错位替换，导致所有行重组/重排。
+                androidx.compose.runtime.key(i) {
                 if (row.kind == CappellaKind.EMO) {
                     CappellaEmoRow(
                         row = row,
@@ -272,12 +308,31 @@ internal fun CappellaLyrics(
                         renderContext = renderContext,
                     )
                 }
+                }
             }
         }
     }
 }
 
 private enum class CappellaKind { TITLE, LYRIC, EMO }
+
+/** 消息流只随这三样变化：当前行、哪些表情已出现、哪些表情正在激活窗口内。 */
+private data class CappellaFlow(
+    val lineIndex: Int,
+    val emoAppearedKey: Long,
+    val emoActiveKey: Long,
+)
+
+private data class CappellaBubblePhase(
+    val isActive: Boolean,
+    val isPassed: Boolean,
+    val showTimestamp: Boolean,
+)
+
+private data class CappellaEmoPhase(
+    val isActive: Boolean,
+    val isPassed: Boolean,
+)
 
 private enum class CappellaSide { LEFT, RIGHT }
 
@@ -561,9 +616,22 @@ private fun CappellaBubbleRow(
     motion: CappellaMotion,
     renderContext: CappellaRenderContext,
 ) {
-    val now = clock.value
-    val isActive = isCappellaRowActive(row, now, currentLineIndex)
-    val isPassed = isCappellaRowPassed(row, now, currentLineIndex)
+    // 激活 / 唱过 / 显示时间都只在行切换等阈值处变化：放在 derivedStateOf 里，
+    // 时钟每帧推进不会让整条气泡重组（旧实现在组合阶段读 now，所有可见行逐帧重组）。
+    val phase by remember(row, currentLineIndex) {
+        derivedStateOf {
+            val now = clock.value
+            val active = isCappellaRowActive(row, now, currentLineIndex)
+            val passed = isCappellaRowPassed(row, now, currentLineIndex)
+            CappellaBubblePhase(
+                isActive = active,
+                isPassed = passed,
+                showTimestamp = row.kind != CappellaKind.TITLE && (passed || now >= row.endMs),
+            )
+        }
+    }
+    val isActive = phase.isActive
+    val isPassed = phase.isPassed
     val isRight = row.side == CappellaSide.RIGHT
     val isTitle = row.kind == CappellaKind.TITLE
     val fontSize = when {
@@ -574,6 +642,7 @@ private fun CappellaBubbleRow(
     val padX = if (isActive) motion.activePaddingX else motion.inactivePaddingX
     val padY = if (isActive) motion.activePaddingY else motion.inactivePaddingY
     val minHeight = if (isActive) motion.activeMinHeight else motion.inactiveMinHeight
+    val localDensity = LocalDensity.current
 
     // `getBubbleColors`（`cappellaMessageLayout.ts`）
     val tone = (row.avatarIndex % 9) / 8f
@@ -597,22 +666,8 @@ private fun CappellaBubbleRow(
         RoundedCornerShape(24.dp, 24.dp, 24.dp, 6.dp)
     }
 
-    // 进场：源码 `initial={{opacity:0, y:rowEnterY, scale:rowEnterScale}}`，ease-out，
-    // 从行首开始算，这样任意一帧都能直接由时间求值。
-    val enter = if (isTitle) 1f else (((now - row.startMs) / motion.rowEnterDurationMs.toFloat())).coerceIn(0f, 1f)
-    val enterEase = 1f - (1f - enter) * (1f - enter)
-    val rowAlpha = if (isTitle) 1f else enterEase
-    val rowOffset = if (isTitle) 0f else motion.rowEnterY * (1f - enterEase)
-    val rowScale = if (isTitle) 1f else 1f + (motion.rowEnterScale - 1f) * (1f - enterEase)
-
+    // 进场（opacity / y / scale）逐帧变化，但只写图层属性：在 graphicsLayer 里读时钟。
     // 气泡本体的 scale：active 1.12 / passed 0.92 / 其它 1。
-    val bubbleTarget = when {
-        isActive -> motion.activeScale
-        isPassed -> motion.passedScale
-        else -> 1f
-    }
-    val bubbleScale = 1f + (bubbleTarget - 1f) * enterEase
-    val bubbleAlpha = if (isPassed) motion.passedOpacity else 1f
     // scale 以底边为原点向上溢出，用 paddingTop 把这部分补回去，避免压住上一条。
     val scaleOverflow = if (isActive && motion.activeScale > 1f) {
         (max(minHeight, fontSize * 1.45f + padY * 2f) * (motion.activeScale - 1f)).toInt().toFloat()
@@ -622,22 +677,28 @@ private fun CappellaBubbleRow(
 
     val line = row.line
     val revealPlan = remember(line) { line?.let { cappellaRevealPlan(it) } }
-    val visibleText: AnnotatedString = if (isActive && revealPlan != null) {
-        cappellaRevealText(revealPlan, now, textColor)
-    } else {
-        AnnotatedString(row.text)
-    }
     val timestamp = if (isTitle) null else formatCappellaTime(row.endMs)
-    val showTimestamp = !isTitle && (isPassed || now >= row.endMs)
+    val showTimestamp = phase.showTimestamp
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
-                alpha = rowAlpha
-                translationY = rowOffset.dp.toPx()
-                scaleX = rowScale
-                scaleY = rowScale
+                if (isTitle) {
+                    alpha = 1f
+                    translationY = 0f
+                    scaleX = 1f
+                    scaleY = 1f
+                } else {
+                    val enter = (((clock.value - row.startMs) / motion.rowEnterDurationMs.toFloat()))
+                        .coerceIn(0f, 1f)
+                    val ease = 1f - (1f - enter) * (1f - enter)
+                    alpha = ease
+                    translationY = motion.rowEnterY * (1f - ease) * localDensity.density
+                    val s = 1f + (motion.rowEnterScale - 1f) * (1f - ease)
+                    scaleX = s
+                    scaleY = s
+                }
             },
         horizontalArrangement = if (isRight) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Bottom,
@@ -650,10 +711,23 @@ private fun CappellaBubbleRow(
             modifier = Modifier
                 .padding(top = scaleOverflow.dp)
                 .graphicsLayer {
+                    val enter = if (isTitle) {
+                        1f
+                    } else {
+                        (((clock.value - row.startMs) / motion.rowEnterDurationMs.toFloat()))
+                            .coerceIn(0f, 1f)
+                    }
+                    val ease = 1f - (1f - enter) * (1f - enter)
+                    val target = when {
+                        isActive -> motion.activeScale
+                        isPassed -> motion.passedScale
+                        else -> 1f
+                    }
+                    val scale = 1f + (target - 1f) * ease
                     transformOrigin = TransformOrigin(if (isRight) 1f else 0f, 1f)
-                    scaleX = bubbleScale
-                    scaleY = bubbleScale
-                    alpha = bubbleAlpha
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = if (isPassed) motion.passedOpacity else 1f
                 },
         ) {
             CappellaBubbleBody(
@@ -674,14 +748,27 @@ private fun CappellaBubbleRow(
                 fontFamily = fontFamily,
                 textAlign = if (isRight) TextAlign.End else TextAlign.Start,
             ) {
-                Text(
-                    text = visibleText,
-                    color = textColor,
-                    fontSize = fontSize.sp,
-                    lineHeight = (fontSize * 1.45f).sp,
-                    fontFamily = fontFamily,
-                    textAlign = if (isRight) TextAlign.End else TextAlign.Start,
-                )
+                if (isActive && revealPlan != null) {
+                    // 只有正在唱的这一条需要随卡拉OK 进度更新文本；时钟读取收进叶子节点，
+                    // 逐帧重组只影响这一个 Text，不会让整条气泡（阴影/边框/头像/图层）跟着重组。
+                    CappellaActiveText(
+                        plan = revealPlan,
+                        clock = clock,
+                        textColor = textColor,
+                        fontSize = fontSize,
+                        fontFamily = fontFamily,
+                        textAlign = if (isRight) TextAlign.End else TextAlign.Start,
+                    )
+                } else {
+                    Text(
+                        text = row.text,
+                        color = textColor,
+                        fontSize = fontSize.sp,
+                        lineHeight = (fontSize * 1.45f).sp,
+                        fontFamily = fontFamily,
+                        textAlign = if (isRight) TextAlign.End else TextAlign.Start,
+                    )
+                }
             }
         }
         if (isRight) {
@@ -700,17 +787,19 @@ private fun CappellaEmoRow(
     motion: CappellaMotion,
     renderContext: CappellaRenderContext,
 ) {
-    val now = clock.value
+    val phase by remember(row) {
+        derivedStateOf {
+            val now = clock.value
+            CappellaEmoPhase(
+                isActive = now >= row.activationStartMs && now < row.activationEndMs,
+                isPassed = now >= row.activationEndMs,
+            )
+        }
+    }
     val isRight = row.side == CappellaSide.RIGHT
-    val isActive = now >= row.activationStartMs && now < row.activationEndMs
-    val isPassed = now >= row.activationEndMs
-
-    val enter = (((now - row.activationStartMs) / motion.rowEnterDurationMs.toFloat())).coerceIn(0f, 1f)
-    val enterEase = 1f - (1f - enter) * (1f - enter)
-    val rowAlpha = enterEase
-    val rowOffset = motion.rowEnterY * (1f - enterEase)
-    val rowScale = 1f + (motion.rowEnterScale - 1f) * (1f - enterEase)
-    val imageEnterScale = motion.emoEnterScale + (1f - motion.emoEnterScale) * enterEase
+    val isActive = phase.isActive
+    val isPassed = phase.isPassed
+    val localDensity = LocalDensity.current
 
     val targetSize = if (isActive) motion.emoActiveSize else motion.emoInactiveSize
     val animatedSize by animateDpAsState(
@@ -726,7 +815,6 @@ private fun CappellaEmoRow(
         isPassed -> motion.passedScale
         else -> 1f
     }
-    val innerScale = 1f + (scaleTarget - 1f) * enterEase
     val innerAlpha = if (isPassed) motion.passedOpacity else 1f
     val scaleOverflow = if (isActive && motion.activeScale > 1f) {
         (targetSize * (motion.activeScale - 1f)).toInt().toFloat()
@@ -737,11 +825,7 @@ private fun CappellaEmoRow(
     val poolImage = renderContext.emoPool.getOrNull(row.emoPoolIndex)
     val emoRef = remember(poolImage) { poolImage?.let { cappellaEmoRef(it) } }
     val emoBitmap = rememberCappellaImage(emoRef, 512)
-    // CSS `cappella-emo-wiggle 1.9s ease-in-out infinite`：-1.6° → +1.6° → -1.6°。
-    val wigglePhase = ((now % 1900L).toFloat() / 1900f) * 2f * Math.PI.toFloat()
-    val wiggleAngle = -1.6f * cos(wigglePhase)
-
-    val timestampVisible = now >= row.activationEndMs
+    val timestampVisible = isPassed
     val timestamp = formatCappellaTime(row.endMs)
 
     Row(
@@ -749,10 +833,14 @@ private fun CappellaEmoRow(
             .fillMaxWidth()
             .padding(top = 48.dp)
             .graphicsLayer {
-                alpha = rowAlpha
-                translationY = rowOffset.dp.toPx()
-                scaleX = rowScale
-                scaleY = rowScale
+                val enter = (((clock.value - row.activationStartMs) / motion.rowEnterDurationMs.toFloat()))
+                    .coerceIn(0f, 1f)
+                val ease = 1f - (1f - enter) * (1f - enter)
+                alpha = ease
+                translationY = motion.rowEnterY * (1f - ease) * localDensity.density
+                val s = 1f + (motion.rowEnterScale - 1f) * (1f - ease)
+                scaleX = s
+                scaleY = s
             },
         horizontalArrangement = if (isRight) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Bottom,
@@ -765,9 +853,13 @@ private fun CappellaEmoRow(
             modifier = Modifier
                 .padding(top = scaleOverflow.dp)
                 .graphicsLayer {
+                    val enter = (((clock.value - row.activationStartMs) / motion.rowEnterDurationMs.toFloat()))
+                        .coerceIn(0f, 1f)
+                    val ease = 1f - (1f - enter) * (1f - enter)
+                    val scale = 1f + (scaleTarget - 1f) * ease
                     transformOrigin = TransformOrigin(if (isRight) 1f else 0f, 1f)
-                    scaleX = innerScale
-                    scaleY = innerScale
+                    scaleX = scale
+                    scaleY = scale
                     alpha = innerAlpha
                 },
         ) {
@@ -782,9 +874,16 @@ private fun CappellaEmoRow(
                     modifier = Modifier
                         .matchParentSize()
                         .graphicsLayer {
-                            scaleX = imageEnterScale
-                            scaleY = imageEnterScale
-                            rotationZ = wiggleAngle
+                            val now = clock.value
+                            val enter = (((now - row.activationStartMs) / motion.rowEnterDurationMs.toFloat()))
+                                .coerceIn(0f, 1f)
+                            val ease = 1f - (1f - enter) * (1f - enter)
+                            val imageScale = motion.emoEnterScale + (1f - motion.emoEnterScale) * ease
+                            // CSS `cappella-emo-wiggle 1.9s ease-in-out infinite`：-1.6° → +1.6° → -1.6°。
+                            val wigglePhase = ((now % 1900L).toFloat() / 1900f) * 2f * Math.PI.toFloat()
+                            scaleX = imageScale
+                            scaleY = imageScale
+                            rotationZ = -1.6f * cos(wigglePhase)
                         },
                 ) {
                     val bitmap = emoBitmap
@@ -862,6 +961,32 @@ private fun CappellaEmoBody(
  * 时间戳在源码里是气泡的绝对定位子元素：`bottom: 4`，横向 `calc(100% + 8px)`，
  * 也就是贴在气泡朝外那一侧的底角。用自定义 Layout 贴着气泡外侧摆放。
  */
+/**
+ * 活动气泡的逐字揭示文本：时钟只在这个叶子节点内读取，构造好的 AnnotatedString 变化时
+ * 仅重组/重排本 Text，父级气泡不参与逐帧重组。
+ */
+@Composable
+private fun CappellaActiveText(
+    plan: CappellaRevealPlan,
+    clock: State<Long>,
+    textColor: Color,
+    fontSize: Float,
+    fontFamily: FontFamily,
+    textAlign: TextAlign,
+) {
+    val text by remember(plan, clock, textColor) {
+        derivedStateOf { cappellaRevealText(plan, clock.value, textColor) }
+    }
+    Text(
+        text = text,
+        color = textColor,
+        fontSize = fontSize.sp,
+        lineHeight = (fontSize * 1.45f).sp,
+        fontFamily = fontFamily,
+        textAlign = textAlign,
+    )
+}
+
 @Composable
 private fun CappellaBubbleBody(
     isRight: Boolean,

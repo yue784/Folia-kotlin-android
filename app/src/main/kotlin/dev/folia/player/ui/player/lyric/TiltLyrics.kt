@@ -1,6 +1,8 @@
 package dev.folia.player.ui.player.lyric
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -21,11 +24,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -39,6 +44,7 @@ import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.TiltColorScheme
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -73,10 +79,37 @@ internal fun TiltLyrics(
     }
     val lines = lyrics.lines
     val index by remember(lines) { derivedStateOf { findLineIndex(lines, clock.value) } }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val measurer = rememberTextMeasurer(cacheSize = 64)
+    val modelCache = remember { TiltLineModelCache() }
+    val fontScale = visuals.fontScale
+    val splitProbability = settings.tiltSplitProbability
+    val tiltStyleProbability = settings.tiltStyleProbability
+    fun specFor(target: ParsedLyricLine) = TiltLineSpec(
+        line = target,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        fontScale = fontScale,
+        splitProbability = splitProbability,
+        tiltStyleProbability = tiltStyleProbability,
+        fontFamily = fontFamily,
+    )
+    // 下一行预热：分段切词与逐段量宽在换行首帧同步做会拖慢过渡，提前在空闲时算好。
+    LaunchedEffect(
+        index, lines, widthPx, heightPx, fontScale, splitProbability, tiltStyleProbability,
+        fontFamily, modelCache, measurer,
+    ) {
+        val next = lines.getOrNull(index + 1) ?: return@LaunchedEffect
+        delay(520)
+        val spec = specFor(next)
+        if (modelCache.peek(spec) == null) {
+            modelCache.getOrBuild(spec) { buildTiltLineModel(spec, measurer, density) }
+        }
+    }
 
     AnimatedContent(
         targetState = index,
-        transitionSpec = { fadeIn(tween(450)) togetherWith fadeOut(tween(450)) },
+        transitionSpec = TiltLineTransition,
         label = "tiltLine",
         modifier = Modifier.fillMaxSize(),
     ) { shownIndex ->
@@ -93,9 +126,16 @@ internal fun TiltLyrics(
                 settings = settings,
                 colors = colors,
                 fontFamily = fontFamily,
+                cache = modelCache,
+                measurer = measurer,
+                density = density,
             )
         }
     }
+}
+
+private val TiltLineTransition: AnimatedContentTransitionScope<Int>.() -> ContentTransform = {
+    fadeIn(tween(450)) togetherWith fadeOut(tween(450))
 }
 
 private data class TiltSegment(
@@ -120,70 +160,89 @@ private data class SegmentTiming(
 
 private val TILT_EASE = CubicBezierEasing(0.25f, 0.46f, 0.45f, 0.94f)
 
-@Composable
-private fun TiltLineBlock(
-    line: ParsedLyricLine,
-    clock: State<Long>,
-    widthPx: Int,
-    heightPx: Int,
-    visuals: MonetVisuals,
-    settings: LyricStyleSettings,
-    colors: FoliaColors,
-    fontFamily: FontFamily,
-) {
-    if (widthPx <= 0 || heightPx <= 0) return
-    val measurer = rememberTextMeasurer(cacheSize = 24)
+private data class TiltLineSpec(
+    val line: ParsedLyricLine,
+    val widthPx: Int,
+    val heightPx: Int,
+    val fontScale: Float,
+    val splitProbability: Float,
+    val tiltStyleProbability: Float,
+    val fontFamily: FontFamily,
+)
+
+private class TiltLineModel(
+    val layout: TiltLayout,
+    val finalSp: Float,
+    val normalStyle: TextStyle,
+    val tiltStyle: TextStyle,
+    val timings: List<SegmentTiming>,
+)
+
+private class TiltLineModelCache {
+    private val entries = object : LinkedHashMap<TiltLineSpec, TiltLineModel>(6, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TiltLineSpec, TiltLineModel>?): Boolean =
+            size > 6
+    }
+
+    fun peek(spec: TiltLineSpec): TiltLineModel? = entries[spec]
+
+    fun getOrBuild(spec: TiltLineSpec, build: () -> TiltLineModel?): TiltLineModel? {
+        entries[spec]?.let { return it }
+        val model = build() ?: return null
+        entries[spec] = model
+        return model
+    }
+}
+
+private fun buildTiltLineModel(
+    spec: TiltLineSpec,
+    measurer: TextMeasurer,
+    density: Density,
+): TiltLineModel? {
+    val line = spec.line
+    val widthDp = spec.widthPx / density.density
+    val heightDp = spec.heightPx / density.density
+    if (widthDp <= 0f || heightDp <= 0f) return null
+    val viewport = LyricViewport(widthDp, heightDp)
     val seedSeconds = line.startMs / 1000.0
 
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val widthDp = widthPx / density.density
-    val heightDp = heightPx / density.density
-    val viewport = LyricViewport(widthDp, heightDp)
     // 上游 clamp(3.125rem, 6.875vw, 5.625rem)；CSS px 与 dp 同量级，这里用 dp/sp。
     // 竖屏按列宽收下限（与流光同一口径），否则 345dp 列里 50sp 的段会被迫拆成三四行；
     // 横屏宽度富余，下限不缩，改由下面的高度预算约束最终字号。
-    val normalBaseSp = remember(widthDp, visuals.fontScale, viewport.portraitCompact) {
-        val compact = viewport.portraitCompact
-        val minSp = 3.125f * 16f * visuals.fontScale * compact
-        val vw = widthDp * 0.06875f * visuals.fontScale
-        val cap = 5.625f * 16f * visuals.fontScale
-        vw.coerceIn(minSp, cap)
-    }
-    val normalStyle = remember(normalBaseSp, fontFamily) {
-        TextStyle(
-            fontFamily = fontFamily,
-            fontSize = normalBaseSp.sp,
-            lineHeight = (normalBaseSp * 1.35f).sp,
-            fontWeight = FontWeight.Normal,
-            letterSpacing = 0.08.em,
-        )
-    }
-    val tiltStyle = remember(normalBaseSp, fontFamily) {
-        TextStyle(
-            fontFamily = fontFamily,
-            fontSize = normalBaseSp.sp,
-            lineHeight = (normalBaseSp * 1.25f).sp,
-            fontWeight = FontWeight.Light,
-            fontStyle = FontStyle.Italic,
-            letterSpacing = 0.15.em,
-        )
-    }
+    val compact = viewport.portraitCompact
+    val minSp = 3.125f * 16f * spec.fontScale * compact
+    val vw = widthDp * 0.06875f * spec.fontScale
+    val cap = 5.625f * 16f * spec.fontScale
+    val normalBaseSp = vw.coerceIn(minSp, cap)
+    val normalStyle = TextStyle(
+        fontFamily = spec.fontFamily,
+        fontSize = normalBaseSp.sp,
+        lineHeight = (normalBaseSp * 1.35f).sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = 0.08.em,
+    )
+    val tiltStyle = TextStyle(
+        fontFamily = spec.fontFamily,
+        fontSize = normalBaseSp.sp,
+        lineHeight = (normalBaseSp * 1.25f).sp,
+        fontWeight = FontWeight.Light,
+        fontStyle = FontStyle.Italic,
+        letterSpacing = 0.15.em,
+    )
 
-    val layout = remember(line.text, line.startMs, settings, normalBaseSp, widthPx, fontFamily) {
-        buildTiltLayout(
-            fullText = line.text,
-            seedSeconds = seedSeconds,
-            splitProbability = settings.tiltSplitProbability,
-            tiltStyleProbability = settings.tiltStyleProbability,
-            widthPx = widthPx,
-            basePx = normalBaseSp,
-            measure = { text, style ->
-                measurer.measure(text, style, maxLines = 1, softWrap = false).size.width.toFloat()
-            },
-            normalStyle = normalStyle,
-            tiltStyle = tiltStyle,
-        )
-    }
+    val layout = buildTiltLayout(
+        fullText = line.text,
+        seedSeconds = seedSeconds,
+        splitProbability = spec.splitProbability,
+        tiltStyleProbability = spec.tiltStyleProbability,
+        widthPx = spec.widthPx,
+        basePx = normalBaseSp,
+        measure = { text, style ->
+            measurer.measure(text, style, maxLines = 1, softWrap = false).size.width.toFloat()
+        },
+        normalStyle = normalStyle,
+        tiltStyle = tiltStyle,
+    )
 
     // 垂直预算：普通段行高 1.35em，斜体段行高 1.25em 且字符上下错开 ±fontPx/6（多占 1/3 em），
     // 末段短句还会放大 1.18。按段累加「每 1sp 字号需要多少 sp 高度」，比旧的「段数 × 1.55」
@@ -196,7 +255,43 @@ private fun TiltLineBlock(
     val heightCapSp = heightDp / heightPerSp
     val finalSp = min(layout.fontPx, heightCapSp).coerceAtLeast(MIN_TILT_FONT_SP)
 
-    val timings = remember(line, layout) { buildSegmentData(line, layout.segments) }
+    val timings = buildSegmentData(line, layout.segments)
+    return TiltLineModel(layout, finalSp, normalStyle, tiltStyle, timings)
+}
+
+@Composable
+private fun TiltLineBlock(
+    line: ParsedLyricLine,
+    clock: State<Long>,
+    widthPx: Int,
+    heightPx: Int,
+    visuals: MonetVisuals,
+    settings: LyricStyleSettings,
+    colors: FoliaColors,
+    fontFamily: FontFamily,
+    cache: TiltLineModelCache,
+    measurer: TextMeasurer,
+    density: Density,
+) {
+    if (widthPx <= 0 || heightPx <= 0) return
+    val spec = TiltLineSpec(
+        line = line,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        fontScale = visuals.fontScale,
+        splitProbability = settings.tiltSplitProbability,
+        tiltStyleProbability = settings.tiltStyleProbability,
+        fontFamily = fontFamily,
+    )
+    val model = remember(spec) {
+        cache.getOrBuild(spec) { buildTiltLineModel(spec, measurer, density) }
+    } ?: return
+    val layout = model.layout
+    val timings = model.timings
+    val finalSp = model.finalSp
+    val normalStyle = model.normalStyle
+    val tiltStyle = model.tiltStyle
+
     val (normalColor, tiltColor) = remember(settings.tiltColorScheme, colors) {
         when (settings.tiltColorScheme) {
             TiltColorScheme.DEFAULT -> colors.primary to colors.accent

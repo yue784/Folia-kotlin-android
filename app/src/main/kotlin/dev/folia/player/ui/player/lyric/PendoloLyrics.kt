@@ -168,6 +168,11 @@ internal fun PendoloLyrics(
     // 秒轮与摆轮状态跨帧保留。
     val motion = remember(lines) { PendoloSim() }
     val lastMs = remember(lines) { longArrayOf(0L) }
+    // 可见句子的排版结果缓存（句下标 + 是否焦点 + 折行宽度）：每帧十几句文字全部重走
+    // TextMeasurer 的 key 计算/约束比较太浪费，命中后直接 drawText。
+    val layoutCache = remember(lines, availableTextWidth, focalStyle, otherStyle, densityScale, measurer) {
+        HashMap<Long, androidx.compose.ui.text.TextLayoutResult>(64)
+    }
 
     Canvas(modifier = Modifier.fillMaxSize()) {
         val now = clock.value
@@ -269,6 +274,10 @@ internal fun PendoloLyrics(
             val textWidth = availableTextWidth / scale
             val color = if (isFocal) colors.primary else colors.primary.copy(alpha = 0.75f)
 
+            val maxWidthPx = (textWidth * densityScale).toInt()
+            val layoutKey = (i.toLong() shl 34) or
+                ((maxWidthPx.toLong() and 0x1FFFFFFFL) shl 1) or
+                (if (isFocal) 1L else 0L)
             drawPendoloLine(
                 measurer = measurer,
                 style = style,
@@ -278,8 +287,10 @@ internal fun PendoloLyrics(
                 rotate = angleRad * 180f / PI.toFloat() * 0.35f,
                 alpha = alpha,
                 color = color,
-                maxWidthPx = (textWidth * densityScale).toInt(),
+                maxWidthPx = maxWidthPx,
                 scale = scale,
+                layoutCache = layoutCache,
+                layoutKey = layoutKey,
             )
         }
         }
@@ -307,14 +318,19 @@ private fun DrawScope.drawPendoloLine(
     color: Color,
     maxWidthPx: Int,
     scale: Float,
+    layoutCache: HashMap<Long, androidx.compose.ui.text.TextLayoutResult>,
+    layoutKey: Long,
 ) {
-    val layout = measurer.measure(
+    val layout = layoutCache[layoutKey] ?: measurer.measure(
         text = text,
         style = style,
         maxLines = 4,
         softWrap = true,
         constraints = Constraints(maxWidth = maxWidthPx.coerceAtLeast(1)),
-    )
+    ).also {
+        if (layoutCache.size > 192) layoutCache.clear()
+        layoutCache[layoutKey] = it
+    }
     val h = layout.size.height.toFloat()
     withTransform({
         translate(anchorX, anchorY)

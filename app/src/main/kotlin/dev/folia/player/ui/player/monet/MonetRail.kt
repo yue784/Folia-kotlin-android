@@ -252,7 +252,11 @@ private class SpringTrack(initial: Float, stiffness: Float, damping: Float, mass
 }
 
 private class MonetLineAnim(initial: MeasuredLine, nowNs: Long) {
-    var layout: MeasuredLine = initial
+    // 换行时这里会把既有行对象原地更新成新布局（active / passed / 新词表）。
+    // 必须是快照状态：`MonetRailLine` 在组合期按 `anim.layout` 取状态、token 来绘制，
+    // 如果只是普通字段，行参数稳定后子组合会被跳过，Canvas 一直用旧布局画——活动行
+    // 只剩图层缩放变大，逐字高亮 / 着色却“消失”（r3 把 frameTick 改为 State 后暴露）。
+    var layout: MeasuredLine by mutableStateOf(initial)
     val key: String = initial.key
 
     val y: SpringTrack
@@ -510,14 +514,27 @@ internal fun MonetRail(
 
         val inactiveScale = MonetLyricsMath.resolveInactiveScale(inactiveFontPx, lyricFontPx)
 
+        // 行测量缓存：换行时 `entries` 整体重建，但只有旧活动行 / 新活动行 / 新进窗口行
+        // 的状态真的变了，其余行的文本宽度、折行、token 颜色完全相同。旧实现每次换行
+        // 把窗口内 7 行全部重新 measureText + 折行，首帧负担直接压在过渡那一帧上。
+        val measureCache = remember(
+            lyricPaint, firstTranslationPaint, translationPaint, secondaryTranslationPaint,
+            lyricFontPx, translationFontPx, lyricFontWeight, translationFontWeight,
+            secondaryTranslationFontWeight, measureWidthDp, contentWidthDp, densityValue,
+            subtitleMode, wordMatchers, inactiveScale, alignEnd,
+        ) {
+            HashMap<String, MeasuredLine>()
+        }
+
         // ---- 逐行测量 + 定位 ----
         val positioned: List<MeasuredLine> = remember(
             entries, railWidthDp, railHeightDp, lyricFontPx, translationFontPx,
             lyricFontWeight, translationFontWeight, secondaryTranslationFontWeight,
-            subtitleMode, wordMatchers, glowBufferDp, alignEnd, contentWidthDp,
+            subtitleMode, wordMatchers, glowBufferDp, alignEnd, contentWidthDp, measureCache,
         ) {
             val measured = entries.map { entry ->
-                measureLine(
+                val cacheKey = "${entry.key}|${entry.status}|${entry.offset}"
+                measureCache[cacheKey] ?: measureLine(
                     entry = entry,
                     lyricPaint = lyricPaint,
                     firstTranslationPaint = firstTranslationPaint,
@@ -537,7 +554,7 @@ internal fun MonetRail(
                     inactiveScale = inactiveScale,
                     alignEnd = alignEnd,
                     contentWidthDp = contentWidthDp,
-                )
+                ).also { measureCache[cacheKey] = it }
             }
             if (measured.isEmpty()) return@remember emptyList()
             val anchorIndex = measured.indexOfFirst { it.offset == 0 }.coerceAtLeast(0)
@@ -563,8 +580,10 @@ internal fun MonetRail(
         // ---- 动画对象存储 ----
         val store = remember { LinkedHashMap<String, MonetLineAnim>() }
         var liveSnapshot by remember { mutableStateOf<List<MonetLineAnim>>(emptyList()) }
-        var frameTick by remember { mutableLongStateOf(0L) }
-        var frameNowNs by remember { mutableLongStateOf(0L) }
+        // 帧计数以 State 传给行，由行内 Canvas 在绘制阶段读取；旧实现按值传参，父级
+        // 组合阶段读 `frameTick`，换行弹簧播放期间整条轨道每个 vsync 都重组一次。
+        val frameTick = remember { mutableLongStateOf(0L) }
+        val frameNowNs = remember { mutableLongStateOf(0L) }
 
         // 位置 / 可见集合变化时对齐动画对象：新增走入场，消失走退场（手动滚动时立刻切换）。
         LaunchedEffect(positioned, isManual) {
@@ -637,8 +656,8 @@ internal fun MonetRail(
                     }
                     if (removedAny) liveSnapshot = store.values.toList()
                     if (needsTick) {
-                        frameTick = now
-                        frameNowNs = now
+                        frameTick.longValue = now
+                        frameNowNs.longValue = now
                     }
 
                 }
@@ -732,8 +751,8 @@ internal fun MonetRail(
 private fun MonetRailLine(
     anim: MonetLineAnim,
     clock: State<Long>,
-    frameTick: Long,
-    frameNowNs: Long,
+    frameTick: State<Long>,
+    frameNowNs: State<Long>,
     colors: FoliaColors,
     lyricTypeface: Typeface,
     translationTypeface: Typeface,
@@ -770,10 +789,10 @@ private fun MonetRailLine(
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val nowMs = clock.value
-            val nowNs = if (frameNowNs > 0L) frameNowNs else 0L
+            val nowNs = frameNowNs.value
             // 读取 frameTick 让字幕入场在暂停时也能随补偿帧重绘
             @Suppress("UNUSED_VARIABLE")
-            val tick = frameTick
+            val tick = frameTick.value
             drawMonetLine(
                 layout = layout,
                 nowMs = nowMs,

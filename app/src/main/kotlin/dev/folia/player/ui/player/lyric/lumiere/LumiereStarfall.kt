@@ -53,6 +53,8 @@ class LumiereStarfall(
     private val aspect = if (heightPx > 0) widthPx.toDouble() / heightPx else 1.0
     private val stars: List<Star>
     private val drops: List<Drop>
+    private val trailXs = DoubleArray(4)
+    private val trailYs = DoubleArray(4)
 
     init {
         val rng = LumiereRng("$seed:starfall")
@@ -181,10 +183,18 @@ class LumiereStarfall(
         if (speed <= 0.05 || alpha <= 0.004 || length <= 0.5) return
         val half = max(0.75, thickness / 2)
         val topY = y - length
+        trailXs[0] = x - half
+        trailXs[1] = x + half
+        trailXs[2] = x + half
+        trailXs[3] = x - half
+        trailYs[0] = topY
+        trailYs[1] = topY
+        trailYs[2] = y
+        trailYs[3] = y
         batch.quadPoints(
             textureId = streakTex,
-            xs = doubleArrayOf(x - half, x + half, x + half, x - half),
-            ys = doubleArrayOf(topY, topY, y, y),
+            xs = trailXs,
+            ys = trailYs,
             u0 = 0f, v0 = 0f, u1 = 1f, v1 = 1f,
             r = color.r.toFloat(),
             g = color.g.toFloat(),

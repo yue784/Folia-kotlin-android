@@ -1,6 +1,8 @@
 package dev.folia.player.ui.player.lyric
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
@@ -12,30 +14,42 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
+import android.os.Build
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.ParsedLyricWord
 import dev.folia.domain.lyrics.style.LyricStyleMath
 import dev.folia.domain.lyrics.style.LyricViewport
 import dev.folia.domain.lyrics.style.SemanticLayout
@@ -45,6 +59,7 @@ import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
+import kotlinx.coroutines.delay
 import kotlin.math.max
 
 /**
@@ -79,15 +94,44 @@ internal fun ClassicLyrics(
     }
     val lines = lyrics.lines
     val index by remember(lines) { derivedStateOf { findLineIndex(lines, clock.value) } }
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer(cacheSize = 128)
+    val modelCache = remember { ClassicLineModelCache() }
+    val rotationEnabled = settings.classicWordRotation
+    val legacyLayout = settings.classicLegacyLayout
+    val avoidOverlap = settings.classicAvoidOverlap && !legacyLayout
+    val wordSpacing = settings.classicWordSpacing
+    val fontScale = visuals.fontScale
+    fun specFor(target: ParsedLyricLine) = ClassicLineSpec(
+        line = target,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        fontScale = fontScale,
+        intensity = intensity,
+        fontFamily = fontFamily,
+        rotationEnabled = rotationEnabled,
+        avoidOverlap = avoidOverlap,
+        legacyLayout = legacyLayout,
+        wordSpacing = wordSpacing,
+    )
+    // 下一行排版预热：换行过渡那一帧才首次测量/排版新行（词宽、折行、避让搜索）
+    // 会把首帧压过 vsync。这里在当前行换上来后延迟到过渡结束再在空闲时把下一行算好，
+    // 换行时直接命中缓存；延迟保证预热不和 300ms 的过渡动画抢同一帧。
+    LaunchedEffect(
+        index, lines, widthPx, heightPx, fontScale, intensity, fontFamily,
+        rotationEnabled, avoidOverlap, legacyLayout, wordSpacing, modelCache, measurer,
+    ) {
+        val next = lines.getOrNull(index + 1) ?: return@LaunchedEffect
+        delay(420)
+        val spec = specFor(next)
+        if (modelCache.peek(spec) == null) {
+            modelCache.getOrBuild(spec) { buildClassicLineModel(spec, measurer, density) }
+        }
+    }
 
     AnimatedContent(
         targetState = index,
-        transitionSpec = {
-            // 上游 `activeLineContainerMotion`（normal 档）：进场 opacity 0 / scale .9 / blur 10px，
-            // 退场 opacity 0 / scale 1.1 / blur 20px，300ms。
-            (fadeIn(tween(300)) + scaleIn(initialScale = 0.9f, animationSpec = tween(300))) togetherWith
-                (fadeOut(tween(300)) + scaleOut(targetScale = 1.1f, animationSpec = tween(300)))
-        },
+        transitionSpec = ClassicLineTransition,
         label = "classicLine",
         modifier = Modifier.fillMaxSize(),
     ) { shownIndex ->
@@ -106,37 +150,70 @@ internal fun ClassicLyrics(
                 colors = colors,
                 fontFamily = fontFamily,
                 wordColors = wordColors,
+                cache = modelCache,
+                measurer = measurer,
+                density = density,
             )
         }
     }
 }
 
-@Composable
-private fun ClassicLine(
-    line: ParsedLyricLine,
-    clock: State<Long>,
-    widthPx: Int,
-    heightPx: Int,
-    visuals: MonetVisuals,
-    settings: LyricStyleSettings,
-    intensity: AnimationIntensity,
-    colors: FoliaColors,
-    fontFamily: FontFamily,
-    wordColors: List<WordColor> = emptyList(),
-) {
-    if (widthPx <= 0 || heightPx <= 0) return
-    val density = LocalDensity.current
-    val measurer = rememberTextMeasurer(cacheSize = 32)
+private data class ClassicLineSpec(
+    val line: ParsedLyricLine,
+    val widthPx: Int,
+    val heightPx: Int,
+    val fontScale: Float,
+    val intensity: AnimationIntensity,
+    val fontFamily: FontFamily,
+    val rotationEnabled: Boolean,
+    val avoidOverlap: Boolean,
+    val legacyLayout: Boolean,
+    val wordSpacing: Float,
+)
 
-    val widthDp = widthPx / density.density
-    val heightDp = heightPx / density.density
+private class ClassicLineModel(
+    val words: List<String>,
+    val style: TextStyle,
+    val layout: LyricStyleMath.ClassicLineLayout,
+    val blockTop: Float,
+    val blockLeft: Float,
+    val rotationEnabled: Boolean,
+    val poseScale: Float,
+    val wordModels: List<ClassicWordModel?>,
+)
+
+private class ClassicLineModelCache {
+    private val entries = object : LinkedHashMap<ClassicLineSpec, ClassicLineModel>(6, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ClassicLineSpec, ClassicLineModel>?): Boolean =
+            size > 6
+    }
+
+    fun peek(spec: ClassicLineSpec): ClassicLineModel? = entries[spec]
+
+    fun getOrBuild(spec: ClassicLineSpec, build: () -> ClassicLineModel?): ClassicLineModel? {
+        entries[spec]?.let { return it }
+        val model = build() ?: return null
+        entries[spec] = model
+        return model
+    }
+}
+
+private fun buildClassicLineModel(
+    spec: ClassicLineSpec,
+    measurer: TextMeasurer,
+    density: Density,
+): ClassicLineModel? {
+    val line = spec.line
+    val widthDp = spec.widthPx / density.density
+    val heightDp = spec.heightPx / density.density
+    if (widthDp <= 0f || heightDp <= 0f) return null
     val viewport = LyricViewport(widthDp, heightDp)
 
     // 上游容器 `p-8`：歌词区左右各 32px 内边距；内层 `max-w-6xl` 限宽 1152px。
     val areaWidth = (widthDp - 2 * CLASSIC_PADDING_DP).coerceAtLeast(1f)
     val contentWidth = minOf(areaWidth, CLASSIC_MAX_WIDTH_DP)
 
-    val fontScale = visuals.fontScale
+    val fontScale = spec.fontScale
     // 上游：`clamp(2.25rem, 6vw, 4.5rem)`，rem=16。CSS px 与 dp 同量级，这里全程用 dp/sp。
     // 手机竖屏时 vw 项掉到下限以下，2.25rem 在 345dp 的列宽里明显偏大，按列宽收一档下限；
     // 横屏宽度富余，但内容框只有 253dp 高，用高度上限约束字号（最多排三行半）。
@@ -149,39 +226,35 @@ private fun ClassicLine(
     // 字号撞到 4.5rem 上限时比例为 1，与源码一致，窄屏上等比收小。
     val poseScale = (fontSp / maxSp).coerceIn(0.35f, 1f)
 
-    val words = remember(line) {
-        if (line.words.isNotEmpty()) line.words.map { it.text }
-        else listOf(line.text).filter { it.isNotEmpty() }
-    }
+    val words = if (line.words.isNotEmpty()) line.words.map { it.text }
+    else listOf(line.text).filter { it.isNotEmpty() }
     val isInterlude = line.text == "......"
-    val rtl = remember(line.text) { isRtlText(line.text) }
-    val rotationEnabled = settings.classicWordRotation
-    val avoidOverlap = settings.classicAvoidOverlap && !settings.classicLegacyLayout
+    val rtl = isRtlText(line.text)
+    val rotationEnabled = spec.rotationEnabled
+    val avoidOverlap = spec.avoidOverlap
 
     fun styleFor(sizeSp: Float) = TextStyle(
-        fontFamily = fontFamily,
+        fontFamily = spec.fontFamily,
         fontSize = sizeSp.sp,
         lineHeight = (sizeSp * LyricStyleMath.GLOW_WORD_LINE_HEIGHT).sp,
         fontWeight = FontWeight.Bold,
     )
 
     val baseStyle = styleFor(fontSp)
-    val baseWidths = remember(words, baseStyle) {
-        words.map {
-            measurer.measure(it, baseStyle, maxLines = 1, softWrap = false).size.width / density.density
-        }
+    val baseWidths = words.map {
+        measurer.measure(it, baseStyle, maxLines = 1, softWrap = false).size.width / density.density
     }
 
     fun layoutAt(scale: Float): LyricStyleMath.ClassicLineLayout = LyricStyleMath.buildClassicLine(
         texts = words,
         widths = baseWidths.map { it * scale },
         seedSeconds = line.startMs / 1000.0,
-        intensity = intensity,
+        intensity = spec.intensity,
         fontPx = fontSp * scale,
         containerWidthPx = contentWidth,
         rotationEnabled = rotationEnabled,
-        wordSpacing = settings.classicWordSpacing,
-        legacyLayout = settings.classicLegacyLayout,
+        wordSpacing = spec.wordSpacing,
+        legacyLayout = spec.legacyLayout,
         avoidOverlap = avoidOverlap,
         rtl = rtl,
         isInterlude = isInterlude,
@@ -219,6 +292,60 @@ private fun ClassicLine(
     val blockTop = ((heightDp - layout.contentHeightPx) / 2f).coerceAtLeast(0f)
     // 内容比 1152 窄时内层块居中；窄屏上 areaWidth < 1152，块就是整行。
     val blockLeft = CLASSIC_PADDING_DP + ((areaWidth - contentWidth) / 2f).coerceAtLeast(0f)
+    val wordModels = layout.words.mapIndexed { i, placed ->
+        val word = line.words.getOrNull(i)
+        if (word == null) null else buildClassicWordModel(placed.text, word, style, measurer, density)
+    }
+    return ClassicLineModel(
+        words = words,
+        style = style,
+        layout = layout,
+        blockTop = blockTop,
+        blockLeft = blockLeft,
+        rotationEnabled = rotationEnabled,
+        poseScale = poseScale,
+        wordModels = wordModels,
+    )
+}
+
+@Composable
+private fun ClassicLine(
+    line: ParsedLyricLine,
+    clock: State<Long>,
+    widthPx: Int,
+    heightPx: Int,
+    visuals: MonetVisuals,
+    settings: LyricStyleSettings,
+    intensity: AnimationIntensity,
+    colors: FoliaColors,
+    fontFamily: FontFamily,
+    wordColors: List<WordColor> = emptyList(),
+    cache: ClassicLineModelCache,
+    measurer: TextMeasurer,
+    density: Density,
+) {
+    if (widthPx <= 0 || heightPx <= 0) return
+    val spec = ClassicLineSpec(
+        line = line,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        fontScale = visuals.fontScale,
+        intensity = intensity,
+        fontFamily = fontFamily,
+        rotationEnabled = settings.classicWordRotation,
+        avoidOverlap = settings.classicAvoidOverlap && !settings.classicLegacyLayout,
+        legacyLayout = settings.classicLegacyLayout,
+        wordSpacing = settings.classicWordSpacing,
+    )
+    val model = remember(spec) {
+        cache.getOrBuild(spec) { buildClassicLineModel(spec, measurer, density) }
+    } ?: return
+    val layout = model.layout
+    val style = model.style
+    val rotationEnabled = model.rotationEnabled
+    val poseScale = model.poseScale
+    val blockTop = model.blockTop
+    val blockLeft = model.blockLeft
 
     val floatSpec = remember(intensity, settings.classicBreathingFloat) {
         LyricStyleMath.breathingFloat(intensity, settings.classicBreathingFloat)
@@ -270,13 +397,12 @@ private fun ClassicLine(
             },
     ) {
         layout.words.forEachIndexed { i, placed ->
+            val wordModel = model.wordModels.getOrNull(i)
             val word = line.words.getOrNull(i)
-            if (word != null) {
+            if (word != null && wordModel != null) {
                 ClassicWord(
-                    text = placed.text,
                     word = word,
                     clock = clock,
-                    style = style,
                     baseX = blockLeft + placed.baseX,
                     baseY = blockTop + placed.baseY,
                     pose = placed.pose,
@@ -292,6 +418,7 @@ private fun ClassicLine(
                     rotationEnabled = rotationEnabled,
                     intensity = intensity,
                     poseScale = poseScale,
+                    model = wordModel,
                 )
             }
         }
@@ -299,14 +426,59 @@ private fun ClassicLine(
 }
 
 /** 三态：未唱 / 正在唱 / 唱过。判定与上游 `GlowWord` 一致（lookahead 150ms，active 到词尾）。 */
-private enum class WordState { WAITING, ACTIVE, PASSED }
+
+/**
+ * 流光 / 云阶共用的逐词渲染。
+ *
+ * 旧实现把 `clock.value` 读在组合阶段：时钟每帧变，每个词（含已唱过的）每帧重组一次
+ * Text + 样式 + graphicsLayer；换行过渡期间新旧两行同时在树里，重组量翻倍，于是每次
+ * 换行都掉一帧。现在所有逐帧量都只改 layout / draw：
+ *  - 摆放走 `offset {}`（layout 阶段读时钟）；
+ *  - 缩放 / 旋转 / 进场虚化走 `graphicsLayer {}`（图层阶段读时钟，模糊用 RenderEffect，
+ *    不再每帧改 `Modifier.blur` 参数逼重组）；
+ *  - 颜色与发光走 `Canvas` 的 draw 阶段 `drawText`（文字布局只量一次并缓存）。
+ * 组合阶段不再读时钟，词节点只在换行 / 字号变化时重组。
+ */
+/**
+ * 一个词的预排版结果：字素切分、逐字素 TextLayout、逐字素发光时间轴与最终尺寸。
+ * 由行模型构建器提前算好（下一行预热），换行首帧不再在主线程量文字。
+ */
+internal class ClassicWordModel(
+    val graphemes: List<String>,
+    val layouts: List<TextLayoutResult>,
+    val timings: List<Pair<Long, Long>>,
+    val widthDp: androidx.compose.ui.unit.Dp,
+    val heightDp: androidx.compose.ui.unit.Dp,
+)
+
+internal fun buildClassicWordModel(
+    text: String,
+    word: ParsedLyricWord,
+    style: TextStyle,
+    measurer: TextMeasurer,
+    density: Density,
+): ClassicWordModel {
+    val graphemes = SemanticLayout.splitGraphemes(text)
+    // 单字素（中文整词）量整词；多字素（英文 It's 等）逐字素量，与上游逐字素错开发光一致。
+    val pieces = if (graphemes.size <= 1) listOf(text) else graphemes
+    val layouts = pieces.map { measurer.measure(it, style, maxLines = 1, softWrap = false) }
+    val totalWidthPx = layouts.sumOf { it.size.width }.coerceAtLeast(1)
+    val totalHeightPx = layouts.maxOf { it.size.height }.coerceAtLeast(1)
+    val timings = if (graphemes.size <= 1) emptyList()
+    else LyricStyleMath.graphemeTimings(word.startMs, word.endMs, graphemes.size)
+    return ClassicWordModel(
+        graphemes = graphemes,
+        layouts = layouts,
+        timings = timings,
+        widthDp = with(density) { totalWidthPx.toDp() },
+        heightDp = with(density) { totalHeightPx.toDp() },
+    )
+}
 
 @Composable
 internal fun ClassicWord(
-    text: String,
     word: dev.folia.domain.lyrics.ParsedLyricWord,
     clock: State<Long>,
-    style: TextStyle,
     baseX: Float,
     baseY: Float,
     pose: LyricStyleMath.ClassicWordPose,
@@ -315,103 +487,116 @@ internal fun ClassicWord(
     rotationEnabled: Boolean,
     intensity: AnimationIntensity,
     poseScale: Float,
+    model: ClassicWordModel,
 ) {
-    val state by remember(word) {
-        derivedStateOf {
-            val now = clock.value
-            when {
-                now < word.startMs - LyricStyleMath.GLOW_WORD_LOOKAHEAD_MS -> WordState.WAITING
-                now <= word.endMs -> WordState.ACTIVE
-                else -> WordState.PASSED
-            }
-        }
-    }
-    // clock 每帧变，读它会让本节点逐帧重组，frame 也就逐帧重算。
-    val now = clock.value
-    val frame = LyricStyleMath.classicWordFrame(
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val graphemes = model.graphemes
+    val layouts = model.layouts
+    val widthDp = model.widthDp
+    val heightDp = model.heightDp
+    val glowRadiusPx = with(density) { 20.dp.toPx() }
+    val passedAlpha = if (intensity == AnimationIntensity.CHAOTIC) 0.9f else 0.82f
+    val timings = model.timings
+    val blurCache = remember { BlurEffectCache() }
+
+    fun frameAt(nowMs: Long) = LyricStyleMath.classicWordFrame(
         pose = pose,
-        nowMs = now,
+        nowMs = nowMs,
         startMs = word.startMs,
         endMs = word.endMs,
         rotationEnabled = rotationEnabled,
-        passedAlpha = if (intensity == AnimationIntensity.CHAOTIC) 0.9f else 0.82f,
+        passedAlpha = passedAlpha,
         poseScale = poseScale,
     )
-    // 透明度折进颜色通道，而不是 graphicsLayer 的 alpha：少一层离屏缓冲，
-    // 也让文字阴影（发光）跟正文在同一次绘制里出，不会被图层边界切成方块。
-    val color = lerpColor(baseColor, activeColor, frame.activeMix).copy(alpha = frame.alpha)
-    val glowRadiusPx = with(LocalDensity.current) { 20.dp.toPx() }
 
-    // 位移走 layout offset 而不是 graphicsLayer 的 translationX/Y：
-    // 后者在 Robolectric 的 Skia 下会把字形按图层边界裁掉（真机正常），
-    // 而 layout offset 与 translate 在这里等价，逐帧改也只是一次摆放。
-    val modifier = Modifier
-        .offset {
-            IntOffset(
-                (baseX + frame.translationX).dp.roundToPx(),
-                (baseY + frame.translationY).dp.roundToPx(),
-            )
-        }
-        .graphicsLayer {
-            scaleX = frame.scale
-            scaleY = frame.scale
-            rotationZ = frame.rotate
-        }
-        // 上游正文层 `filter: blur(10px)`：未唱时虚化，进 active 后 200ms 内收干。
-        // 完全透明的词不挂模糊层：alpha 已经是 0，模糊也没有可看的东西，却要多开一个离屏缓冲。
-        // （顺带一提：Robolectric 的软件渲染会把 `Modifier.blur` 的层画成一块黑底，
-        //   所以截图里「刚进 active」的字周围会有方块；真机走 RenderEffect，没有这个问题。）
-        .then(
-            if (frame.blurPx > 0.5f && frame.alpha > 0.01f) Modifier.blur(frame.blurPx.dp) else Modifier,
-        )
-
-    val graphemes = remember(text) { SemanticLayout.splitGraphemes(text) }
-    if (graphemes.size <= 1) {
-        // 单字素（典型的中文逐字词）：整词一条持续包络，与上游 `total === 1` 分支一致。
-        val glow = LyricStyleMath.glowAlpha(now, word.startMs, word.endMs)
-        val wordStyle = if (glow > 0.01f) {
-            style.copy(
-                shadow = Shadow(color = activeColor.copy(alpha = 0.55f * glow), blurRadius = glowRadiusPx),
+    Canvas(
+        modifier = Modifier
+            .size(widthDp, heightDp)
+            // 位移走 layout offset（与旧实现一致，Robolectric 截图下也不被图层边界裁掉）。
+            .offset {
+                val frame = frameAt(clock.value)
+                IntOffset(
+                    (baseX + frame.translationX).dp.roundToPx(),
+                    (baseY + frame.translationY).dp.roundToPx(),
+                )
+            }
+            .graphicsLayer {
+                val frame = frameAt(clock.value)
+                scaleX = frame.scale
+                scaleY = frame.scale
+                rotationZ = frame.rotate
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    renderEffect = if (frame.blurPx > 0.5f && frame.alpha > 0.01f) {
+                        blurCache.effect(frame.blurPx * density.density)
+                    } else {
+                        null
+                    }
+                }
+            },
+    ) {
+        val now = clock.value
+        val frame = frameAt(now)
+        if (frame.alpha <= 0.004f) return@Canvas
+        // 透明度折进颜色通道（与旧实现一致），不用额外的 alpha 图层。
+        val color = lerpColor(baseColor, activeColor, frame.activeMix).copy(alpha = frame.alpha)
+        if (graphemes.size <= 1) {
+            val glow = LyricStyleMath.glowAlpha(now, word.startMs, word.endMs)
+            val shadow = if (glow > 0.01f) {
+                Shadow(color = activeColor.copy(alpha = 0.55f * glow), blurRadius = glowRadiusPx)
+            } else {
+                null
+            }
+            drawText(
+                textLayoutResult = layouts[0],
+                color = color,
+                topLeft = Offset.Zero,
+                shadow = shadow,
             )
         } else {
-            style
-        }
-        Text(
-            text = text,
-            style = wordStyle,
-            color = color,
-            maxLines = 1,
-            softWrap = false,
-            modifier = modifier,
-        )
-    } else {
-        // 多字素（如英文 `It's`）：按上游 `wordGlow.ts` 的 `total > 1` 分支逐字素错开发光。
-        // 逐字素渲染（同一 style、无字距）与整词排版等宽，正文色由整词统一给出，
-        // 每个字素只叠一条自己的 Shadow 包络——所以视觉上仍是一个词，只是光从左到右扫过去。
-        val timings = remember(text, word.startMs, word.endMs) {
-            LyricStyleMath.graphemeTimings(word.startMs, word.endMs, graphemes.size)
-        }
-        Row(modifier = modifier) {
-            graphemes.forEachIndexed { i, grapheme ->
+            var x = 0f
+            layouts.forEachIndexed { i, layout ->
                 val (charStart, charEnd) = timings.getOrElse(i) { word.startMs to word.endMs }
                 val glow = LyricStyleMath.graphemeGlowAlpha(now, charStart, charEnd, word.startMs)
-                val graphemeStyle = if (glow > 0.01f) {
-                    style.copy(
-                        shadow = Shadow(color = activeColor.copy(alpha = 0.55f * glow), blurRadius = glowRadiusPx),
-                    )
+                val shadow = if (glow > 0.01f) {
+                    Shadow(color = activeColor.copy(alpha = 0.55f * glow), blurRadius = glowRadiusPx)
                 } else {
-                    style
+                    null
                 }
-                Text(
-                    text = grapheme,
-                    style = graphemeStyle,
+                drawText(
+                    textLayoutResult = layout,
                     color = color,
-                    maxLines = 1,
-                    softWrap = false,
+                    topLeft = Offset(x, 0f),
+                    shadow = shadow,
                 )
+                x += layout.size.width
             }
         }
     }
+}
+
+/** 进场虚化的 RenderEffect 缓存：半径按 0.25px 量化，避免每帧新建原生对象。 */
+private class BlurEffectCache {
+    private var radius = -1f
+    private var effect: androidx.compose.ui.graphics.RenderEffect? = null
+
+    fun effect(radiusPx: Float): androidx.compose.ui.graphics.RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        val q = kotlin.math.round(radiusPx * 4f) / 4f
+        if (q <= 0f) return null
+        if (q != radius) {
+            radius = q
+            effect = BlurEffect(q, q, TileMode.Clamp)
+        }
+        return effect
+    }
+}
+
+// 上游 `activeLineContainerMotion`（normal 档）：进场 opacity 0 / scale .9 / blur 10px，
+// 退场 opacity 0 / scale 1.1 / blur 20px，300ms。
+// 提到顶层常量：每次组合都新建 lambda 会让 AnimatedContent 参数不稳定、被迫跟着父级重组。
+private val ClassicLineTransition: AnimatedContentTransitionScope<Int>.() -> ContentTransform = {
+    (fadeIn(tween(300)) + scaleIn(initialScale = 0.9f, animationSpec = tween(300))) togetherWith
+        (fadeOut(tween(300)) + scaleOut(targetScale = 1.1f, animationSpec = tween(300)))
 }
 
 private const val CLASSIC_PADDING_DP = 32f

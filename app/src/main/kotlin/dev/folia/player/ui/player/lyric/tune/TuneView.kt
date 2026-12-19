@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import com.otaliastudios.opengl.program.GlProgram
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.tune.TuneActor
 import dev.folia.domain.lyrics.tune.TuneBanner
@@ -59,6 +60,7 @@ internal class TuneView(context: Context) : GlTextureView(context) {
 
     @Volatile private var positionMs = 0L
     @Volatile private var playing = false
+    @Volatile var audioClock: AudioClock? = null
     @Volatile private var songInput: SongInput? = null
     @Volatile private var styleConfig: StyleConfig? = null
     @Volatile private var beatsMs: List<Long> = emptyList()
@@ -84,26 +86,35 @@ internal class TuneView(context: Context) : GlTextureView(context) {
     fun update(positionMs: Long, playing: Boolean) {
         this.positionMs = positionMs
         this.playing = playing
+        setAnimating(playing)
+        invalidateFrame()
     }
 
     fun setSong(input: SongInput) {
         songInput = input
+        invalidateFrame()
     }
 
     fun setStyleConfig(config: StyleConfig) {
         styleConfig = config
+        invalidateFrame()
     }
 
     fun setExtras(beatsMs: List<Long>, downbeatsMs: List<Long>) {
         this.beatsMs = beatsMs
         this.downbeatsMs = downbeatsMs
+        invalidateFrame()
     }
 
     fun setAudio(frame: RealtimeFrame) {
         audio = frame
+        invalidateFrame()
     }
 
     private val glRenderer = Renderer()
+
+    /** 主线程置位、GL 线程读取：必须是 volatile，否则旧样式的循环可能一直看不到。 */
+    @Volatile
     private var destroyed = false
 
     init {
@@ -115,12 +126,13 @@ internal class TuneView(context: Context) : GlTextureView(context) {
     override fun onDetachedFromWindow() {
         destroyed = true
         super.onDetachedFromWindow()
-        glRenderer.release()
     }
 
     fun destroy() {
         destroyed = true
-        glRenderer.release()
+        // 停在组合层：停掉渲染线程；GL 资源在 GL 线程收尾或随 EGL 上下文销毁回收，
+        // 不在主线程直接 glDelete*（旧实现那样做既没有当前上下文又和渲染线程抢资源）。
+        release()
     }
 
     private class BannerSlot(val texture: Int, val width: Int, val height: Int)
@@ -139,6 +151,7 @@ internal class TuneView(context: Context) : GlTextureView(context) {
         private var lastWallMs = 0L
         private var broken = false
         private var errorLogged = false
+        private var glReleased = false
 
         private var font: TunePixelFont? = null
         private var engine: TuneEngine? = null
@@ -269,7 +282,15 @@ internal class TuneView(context: Context) : GlTextureView(context) {
         }
 
         override fun onDrawFrame() {
-            if (destroyed || broken) {
+            if (destroyed) {
+                if (!glReleased) {
+                    glReleased = true
+                    runCatching { release() }
+                }
+                clearTransparent()
+                return
+            }
+            if (broken) {
                 clearTransparent()
                 return
             }
@@ -298,7 +319,8 @@ internal class TuneView(context: Context) : GlTextureView(context) {
                     installedSeed = song.seed
                 }
 
-                val nowSec = positionMs / 1000.0
+                // 统一音频时钟给出连续位置；没有时退回快照值（预览 / 测试）。
+                val nowSec = (audioClock?.positionMs() ?: positionMs) / 1000.0
                 val beat = stepBeatFx(song.seed, cfg.beatStrength, wall, nowSec, playing)
                 val realtime = audio
                 val silent = realtime.rms <= 0f && realtime.bass <= 0f && realtime.mid <= 0f &&

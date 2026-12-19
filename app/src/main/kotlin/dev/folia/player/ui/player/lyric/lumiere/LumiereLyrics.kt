@@ -1,5 +1,6 @@
 package dev.folia.player.ui.player.lyric.lumiere
 
+import dev.folia.player.ui.player.lyric.GlRenderLifecycle
 import android.util.Log
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -23,6 +24,7 @@ import dev.folia.domain.lyrics.lumiere.compileLumiereProgram
 import dev.folia.domain.lyrics.lumiere.resolveLumiereDarkField
 import dev.folia.domain.lyrics.lumiere.resolveLumierePalette
 import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.player.integration.RunLog
@@ -48,6 +50,7 @@ fun LumiereLyrics(
     next: NextSong? = null,
     positionMs: Long,
     playing: Boolean,
+    audioClock: AudioClock? = null,
     colors: FoliaColors,
     intensity: AnimationIntensity,
     settings: LyricStyleSettings,
@@ -130,16 +133,21 @@ fun LumiereLyrics(
         }
     }
 
+    view?.let { GlRenderLifecycle(it) }
+
     AndroidView(
         factory = { ctx ->
             LumiereView(ctx).also {
                 view = it
+                it.audioClock = audioClock
                 prepared?.let { p -> it.prepared = p }
             }
         },
         update = { v ->
+            v.audioClock = audioClock
             v.update(positionMs, playing, prepared)
         },
+        onRelease = { it.release() },
         modifier = modifier.fillMaxSize(),
     )
 }

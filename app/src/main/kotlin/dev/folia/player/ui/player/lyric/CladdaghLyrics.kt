@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -107,7 +108,9 @@ internal fun CladdaghLyrics(
     val sinTilt = sin(tiltRad)
 
     // 行切换：spring(55, 阻尼比≈0.995)，curOffset 从上一行的 index*π 走到本行。
-    val animIndex by animateFloatAsState(
+    // 逐帧的 spring 值只在绘制阶段读：旧实现把 `curOffset` 在组合阶段算好，换行弹簧
+    // 每帧变化都会让整棵样式（含 Canvas 回调与所有 remember 参数）重组一次。
+    val animIndex = animateFloatAsState(
         targetValue = index.toFloat(),
         animationSpec = spring(
             dampingRatio = 0.995f,
@@ -115,7 +118,6 @@ internal fun CladdaghLyrics(
         ),
         label = "claddaghTurn",
     )
-    val curOffset = animIndex * PI.toFloat()
 
     val style = remember(baseFontPx, fontFamily) {
         TextStyle(
@@ -127,6 +129,7 @@ internal fun CladdaghLyrics(
     }
     val baseColor = colors.primary.copy(alpha = 0.55f)
     val highlight = colors.accent
+    val glyphLayoutCache = remember(style) { HashMap<String, TextLayoutResult>() }
     val glowRadiusPx = with(density) { 12.dp.toPx() }
     val densityScale = density.density
 
@@ -169,6 +172,7 @@ internal fun CladdaghLyrics(
 
     Canvas(modifier = Modifier.fillMaxSize()) {
         val now = clock.value
+        val curOffset = animIndex.value * PI.toFloat()
         val cx = widthDp / 2f
         val cy = heightDp / 2f
 
@@ -267,10 +271,11 @@ internal fun CladdaghLyrics(
                 val baseGlow = if (per.isChorus) 36f * focus.pow(1.5f) else 24f * focus.pow(2f)
                 val glow = if (progress > 0f) baseGlow * (1f + if (progress < 0.4f) (1f - progress / 0.4f).pow(2f) * 0.65f else 0f) else 0f
 
+                val glyphLayout = glyphLayoutCache.getOrPut(ch) {
+                    measurer.measure(ch, style, maxLines = 1, softWrap = false)
+                }
                 drawCladdaghGlyph(
-                    measurer = measurer,
-                    style = style,
-                    text = ch,
+                    layout = glyphLayout,
                     centerX = (cx + x) * densityScale,
                     centerY = (cy + y) * densityScale,
                     rotate = tilt,
@@ -414,9 +419,7 @@ private fun DrawScope.drawCladdaghAxis(
 }
 
 private fun DrawScope.drawCladdaghGlyph(
-    measurer: TextMeasurer,
-    style: TextStyle,
-    text: String,
+    layout: TextLayoutResult,
     centerX: Float,
     centerY: Float,
     rotate: Float,
@@ -428,12 +431,16 @@ private fun DrawScope.drawCladdaghGlyph(
     glowRadiusPx: Float,
     scaleDensity: Float,
 ) {
-    val shadowStyle = if (glow > 0.01f) {
-        style.copy(shadow = Shadow(color = glowColor.copy(alpha = 0.42f * (glow / 24f).coerceIn(0f, 1f)), blurRadius = glowRadiusPx))
-    } else style
-    val layout = measurer.measure(text, shadowStyle, maxLines = 1, softWrap = false)
     val w = layout.size.width.toFloat()
     val h = layout.size.height.toFloat()
+    val shadow = if (glow > 0.01f) {
+        Shadow(
+            color = glowColor.copy(alpha = 0.42f * (glow / 24f).coerceIn(0f, 1f)),
+            blurRadius = glowRadiusPx,
+        )
+    } else {
+        null
+    }
     withTransform({
         translate(centerX, centerY)
         rotate(rotate, Offset.Zero)
@@ -444,6 +451,7 @@ private fun DrawScope.drawCladdaghGlyph(
             textLayoutResult = layout,
             topLeft = Offset(-w / 2f, -h / 2f),
             color = color.copy(alpha = alpha),
+            shadow = shadow,
         )
     }
 }

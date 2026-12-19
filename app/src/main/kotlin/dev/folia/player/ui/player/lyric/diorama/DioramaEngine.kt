@@ -74,6 +74,15 @@ internal class DioramaEngine {
         }
     }
 
+    // ─── 帧间缓存（GL 线程独占）────────────────────────────────────────────────
+    private var lastSigLines: List<ParsedLyricLine>? = null
+    private var lastSigValue: String = ""
+    private var committedSig: String = ""
+    private var renderEndsLines: List<ParsedLyricLine>? = null
+    private var renderEndsValues: LongArray = LongArray(0)
+    private var convertedLinesIdentity: List<ParsedLyricLine>? = null
+    private var convertedLines: List<DioramaPrepared.Line> = emptyList()
+
     // ─── 提交门状态 ───────────────────────────────────────────────────────────
     private var committedSeed: String? = null
     private var committedLines: List<ParsedLyricLine> = emptyList()
@@ -93,6 +102,37 @@ internal class DioramaEngine {
         committedSeed = null; committedLines = emptyList(); committedLinesIdentity = null
         gateStartWallMs = 0L; sawReset = false; gateSeed = null
         instrumentalSeed = null; commitVersion = 0
+        lastSigLines = null; lastSigValue = ""; committedSig = ""
+        renderEndsLines = null; renderEndsValues = LongArray(0)
+        convertedLinesIdentity = null; convertedLines = emptyList()
+    }
+
+    private fun signatureFor(lines: List<ParsedLyricLine>): String {
+        if (lines === lastSigLines) return lastSigValue
+        val sig = signature(lines)
+        lastSigLines = lines
+        lastSigValue = sig
+        return sig
+    }
+
+    /** 行渲染结束毫秒表：按列表身份缓存，避免每帧对每条被扫描的行重算渲染提示。 */
+    private fun renderEndsFor(lines: List<ParsedLyricLine>): LongArray {
+        if (lines === renderEndsLines) return renderEndsValues
+        val ends = LongArray(lines.size) { renderEndMs(lines[it]) }
+        renderEndsLines = lines
+        renderEndsValues = ends
+        return ends
+    }
+
+    private fun findActiveLineIndexCached(lines: List<ParsedLyricLine>, timeSec: Double): Int {
+        val ends = renderEndsFor(lines)
+        val timeMs = (timeSec * 1000).toLong()
+        for (i in lines.indices.reversed()) {
+            val line = lines[i]
+            if (timeMs < line.startMs) continue
+            if (timeMs <= ends[i]) return i
+        }
+        return -1
     }
 
     /**
@@ -116,8 +156,7 @@ internal class DioramaEngine {
         val incomingLines = input.lines
 
         // ── 提交门 ────────────────────────────────────────────────────────────
-        val lyricsSig = signature(incomingLines)
-        val committedSig = signature(committedLines)
+        val lyricsSig = signatureFor(incomingLines)
         if (committedSeed == null) {
             commit(seed, incomingLines)
         } else if (seed == committedSeed) {
@@ -151,7 +190,7 @@ internal class DioramaEngine {
             effectiveLineIndex = min(max(idx, 0), INSTRUMENTAL_FRAMES - 1)
         } else {
             effectiveLines = committedLines
-            val rawIdx = findActiveLineIndex(committedLines, now)
+            val rawIdx = findActiveLineIndexCached(committedLines, now)
             val onInterlude = rawIdx >= 0 && committedLines.getOrNull(rawIdx)?.text == INTERLUDE_TEXT
             effectiveLineIndex = if (onInterlude) -1 else rawIdx
         }
@@ -230,22 +269,44 @@ internal class DioramaEngine {
         committedSeed = seed
         committedLines = lines
         committedLinesIdentity = lines
+        committedSig = signatureFor(lines)
         commitVersion += 1
         gateSeed = null
         sawReset = false
     }
 
-    /** 把解析行转成镜台秒制视图 + 渲染提示。 */
-    fun convertLines(lines: List<ParsedLyricLine>): List<DioramaPrepared.Line> = lines.map { line ->
-        val view = DioramaLine(
-            fullText = line.text,
-            startTime = line.startMs / 1000.0,
-            endTime = line.endMs / 1000.0,
-            songPart = line.songPart ?: "",
-            isChorus = line.isChorus,
-            words = line.words.map { w -> DioramaWord(w.text, w.startMs / 1000.0, w.endMs / 1000.0) },
-        )
-        DioramaPrepared.Line(parsed = line, view = view, renderEndMs = renderEndMs(line))
+    /**
+     * 把解析行转成镜台秒制视图 + 渲染提示 + 字素时间线。
+     *
+     * 结果按输入列表身份缓存：有效的歌词列表只在提交门通过时整体替换，GL 线程逐帧读取同一份
+     * 转换结果即可，不再每帧为整首歌的上千个词重建对象、重算渲染提示与字素切分。
+     */
+    fun convertLines(lines: List<ParsedLyricLine>): List<DioramaPrepared.Line> {
+        if (lines === convertedLinesIdentity) return convertedLines
+        val ends = renderEndsFor(lines)
+        val result = ArrayList<DioramaPrepared.Line>(lines.size)
+        for (i in lines.indices) {
+            val line = lines[i]
+            val view = DioramaLine(
+                fullText = line.text,
+                startTime = line.startMs / 1000.0,
+                endTime = line.endMs / 1000.0,
+                songPart = line.songPart ?: "",
+                isChorus = line.isChorus,
+                words = line.words.map { w -> DioramaWord(w.text, w.startMs / 1000.0, w.endMs / 1000.0) },
+            )
+            result.add(
+                DioramaPrepared.Line(
+                    parsed = line,
+                    view = view,
+                    renderEndMs = ends[i],
+                    timeline = LyricGraphemeTiming.buildLineGraphemeTimeline(line),
+                ),
+            )
+        }
+        convertedLinesIdentity = lines
+        convertedLines = result
+        return result
     }
 
     /** 一帧的输出：交给外壳构造 DioramaPrepared 并渲染。 */

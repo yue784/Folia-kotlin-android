@@ -1,5 +1,6 @@
 package dev.folia.player.ui.player.lyric.hanabi
 
+import dev.folia.player.ui.player.lyric.GlRenderLifecycle
 import android.graphics.Typeface
 import android.util.Log
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +17,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.lyrics.hanabi.HanabiColor
 import dev.folia.domain.lyrics.hanabi.HanabiProgram
 import dev.folia.domain.lyrics.hanabi.HanabiProgramCompiler
@@ -45,6 +47,7 @@ fun HanabiLyrics(
     next: NextSong?,
     positionMs: Long,
     playing: Boolean,
+    audioClock: AudioClock? = null,
     visuals: dev.folia.domain.model.MonetVisuals,
     title: String,
     artist: String,
@@ -168,17 +171,22 @@ fun HanabiLyrics(
         }
     }
 
+    view?.let { GlRenderLifecycle(it) }
+
     AndroidView(
         factory = { ctx ->
             HanabiView(ctx).also {
                 view = it
+                it.audioClock = audioClock
                 prepared?.let { p -> it.prepared = p }
             }
         },
         update = { v ->
+            v.audioClock = audioClock
             v.update(positionMs, playing)
             prepared?.let { v.prepared = it }
         },
+        onRelease = { it.release() },
         modifier = modifier.fillMaxSize(),
     )
 }

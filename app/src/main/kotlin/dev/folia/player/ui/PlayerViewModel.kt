@@ -13,6 +13,7 @@ import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.domain.model.RealtimeFeatureSource
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.RepeatMode
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.model.Track
 import dev.folia.player.integration.OnlineCoverStore
 import dev.folia.domain.repository.FavoritesRepository
@@ -76,9 +77,14 @@ class PlayerViewModel @Inject constructor(
     private val realtime: RealtimeFeatureSource,
     /** 曲目分析档案：花火读整曲节拍表做随拍烟花。 */
     private val featureRepo: AudioFeatureRepository,
+    /** 全应用统一的连续音频时钟：歌词逐字 / 换行过渡 / 拍点相位共用同一个时间源。 */
+    private val audioClock: AudioClock,
 ) : ViewModel() {
 
     val snapshot: StateFlow<PlaybackSnapshot> = player.snapshot
+
+    /** 连续音频时钟（与引擎同源、无锁可读）：Compose 歌词层每帧读它，而不是离散的 snapshot.positionMs。 */
+    val lyricClock: AudioClock get() = audioClock
 
     /** 律动视效的输入；没在看播放页时恒为静音。 */
     val realtimeFrame: StateFlow<RealtimeFrame> = realtime.frames

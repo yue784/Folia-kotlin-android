@@ -120,15 +120,22 @@ internal object DioramaGl {
         return out
     }
 
-    /** 相机视图矩阵（`inverse(T(pos) * R(quat))`）。 */
+    /** 相机视图矩阵（`inverse(T(pos) * R(quat))`）。逐项直接写入 out，不再先建单位矩阵再转置。 */
     fun viewMatrix(position: Vec3, quaternion: Quat, out: FloatArray = FloatArray(16)): FloatArray {
-        val r = mat4Identity()
-        setRotation(quaternion, r)
-        for (i in 0 until 16) out[i] = 0f
-        // 旋转取转置
-        out[0] = r[0]; out[1] = r[4]; out[2] = r[8]
-        out[4] = r[1]; out[5] = r[5]; out[6] = r[9]
-        out[8] = r[2]; out[9] = r[6]; out[10] = r[10]
+        val x = quaternion.x.toFloat(); val y = quaternion.y.toFloat()
+        val z = quaternion.z.toFloat(); val w = quaternion.w.toFloat()
+        val x2 = x + x; val y2 = y + y; val z2 = z + z
+        val xx = x * x2; val xy = x * y2; val xz = x * z2
+        val yy = y * y2; val yz = y * z2; val zz = z * z2
+        val wx = w * x2; val wy = w * y2; val wz = w * z2
+        // 旋转矩阵（列主序）的转置直接填入左上 3×3。
+        val r00 = 1f - (yy + zz); val r10 = xy + wz; val r20 = xz - wy
+        val r01 = xy - wz; val r11 = 1f - (xx + zz); val r21 = yz + wx
+        val r02 = xz + wy; val r12 = yz - wx; val r22 = 1f - (xx + yy)
+        out[0] = r00; out[4] = r10; out[8] = r20
+        out[1] = r01; out[5] = r11; out[9] = r21
+        out[2] = r02; out[6] = r12; out[10] = r22
+        out[3] = 0f; out[7] = 0f; out[11] = 0f
         val px = position.x.toFloat(); val py = position.y.toFloat(); val pz = position.z.toFloat()
         out[12] = -(out[0] * px + out[4] * py + out[8] * pz)
         out[13] = -(out[1] * px + out[5] * py + out[9] * pz)
@@ -231,7 +238,8 @@ void main() {
     vec4 texel = texture(uTex, vUv);
     float alpha = texel.a * uOpacity;
     if (alpha <= 0.0) discard;
-    vec3 col = texel.rgb * uColor;
+    // 字牌纹理只承载白字覆盖度（alpha）；具体颜色完全由 uColor 决定，直接乘会重复染色。
+    vec3 col = uColor;
     float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
     col = mix(col, uFogColor, fogFactor);
     vec3 srgb = dioramaLinearToSrgb(col);
@@ -474,24 +482,35 @@ void main() {
         return values[0].let { if (it.isFinite() && it > 1f) it else 0f }
     }
 
-    /** 把一张白字（alpha 覆盖）Bitmap 上传为 sRGB 纹理：RGB 恒白、A 取覆盖度，硬件采样时解码回线性。 */
+    /** 上传像素临时直传缓冲（按 GL 线程复用；换行时整行大纹理不再每次分配数 MB 数组）。 */
+    private class UploadScratch {
+        var buffer: ByteBuffer? = null
+        val textureIds = IntArray(1)
+    }
+
+    private val uploadScratch: ThreadLocal<UploadScratch> = ThreadLocal.withInitial { UploadScratch() }
+
+    /**
+     * 把一张白字（alpha 覆盖）Bitmap 上传为 sRGB 纹理。
+     *
+     * 片元只取纹理的 alpha 作为覆盖度（颜色由 uColor 决定），所以这里直接把位图像素拷入复用的
+     * 直接缓冲上传，不再 `getPixels` + 逐像素转白 + `ByteArray` + `wrap` 四重临时分配。
+     */
     fun uploadTextBitmap(bitmap: android.graphics.Bitmap, maxAnisotropy: Float): Int {
         val w = bitmap.width
         val h = bitmap.height
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        val bytes = ByteArray(w * h * 4)
-        var o = 0
-        for (p in pixels) {
-            val a = (p ushr 24) and 0xFF
-            bytes[o] = 0xFF.toByte()
-            bytes[o + 1] = 0xFF.toByte()
-            bytes[o + 2] = 0xFF.toByte()
-            bytes[o + 3] = a.toByte()
-            o += 4
+        val byteCount = w * h * 4
+        val scratch = uploadScratch.get()
+        var buf = scratch.buffer
+        if (buf == null || buf.capacity() < byteCount) {
+            buf = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder())
+            scratch.buffer = buf
         }
-        val buf = ByteBuffer.wrap(bytes)
-        val id = IntArray(1)
+        buf.clear()
+        bitmap.copyPixelsToBuffer(buf)
+        buf.position(0)
+        buf.limit(byteCount)
+        val id = scratch.textureIds
         GLES30.glGenTextures(1, id, 0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id[0])
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
@@ -522,7 +541,10 @@ void main() {
     }
 
     fun deleteTexture(id: Int) {
-        if (id != 0) GLES30.glDeleteTextures(1, intArrayOf(id), 0)
+        if (id == 0) return
+        val ids = uploadScratch.get().textureIds
+        ids[0] = id
+        GLES30.glDeleteTextures(1, ids, 0)
     }
 
     fun clearTransparent(clearAlpha: Float = 0f) {

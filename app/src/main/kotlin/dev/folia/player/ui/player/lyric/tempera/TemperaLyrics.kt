@@ -1,5 +1,6 @@
 package dev.folia.player.ui.player.lyric.tempera
 
+import dev.folia.player.ui.player.lyric.GlRenderLifecycle
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -11,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +42,7 @@ import dev.folia.domain.lyrics.tempera.TemperaProgramCompiler
 import dev.folia.domain.lyrics.tempera.TemperaSourceLine
 import dev.folia.domain.lyrics.tempera.TemperaThemeColors
 import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.WordColor
@@ -71,6 +75,8 @@ fun TemperaLyrics(
     lyrics: ParsedLyrics?,
     positionMs: Long,
     playing: Boolean,
+    audioClock: AudioClock? = null,
+    clock: State<Long>,
     visuals: MonetVisuals,
     colors: FoliaColors,
     wordColors: List<WordColor>,
@@ -132,7 +138,7 @@ fun TemperaLyrics(
     }
 
     val seed = songKey.ifEmpty { "tempera" }
-    val committed = rememberCommittedSong(seed, lyrics, positionMs)
+    val committed = rememberCommittedSong(seed, lyrics, positionMs, playing, audioClock)
     val committedSeed = committed.seed
 
     // 封面代表色：只有渐变模式需要，其余模式完全由主题推出。
@@ -272,9 +278,13 @@ fun TemperaLyrics(
     // 智能动感「墨染奥行」：上游效果强度 0..2（SmartBeatSettings.strengthOf 已夹取并处理开关）。
     val inkStrength = if (beatStrength.isFinite()) beatStrength.toDouble().coerceIn(0.0, 2.0) else 0.0
 
-    val activeLineIndex = remember(lyrics, positionMs) {
+    // 活跃行下标：有统一音频时钟时播放中 `positionMs` 被调用方保持在 0（避免每 50ms
+    // 重组整层），不能直接拿它二分；用逐帧时钟 + derivedStateOf 只在换行时通知。
+    val activeLineIndex by remember(lyrics?.lines, clock) {
         val lines = lyrics?.lines.orEmpty()
-        if (lines.isEmpty()) -1 else findLineIndex(lines, positionMs)
+        derivedStateOf {
+            if (lines.isEmpty()) -1 else findLineIndex(lines, clock.value)
+        }
     }
     val activeLineText = lyrics?.lines?.getOrNull(activeLineIndex)?.text
     val fallbackVisible = compileFailed || (prepared != null && prepared!!.program.paragraphs.isEmpty())
@@ -285,14 +295,18 @@ fun TemperaLyrics(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        AndroidView(
+        view?.let { GlRenderLifecycle(it) }
+
+    AndroidView(
             factory = { ctx ->
                 TemperaView(ctx).also {
                     view = it
+                    it.audioClock = audioClock
                     prepared?.let { p -> it.prepared = p }
                 }
             },
             update = { v ->
+                v.audioClock = audioClock
                 v.prepared = prepared
                 v.tuning = tuning
                 v.themeColors = themeColors
@@ -301,6 +315,7 @@ fun TemperaLyrics(
                 v.drumHits = drumHits
                 v.update(positionMs, playing)
             },
+            onRelease = { it.release() },
             modifier = Modifier.fillMaxSize(),
         )
         if (fallbackText != null) {
@@ -338,12 +353,16 @@ private fun rememberCommittedSong(
     seed: String,
     lyrics: ParsedLyrics?,
     positionMs: Long,
+    playing: Boolean,
+    audioClock: AudioClock?,
 ): CommittedTemperaSong {
     val lines = lyrics?.lines.orEmpty()
     val signature = remember(lines) { lyricsSignature(lines) }
     var committed by remember { mutableStateOf(CommittedTemperaSong(seed, lyrics, false)) }
     val latestLyrics = rememberUpdatedState(lyrics)
     val latestPosition = rememberUpdatedState(positionMs)
+    val latestPlaying = rememberUpdatedState(playing)
+    val latestAudioClock = rememberUpdatedState(audioClock)
     val committedSeedState = rememberUpdatedState(committed.seed)
     val committedSignatureState = rememberUpdatedState(
         lyricsSignature(committed.lyrics?.lines.orEmpty()),
@@ -374,7 +393,12 @@ private fun rememberCommittedSong(
             val startWall = System.nanoTime()
             while (true) {
                 delay(16)
-                val playbackTime = latestPosition.value / 1000.0
+                val livePosition = if (latestPlaying.value) {
+                    latestAudioClock.value?.positionMs() ?: latestPosition.value
+                } else {
+                    latestPosition.value
+                }
+                val playbackTime = livePosition / 1000.0
                 if (!sawPlaybackReset && playbackTime < 1.0) sawPlaybackReset = true
                 val elapsedMs = (System.nanoTime() - startWall) / 1_000_000.0
                 // 与上游 VisualizerTempera 一致：readyGraceMs 传 3000（不是默认 8000）。

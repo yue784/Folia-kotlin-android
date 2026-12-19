@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Typeface
 import android.opengl.GLES30
 import android.util.Log
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.lyrics.tempera.TemperaCredits
 import dev.folia.domain.lyrics.tempera.TemperaCreditsFrame
 import dev.folia.domain.lyrics.tempera.TemperaCreditsItemFrame
@@ -232,9 +233,14 @@ internal class TemperaRenderer(
             val playing = view.playing
             val dt = if (playing) max(0.0, min(0.5, now - lastNowSec)) else 0.0
             lastNowSec = now
-            playClock.anchor(view.positionMs / 1000.0)
-            if (playing) playClock.advance(dt)
-            val time = playClock.seconds
+            val audioClock = view.audioClock
+            val time = if (audioClock != null) {
+                audioClock.positionMs() / 1000.0
+            } else {
+                playClock.anchor(view.positionMs / 1000.0)
+                if (playing) playClock.advance(dt)
+                playClock.seconds
+            }
 
             syncInputs(now)
             renderFrame(time, now)
@@ -251,6 +257,16 @@ internal class TemperaRenderer(
     /** 主线程（onDetachedFromWindow）调用：只置标记，GL 清理留给 GL 线程/上下文释放。 */
     fun destroy() {
         destroyRequested = true
+    }
+
+    override fun onReleased() {
+        // GL 线程、上下文仍 current：同步释放场景缓存、图集（回收位图）、离屏目标与全部程序。
+        destroyRequested = true
+        if (glReady) {
+            runCatching { releaseGlResources() }
+        } else {
+            runCatching { releaseReferencesOnContextLoss() }
+        }
     }
 
     // ═══════════════════════════════════════════════════════════════════════════

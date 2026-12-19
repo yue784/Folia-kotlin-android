@@ -77,6 +77,16 @@ object TemperaProgramCompiler {
     /** 上游 `SINGLE_HAN_GLUE_MAX_SECONDS`：单汉字粘连最多把 chunk 撑到这么久。 */
     private const val SINGLE_HAN_GLUE_MAX_SECONDS = 3.2
 
+    /**
+     * 镜头切分密度（原上游为 2~4 词 / 2.2 秒）。
+     * 一句歌词内反复切镜会让每个镜头都触发滑入滑出交接、两镜重叠绘制，既花眼又压帧率；
+     * 放宽为每镜 4~7 个词、最长约 3 秒，且至少持续 1.3 秒才允许因词数达标而切走。
+     */
+    private const val SHOT_TARGET_MIN_WORDS = 4
+    private const val SHOT_TARGET_WORD_SPREAD = 4
+    private const val SHOT_MAX_SECONDS = 3.0
+    private const val SHOT_MIN_SECONDS = 1.3
+
     /** 上游 `BRIDGE_MIN_GAP` / `BRIDGE_MAX_LENGTH`。 */
     private const val BRIDGE_MIN_GAP = 1.2
     private const val BRIDGE_MAX_LENGTH = 5.0
@@ -506,10 +516,13 @@ object TemperaProgramCompiler {
             usable.forEachIndexed { order, (segmentIndex, segment) ->
                 words += 1
                 val chunkSeed = TemperaRandom.hash("$seed:$paragraphIndex:${line.sourceIndex}:${chunks.size}")
-                val target = 2 + kotlin.math.floor(TemperaRandom.hash01(chunkSeed, 1, 179) * 3).toInt()
+                val target = SHOT_TARGET_MIN_WORDS +
+                    kotlin.math.floor(TemperaRandom.hash01(chunkSeed, 1, 179) * SHOT_TARGET_WORD_SPREAD).toInt()
                 val spent = segment.endTime - startTime
                 val isLast = order == usable.size - 1
-                if (!isLast && words < target && spent < 2.2) return@forEachIndexed
+                val reachedTarget = words >= target && spent >= SHOT_MIN_SECONDS
+                val reachedMax = spent >= SHOT_MAX_SECONDS
+                if (!isLast && !reachedMax && !reachedTarget) return@forEachIndexed
 
                 val next = usable.getOrNull(order + 1)
                 if (!isLast && spent < SINGLE_HAN_GLUE_MAX_SECONDS && next != null &&

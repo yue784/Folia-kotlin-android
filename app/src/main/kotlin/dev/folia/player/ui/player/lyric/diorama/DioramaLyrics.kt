@@ -1,5 +1,6 @@
 package dev.folia.player.ui.player.lyric.diorama
 
+import dev.folia.player.ui.player.lyric.GlRenderLifecycle
 import android.graphics.Typeface
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -15,6 +16,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.player.ui.player.lyric.NextSong
 import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.WordColor
@@ -36,6 +38,7 @@ fun DioramaLyrics(
     lyrics: ParsedLyrics?,
     positionMs: Long,
     playing: Boolean,
+    audioClock: AudioClock? = null,
     visuals: dev.folia.domain.model.MonetVisuals,
     styleSettings: LyricStyleSettings,
     intensity: AnimationIntensity,
@@ -121,7 +124,8 @@ fun DioramaLyrics(
     }
 
     // 播放位置 / 播放态：只写 volatile，不重组。
-    LaunchedEffect(positionMs, playing) {
+    LaunchedEffect(positionMs, playing, audioClock) {
+        view.audioClock = audioClock
         view.update(positionMs, playing)
     }
 
@@ -134,13 +138,16 @@ fun DioramaLyrics(
         }
     }
 
+    GlRenderLifecycle(view)
+
     DisposableEffect(view) {
-        onDispose { view.destroy() }
+        onDispose { view.release() }
     }
 
     AndroidView(
         factory = { view },
         update = { /* 所有更新走上面的 LaunchedEffect → volatile 输入 */ },
+        onRelease = { it.release() },
         modifier = modifier.fillMaxSize(),
     )
 }

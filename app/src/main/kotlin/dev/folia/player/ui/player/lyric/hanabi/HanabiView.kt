@@ -14,6 +14,7 @@ import dev.folia.domain.lyrics.hanabi.HanabiTuning
 import dev.folia.domain.lyrics.hanabi.PaletteRole
 import dev.folia.domain.lyrics.hanabi.hanabiChorusWeight
 import dev.folia.domain.lyrics.hanabi.hanabiScreenBloomStrength
+import dev.folia.domain.playback.AudioClock
 import dev.folia.gl.GlRenderTarget
 import dev.folia.gl.GlTextureView
 import dev.folia.gl.GlTextAtlas
@@ -72,6 +73,10 @@ class HanabiView(context: Context) : GlTextureView(context) {
     @Volatile
     var playing: Boolean = false
 
+    /** 统一音频时钟：有值时逐帧直接读连续播放位置；为 null 时退回快照锚定外推。 */
+    @Volatile
+    var audioClock: AudioClock? = null
+
     /** 曲目与编译好的程序；换歌时整个换掉，渲染器自己清缓存。 */
     @Volatile
     var prepared: HanabiPrepared? = null
@@ -87,6 +92,8 @@ class HanabiView(context: Context) : GlTextureView(context) {
     fun update(positionMs: Long, playing: Boolean) {
         this.positionMs = positionMs
         this.playing = playing
+        setAnimating(playing)
+        invalidateFrame()
     }
 
     override fun onDetachedFromWindow() {
@@ -124,6 +131,10 @@ private class HanabiRenderer(
     /** 全屏辉光；场景先画进它的离屏目标，最后与原图加色合成。 */
     @Volatile
     private var bloom: HanabiBloom? = null
+
+    /** 视图已移除（主线程置位）：GL 线程不再碰任何 CPU 引用，资源随 EGL 上下文销毁回收。 */
+    @Volatile
+    private var released = false
 
     /**
      * 这一帧所有场景应该画进去的目标；null 表示直接画屏幕。
@@ -210,6 +221,7 @@ private class HanabiRenderer(
     }
 
     private fun drawFrame() {
+        if (released) return
         val b = batch ?: return
         val s = sky ?: return
         val a = atlas ?: return
@@ -238,10 +250,16 @@ private class HanabiRenderer(
         val playing = view.playing
         val dt = if (!playing) 0.0 else min(0.5, max(0.0, now - lastNow))
         lastNow = now
-        // 快照只是锚点：positionMs 是几百毫秒一跳的阶梯值，逐帧外推才看得到上升、开花、写字。
-        clock.anchor(view.positionMs / 1000.0)
-        if (playing) clock.advance(dt)
-        val time = clock.seconds
+        // 有统一音频时钟就直接读连续时间；没有时以快照为锚点逐帧外推——
+        // positionMs 是几百毫秒一跳的阶梯值，直接读看不到上升、开花、写字。
+        val audioClock = view.audioClock
+        val time = if (audioClock != null) {
+            audioClock.positionMs() / 1000.0
+        } else {
+            clock.anchor(view.positionMs / 1000.0)
+            if (playing) clock.advance(dt)
+            clock.seconds
+        }
 
         // 天空画到屏幕（对齐上游 stage 的第一层 sky.view）：它是独立的底，**不进 bloom**。
         // 程序还没编译好、字形还没栅格时，屏幕上也得先有夜幕与烟花底子，不能是一块黑。
@@ -623,19 +641,9 @@ private class HanabiRenderer(
      * 真正的显存随 EGL 上下文销毁一起回收。下一次 [onSurfaceCreated] 会在 GL 线程上重建。
      */
     fun destroy() {
-        batch = null
-        sky = null
-        atlas = null
-        blur = null
-        textures = null
-        glyphs = null
-        glyphTypeface = null
-        glyphOverlayTypeface = null
-        scenes.clear()
-        credits = null
-        creditsPalette = null
-        overlayPalette = null
-        current = null
+        // 主线程只置 volatile 标记：清空字段/清空 scenes 会和仍在收尾一帧的 GL 线程构成数据竞争；
+        // 视图移除后渲染器与 CPU 引用交给 GC，显存随 EGL 上下文销毁一起回收。
+        released = true
     }
 
     private companion object {

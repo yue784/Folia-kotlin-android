@@ -4,6 +4,7 @@ import android.content.Context
 import android.opengl.GLES20
 import android.opengl.GLES30
 import android.util.Log
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.lyrics.lumiere.LumiereParagraph
 import dev.folia.domain.lyrics.lumiere.LumiereProgram
 import dev.folia.domain.lyrics.lumiere.LumiereSceneTuning
@@ -33,6 +34,10 @@ class LumiereView(context: Context) : GlTextureView(context) {
 
     @Volatile
     var playing: Boolean = false
+
+    /** 统一音频时钟：有值时逐帧直接读连续播放位置；为 null 时退回快照锚定外推。 */
+    @Volatile
+    var audioClock: AudioClock? = null
 
     /** 实时音频：低频驱动光柱变亮，中高频与整体响度只做轻微调制。 */
     @Volatile
@@ -74,6 +79,8 @@ class LumiereView(context: Context) : GlTextureView(context) {
         this.bass = bass
         this.treble = treble
         this.rms = rms
+        setAnimating(playing)
+        invalidateFrame()
     }
 
     /**
@@ -86,6 +93,7 @@ class LumiereView(context: Context) : GlTextureView(context) {
         this.bass = bass
         this.treble = treble
         this.rms = rms
+        invalidateFrame()
     }
 
     override fun onDetachedFromWindow() {
@@ -139,12 +147,43 @@ private class LumiereRenderer(
     private var sceneIndex = -1
     private var sceneKey: Any? = null
 
+    // ─── 下一段场景后台预构建 ────────────────────────────────────────────────
+    // 换歌词/换段落时若在 GL 线程现场构造 LumiereSceneGl（窗口几何四种排版预计算等），
+    // 会整整卡一帧。这里在进入当前段后就提前在后台线程构建下一段，切换时直接取用。
+    private val buildExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "LumiereSceneBuilder").apply { isDaemon = true }
+    }
+    private val builderMeasurer = object : ThreadLocal<LumierePaintMeasurer>() {
+        override fun initialValue(): LumierePaintMeasurer =
+            LumierePaintMeasurer(lumiereTypeface(500), LETTER_SPACING)
+    }
+    private val prefetchLock = Any()
+    private var prefetchToken = 0
+    private var prefetched: Prefetched? = null
+    private var requestedPrepared: LumierePrepared? = null
+    private var requestedIndex = -1
+
+    private class Prefetched(
+        val token: Int,
+        val prepared: LumierePrepared,
+        val index: Int,
+        val widthPx: Int,
+        val heightPx: Int,
+        val scene: LumiereSceneGl?,
+    )
+
     private var widthPx = 1
     private var heightPx = 1
     private var density = 1f
 
     /** GL 线程上出过一次不可恢复的错误：之后只清屏，不再每帧重试（否则会持续刷异常日志）。 */
     private var broken = false
+
+    private var resourcesReleased = false
+
+    /** 视图已销毁（主线程置位，volatile）：GL 线程不再使用已被置空的 CPU 侧引用。 */
+    @Volatile
+    private var released = false
 
     private val playClock = LyricPlaybackClock()
     private var lastNow = 0.0
@@ -177,6 +216,7 @@ private class LumiereRenderer(
         tTarget = null
         gComposite = null
         tComposite = null
+        invalidatePrefetch()
         scene = null
         sceneIndex = -1
         sceneKey = null
@@ -205,13 +245,18 @@ private class LumiereRenderer(
         textBloom?.ensureSize(widthPx, heightPx)
         field?.resize(widthPx, heightPx)
         view.onSurfaceSize?.invoke(widthPx, heightPx)
-        // 尺寸变了：场景要按新尺寸重建。
+        // 尺寸变了：场景要按新尺寸重建，旧的预取也失效。
+        invalidatePrefetch()
         scene = null
         sceneIndex = -1
         sceneKey = null
     }
 
     override fun onDrawFrame() {
+        if (released) {
+            clearScreen()
+            return
+        }
         if (broken) {
             clearScreen()
             return
@@ -259,16 +304,24 @@ private class LumiereRenderer(
         val dt = if (!playing) 0.0 else min(0.5, max(0.0, now - lastNow))
         lastNow = now
         if (playing) sceneTime = (sceneTime + dt) % 3600
-        playClock.anchor(view.positionMs / 1000.0)
-        if (playing) playClock.advance(dt)
-        val time = playClock.seconds
+        val audioClock = view.audioClock
+        val time = if (audioClock != null) {
+            audioClock.positionMs() / 1000.0
+        } else {
+            playClock.anchor(view.positionMs / 1000.0)
+            if (playing) playClock.advance(dt)
+            playClock.seconds
+        }
 
         val index = prepared.program.paragraphIndexAt(time)
         if (scene == null || sceneIndex != index || sceneKey !== prepared) {
             scene?.let { old -> runCatching { old.release() } }
-            scene = buildScene(prepared, index, glyphRaster, text, measure, sprite)
+            val prebuilt = takePrefetched(prepared, index)
+            scene = prebuilt ?: buildScene(prepared, index, glyphRaster, text, measure, sprite)
             sceneIndex = index
             sceneKey = prepared
+            requestedPrepared = null
+            requestedIndex = -1
         }
         val current = scene ?: return
         current.update(
@@ -277,6 +330,15 @@ private class LumiereRenderer(
             treble = view.treble.toDouble(),
             power = view.rms.toDouble(),
         )
+        // 当前段一就绪就开始在后台准备下一段，并给当前段尚未入图集的字做少量预热。
+        maybeRequestPrefetch(prepared, index + 1, glyphRaster, text, sprite)
+        current.prewarmGlyphs(2)
+        synchronized(prefetchLock) {
+            val pre = prefetched
+            if (pre != null && pre.prepared === prepared && pre.scene != null && pre.token == prefetchToken) {
+                pre.scene
+            } else null
+        }?.prewarmGlyphs(2)
 
         // ── 图形组 ──
         g.bind()
@@ -352,6 +414,105 @@ private class LumiereRenderer(
         b.end()
     }
 
+    private fun invalidatePrefetch() {
+        var discard: LumiereSceneGl? = null
+        synchronized(prefetchLock) {
+            prefetchToken += 1
+            discard = prefetched?.scene
+            prefetched = null
+        }
+        discard?.release()
+        requestedPrepared = null
+        requestedIndex = -1
+    }
+
+    private fun takePrefetched(prepared: LumierePrepared, index: Int): LumiereSceneGl? {
+        var chosen: LumiereSceneGl? = null
+        var discard: LumiereSceneGl? = null
+        synchronized(prefetchLock) {
+            val pre = prefetched
+            if (pre != null) {
+                if (pre.token == prefetchToken && pre.prepared === prepared && pre.index == index &&
+                    pre.widthPx == widthPx && pre.heightPx == heightPx
+                ) {
+                    chosen = pre.scene
+                } else {
+                    discard = pre.scene
+                }
+                prefetched = null
+            }
+        }
+        discard?.release()
+        return chosen
+    }
+
+    private fun maybeRequestPrefetch(
+        prepared: LumierePrepared,
+        index: Int,
+        glyphRaster: LumiereGlyphRaster,
+        textAtlas: GlTextAtlas,
+        sprite: LumiereSprites,
+    ) {
+        if (index < 0 || index >= prepared.program.paragraphs.size || broken || released) return
+        if (requestedPrepared === prepared && requestedIndex == index) return
+        requestedPrepared = prepared
+        requestedIndex = index
+        val token: Int
+        var discard: LumiereSceneGl? = null
+        synchronized(prefetchLock) {
+            prefetchToken += 1
+            token = prefetchToken
+            discard = prefetched?.scene
+            prefetched = null
+        }
+        discard?.release()
+        val w = widthPx
+        val h = heightPx
+        try {
+            buildExecutor.execute {
+                if (released || broken) return@execute
+                var built: LumiereSceneGl? = null
+                try {
+                    val program = prepared.program
+                    val paragraph = program.paragraphs.getOrNull(index)
+                    if (paragraph != null) {
+                        val previous = program.paragraphs.getOrNull(index - 1)
+                        val opening = previous == null || paragraph.startTime - previous.endTime >= 2.5
+                        built = LumiereSceneGl(
+                            paragraph = paragraph,
+                            widthPx = w,
+                            heightPx = h,
+                            sprites = sprite,
+                            atlas = textAtlas,
+                            raster = glyphRaster,
+                            measurer = builderMeasurer.get(),
+                            seed = "${prepared.seed}:${paragraph.id}",
+                            tuning = prepared.tuning,
+                            palette = prepared.palette,
+                            opening = opening,
+                            sections = prepared.sections,
+                            animationIntensity = prepared.animationIntensity,
+                        )
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "绘光后台预构建场景失败", t)
+                    built = null
+                }
+                var keep = false
+                synchronized(prefetchLock) {
+                    if (!released && token == prefetchToken) {
+                        prefetched = Prefetched(token, prepared, index, w, h, built)
+                        keep = true
+                    }
+                }
+                if (!keep) built?.release()
+            }
+        } catch (t: Throwable) {
+            // 执行器已关闭（视图释放途中）：忽略，当前场景照常渲染。
+            Log.w(TAG, "绘光预构建任务提交失败", t)
+        }
+    }
+
     private fun buildScene(
         prepared: LumierePrepared,
         index: Int,
@@ -389,20 +550,41 @@ private class LumiereRenderer(
      * 真正的显存随 EGL 上下文销毁一起回收。下一轮 onSurfaceCreated 会重建全部对象。
      */
     fun destroy() {
-        gTarget = null
-        tTarget = null
-        gComposite = null
-        tComposite = null
-        graphicsBloom = null
-        textBloom = null
-        compositePass = null
-        batch = null
+        // 主线程只置位 volatile 标记；不在此触碰 GL 对象，也不清空 GL 线程正在读的字段
+        // （旧实现从主线程把引用置空，和渲染线程构成数据竞争，而且可能让旧场景继续画）。
+        // 真正的资源释放由 GL 线程退出前的 onReleased 完成。
+        released = true
+    }
+
+    override fun onReleased() {
+        // GL 线程、上下文仍 current：立即释放 FBO/bloom/程序/图集，并回收 16MB 图集位图，
+        // 避免重特效样式反复切换后堆里累积多张大位图、等 GC 时掉帧。
+        if (resourcesReleased) return
+        resourcesReleased = true
+        released = true
+        invalidatePrefetch()
+        buildExecutor.shutdownNow()
+        runCatching { scene?.release() }
+        scene = null
+        sceneIndex = -1
+        sceneKey = null
+        releaseTargets()
+        runCatching { field?.release() }
         field = null
+        runCatching { sprites?.release() }
         sprites = null
+        runCatching { atlas?.release() }
         atlas = null
         raster = null
         measurer = null
-        scene = null
+        runCatching { batch?.release() }
+        batch = null
+        runCatching { graphicsBloom?.release() }
+        graphicsBloom = null
+        runCatching { textBloom?.release() }
+        textBloom = null
+        runCatching { compositePass?.release() }
+        compositePass = null
     }
 
     private fun releaseTargets() {

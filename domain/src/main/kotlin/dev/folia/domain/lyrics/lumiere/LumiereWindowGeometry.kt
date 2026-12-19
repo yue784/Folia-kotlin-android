@@ -110,42 +110,42 @@ class LumiereLineGeometry(
     val motionPhase: Double,
 )
 
-/** 行在某一时刻的变换（画面像素）。 */
+/** 行在某一时刻的变换（画面像素）。字段可写：GL 窗口逐帧复用同一批对象，避免每帧分配。 */
 class LumiereLineTransform(
-    val current: Int,
-    val x: Double,
-    val y: Double,
-    val scale: Double,
-    val rotation: Double,
-    val alpha: Double,
-    val fromOrient: Double,
-    val toOrient: Double,
-    val fromWrap: Double,
-    val toWrap: Double,
+    var current: Int = 0,
+    var x: Double = 0.0,
+    var y: Double = 0.0,
+    var scale: Double = 1.0,
+    var rotation: Double = 0.0,
+    var alpha: Double = 1.0,
+    var fromOrient: Double = 0.0,
+    var toOrient: Double = 0.0,
+    var fromWrap: Double = 0.0,
+    var toWrap: Double = 0.0,
     /** 当前的折行程度（0..1，缓动过的）。 */
-    val wrap: Double,
+    var wrap: Double = 0.0,
     /** 当前的朝向（0 横 .. 1 竖）。 */
-    val orient: Double,
-    val phase: Double,
-    val fly: Boolean,
+    var orient: Double = 0.0,
+    var phase: Double = 1.0,
+    var fly: Boolean = false,
     /** 字的朝向与字心的起点（上一次已经走完的换位的终点）与此后还在进行的换位。 */
-    val restOrient: Double,
-    val restWrap: Double,
-    val moves: List<LumiereMove>,
+    var restOrient: Double = 0.0,
+    var restWrap: Double = 0.0,
+    var moves: ArrayList<LumiereMove> = ArrayList(),
     /** 这一次滑动开始的时刻（没有滑动时为负无穷）。 */
-    val slideStart: Double,
+    var slideStart: Double = Double.NEGATIVE_INFINITY,
 )
 
 class LumiereMove(val toOrient: Double, val toWrap: Double, val phase: Double, val fly: Boolean)
 
-/** 字在行内的位置（未缩放）、转角、缩放与飞行强度。 */
+/** 字在行内的位置（未缩放）、转角、缩放与飞行强度。字段可写以便逐帧复用。 */
 class LumiereGlyphLocal(
-    val x: Double,
-    val y: Double,
-    val rotation: Double,
-    val gather: Double,
-    val flying: Double,
-    val scale: Double,
+    var x: Double = 0.0,
+    var y: Double = 0.0,
+    var rotation: Double = 0.0,
+    var gather: Double = 0.0,
+    var flying: Double = 0.0,
+    var scale: Double = 1.0,
 )
 
 /** 这一帧要画的行与当前行。 */
@@ -495,7 +495,15 @@ class LumiereWindowGeometry(
         return current
     }
 
-    fun lineTransform(index: Int, time: Double): LumiereLineTransform {
+/** 逐帧入口：新建一个变换对象（场景爆闪等低频路径用）。 */
+fun lineTransform(index: Int, time: Double): LumiereLineTransform =
+    lineTransformInto(index, time, LumiereLineTransform())
+
+/**
+ * 把第 index 行在 time 的变换写入 [out] 并复用它的 moves 列表。
+ * 逐帧/逐采样复用对象，消除每个采样都新建 transform + ArrayList + Latest 的分配。
+ */
+fun lineTransformInto(index: Int, time: Double, out: LumiereLineTransform): LumiereLineTransform {
         val geom = geoms[index]
         val current = currentLine(time)
         val first = firstLiveChange(time, current)
@@ -509,10 +517,16 @@ class LumiereWindowGeometry(
         var alpha = initial.alpha
         var orient = initial.orient
         var wrap = initial.wrap
-        var latest: Latest? = null
+        var hasLatest = false
+        var latestBefore: LumiereSlot? = null
+        var latestAfter: LumiereSlot? = null
+        var latestPhase = 1.0
+        var latestStart = Double.NEGATIVE_INFINITY
+        var latestKind: WindowTypography? = null
         var restOrient = initial.orient
         var restWrap = initial.wrap
-        val moves = ArrayList<LumiereMove>()
+        val moves = out.moves
+        moves.clear()
         var widthCap = maxWidthOf(initialKind)
         var jitterOn = if (initialKind == WindowTypography.CROSSED) 0.0 else 1.0
         var awayX = lumiereStackX(initialKind) * lumiereAwayOf(index, base, initialKind)
@@ -553,7 +567,14 @@ class LumiereWindowGeometry(
             alpha += (after.alpha - before.alpha) * fade
             orient += (after.orient - before.orient) * phase
             wrap += (after.wrap - before.wrap) * k
-            if (phase > 0) latest = Latest(before, after, phase, start, afterKind)
+            if (phase > 0) {
+                hasLatest = true
+                latestBefore = before
+                latestAfter = after
+                latestPhase = phase
+                latestStart = start
+                latestKind = afterKind
+            }
             if (phase >= 1) {
                 restOrient = after.orient
                 restWrap = after.wrap
@@ -603,60 +624,82 @@ class LumiereWindowGeometry(
             (lumiereHeldDrift(vx, vy, age, 1) + orbitY) * driftScale,
             held,
         )
-        val settledOrient = latest?.after?.orient ?: initial.orient
-        val settledWrap = latest?.after?.wrap ?: initial.wrap
-        val latestBefore = latest?.before
-        val latestAfter = latest?.after
-        val latestPhase = latest?.phase ?: 1.0
-        val latestStart = latest?.start ?: Double.NEGATIVE_INFINITY
-        val latestKind = latest?.kind
-        return LumiereLineTransform(
-            current = current,
-            x = (x + driftX) * heightPx,
-            y = (y + driftY) * heightPx,
-            scale = fitted * (1 + 0.025 * sin(time * 0.43 + m)),
-            rotation = rotation + 0.03 * sin(time * 0.23 + m * 0.7),
-            alpha = lumiereClamp01(alpha),
-            fromOrient = latestBefore?.orient ?: settledOrient,
-            toOrient = settledOrient,
-            fromWrap = latestBefore?.wrap ?: settledWrap,
-            toWrap = settledWrap,
-            wrap = w,
-            orient = o,
-            phase = latestPhase,
-            fly = latest != null && latestPhase < 1 &&
-                (alwaysFly || latestKind == WindowTypography.CROSSED || (latestBefore != null && latestAfter != null && latestBefore.orient != latestAfter.orient)),
-            slideStart = latestStart,
-            restOrient = restOrient,
-            restWrap = restWrap,
-            moves = moves.toList(),
-        )
+        val settledOrient = latestAfter?.orient ?: initial.orient
+        val settledWrap = latestAfter?.wrap ?: initial.wrap
+        out.current = current
+        out.x = (x + driftX) * heightPx
+        out.y = (y + driftY) * heightPx
+        out.scale = fitted * (1 + 0.025 * sin(time * 0.43 + m))
+        out.rotation = rotation + 0.03 * sin(time * 0.23 + m * 0.7)
+        out.alpha = lumiereClamp01(alpha)
+        out.fromOrient = latestBefore?.orient ?: settledOrient
+        out.toOrient = settledOrient
+        out.fromWrap = latestBefore?.wrap ?: settledWrap
+        out.toWrap = settledWrap
+        out.wrap = w
+        out.orient = o
+        out.phase = latestPhase
+        out.fly = hasLatest && latestPhase < 1 &&
+            (alwaysFly || latestKind == WindowTypography.CROSSED ||
+                (latestBefore != null && latestAfter != null && latestBefore.orient != latestAfter.orient))
+        out.slideStart = if (hasLatest) latestStart else Double.NEGATIVE_INFINITY
+        out.restOrient = restOrient
+        out.restWrap = restWrap
+        return out
     }
 
     /** 字在行内的位置（未缩放）、转角与缩放：换槽位时沿自己的贝塞尔曲线飞过去。 */
     fun glyphLocal(geom: LumiereLineGeometry, glyph: LumiereGlyphStyle, time: Double, transform: LumiereLineTransform): LumiereGlyphLocal {
-        fun at(orient: Double, wrap: Double): Vec2 =
-            geom.flow[if (orient >= 0.5) 1 else 0][if (wrap >= 0.5) 1 else 0].points[glyph.index]
+        val out = LumiereGlyphLocal()
+        glyphLocalInto(geom, glyph, time, transform, out)
+        return out
+    }
 
+    /** 写入复用对象 [out]，全程标量计算，不分配中间 Vec2。 */
+    fun glyphLocalInto(
+        geom: LumiereLineGeometry,
+        glyph: LumiereGlyphStyle,
+        time: Double,
+        transform: LumiereLineTransform,
+        out: LumiereGlyphLocal,
+    ) {
+        val flow = geom.flow
         // 从上一次走完的换位的终点出发，依次叠上还在进行的换位。
-        var point = at(transform.restOrient, transform.restWrap)
+        val startVariant = flow[if (transform.restOrient >= 0.5) 1 else 0][if (transform.restWrap >= 0.5) 1 else 0]
+        val startPoint = startVariant.points[glyph.index]
+        var px = startPoint.x
+        var py = startPoint.y
         var orientation = transform.restOrient
         var flying = 0.0
-        for (move in transform.moves) {
-            val target = at(move.toOrient, move.toWrap)
+        val moves = transform.moves
+        for (mi in moves.indices) {
+            val move = moves[mi]
+            val targetVariant = flow[if (move.toOrient >= 0.5) 1 else 0][if (move.toWrap >= 0.5) 1 else 0]
+            val target = targetVariant.points[glyph.index]
+            val tx = target.x
+            val ty = target.y
             if (move.fly) {
-                val s = lumiereFlightProgress(glyph.flight, move.phase)
-                point = lumiereFlightPoint(glyph.flight, point, target, s)
+                val flight = glyph.flight
+                val t = lumiereClamp01((move.phase - flight.delay) / max(flight.duration, 1e-6))
+                val s = if (t < 0.5) 4 * t * t * t else 1 - Math.pow(-2 * t + 2, 3.0) / 2
+                val u = 1 - s
+                val a = u * u * u
+                val b = 3 * u * u * s
+                val c = 3 * u * s * s
+                val d = s * s * s
+                px = a * px + b * (px + flight.c1.x) + c * (tx + flight.c2.x) + d * tx
+                py = a * py + b * (py + flight.c1.y) + c * (ty + flight.c2.y) + d * ty
                 orientation = lumiereLerp(orientation, move.toOrient, s)
                 flying = max(flying, sin(PI * s))
             } else {
                 val k = lumiereEaseInOutSine(move.phase)
-                point = lumiereLerpPoint(point, target, k)
+                px = lumiereLerp(px, tx, k)
+                py = lumiereLerp(py, ty, k)
                 orientation = lumiereLerp(orientation, move.toOrient, k)
             }
         }
-        var x = point.x
-        var y = point.y
+        var x = px
+        var y = py
         var rotation = glyph.vRotation * orientation + glyph.flight.spin * flying
         val pulse = 1 - 0.28 * flying
         // 聚合：未唱的行从散开的位置逐渐收拢。
@@ -673,7 +716,12 @@ class LumiereWindowGeometry(
         val breath = heroPx * 0.022 * min(1.0, decay.strength + 0.3)
         x += sin(time * 0.9 + glyph.phase) * breath
         y += cos(time * 1.13 + glyph.phase * 1.7) * breath
-        return LumiereGlyphLocal(x, y, rotation, gather, flying, glyph.scale * pulse)
+        out.x = x
+        out.y = y
+        out.rotation = rotation
+        out.gather = gather
+        out.flying = flying
+        out.scale = glyph.scale * pulse
     }
 
     /** 这一帧要画的行：当前行前后各 WINDOW_REACH 行，还在滑动的换行再往前 WINDOW_REACH 行。 */
@@ -693,7 +741,7 @@ class LumiereWindowGeometry(
     private var protectCount = 0
 
     /** 这一帧的保护框：第 j 行作为当前行的权重 = 它这次换行的缓动进度 − 下一次换行的缓动进度。 */
-    fun buildProtection(time: Double, current: Int, low: Int, transforms: Array<LumiereLineTransform?>) {
+    fun buildProtection(time: Double, current: Int, low: Int, transforms: Array<out LumiereLineTransform?>) {
         protectCount = 0
         var later = 0.0
         var j = current

@@ -9,6 +9,7 @@ import dev.folia.domain.lyrics.lumiere.LUMIERE_TRACK_SAMPLES
 import dev.folia.domain.lyrics.lumiere.LUMIERE_TRACK_TIME
 import dev.folia.domain.lyrics.lumiere.LumiereGlyphLocal
 import dev.folia.domain.lyrics.lumiere.LumiereGlyphStyle
+import dev.folia.domain.lyrics.lumiere.LumiereGlyphTiming
 import dev.folia.domain.lyrics.lumiere.LumiereLineGeometry
 import dev.folia.domain.lyrics.lumiere.LumiereLineTransform
 import dev.folia.domain.lyrics.lumiere.LumiereWindowGeometry
@@ -51,10 +52,40 @@ class LumiereWindow(
 ) {
 
     private val lineCount = geometry.geoms.size
-    private val transforms = arrayOfNulls<LumiereLineTransform>(lineCount)
-    private val locals = arrayOfNulls<ArrayList<LumiereGlyphLocal>>(lineCount)
+    private val transforms = Array<LumiereLineTransform?>(lineCount) { LumiereLineTransform() }
+    private val locals = Array(lineCount) { i ->
+        val glyphCount = geometry.geoms[i].glyphs.size
+        ArrayList<LumiereGlyphLocal>(glyphCount).also { list ->
+            repeat(glyphCount) { list.add(LumiereGlyphLocal()) }
+        }
+    }
+    private val worldXs = Array(lineCount) { i -> DoubleArray(geometry.geoms[i].glyphs.size) }
+    private val worldYs = Array(lineCount) { i -> DoubleArray(geometry.geoms[i].glyphs.size) }
+    private val lineCos = DoubleArray(lineCount)
+    private val lineSin = DoubleArray(lineCount)
     private var lastAtlasClear = -100.0
     private var atlasMisses = 0
+    private var entryCacheGen = -1
+    private val entryCache = HashMap<String, GlTextAtlas.Entry>()
+    private var prewarmCursor = 0
+
+    private class SpotPaths(
+        val xs: List<Pair<LumiereGlyphTiming, Double>>,
+        val ys: List<Pair<LumiereGlyphTiming, Double>>,
+    )
+    private val spotPathsCache = Array(lineCount) { arrayOfNulls<SpotPaths>(4) }
+
+    private val trackSamples = LUMIERE_TRACK_SAMPLES + 1
+    private val trackTimes = DoubleArray(trackSamples)
+    private val trackXs = DoubleArray(trackSamples)
+    private val trackYs = DoubleArray(trackSamples)
+    private val trackCos = DoubleArray(trackSamples)
+    private val trackSin = DoubleArray(trackSamples)
+    private val trackScale = DoubleArray(trackSamples)
+    private val trackX = DoubleArray(trackSamples)
+    private val trackY = DoubleArray(trackSamples)
+    private val trackTransforms = Array(trackSamples) { LumiereLineTransform() }
+    private val trackLocal = LumiereGlyphLocal()
 
     private val rasterFontPx = raster.rasterFontPx(heroPx)
     private val trackWidth = max(1.0, heightPx / 900.0 * 1.6)
@@ -105,14 +136,33 @@ class LumiereWindow(
         if (range.high < range.low) return
         val geoms = geometry.geoms
         for (i in range.low..range.high) {
-            transforms[i] = geometry.lineTransform(i, time)
-            val geom = geoms[i]
-            val list = locals[i] ?: ArrayList<LumiereGlyphLocal>(geom.glyphs.size).also { locals[i] = it }
-            list.clear()
             val transform = transforms[i]!!
-            for (glyph in geom.glyphs) {
-                list += if (glyph.blank) LumiereGlyphLocal(0.0, 0.0, 0.0, 1.0, 0.0, glyph.scale)
-                else geometry.glyphLocal(geom, glyph, time, transform)
+            geometry.lineTransformInto(i, time, transform)
+            val geom = geoms[i]
+            val glyphs = geom.glyphs
+            val localList = locals[i]
+            val xs = worldXs[i]
+            val ys = worldYs[i]
+            val c = kotlin.math.cos(transform.rotation)
+            val s = kotlin.math.sin(transform.rotation)
+            lineCos[i] = c
+            lineSin[i] = s
+            val tx = transform.x
+            val ty = transform.y
+            val sc = transform.scale
+            for (gi in glyphs.indices) {
+                val glyph = glyphs[gi]
+                val local = localList[gi]
+                if (glyph.blank) {
+                    xs[gi] = tx
+                    ys[gi] = ty
+                } else {
+                    geometry.glyphLocalInto(geom, glyph, time, transform, local)
+                    val lx = local.x
+                    val ly = local.y
+                    xs[gi] = tx + (lx * c - ly * s) * sc
+                    ys[gi] = ty + (lx * s + ly * c) * sc
+                }
             }
         }
         geometry.buildProtection(time, range.current, range.low, transforms)
@@ -177,48 +227,66 @@ class LumiereWindow(
         if (!visible) return
         val lineFontPx = heroPx * transform.scale
         val h = heightPx.toDouble()
+        val xs = worldXs[index]
+        val ys = worldYs[index]
+        val glyphs = geom.glyphs
+        val timings = geom.info.timings
+        val maxScale = LUMIERE_MAX_WORD_SCALE
+        val tfScale = transform.scale
+        val tfRotation = transform.rotation
+        val decay = geometryDecay()
 
-        geom.glyphs.forEachIndexed { i, glyph ->
-            if (glyph.blank) return@forEachIndexed
+        for (i in glyphs.indices) {
+            val glyph = glyphs[i]
+            if (glyph.blank) continue
             val local = localList[i]
-            val world = lumiereToWorld(transform, Vec2(local.x, local.y))
+            val wx = xs[i]
+            val wy = ys[i]
             val fontPx = lineFontPx * local.scale
-            if (fontPx < 1.0) return@forEachIndexed
-            val timing = geom.info.timings[i]
+            if (fontPx < 1.0) continue
+            val timing = timings[i]
             val lit = lumiereSmooth((time - timing.start) / max(timing.end - timing.start, LUMIERE_LIGHT_UP))
             val flash = lumiereFlashEnvelope(timing, time, 0.45)
-            val illumination = compressLight(lightAt(beams, world.x / h, world.y / h))
+            val illumination = compressLight(lightAt(beams, wx / h, wy / h))
             val heat = lumiereClamp01(illumination * 1.3 + flash * 0.2)
             val dissolve = 1 - lumiereClamp01(
-                (lumiereDecayAmount(geometryDecay(), timing.start, time) * glyph.driftSpeed - LUMIERE_DISSOLVE_FROM) / LUMIERE_DISSOLVE_SPAN,
+                (lumiereDecayAmount(decay, timing.start, time) * glyph.driftSpeed - LUMIERE_DISSOLVE_FROM) / LUMIERE_DISSOLVE_SPAN,
             )
-            val shield = geometry.shield(index, world.x, world.y, fontPx / 2, local.flying)
+            val shield = geometry.shield(index, wx, wy, fontPx / 2, local.flying)
             val glyphAlpha = lineAlpha * passedDim * dissolve * (0.35 + 0.65 * local.gather) * shield
-            if (glyphAlpha <= 0.004) return@forEachIndexed
+            if (glyphAlpha <= 0.004) continue
             // 没唱到的字也会被光柱照出来（冷色、半亮），唱到之后才是暖金色并带辉光。
             val revealed = min(1.0, unlitAlpha + illumination * 0.45 + local.flying * 0.4)
             val alpha = glyphAlpha * (revealed * (1 - lit) + lit * min(1.0, 0.55 + 0.4 * heat + 0.3 * local.flying))
-            if (alpha <= 0.004) return@forEachIndexed
-            val hot = mixRgb(litColor, Rgb.WHITE, lumiereClamp01(0.08 * illumination + 0.1 * flash + 0.25 * local.flying))
-            val cold = mixRgb(unlitColor, litColor, illumination * 0.35)
-            val tint = mixRgb(cold, hot, lit)
+            if (alpha <= 0.004) continue
+            val hotMix = lumiereClamp01(0.08 * illumination + 0.1 * flash + 0.25 * local.flying)
+            val coldMix = illumination * 0.35
+            val hotR = litColor.r + (1.0 - litColor.r) * hotMix
+            val hotG = litColor.g + (1.0 - litColor.g) * hotMix
+            val hotB = litColor.b + (1.0 - litColor.b) * hotMix
+            val coldR = unlitColor.r + (litColor.r - unlitColor.r) * coldMix
+            val coldG = unlitColor.g + (litColor.g - unlitColor.g) * coldMix
+            val coldB = unlitColor.b + (litColor.b - unlitColor.b) * coldMix
+            val tintR = coldR + (hotR - coldR) * lit
+            val tintG = coldG + (hotG - coldG) * lit
+            val tintB = coldB + (hotB - coldB) * lit
 
-            val entry = glyphEntry(glyph.char) ?: return@forEachIndexed
-            val k = local.scale / LUMIERE_MAX_WORD_SCALE * transform.scale
+            val entry = entryOf(glyph.char) ?: continue
+            val k = local.scale / maxScale * tfScale
             batch.quad(
                 textureId = atlas.texture,
-                cx = world.x,
-                cy = world.y,
+                cx = wx,
+                cy = wy,
                 halfW = entry.widthPx * k / 2,
                 halfH = entry.heightPx * k / 2,
-                rotation = transform.rotation + local.rotation,
+                rotation = tfRotation + local.rotation,
                 u0 = entry.u0,
                 v0 = entry.v0,
                 u1 = entry.u1,
                 v1 = entry.v1,
-                r = tint.r.toFloat(),
-                g = tint.g.toFloat(),
-                b = tint.b.toFloat(),
+                r = tintR.toFloat(),
+                g = tintG.toFloat(),
+                b = tintB.toFloat(),
                 a = alpha.toFloat(),
             )
         }
@@ -235,41 +303,51 @@ class LumiereWindow(
         intensity: Double,
     ) {
         timeCursor = time
-        val geom = geometry.geoms[index]
+        val geo = geometry.geoms[index]
         val transform = transforms[index] ?: return
-        val localList = locals[index] ?: return
+        val localList = locals[index]
         val (lineAlpha, passedDim) = lineAlphaOf(index, intensity)
         if (lineAlpha <= 0.003) return
         val lineFontPx = heroPx * transform.scale
         val h = heightPx.toDouble()
-        geom.glyphs.forEachIndexed { i, glyph ->
-            if (glyph.blank) return@forEachIndexed
+        val xs = worldXs[index]
+        val ys = worldYs[index]
+        val glyphs = geo.glyphs
+        val timings = geo.info.timings
+        val decay = geometryDecay()
+        val r = litColor.r.toFloat()
+        val g = litColor.g.toFloat()
+        val b = litColor.b.toFloat()
+        for (i in glyphs.indices) {
+            val glyph = glyphs[i]
+            if (glyph.blank) continue
             val local = localList[i]
-            val world = lumiereToWorld(transform, Vec2(local.x, local.y))
+            val wx = xs[i]
+            val wy = ys[i]
             val fontPx = lineFontPx * local.scale
-            val timing = geom.info.timings[i]
+            val timing = timings[i]
             val lit = lumiereSmooth((time - timing.start) / max(timing.end - timing.start, LUMIERE_LIGHT_UP))
-            if (lit <= 0.002) return@forEachIndexed
+            if (lit <= 0.002) continue
             val flash = lumiereFlashEnvelope(timing, time, 0.45)
-            val illumination = compressLight(lightAt(beams, world.x / h, world.y / h))
+            val illumination = compressLight(lightAt(beams, wx / h, wy / h))
             val dissolve = 1 - lumiereClamp01(
-                (lumiereDecayAmount(geometryDecay(), timing.start, time) * glyph.driftSpeed - LUMIERE_DISSOLVE_FROM) / LUMIERE_DISSOLVE_SPAN,
+                (lumiereDecayAmount(decay, timing.start, time) * glyph.driftSpeed - LUMIERE_DISSOLVE_FROM) / LUMIERE_DISSOLVE_SPAN,
             )
-            val shield = geometry.shield(index, world.x, world.y, fontPx / 2, local.flying)
+            val shield = geometry.shield(index, wx, wy, fontPx / 2, local.flying)
             val glyphAlpha = lineAlpha * passedDim * dissolve * (0.35 + 0.65 * local.gather) * shield
             // bloom 已经很强，光晕只做「局部更亮」的那一点，不能叠成一团白。
             val haloAlpha = glyphAlpha * lit * (0.03 + 0.14 * illumination + 0.08 * flash)
-            if (haloAlpha <= 0.003) return@forEachIndexed
+            if (haloAlpha <= 0.003) continue
             val size = fontPx * (2.2 + 0.8 * illumination)
             batch.quad(
                 textureId = sprites.dot,
-                cx = world.x,
-                cy = world.y,
+                cx = wx,
+                cy = wy,
                 halfW = size / 2,
                 halfH = size * 0.9 / 2,
-                r = litColor.r.toFloat(),
-                g = litColor.g.toFloat(),
-                b = litColor.b.toFloat(),
+                r = r,
+                g = g,
+                b = b,
                 a = haloAlpha.toFloat(),
             )
         }
@@ -283,28 +361,36 @@ class LumiereWindow(
         intensity: Double,
     ) {
         timeCursor = time
-        val geom = geometry.geoms[index]
+        val geo = geometry.geoms[index]
         val transform = transforms[index] ?: return
-        val localList = locals[index] ?: return
+        val localList = locals[index]
         val (lineAlpha, _) = lineAlphaOf(index, intensity)
         if (lineAlpha <= 0.003) return
         val lineFontPx = heroPx * transform.scale
-        geom.glyphs.forEachIndexed { i, glyph ->
-            if (glyph.blank) return@forEachIndexed
-            val timing = geom.info.timings[i]
+        val xs = worldXs[index]
+        val ys = worldYs[index]
+        val glyphs = geo.glyphs
+        val timings = geo.info.timings
+        val starR = ((litColor.r + 1.0) * 0.5).toFloat()
+        val starG = ((litColor.g + 1.0) * 0.5).toFloat()
+        val starB = ((litColor.b + 1.0) * 0.5).toFloat()
+        for (i in glyphs.indices) {
+            val glyph = glyphs[i]
+            if (glyph.blank) continue
+            val timing = timings[i]
             val flash = lumiereFlashEnvelope(timing, time, 0.45)
-            if (flash <= 0.004) return@forEachIndexed
+            if (flash <= 0.004) continue
             val local = localList[i]
-            val world = lumiereToWorld(transform, Vec2(local.x, local.y))
+            val wx = xs[i]
+            val wy = ys[i]
             val fontPx = lineFontPx * local.scale
-            val shield = geometry.shield(index, world.x, world.y, fontPx / 2, local.flying)
+            val shield = geometry.shield(index, wx, wy, fontPx / 2, local.flying)
             val starAlpha = lineAlpha * flash * 0.55 * shield
-            if (starAlpha <= 0.003) return@forEachIndexed
+            if (starAlpha <= 0.003) continue
             // 亮点避开笔画中心，按种子上下错落；闪的过程中略微转动。
-            val cx = world.x + fontPx * glyph.starDx
-            val cy = world.y + fontPx * glyph.starDy
+            val cx = wx + fontPx * glyph.starDx
+            val cy = wy + fontPx * glyph.starDy
             val size = fontPx * glyph.starSize * (0.8 + 0.5 * flash)
-            val starTint = mixRgb(litColor, Rgb.WHITE, 0.5)
             batch.quad(
                 textureId = sprites.star,
                 cx = cx,
@@ -312,9 +398,9 @@ class LumiereWindow(
                 halfW = size / 2,
                 halfH = size / 2,
                 rotation = glyph.starRotation * (1 + (1 - flash) * 0.6),
-                r = starTint.r.toFloat(),
-                g = starTint.g.toFloat(),
-                b = starTint.b.toFloat(),
+                r = starR,
+                g = starG,
+                b = starB,
                 a = starAlpha.toFloat(),
             )
         }
@@ -339,23 +425,33 @@ class LumiereWindow(
             (1 - lumiereSmooth((time - geom.info.singEnd) / 0.6))
         if (spotAlpha <= 0.003) return
         val vertical = transform.toOrient >= 0.5
-        fun spotOf(wrap: Int): Vec2 {
-            val path = geom.flow[if (vertical) 1 else 0][wrap].spots
-            val xs = geom.glyphs.mapIndexed { i, _ -> geom.info.timings[i] to path[i].x }
-            val ys = geom.glyphs.mapIndexed { i, _ -> geom.info.timings[i] to path[i].y }
-            return Vec2(lumiereResolveSpotX(xs, time), lumiereResolveSpotX(ys, time))
+        val orient = if (vertical) 1 else 0
+        val wrapValue = transform.wrap
+        var localX: Double
+        var localY: Double
+        if (wrapValue <= 0.0) {
+            val sp = spotPaths(index, orient, 0)
+            localX = lumiereResolveSpotX(sp.xs, time)
+            localY = lumiereResolveSpotX(sp.ys, time)
+        } else if (wrapValue >= 1.0) {
+            val sp = spotPaths(index, orient, 1)
+            localX = lumiereResolveSpotX(sp.xs, time)
+            localY = lumiereResolveSpotX(sp.ys, time)
+        } else {
+            val a = spotPaths(index, orient, 0)
+            val b = spotPaths(index, orient, 1)
+            localX = lumiereLerp(lumiereResolveSpotX(a.xs, time), lumiereResolveSpotX(b.xs, time), wrapValue)
+            localY = lumiereLerp(lumiereResolveSpotX(a.ys, time), lumiereResolveSpotX(b.ys, time), wrapValue)
         }
-        val local = when {
-            transform.wrap <= 0 -> spotOf(0)
-            transform.wrap >= 1 -> spotOf(1)
-            else -> lumiereLerpPoint(spotOf(0), spotOf(1), transform.wrap)
-        }
-        val world = lumiereToWorld(transform, local)
+        val c = lineCos[index]
+        val s = lineSin[index]
+        val worldX = transform.x + (localX * c - localY * s) * transform.scale
+        val worldY = transform.y + (localX * s + localY * c) * transform.scale
         val size = heroPx * transform.scale * 5
         batch.quad(
             textureId = sprites.dot,
-            cx = world.x,
-            cy = world.y,
+            cx = worldX,
+            cy = worldY,
             halfW = size * (if (vertical) 1.0 else 1.6) / 2,
             halfH = size * (if (vertical) 1.6 else 1.0) / 2,
             rotation = transform.rotation,
@@ -364,6 +460,27 @@ class LumiereWindow(
             b = litColor.b.toFloat(),
             a = (0.07 * spotAlpha).toFloat(),
         )
+    }
+
+    /** 追字光斑沿线的逐字时间与坐标列表：按行/朝向/折行静态缓存，不再每帧 mapIndexed 建 Pair 列表。 */
+    private fun spotPaths(index: Int, orient: Int, wrap: Int): SpotPaths {
+        val slot = orient * 2 + wrap
+        spotPathsCache[index][slot]?.let { return it }
+        val geom = geometry.geoms[index]
+        val path = geom.flow[orient][wrap].spots
+        val timings = geom.info.timings
+        val n = min(path.size, timings.size)
+        val xs = ArrayList<Pair<LumiereGlyphTiming, Double>>(n)
+        val ys = ArrayList<Pair<LumiereGlyphTiming, Double>>(n)
+        for (i in 0 until n) {
+            val timing = timings[i]
+            val point = path[i]
+            xs.add(timing to point.x)
+            ys.add(timing to point.y)
+        }
+        val built = SpotPaths(xs, ys)
+        spotPathsCache[index][slot] = built
+        return built
     }
 
     /** 径迹：字在画面上过去 TRACK_TIME 秒里真正走过的路（叠加了行本身的移动、转动与缩放）。 */
@@ -380,32 +497,64 @@ class LumiereWindow(
         val alpha = lineAlpha * passedDim
         if (alpha <= 0.003) return
 
-        val samples = LUMIERE_TRACK_SAMPLES + 1
-        val times = DoubleArray(samples) { from + (time - from) * it / LUMIERE_TRACK_SAMPLES }
-        val sampleTransforms = arrayOfNulls<LumiereLineTransform>(samples)
-        for (s in 0 until samples) sampleTransforms[s] = geometry.lineTransform(index, times[s])
-        if (sampleTransforms.none { it?.fly == true }) return
+        val samples = trackSamples
+        val times = trackTimes
+        val sampleTransforms = trackTransforms
+        var anyFly = false
+        for (s in 0 until samples) {
+            val sampleTime = from + (time - from) * s / LUMIERE_TRACK_SAMPLES
+            times[s] = sampleTime
+            val st = sampleTransforms[s]
+            geometry.lineTransformInto(index, sampleTime, st)
+            if (st.fly) anyFly = true
+        }
+        if (!anyFly) return
 
-        val xs = DoubleArray(samples)
-        val ys = DoubleArray(samples)
-        val color = litColor
-        geom.glyphs.forEach { glyph ->
-            if (glyph.blank) return@forEach
+        val cosArr = trackCos
+        val sinArr = trackSin
+        val scaleArr = trackScale
+        val xArr = trackX
+        val yArr = trackY
+        for (s in 0 until samples) {
+            val st = sampleTransforms[s]
+            cosArr[s] = kotlin.math.cos(st.rotation)
+            sinArr[s] = kotlin.math.sin(st.rotation)
+            scaleArr[s] = st.scale
+            xArr[s] = st.x
+            yArr[s] = st.y
+        }
+        val xs = trackXs
+        val ys = trackYs
+        val r = litColor.r.toFloat()
+        val g = litColor.g.toFloat()
+        val b = litColor.b.toFloat()
+        val scratch = trackLocal
+        val glyphs = geom.glyphs
+        for (gi in glyphs.indices) {
+            val glyph = glyphs[gi]
+            if (glyph.blank) continue
             var length = 0.0
             var previousX = 0.0
             var previousY = 0.0
             var hasPrevious = false
             var fontPx = heroPx
             var flying = 0.0
+            val wobblePhase = glyph.flight.wobble
             for (s in 0 until samples) {
-                val st = sampleTransforms[s]!!
-                val local = geometry.glyphLocal(geom, glyph, times[s], st)
-                val world = lumiereToWorld(st, Vec2(local.x, local.y))
-                fontPx = heroPx * st.scale * local.scale
-                flying = local.flying
-                val wobble = sin(s * 0.9 + glyph.flight.wobble + times[s] * 6) * heroPx * 0.02
-                val x = world.x + wobble
-                val y = world.y - wobble * 0.6
+                val st = sampleTransforms[s]
+                geometry.glyphLocalInto(geom, glyph, times[s], st, scratch)
+                val c = cosArr[s]
+                val sn = sinArr[s]
+                val sc = scaleArr[s]
+                val lx = scratch.x
+                val ly = scratch.y
+                val worldX = xArr[s] + (lx * c - ly * sn) * sc
+                val worldY = yArr[s] + (lx * sn + ly * c) * sc
+                fontPx = heroPx * sc * scratch.scale
+                flying = scratch.flying
+                val wobble = sin(s * 0.9 + wobblePhase + times[s] * 6) * heroPx * 0.02
+                val x = worldX + wobble
+                val y = worldY - wobble * 0.6
                 xs[s] = x
                 ys[s] = y
                 if (hasPrevious) length += hypot(x - previousX, y - previousY)
@@ -415,17 +564,15 @@ class LumiereWindow(
             }
             // 径迹越长（字飞得越快）越亮；几乎不动的字不留径迹。
             val strength = min(1.0, length / (heroPx * 3))
-            if (strength <= 0.05) return@forEach
+            if (strength <= 0.05) continue
             val headX = xs[samples - 1]
             val headY = ys[samples - 1]
             val shield = geometry.shield(index, headX, headY, fontPx / 2, flying)
             val trackAlpha = alpha * 0.55 * strength * shield
-            if (trackAlpha <= 0.003) return@forEach
+            if (trackAlpha <= 0.003) continue
+            val a = trackAlpha.toFloat()
             for (s in 1 until samples) {
-                batch.line(
-                    xs[s - 1], ys[s - 1], xs[s], ys[s], trackWidth,
-                    color.r.toFloat(), color.g.toFloat(), color.b.toFloat(), trackAlpha.toFloat(),
-                )
+                batch.line(xs[s - 1], ys[s - 1], xs[s], ys[s], trackWidth, r, g, b, a)
             }
         }
     }
@@ -433,12 +580,55 @@ class LumiereWindow(
     private fun geometryDecay() = geometry.decay
 
     /**
-     * 取字形条目。图集满时返回 null——这一帧少画一个字，绝不清空图集：
+     * 取字形条目（按图集 generation 缓存）。图集满时返回 null——这一帧少画一个字，绝不清空图集：
      * 清空会让本帧已提交的顶点采到别的字。整表重建只在 [draw] 开头做。
      */
-    private fun glyphEntry(char: String): GlTextAtlas.Entry? {
+    private fun entryOf(char: String): GlTextAtlas.Entry? {
+        if (entryCacheGen != atlas.generation) {
+            entryCacheGen = atlas.generation
+            entryCache.clear()
+        }
+        entryCache[char]?.let { return it }
         val entry = raster.entry(char, rasterFontPx)
-        if (entry == null) atlasMisses += 1
+        if (entry == null) {
+            atlasMisses += 1
+            return null
+        }
+        entryCache[char] = entry
         return entry
+    }
+
+    /**
+     * 提前把少量尚未入图集的字素栅格进图集（每帧预算），把换行/切段时集中出现的
+     * Canvas 栅格 + 纹理上传摊到之前的空闲帧里，避免整屏新字在同一帧卡一下。
+     */
+    fun prewarmGlyphs(budget: Int = 2): Int {
+        val geoms = geometry.geoms
+        if (geoms.isEmpty() || budget <= 0) return 0
+        if (entryCacheGen != atlas.generation) {
+            entryCacheGen = atlas.generation
+            entryCache.clear()
+        }
+        var built = 0
+        var scanned = 0
+        val scanLimit = lineCount * 2
+        while (built < budget && scanned < scanLimit) {
+            val line = prewarmCursor % lineCount
+            prewarmCursor = (prewarmCursor + 1) % lineCount
+            scanned += 1
+            val glyphs = geoms[line].glyphs
+            for (gi in glyphs.indices) {
+                val glyph = glyphs[gi]
+                if (glyph.blank) continue
+                val char = glyph.char
+                if (entryCache.containsKey(char)) continue
+                val entry = raster.entry(char, rasterFontPx)
+                if (entry == null) return built
+                entryCache[char] = entry
+                built += 1
+                if (built >= budget) break
+            }
+        }
+        return built
     }
 }

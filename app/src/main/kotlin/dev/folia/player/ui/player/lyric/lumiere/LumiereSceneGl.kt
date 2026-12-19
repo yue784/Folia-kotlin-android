@@ -378,6 +378,9 @@ class LumiereSceneGl(
         motes.draw(batch, f.time, f.beams, f.color, 1 + 0.5 * min(1.0, treble) * tuning.audioResponse)
     }
 
+    /** 在当前上下文中提前把少量新字栅格进图集（GL 线程调用，供视图在空帧预热）。 */
+    fun prewarmGlyphs(budget: Int = 2): Int = window.prewarmGlyphs(budget)
+
     /** 文字组：十字爆闪 → 窗口里的几行字。 */
     fun drawText(batch: GlFlexBatch) {
         val f = frame ?: return
