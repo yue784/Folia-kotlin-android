@@ -170,7 +170,10 @@ internal fun PendoloLyrics(
     val lastMs = remember(lines) { longArrayOf(0L) }
     // 可见句子的排版结果缓存（句下标 + 是否焦点 + 折行宽度）：每帧十几句文字全部重走
     // TextMeasurer 的 key 计算/约束比较太浪费，命中后直接 drawText。
-    val layoutCache = remember(lines, availableTextWidth, focalStyle, otherStyle, densityScale, measurer) {
+    val layoutCache = remember(
+        lines, availableTextWidth, focalStyle, otherStyle, densityScale, measurer,
+        wordColors, visuals.keywordColoringEnabled,
+    ) {
         HashMap<Long, androidx.compose.ui.text.TextLayoutResult>(64)
     }
 
@@ -272,7 +275,14 @@ internal fun PendoloLyrics(
             val y = centerY + lyricRadius * sin(angleRad)
             val style = if (isFocal) focalStyle else otherStyle
             val textWidth = availableTextWidth / scale
-            val color = if (isFocal) colors.primary else colors.primary.copy(alpha = 0.75f)
+            // 命中词色的词直接用词色显示（未命中用主题基字色），整句也是多色排版。
+            val coloredText = wordColoredLine(
+                text = line.text,
+                baseColor = colors.primary,
+                wordColors = wordColors,
+                enabled = visuals.keywordColoringEnabled,
+                alpha = (alpha.coerceIn(0f, 1f)) * (if (isFocal) 1f else 0.75f),
+            )
 
             val maxWidthPx = (textWidth * densityScale).toInt()
             val layoutKey = (i.toLong() shl 34) or
@@ -281,12 +291,10 @@ internal fun PendoloLyrics(
             drawPendoloLine(
                 measurer = measurer,
                 style = style,
-                text = line.text,
+                text = coloredText,
                 anchorX = x * densityScale,
                 anchorY = y * densityScale,
                 rotate = angleRad * 180f / PI.toFloat() * 0.35f,
-                alpha = alpha,
-                color = color,
                 maxWidthPx = maxWidthPx,
                 scale = scale,
                 layoutCache = layoutCache,
@@ -310,12 +318,10 @@ private class PendoloSim {
 private fun DrawScope.drawPendoloLine(
     measurer: TextMeasurer,
     style: TextStyle,
-    text: String,
+    text: androidx.compose.ui.text.AnnotatedString,
     anchorX: Float,
     anchorY: Float,
     rotate: Float,
-    alpha: Float,
-    color: Color,
     maxWidthPx: Int,
     scale: Float,
     layoutCache: HashMap<Long, androidx.compose.ui.text.TextLayoutResult>,
@@ -340,7 +346,7 @@ private fun DrawScope.drawPendoloLine(
         drawText(
             textLayoutResult = layout,
             topLeft = Offset(0f, -h / 2f),
-            color = color.copy(alpha = alpha),
+            color = Color.Unspecified,
         )
     }
 }

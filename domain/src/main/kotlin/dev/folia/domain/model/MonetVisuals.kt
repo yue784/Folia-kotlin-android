@@ -112,7 +112,9 @@ data class MonetVisuals(
                 backgroundSaturation = float(MonetKeys.BACKGROUND_SATURATION, 0f, 2f, base.backgroundSaturation),
                 backgroundWash = float(MonetKeys.BACKGROUND_WASH, 0f, 1f, base.backgroundWash),
                 lyricFontStyle = MonetLyricFontStyle.fromKey(settings[MonetKeys.LYRIC_FONT_STYLE]),
-                keywordColoringEnabled = flag(MonetKeys.KEYWORD_COLORING, base.keywordColoringEnabled),
+                // 全局关键词着色是总开关，再叠加各样式自己的开关；两个都开才着色。
+                keywordColoringEnabled = flag(MonetKeys.KEYWORD_COLORING, base.keywordColoringEnabled) &&
+                    flag("keyword_coloring_enabled", true),
                 fontScale = float(MonetKeys.LYRIC_FONT_SCALE, 0.7f, 1.5f, base.fontScale),
                 showRomanization = flag(MonetKeys.SHOW_ROMANIZATION, base.showRomanization),
                 showTranslation = flag(MonetKeys.SHOW_TRANSLATION, base.showTranslation),

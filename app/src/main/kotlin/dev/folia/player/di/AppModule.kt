@@ -29,6 +29,8 @@ import dev.folia.data.MediaStoreMusicLibrary
 import dev.folia.data.lyrics.LocalLyricFileResolver
 import dev.folia.data.lyrics.OnlineLyricCache
 import dev.folia.data.lyrics.LyricSegmentationAiClient
+import dev.folia.data.ai.AiServiceClient
+import dev.folia.data.theme.DataThemeSongTextSource
 import dev.folia.data.lyrics.LyricSegmentationStore
 import dev.folia.data.analysis.BeatAnalysisRequest
 import dev.folia.data.analysis.FeatureAnalysisScheduler
@@ -91,6 +93,8 @@ import dev.folia.domain.repository.QueueController
 import dev.folia.domain.repository.ScratchpadRepository
 import dev.folia.domain.repository.SettingsRepository
 import dev.folia.domain.repository.ThemeRepository
+import dev.folia.domain.repository.AiServiceRepository
+import dev.folia.domain.repository.ThemeSongTextSource
 import dev.folia.domain.tone.ToneController
 import dev.folia.domain.tone.ToneSession
 import dev.folia.engine.Media3Player
@@ -397,11 +401,31 @@ object AppModule {
         @ApplicationContext context: Context,
     ): LyricSegmentationRepository = LyricSegmentationStore(context)
 
-    /** AI 歌词分词：读设置里的 AI 服务连接（ai_api_url / ai_api_key / ai_api_model）。 */
+    /** 统一 AI 客户端（OpenAI 兼容 / Gemini / Anthropic + 尝试阶梯 + 预算 + 模型发现）。 */
     @Provides
     @Singleton
-    fun provideLyricSegmentationAiClient(settings: SettingsRepository): LyricSegmentationAiClient =
-        LyricSegmentationAiClient(settings)
+    fun provideAiServiceClient(): AiServiceClient = AiServiceClient()
+
+    @Provides
+    @Singleton
+    fun provideAiServiceRepository(client: AiServiceClient): AiServiceRepository = client
+
+    /** AI 歌词分词：复用统一 AI 客户端，读设置里的 AI 服务连接。 */
+    @Provides
+    @Singleton
+    fun provideLyricSegmentationAiClient(
+        settings: SettingsRepository,
+        ai: AiServiceClient,
+    ): LyricSegmentationAiClient = LyricSegmentationAiClient(settings, ai)
+
+    /** 主题生成用的歌曲文本来源：本地 sidecar → 在线歌词 → 标题回退。 */
+    @Provides
+    @Singleton
+    fun provideThemeSongTextSource(
+        localLyrics: LocalLyricFileResolver,
+        online: OnlineMusicFacade,
+        settings: SettingsRepository,
+    ): ThemeSongTextSource = DataThemeSongTextSource(localLyrics, online, settings)
 
     /**
      * 在线音乐门面（契约 01 §2）：平台清单与注册只在这一个地方发生。

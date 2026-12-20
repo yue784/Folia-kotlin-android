@@ -124,6 +124,7 @@ import dev.folia.player.ui.search.SearchScreen
 import dev.folia.player.ui.settings.SettingsScreen
 import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.settings.ThemeViewModel
+import dev.folia.player.ui.themepark.ThemeParkScreen
 import dev.folia.player.ui.state.device.DeviceProfileViewModel
 import dev.folia.player.ui.state.suite.LibrarySuiteViewModel
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
@@ -211,8 +212,8 @@ class MainActivity : ComponentActivity() {
             val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
             val tracks by viewModel.tracks.collectAsStateWithLifecycle()
             val themeMode by themeViewModel.mode.collectAsStateWithLifecycle()
-            // 按歌曲自动切换主题（封面取色）：只覆盖 accent，不写回偏好。
-            val dynamicAccent by themeViewModel.dynamicAccent.collectAsStateWithLifecycle()
+            // 自定义 / AI / 自动生成的歌曲主题（双主题）；null 时用内置午夜/日光主题。
+            val overrideDualTheme by themeViewModel.overrideDualTheme.collectAsStateWithLifecycle()
             val deviceProfile by deviceViewModel.profile.collectAsStateWithLifecycle()
             val settings by settingsViewModel.values.collectAsStateWithLifecycle()
             // HUD 投影是窗口级效果（横屏 / 最亮 / 镜像），状态与播放页共用同一实例。
@@ -388,7 +389,7 @@ class MainActivity : ComponentActivity() {
                         LocalReducedMorph provides reduceMorph,
                         LocalReducedTransitionOverlay provides reduceOverlay,
                     ) {
-                        FoliaThemeRoot(mode = themeMode, accentHex = dynamicAccent) {
+                        FoliaThemeRoot(mode = themeMode, dualTheme = overrideDualTheme) {
                             AppNav(
                                 viewModel = viewModel,
                                 themeViewModel = themeViewModel,
@@ -1140,6 +1141,7 @@ private fun AppNav(
     // 所以底下继续画「进入覆盖层之前那一屏」，覆盖层只叠在上面：关掉搜索/设置时，
     // 首页的滚动位置、集合页的相机、播放页的面板开合都还在（之前当整屏做，返回即重建）。
     val settingsOpen = current == Screen.Settings
+    var themeParkOpen by rememberSaveable { mutableStateOf(false) }
     // 搜索层挂载条件：栈里有 Search，且它上面只允许叠 Settings（设置是从搜索里打开的，
     // 关掉设置要落回搜索）。一旦上面是集合/播放页，说明搜索已被盖住（sonnet 是 z-[5] 被盖住
     // 但保持挂载；本端卸载，靠保存槽恢复）。
@@ -1477,7 +1479,17 @@ private fun AppNav(
             }
 
             if (settingsOpen) {
-                SettingsScreen(viewModel = themeViewModel, onBack = ::back)
+                SettingsScreen(
+                    viewModel = themeViewModel,
+                    onBack = ::back,
+                    onOpenThemePark = { themeParkOpen = true },
+                )
+            }
+            if (themeParkOpen) {
+                ThemeParkScreen(
+                    viewModel = themeViewModel,
+                    onDismiss = { themeParkOpen = false },
+                )
             }
             if (paletteOpen) {
                 CommandPalette(

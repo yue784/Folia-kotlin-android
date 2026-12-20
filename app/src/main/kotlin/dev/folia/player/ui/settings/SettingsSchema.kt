@@ -117,8 +117,7 @@ object SettingsSchema {
                 opts("ai" to "AI", "cover" to "封面取色"),
             ),
             toggle("prefer_custom_theme", "优先自定义主题", false),
-            toggle("keyword_coloring_enabled", "全局关键词着色", true,
-            unavailable = "本端没有歌词渲染层，关键词着色没有作用对象"),
+            toggle("keyword_coloring_enabled", "全局关键词着色", true),
         ),
     )
 

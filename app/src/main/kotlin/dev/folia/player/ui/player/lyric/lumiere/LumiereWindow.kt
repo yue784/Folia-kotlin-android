@@ -28,11 +28,39 @@ import dev.folia.domain.lyrics.lumiere.lumiereSmooth
 import dev.folia.domain.lyrics.lumiere.lumiereToWorld
 import dev.folia.domain.lyrics.lumiere.mixRgb
 import dev.folia.gl.GlFlexBatch
+import dev.folia.domain.lyrics.lumiere.scaleRgb
+import dev.folia.domain.model.WordColor
+import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.gl.GlTextAtlas
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+
+/** 关键字色在字身 / 光晕 / 闪点里的占比（其余是光色），与上游 `keywordColors.ts` 一致。 */
+private const val KEYWORD_GLYPH_MIX = 0.6
+private const val KEYWORD_HALO_MIX = 0.75
+private const val KEYWORD_STAR_MIX = 0.55
+private const val KEYWORD_STAR_WHITE = 0.35
+private const val KEYWORD_HALO_GAIN = 1.25
+
+/** 关键字色与光色混合：先提满关键字色相，混完再把最亮通道拉回光色亮度，保持「被光照亮」的观感。 */
+internal fun lumiereKeywordLight(light: Rgb, keyword: Rgb, amount: Double): Rgb {
+    val kwPeak = max(max(keyword.r, keyword.g), max(keyword.b, 1e-4))
+    val hue = if (kwPeak > 1e-4) scaleRgb(keyword, 1.0 / kwPeak) else Rgb.WHITE
+    val mixed = mixRgb(light, hue, amount)
+    val mixedPeak = max(max(mixed.r, mixed.g), max(mixed.b, 1e-4))
+    val target = max(max(light.r, light.g), max(light.b, 1e-4))
+    return if (mixedPeak > 1e-4) scaleRgb(mixed, target / mixedPeak) else light
+}
+
+private fun rangeKeywordColor(ranges: List<WordColoring.ColorRange>, offset: Int): Long? {
+    for (range in ranges) {
+        if (offset < range.startOffset) return null
+        if (offset < range.endOffset) return range.color
+    }
+    return null
+}
 
 /**
  * 歌词窗口的绘制：径迹、光晕、字、闪点、追字光斑。移植自上游 `text/lyricWindow.ts` 的装配部分。
@@ -49,6 +77,7 @@ class LumiereWindow(
     private val heroPx: Double,
     private val widthPx: Int,
     private val heightPx: Int,
+    wordColors: List<WordColor> = emptyList(),
 ) {
 
     private val lineCount = geometry.geoms.size
@@ -68,6 +97,37 @@ class LumiereWindow(
     private var entryCacheGen = -1
     private val entryCache = HashMap<String, GlTextAtlas.Entry>()
     private var prewarmCursor = 0
+
+    /** 每行每个字素的关键字色（主题词色）；无词色或未命中为 null。 */
+    private val keywordByLine: Array<Array<Rgb?>> = if (wordColors.isEmpty()) {
+        Array(lineCount) { emptyArray() }
+    } else {
+        Array(lineCount) { li ->
+            val geom = geometry.geoms[li]
+            val ranges = WordColoring.buildRanges(geom.info.line.text, wordColors, enabled = true)
+            if (ranges.isEmpty()) {
+                emptyArray()
+            } else {
+                val graphemes = geom.info.graphemes
+                var offset = 0
+                Array(graphemes.size) { gi ->
+                    val raw = rangeKeywordColor(ranges, offset)
+                    offset += graphemes[gi].length
+                    raw?.let { argb ->
+                        Rgb(
+                            ((argb shr 16) and 0xFF) / 255.0,
+                            ((argb shr 8) and 0xFF) / 255.0,
+                            (argb and 0xFF) / 255.0,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** 第 lineIndex 行第 glyphIndex 个字的关键字色；没有时为 null。 */
+    fun keywordColor(lineIndex: Int, glyphIndex: Int): Rgb? =
+        keywordByLine.getOrNull(lineIndex)?.getOrNull(glyphIndex)
 
     private class SpotPaths(
         val xs: List<Pair<LumiereGlyphTiming, Double>>,
@@ -261,12 +321,14 @@ class LumiereWindow(
             if (alpha <= 0.004) continue
             val hotMix = lumiereClamp01(0.08 * illumination + 0.1 * flash + 0.25 * local.flying)
             val coldMix = illumination * 0.35
-            val hotR = litColor.r + (1.0 - litColor.r) * hotMix
-            val hotG = litColor.g + (1.0 - litColor.g) * hotMix
-            val hotB = litColor.b + (1.0 - litColor.b) * hotMix
-            val coldR = unlitColor.r + (litColor.r - unlitColor.r) * coldMix
-            val coldG = unlitColor.g + (litColor.g - unlitColor.g) * coldMix
-            val coldB = unlitColor.b + (litColor.b - unlitColor.b) * coldMix
+            val keyword = keywordByLine.getOrNull(index)?.getOrNull(i)
+            val litTint = if (keyword != null) lumiereKeywordLight(litColor, keyword, KEYWORD_GLYPH_MIX) else litColor
+            val hotR = litTint.r + (1.0 - litTint.r) * hotMix
+            val hotG = litTint.g + (1.0 - litTint.g) * hotMix
+            val hotB = litTint.b + (1.0 - litTint.b) * hotMix
+            val coldR = unlitColor.r + (litTint.r - unlitColor.r) * coldMix
+            val coldG = unlitColor.g + (litTint.g - unlitColor.g) * coldMix
+            val coldB = unlitColor.b + (litTint.b - unlitColor.b) * coldMix
             val tintR = coldR + (hotR - coldR) * lit
             val tintG = coldG + (hotG - coldG) * lit
             val tintB = coldB + (hotB - coldB) * lit
@@ -315,12 +377,15 @@ class LumiereWindow(
         val glyphs = geo.glyphs
         val timings = geo.info.timings
         val decay = geometryDecay()
-        val r = litColor.r.toFloat()
-        val g = litColor.g.toFloat()
-        val b = litColor.b.toFloat()
         for (i in glyphs.indices) {
             val glyph = glyphs[i]
             if (glyph.blank) continue
+            val keyword = keywordByLine.getOrNull(index)?.getOrNull(i)
+            val haloColor = if (keyword != null) lumiereKeywordLight(litColor, keyword, KEYWORD_HALO_MIX) else litColor
+            val r = haloColor.r.toFloat()
+            val g = haloColor.g.toFloat()
+            val b = haloColor.b.toFloat()
+            val haloGain = if (keyword != null) KEYWORD_HALO_GAIN else 1.0
             val local = localList[i]
             val wx = xs[i]
             val wy = ys[i]
@@ -336,7 +401,7 @@ class LumiereWindow(
             val shield = geometry.shield(index, wx, wy, fontPx / 2, local.flying)
             val glyphAlpha = lineAlpha * passedDim * dissolve * (0.35 + 0.65 * local.gather) * shield
             // bloom 已经很强，光晕只做「局部更亮」的那一点，不能叠成一团白。
-            val haloAlpha = glyphAlpha * lit * (0.03 + 0.14 * illumination + 0.08 * flash)
+            val haloAlpha = glyphAlpha * lit * (0.03 + 0.14 * illumination + 0.08 * flash) * haloGain
             if (haloAlpha <= 0.003) continue
             val size = fontPx * (2.2 + 0.8 * illumination)
             batch.quad(
@@ -371,12 +436,15 @@ class LumiereWindow(
         val ys = worldYs[index]
         val glyphs = geo.glyphs
         val timings = geo.info.timings
-        val starR = ((litColor.r + 1.0) * 0.5).toFloat()
-        val starG = ((litColor.g + 1.0) * 0.5).toFloat()
-        val starB = ((litColor.b + 1.0) * 0.5).toFloat()
         for (i in glyphs.indices) {
             val glyph = glyphs[i]
             if (glyph.blank) continue
+            val keyword = keywordByLine.getOrNull(index)?.getOrNull(i)
+            val baseStar = if (keyword != null) lumiereKeywordLight(litColor, keyword, KEYWORD_STAR_MIX) else litColor
+            val starMixWhite = if (keyword != null) 1.0 - KEYWORD_STAR_WHITE else 0.5
+            val starR = (baseStar.r + (1.0 - baseStar.r) * starMixWhite).toFloat()
+            val starG = (baseStar.g + (1.0 - baseStar.g) * starMixWhite).toFloat()
+            val starB = (baseStar.b + (1.0 - baseStar.b) * starMixWhite).toFloat()
             val timing = timings[i]
             val flash = lumiereFlashEnvelope(timing, time, 0.45)
             if (flash <= 0.004) continue

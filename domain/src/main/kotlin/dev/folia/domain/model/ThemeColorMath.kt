@@ -234,6 +234,67 @@ object ThemeColorMath {
         return best
     }
 
+    /** 把色相规范到 0..360。 */
+    fun normalizeHue(hue: Double): Double {
+        val wrapped = hue % 360.0
+        return if (wrapped < 0) wrapped + 360.0 else wrapped
+    }
+
+    /** 两个色相在色环上的最短夹角（0..180）。 */
+    fun hueDistance(a: Double, b: Double): Double {
+        val raw = abs(normalizeHue(a) - normalizeHue(b))
+        return minOf(raw, 360.0 - raw)
+    }
+
+    /** sRGB → OKLab 坐标 (L, a, b)，用于感知色差。 */
+    private fun srgbToOklab(rgb: Int): Triple<Double, Double, Double> {
+        val r = srgbToLinear(red(rgb))
+        val g = srgbToLinear(green(rgb))
+        val b = srgbToLinear(blue(rgb))
+        val l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+        val m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+        val s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+        return Triple(
+            0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+        )
+    }
+
+    /** 两个颜色在 OKLab 里的感知距离 ΔE；非法色返回 Infinity。 */
+    fun oklabDistance(from: String, to: String): Double {
+        val a = parse(from)
+        val b = parse(to)
+        if (a == 0 && !from.trim().matches(Regex("^#?0{6}$", RegexOption.IGNORE_CASE))) return Double.POSITIVE_INFINITY
+        if (b == 0 && !to.trim().matches(Regex("^#?0{6}$", RegexOption.IGNORE_CASE))) return Double.POSITIVE_INFINITY
+        val x = srgbToOklab(a)
+        val y = srgbToOklab(b)
+        val dl = x.first - y.first
+        val da = x.second - y.second
+        val db = x.third - y.third
+        return sqrt(dl * dl + da * da + db * db)
+    }
+
+    /** 按 OKLCH 目标色沿感知明度轴步进直到过对比度下限；每步重新 fit chroma。 */
+    fun adjustOklchForContrast(base: Oklch, bg: String, minRatio: Double): String {
+        val darken = relativeLuminance(bg) > 0.5
+        var best = toHex(oklchToRgb(base))
+        var bestRatio = contrastRatio(best, bg)
+        var l = base.l
+        repeat(101) { index ->
+            if (index > 0) l += if (darken) -0.01 else 0.01
+            if (l < 0.0 || l > 1.0) return best
+            val candidate = toHex(oklchToRgb(base.copy(l = l)))
+            val ratio = contrastRatio(candidate, bg)
+            if (ratio > bestRatio) {
+                best = candidate
+                bestRatio = ratio
+            }
+            if (ratio >= minRatio) return candidate
+        }
+        return best
+    }
+
     /** 两个 hex 是否近似相等（容忍 1/255 的取整误差，供单测用）。 */
     fun approxEquals(a: String, b: String, tolerance: Int = 1): Boolean {
         val x = parse(a)

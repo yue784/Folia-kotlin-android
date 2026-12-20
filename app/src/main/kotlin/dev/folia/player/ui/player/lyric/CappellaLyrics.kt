@@ -66,6 +66,7 @@ import dev.folia.domain.lyrics.cappella.CappellaMath
 import dev.folia.domain.lyrics.cappella.CappellaPackImage
 import dev.folia.domain.lyrics.cappella.CappellaTuning
 import dev.folia.domain.lyrics.style.LyricViewport
+import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
@@ -302,6 +303,8 @@ internal fun CappellaLyrics(
                         clock = clock,
                         colors = colors,
                         fontFamily = fontFamily,
+                        wordColors = wordColors,
+                        keywordColoring = visuals.keywordColoringEnabled,
                         baseFont = baseFont,
                         maxTextWidth = maxTextWidth,
                         motion = motion,
@@ -611,6 +614,8 @@ private fun CappellaBubbleRow(
     clock: State<Long>,
     colors: FoliaColors,
     fontFamily: FontFamily,
+    wordColors: List<WordColor>,
+    keywordColoring: Boolean,
     baseFont: Float,
     maxTextWidth: Float,
     motion: CappellaMotion,
@@ -755,13 +760,20 @@ private fun CappellaBubbleRow(
                         plan = revealPlan,
                         clock = clock,
                         textColor = textColor,
+                        wordColors = wordColors,
+                        keywordColoring = keywordColoring,
                         fontSize = fontSize,
                         fontFamily = fontFamily,
                         textAlign = if (isRight) TextAlign.End else TextAlign.Start,
                     )
                 } else {
                     Text(
-                        text = row.text,
+                        text = wordColoredLine(
+                            text = row.text,
+                            baseColor = textColor,
+                            wordColors = wordColors,
+                            enabled = keywordColoring,
+                        ),
                         color = textColor,
                         fontSize = fontSize.sp,
                         lineHeight = (fontSize * 1.45f).sp,
@@ -970,12 +982,14 @@ private fun CappellaActiveText(
     plan: CappellaRevealPlan,
     clock: State<Long>,
     textColor: Color,
+    wordColors: List<WordColor>,
+    keywordColoring: Boolean,
     fontSize: Float,
     fontFamily: FontFamily,
     textAlign: TextAlign,
 ) {
-    val text by remember(plan, clock, textColor) {
-        derivedStateOf { cappellaRevealText(plan, clock.value, textColor) }
+    val text by remember(plan, clock, textColor, wordColors, keywordColoring) {
+        derivedStateOf { cappellaRevealText(plan, clock.value, textColor, wordColors, keywordColoring) }
     }
     Text(
         text = text,
@@ -1409,15 +1423,25 @@ private fun cappellaRevealText(
     plan: CappellaRevealPlan,
     nowMs: Long,
     color: Color,
+    wordColors: List<WordColor> = emptyList(),
+    keywordColoring: Boolean = true,
 ): AnnotatedString {
     val count = cappellaRevealCount(plan.revealTimes, nowMs)
     if (count <= 0) return AnnotatedString("")
+    val ranges = if (keywordColoring && wordColors.isNotEmpty()) {
+        WordColoring.buildRanges(plan.characters.joinToString(""), wordColors, enabled = true)
+    } else {
+        emptyList()
+    }
     return buildAnnotatedString {
+        var offset = 0
         for (i in 0 until count) {
             val elapsed = (nowMs - plan.revealTimes[i]).coerceAtLeast(0L)
             val duration = plan.fadeDurationsMs.getOrElse(i) { 220 }.coerceAtLeast(1).toLong()
             val alpha = (elapsed.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-            withStyle(SpanStyle(color = color.copy(alpha = alpha))) {
+            val charColor = resolveLyricRangeColor(ranges, offset) ?: color
+            offset += plan.characters[i].length
+            withStyle(SpanStyle(color = charColor.copy(alpha = alpha))) {
                 append(plan.characters[i])
             }
         }

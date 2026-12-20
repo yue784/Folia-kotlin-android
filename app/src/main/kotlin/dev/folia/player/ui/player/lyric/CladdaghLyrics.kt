@@ -30,6 +30,7 @@ import dev.folia.domain.lyrics.LyricGraphemeTiming
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.style.SemanticLayout
+import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
@@ -129,6 +130,15 @@ internal fun CladdaghLyrics(
     }
     val baseColor = colors.primary.copy(alpha = 0.55f)
     val highlight = colors.accent
+    // 每行的词色区间：命中词色（含重点词强调色）的字在未唱时也带自己的颜色，
+    // 唱到时再高亮到同一词色，整圈歌词就能呈现多色而不是只有 accent 一种。
+    val wordRangesByLine = remember(lines, wordColors, visuals.keywordColoringEnabled) {
+        if (!visuals.keywordColoringEnabled || wordColors.isEmpty()) {
+            emptyList()
+        } else {
+            lines.map { line -> WordColoring.buildRanges(line.text, wordColors, enabled = true) }
+        }
+    }
     val glyphLayoutCache = remember(style) { HashMap<String, TextLayoutResult>() }
     val glowRadiusPx = with(density) { 12.dp.toPx() }
     val densityScale = density.density
@@ -212,7 +222,11 @@ internal fun CladdaghLyrics(
                 wordOffset += (activeWordOffset * 0.28f + backOrbitFollow) * backFollow
             }
 
+            val lineWordRanges = wordRangesByLine.getOrElse(li) { emptyList() }
+            var charOffset = 0
             chars.forEachIndexed { i, ch ->
+                val matchedCharColor = resolveLyricRangeColor(lineWordRanges, charOffset)
+                charOffset += ch.length
                 val psi = li * PI.toFloat() + angles[i] - curOffset - wordOffset
                 val deltaDist = psi * rx
                 val thetaCurve = psi
@@ -263,9 +277,11 @@ internal fun CladdaghLyrics(
                     now > g.startMs -> ((now - g.startMs).toFloat() / max(g.endMs - g.startMs, 1L)).coerceIn(0f, 1f)
                     else -> 0f
                 }
+                val charBase = (matchedCharColor ?: baseColor.copy(alpha = 1f)).copy(alpha = baseColor.alpha)
+                val charHighlight = matchedCharColor ?: highlight
                 val colorMix = (progress * 15f).coerceAtMost(1f)
-                val charColor = if (progress <= 0f) baseColor
-                else lerpColor(baseColor, highlight, colorMix).copy(alpha = 0.55f + 0.45f * colorMix)
+                val charColor = if (progress <= 0f) charBase
+                else lerpColor(charBase, charHighlight, colorMix).copy(alpha = 0.55f + 0.45f * colorMix)
                 // 副歌 glow 基值换 (36+power*24)*F^1.5（power=0 → 36*F^1.5），普通句 24*F^2
                 // （`CladdaghRingLine.tsx:445-448`）。
                 val baseGlow = if (per.isChorus) 36f * focus.pow(1.5f) else 24f * focus.pow(2f)
@@ -283,7 +299,7 @@ internal fun CladdaghLyrics(
                     alpha = opacity,
                     color = charColor,
                     glow = glow,
-                    glowColor = highlight,
+                    glowColor = charHighlight,
                     glowRadiusPx = glowRadiusPx,
                     scaleDensity = densityScale,
                 )

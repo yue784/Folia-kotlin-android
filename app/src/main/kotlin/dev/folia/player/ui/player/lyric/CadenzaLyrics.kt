@@ -557,8 +557,14 @@ private fun CadenzaLine(
 
             if (alpha < 0.015f && glow < 0.015f) return@forEach
 
-            val accent = keywordColorOf(p.text, wordColors, colors.accent, visuals.keywordColoringEnabled)
-            val textColor = if (status == 1) lerpColor(colors.primary, accent, enter) else colors.primary
+            val matchedWordColor = resolveLyricWordColor(
+                p.text,
+                wordColors,
+                visuals.keywordColoringEnabled,
+            )
+            val accent = matchedWordColor ?: keywordColorOf(p.text, wordColors, colors.accent, visuals.keywordColoringEnabled)
+            val baseTextColor = matchedWordColor ?: colors.primary
+            val textColor = if (status == 1) lerpColor(baseTextColor, accent, enter) else baseTextColor
             drawCadWord(
                 layout = wordLayouts[i],
                 x = x,

@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
@@ -106,7 +107,10 @@ internal fun FumeLyrics(
     val verticalMargin = max(heightDp * 0.82f, 220f)
     val columnWidth = (paperWidth - gap * (columns - 1)) / columns
 
-    val blocks = remember(lines, columns, paperWidth, gap, horizontalMargin, verticalMargin, fontFamily, visuals.fontScale) {
+    val blocks = remember(
+        lines, columns, paperWidth, gap, horizontalMargin, verticalMargin, fontFamily, visuals.fontScale,
+        colors.primary, wordColors, visuals.keywordColoringEnabled,
+    ) {
         buildFumeBlocks(
             lines = lines,
             measurer = measurer,
@@ -120,6 +124,9 @@ internal fun FumeLyrics(
             horizontalMargin = horizontalMargin,
             verticalMargin = verticalMargin,
             seedKey = "fume",
+            baseColor = colors.primary,
+            wordColors = wordColors,
+            keywordColoring = visuals.keywordColoringEnabled,
         )
     }
     // 相机：x, y, scale（dp / 无量纲），跨帧保留。
@@ -133,7 +140,9 @@ internal fun FumeLyrics(
     }
     val lastMs = remember(lines) { longArrayOf(0L) }
     // 打印中的焦点块：已打印前缀每多一个字素才需要重新排版一次；其余帧直接命中缓存。
-    val printedLayoutCache = remember(lines, measurer) { HashMap<Int, Pair<String, TextLayoutResult>>() }
+    val printedLayoutCache = remember(lines, measurer, colors.primary, wordColors, visuals.keywordColoringEnabled) {
+        HashMap<Int, Pair<String, TextLayoutResult>>()
+    }
     val glowRadiusPx = with(density) { 12.dp.toPx() }
     val minSideDp = min(widthDp, heightDp)
     // 上游 `clamp(minSide*0.115, 64, 124)` 是按桌面视口（≈900 高）定的绝对值；手机上 64dp 行高
@@ -195,7 +204,8 @@ internal fun FumeLyrics(
                     drawText(
                         textLayoutResult = block.layout,
                         topLeft = Offset(bx, by),
-                        color = colors.primary.copy(alpha = 0.16f),
+                        color = Color.Unspecified,
+                        alpha = 0.16f,
                     )
                     val printed = resolveFumePrintedText(block.line, now)
                     if (printed.isNotEmpty()) {
@@ -206,7 +216,12 @@ internal fun FumeLyrics(
                             cached.second
                         } else {
                             measurer.measure(
-                                text = printed,
+                                text = wordColoredLine(
+                                    text = printed,
+                                    baseColor = colors.primary,
+                                    wordColors = wordColors,
+                                    enabled = visuals.keywordColoringEnabled,
+                                ),
                                 style = block.style,
                                 maxLines = 8,
                                 softWrap = true,
@@ -216,7 +231,7 @@ internal fun FumeLyrics(
                         drawText(
                             textLayoutResult = printedLayout,
                             topLeft = Offset(bx, by),
-                            color = colors.primary,
+                            color = Color.Unspecified,
                             shadow = Shadow(
                                 color = colors.accent.copy(alpha = 0.45f),
                                 blurRadius = glowRadiusPx,
@@ -227,7 +242,8 @@ internal fun FumeLyrics(
                     drawText(
                         textLayoutResult = block.layout,
                         topLeft = Offset(bx, by),
-                        color = colors.primary.copy(alpha = alpha),
+                        color = Color.Unspecified,
+                        alpha = alpha,
                     )
                 }
             }
@@ -261,6 +277,9 @@ private fun buildFumeBlocks(
     horizontalMargin: Float,
     verticalMargin: Float,
     seedKey: String,
+    baseColor: Color,
+    wordColors: List<WordColor>,
+    keywordColoring: Boolean,
 ): List<FumeBlock> {
     val entries = lines.withIndex().filter { it.value.text.isNotBlank() }
     if (entries.isEmpty()) return emptyList()
@@ -319,7 +338,12 @@ private fun buildFumeBlocks(
             lineHeight = (fontDp * if (isHero) 1.02f else 1.06f).sp,
         )
         val layout = measurer.measure(
-            text = line.text,
+            text = wordColoredLine(
+                text = line.text,
+                baseColor = baseColor,
+                wordColors = wordColors,
+                enabled = keywordColoring,
+            ),
             style = style,
             maxLines = 8,
             softWrap = true,

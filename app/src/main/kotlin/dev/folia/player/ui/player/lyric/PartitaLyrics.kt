@@ -554,14 +554,19 @@ private fun PartitaChunkView(
         ) {
             chunk.words.forEachIndexed { wi, partitaWord ->
                 val wordModel = wordModels.getOrNull(wi) ?: return@forEachIndexed
+                val matchedWordColor = resolveLyricWordColor(
+                    partitaWord.text,
+                    wordColors,
+                    keywordColoring,
+                )
                 ClassicWord(
                     word = partitaWord.word,
                     clock = clock,
                     baseX = 0f,
                     baseY = 0f,
                     pose = partitaWord.pose,
-                    baseColor = baseColor,
-                    activeColor = keywordColorOf(
+                    baseColor = matchedWordColor ?: baseColor,
+                    activeColor = matchedWordColor ?: keywordColorOf(
                         partitaWord.text,
                         wordColors,
                         accentColor,
@@ -609,8 +614,8 @@ private fun ChunkGuides(
     val passed = phase == 2
     val color = when {
         active -> activeColor
-        passed -> Color.White.copy(alpha = 0.22f)
-        else -> Color.White.copy(alpha = 0.14f)
+        passed -> activeColor.copy(alpha = 0.22f)
+        else -> activeColor.copy(alpha = 0.14f)
     }
     fun growAt(now: Long): Float =
         (if (now >= chunkStartMs) LyricStyleMath.springProgress(now - chunkStartMs) else 0f)

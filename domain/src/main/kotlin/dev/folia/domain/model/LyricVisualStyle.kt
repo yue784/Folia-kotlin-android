@@ -934,7 +934,7 @@ data class LyricStyleSettings(
                 dioramaKeywordColoringEnabled = boolOr(
                     LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED,
                     base.dioramaKeywordColoringEnabled,
-                ),
+                ) && boolOr("keyword_coloring_enabled", true),
                 sonnetCameraIntensity = rangeIn(
                     LyricStyleKeys.SONNET_CAMERA_INTENSITY,
                     base.sonnetCameraIntensity,

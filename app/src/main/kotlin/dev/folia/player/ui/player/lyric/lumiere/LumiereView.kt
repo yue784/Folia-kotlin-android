@@ -10,6 +10,7 @@ import dev.folia.domain.lyrics.lumiere.LumiereProgram
 import dev.folia.domain.lyrics.lumiere.LumiereSceneTuning
 import dev.folia.domain.lyrics.lumiere.LumiereSection
 import dev.folia.domain.lyrics.lumiere.LumierePalette
+import dev.folia.domain.model.WordColor
 import dev.folia.domain.lyrics.lumiere.Rgb
 import dev.folia.gl.GlBloom
 import dev.folia.gl.GlFlexBatch
@@ -117,6 +118,8 @@ class LumierePrepared(
     val seed: String,
     val animationIntensity: String?,
     val sections: List<LumiereSection>?,
+    /** 主题词色（已按开关过滤）；空表 = 只走调色板 lit / unlit。 */
+    val wordColors: List<WordColor> = emptyList(),
 )
 
 private class LumiereRenderer(
@@ -492,6 +495,7 @@ private class LumiereRenderer(
                             opening = opening,
                             sections = prepared.sections,
                             animationIntensity = prepared.animationIntensity,
+                            wordColors = prepared.wordColors,
                         )
                     }
                 } catch (t: Throwable) {
@@ -540,6 +544,7 @@ private class LumiereRenderer(
             opening = opening,
             sections = prepared.sections,
             animationIntensity = prepared.animationIntensity,
+            wordColors = prepared.wordColors,
         )
     }
 

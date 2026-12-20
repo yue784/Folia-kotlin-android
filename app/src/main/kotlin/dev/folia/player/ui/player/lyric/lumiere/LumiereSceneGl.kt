@@ -16,6 +16,7 @@ import dev.folia.domain.lyrics.lumiere.LumiereTransform
 import dev.folia.domain.lyrics.lumiere.LumiereBurstTrigger
 import dev.folia.domain.lyrics.lumiere.ResolvedBeam
 import dev.folia.domain.lyrics.lumiere.Rgb
+import dev.folia.domain.model.WordColor
 import dev.folia.domain.lyrics.lumiere.blendLumiereRig
 import dev.folia.domain.lyrics.lumiere.burstLightBoost
 import dev.folia.domain.lyrics.lumiere.capBurstBoost
@@ -59,6 +60,7 @@ class LumiereSceneGl(
     private val opening: Boolean,
     private val sections: List<LumiereSection>? = null,
     private val animationIntensity: String? = null,
+    private val wordColors: List<WordColor> = emptyList(),
 ) {
 
     /** 一帧计算出来的共享状态。 */
@@ -179,6 +181,7 @@ class LumiereSceneGl(
         heroPx = lead.heroSize * heightPx,
         widthPx = widthPx,
         heightPx = heightPx,
+        wordColors = if (tuning.keywordColors) wordColors else emptyList(),
     )
 
     private val burstColors = HashMap<LumiereBurstTrigger, Rgb>()
@@ -256,7 +259,13 @@ class LumiereSceneGl(
             boost += burstLightBoost(age)
             if (burstEvents.size < 14) {
                 val anchor = window.glyphAnchor(trigger.lineIndex, trigger.glyphIndex, time) ?: continue
-                val color = burstColors[trigger] ?: palette.light
+                val baseColor = burstColors[trigger] ?: palette.light
+                val keyword = window.keywordColor(trigger.lineIndex, trigger.glyphIndex)
+                val color = if (keyword != null) {
+                    mixRgb(baseColor, lumiereKeywordLight(palette.light, keyword, 0.7), 0.8)
+                } else {
+                    baseColor
+                }
                 burstEvents += LumiereCrossBurst.Event(
                     age = age,
                     x = anchor.first,
