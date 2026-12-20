@@ -22,7 +22,11 @@ plugins {
 
 android {
     namespace = "dev.folia.player"
-    compileSdk = 35
+    // Compose BOM 2026.12 起的依赖要求 compileSdk 37 / AGP 9.1.0，否则
+    // checkDebugAarMetadata 会因 AAR 元数据（minCompileSdk 37）失败。
+    // targetSdk 仍保持 35：升级 compileSdk 只放宽编译期 API 可见性，
+    // 不动运行时行为，避免升级 targetSdk 带来的权限/后台限制变化。
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "dev.folia.player"

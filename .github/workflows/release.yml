@@ -44,9 +44,10 @@ jobs:
           echo "SDKMANAGER=$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           # 工程已无 native 代码，只需要 compileSdk 与 build-tools。
+          # compileSdk 37 是 Compose BOM 2026.12 / AGP 9.1 依赖的下限。
           "$SDKMANAGER" --install \
-            "platforms;android-35" \
-            "build-tools;36.0.0" \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0" \
             "platform-tools"
 
       # 正式签名从仓库 secrets 读取（均为可选）：
@@ -90,7 +91,7 @@ jobs:
           if [[ -z "$APK" ]]; then
             echo "找不到 Release APK"; exit 1
           fi
-          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          APKSIGNER="$ANDROID_HOME/build-tools/37.0.0/apksigner"
           "$APKSIGNER" verify --verbose "$APK"
           cp "$APK" "folia-${GITHUB_REF_NAME}.apk"
           ls -lh "folia-${GITHUB_REF_NAME}.apk"
