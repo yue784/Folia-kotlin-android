@@ -87,8 +87,9 @@ object AutoLyricSegmentation {
         hasRecord: Boolean,
         alreadyAttempted: Boolean,
         lyrics: ParsedLyrics?,
+        usesWords: Boolean = true,
     ): List<ParsedLyricLine>? {
-        if (!enabled || hasRecord || alreadyAttempted || lyrics == null) return null
+        if (!enabled || !usesWords || hasRecord || alreadyAttempted || lyrics == null) return null
         val lines = lyrics.lines.filter { it.text.isNotBlank() }
         return if (hasHanKanaLyrics(lines)) lines else null
     }

@@ -106,4 +106,137 @@ object AlbumPalette {
             ).uppercase()
         }
     }
+
+    // ---------------------------------------------------------------------------------------
+    // 上游 `extractThemeColorsFromPixels`（OKLab 分箱 + k-means + 面积×彩度×明度评分）
+    // ---------------------------------------------------------------------------------------
+
+    private data class LabCluster(val l: Double, val a: Double, val b: Double, val weight: Double)
+
+    private fun smoothstep(edge0: Double, edge1: Double, value: Double): Double {
+        val progress = ((value - edge0) / (edge1 - edge0)).coerceIn(0.0, 1.0)
+        return progress * progress * (3 - 2 * progress)
+    }
+
+    private fun labDistance(x: LabCluster, y: LabCluster): Double {
+        val dl = x.l - y.l
+        val da = x.a - y.a
+        val db = x.b - y.b
+        return kotlin.math.sqrt(dl * dl + da * da + db * db)
+    }
+
+    private fun binPixels(pixels: IntArray): List<LabCluster> {
+        data class Sum(var l: Double = 0.0, var a: Double = 0.0, var b: Double = 0.0, var weight: Double = 0.0)
+        val bins = LinkedHashMap<String, Sum>()
+        for (argb in pixels) {
+            if (((argb ushr 24) and 0xFF) < 128) continue
+            val lch = ThemeColorMath.rgbToOklch(argb)
+            val rad = Math.toRadians(lch.h)
+            val a = lch.c * kotlin.math.cos(rad)
+            val b = lch.c * kotlin.math.sin(rad)
+            val key = "${Math.round(lch.l / 0.04)}:${Math.round(a / 0.025)}:${Math.round(b / 0.025)}"
+            val sum = bins.getOrPut(key) { Sum() }
+            sum.l += lch.l
+            sum.a += a
+            sum.b += b
+            sum.weight += 1.0
+        }
+        return bins.values.map { sum ->
+            LabCluster(sum.l / sum.weight, sum.a / sum.weight, sum.b / sum.weight, sum.weight)
+        }
+    }
+
+    private fun clusterBins(bins: List<LabCluster>, clusterCount: Int): List<LabCluster> {
+        val centers = ArrayList<LabCluster>()
+        centers += bins.maxByOrNull { it.weight } ?: return emptyList()
+        while (centers.size < clusterCount) {
+            var next: LabCluster? = null
+            var nextScore = 0.0
+            for (bin in bins) {
+                val nearest = centers.minOf { labDistance(bin, it) }
+                val score = bin.weight * nearest * nearest
+                if (score > nextScore) {
+                    nextScore = score
+                    next = bin
+                }
+            }
+            if (next == null) break
+            centers += next
+        }
+        var clusters: List<LabCluster> = emptyList()
+        repeat(8) {
+            val sums = centers.map { doubleArrayOf(0.0, 0.0, 0.0, 0.0) }
+            for (bin in bins) {
+                var nearestIndex = 0
+                var nearestDistance = Double.POSITIVE_INFINITY
+                centers.forEachIndexed { index, center ->
+                    val distance = labDistance(bin, center)
+                    if (distance < nearestDistance) {
+                        nearestDistance = distance
+                        nearestIndex = index
+                    }
+                }
+                sums[nearestIndex][0] += bin.l * bin.weight
+                sums[nearestIndex][1] += bin.a * bin.weight
+                sums[nearestIndex][2] += bin.b * bin.weight
+                sums[nearestIndex][3] += bin.weight
+            }
+            clusters = sums.filter { it[3] > 0.0 }.map { sum ->
+                LabCluster(sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3], sum[3])
+            }
+            centers.clear()
+            centers += clusters
+        }
+        return clusters
+    }
+
+    private fun scoreCluster(cluster: LabCluster, totalWeight: Double): Double {
+        val share = cluster.weight / totalWeight
+        val area = kotlin.math.sqrt(share) * (0.1 + 0.9 * smoothstep(0.004, 0.03, share))
+        val chroma = 0.2 + 0.8 * smoothstep(0.02, 0.13, kotlin.math.hypot(cluster.a, cluster.b))
+        val l = (cluster.l - 0.62) / 0.42
+        val lightness = 0.25 + 0.75 * maxOf(0.0, 1.0 - l * l)
+        return area * chroma * lightness
+    }
+
+    private fun oklabToHex(cluster: LabCluster): String {
+        val l_ = cluster.l + 0.3963377774 * cluster.a + 0.2158037573 * cluster.b
+        val m_ = cluster.l - 0.1055613458 * cluster.a - 0.0638541728 * cluster.b
+        val s_ = cluster.l - 0.0894841775 * cluster.a - 1.2914855480 * cluster.b
+        val l = l_ * l_ * l_
+        val m = m_ * m_ * m_
+        val s = s_ * s_ * s_
+        val red = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s
+        val green = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s
+        val blue = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+        fun channel(linear: Double): Int {
+            val v = linear.coerceIn(0.0, 1.0)
+            val srgb = if (v <= 0.0031308) v * 12.92 else 1.055 * Math.pow(v, 1.0 / 2.4) - 0.055
+            return Math.round(srgb * 255.0).toInt().coerceIn(0, 255)
+        }
+        return "#%02x%02x%02x".format(channel(red), channel(green), channel(blue))
+    }
+
+    /**
+     * 上游 `extractThemeColorsFromPixels`：封面身份色（最佳优先）。与 [extractMany] 不同，这里
+     * **保留灰阶、不做对比度校正**，返回原始簇心颜色——对比度由 [BuiltinThemeGenerator] 在生成
+     * 主题时统一求解，主题乐园的推荐色也应是封面的真实颜色。
+     */
+    fun extractThemeColors(pixels: IntArray, count: Int = 5): List<String> {
+        if (count <= 0 || pixels.isEmpty()) return emptyList()
+        val bins = binPixels(pixels)
+        if (bins.isEmpty()) return emptyList()
+        val clusters = clusterBins(bins, minOf(bins.size, maxOf(count + 3, 8)))
+        if (clusters.isEmpty()) return emptyList()
+        val totalWeight = clusters.sumOf { it.weight }
+        val picked = ArrayList<LabCluster>()
+        clusters
+            .map { it to scoreCluster(it, totalWeight) }
+            .sortedByDescending { it.second }
+            .forEach { (cluster, _) ->
+                if (picked.size >= count) return@forEach
+                if (picked.all { labDistance(it, cluster) >= 0.06 }) picked += cluster
+            }
+        return picked.map(::oklabToHex)
+    }
 }

@@ -242,4 +242,17 @@ class LyricSegmentationTest {
             AiServiceSettings.normalizeChatCompletionsUrl("http://192.168.1.10:11434/v1"),
         )
     }
+
+    @Test
+    fun `手动导入解析 JSON 与纯文本兜底`() {
+        val fromJson = LyricSegmentationPrompt.parseSegmentationRowsText(
+            "```json\n{\"lines\":[[\"ab\",\"cd\"],[\"ef\"]]}\n```",
+            2,
+        )
+        assertEquals(listOf(listOf("ab", "cd"), listOf("ef")), fromJson)
+        val fromPlain = LyricSegmentationPrompt.parseSegmentationRowsText("ab/cd\nef", 2)
+        assertEquals(listOf(listOf("ab", "cd"), listOf("ef")), fromPlain)
+        assertNull(LyricSegmentationPrompt.parseSegmentationRowsText("ab/cd", 2))
+        assertNull(LyricSegmentationPrompt.parseSegmentationRowsText("not json", 2))
+    }
 }

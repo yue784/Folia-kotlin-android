@@ -1,9 +1,12 @@
 package dev.folia.player.ui.player.monet
 
+import android.content.Context
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.folia.data.lyrics.LocalLyricFileResolver
 import dev.folia.data.lyrics.LyricSegmentationAiClient
 import dev.folia.domain.lyrics.LocalLyricFileFormat
@@ -15,10 +18,13 @@ import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.segmentation.AiServiceSettings
 import dev.folia.domain.lyrics.segmentation.AutoLyricSegmentation
 import dev.folia.domain.lyrics.segmentation.LyricSegmentation
+import dev.folia.domain.lyrics.segmentation.LyricSegmentationPrompt
 import dev.folia.domain.lyrics.segmentation.LyricSegmentationRecord
 import dev.folia.domain.lyrics.segmentation.LyricSegmentationSource
 import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlineArtist
+import dev.folia.domain.model.LyricStyleKeys
+import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSourceRef
 import dev.folia.domain.model.Track
@@ -30,6 +36,7 @@ import dev.folia.player.integration.RunLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +63,7 @@ class MonetLyricsViewModel @Inject constructor(
     private val segmentations: LyricSegmentationRepository,
     /** AI 歌词分词（对应上游「AI 自动断句」）。 */
     private val segmentationAi: LyricSegmentationAiClient,
+    @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
 
     sealed interface State {
@@ -69,6 +77,10 @@ class MonetLyricsViewModel @Inject constructor(
 
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
+
+    /** 手动 AI 分词 / 导入 / 重置的结果提示（设置 → 歌词的「AI 歌词分词」面板展示）。 */
+    private val _segmentationNotice = MutableStateFlow<String?>(null)
+    val segmentationNotice: StateFlow<String?> = _segmentationNotice.asStateFlow()
 
     /**
      * 提前解析好的下一首。雾笺的排版要几十到几百毫秒，切歌那一瞬间再去解析就只能先空着；
@@ -86,6 +98,10 @@ class MonetLyricsViewModel @Inject constructor(
 
     /** 本会话里已经为哪些曲目发起过自动分词（对齐上游「每首歌只自动跑一次」）。 */
     private val autoSegmentationAttempted = mutableSetOf<String>()
+
+    /** 当前在途的自动分词任务：关闭设置 / 离开按词样式 / 切歌时取消，不写盘也不扣费后白干。 */
+    private var autoSegmentationJob: Job? = null
+    private var autoSegmentationJobTrack: String? = null
 
     init {
         // icu-folia 词典/模型异步就绪：如果当前已经显示的是就绪前加载的歌词，
@@ -106,9 +122,18 @@ class MonetLyricsViewModel @Inject constructor(
         // 在开关打开的那一刻补一次判定（对应上游 hook 对 enabled 的响应）。
         viewModelScope.launch {
             var wasEnabled = false
+            var wasUsesWords = false
             settings.values.collect { values ->
                 val enabled = values[KEY_AUTO_SEGMENTATION] == "true"
-                if (enabled && !wasEnabled) {
+                val usesWords = LyricVisualStyle.fromKey(values[LyricStyleKeys.STYLE]).usesWordSegmentation
+                if (!enabled || !usesWords) {
+                    // 关掉开关或切到不按词排版的样式：中止在途请求，并归还这首歌的「已试过」。
+                    autoSegmentationJob?.cancel()
+                    autoSegmentationJob = null
+                    autoSegmentationJobTrack?.let { autoSegmentationAttempted.remove(it) }
+                    autoSegmentationJobTrack = null
+                }
+                if (enabled && usesWords && (!wasEnabled || !wasUsesWords)) {
                     val ready = _state.value as? State.Ready
                     if (ready != null) {
                         val record = runCatching { segmentations.load(ready.trackId) }.getOrNull()
@@ -116,6 +141,7 @@ class MonetLyricsViewModel @Inject constructor(
                     }
                 }
                 wasEnabled = enabled
+                wasUsesWords = usesWords
             }
         }
     }
@@ -192,18 +218,32 @@ class MonetLyricsViewModel @Inject constructor(
      */
     private fun maybeAutoSegment(trackId: String, lyrics: ParsedLyrics, hasRecord: Boolean) {
         if (hasRecord || autoSegmentationAttempted.contains(trackId)) return
-        viewModelScope.launch {
-            val values = settings.values.first()
-            if (values[KEY_AUTO_SEGMENTATION] != "true") return@launch
-            if (AiServiceSettings.configOf(values) == null) return@launch
-            val lines = AutoLyricSegmentation.pickLines(
-                enabled = true,
-                hasRecord = hasRecord,
-                alreadyAttempted = autoSegmentationAttempted.contains(trackId),
-                lyrics = lyrics,
-            ) ?: return@launch
-            if (!autoSegmentationAttempted.add(trackId)) return@launch
-            runAutoSegmentation(trackId, lines)
+        autoSegmentationJob?.cancel()
+        autoSegmentationJobTrack = trackId
+        autoSegmentationJob = viewModelScope.launch {
+            try {
+                val values = settings.values.first()
+                if (values[KEY_AUTO_SEGMENTATION] != "true") return@launch
+                if (!LyricVisualStyle.fromKey(values[LyricStyleKeys.STYLE]).usesWordSegmentation) return@launch
+                if (AiServiceSettings.configOf(values) == null) return@launch
+                val lines = AutoLyricSegmentation.pickLines(
+                    enabled = true,
+                    hasRecord = hasRecord,
+                    alreadyAttempted = autoSegmentationAttempted.contains(trackId),
+                    lyrics = lyrics,
+                    usesWords = true,
+                ) ?: return@launch
+                // 歌词/状态稳定一会儿再发请求，避免切歌瞬间的中间态触发一次付费请求。
+                delay(AUTO_SEGMENT_SETTLE_MS)
+                val ready = _state.value as? State.Ready
+                if (ready == null || ready.trackId != trackId) return@launch
+                if (!autoSegmentationAttempted.add(trackId)) return@launch
+                runAutoSegmentation(trackId, lines)
+            } catch (error: CancellationException) {
+                // 被取消（关设置 / 切样式 / 切歌）的尝试不占「已试过」。
+                autoSegmentationAttempted.remove(trackId)
+                throw error
+            }
         }
     }
 
@@ -214,17 +254,35 @@ class MonetLyricsViewModel @Inject constructor(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            Log.w(TAG, "AI 自动断句失败：${error.message ?: error.javaClass.simpleName}")
+            val message = error.message ?: error.javaClass.simpleName
+            Log.w(TAG, "AI 自动断句失败：$message")
+            Toast.makeText(appContext, "AI 自动断句失败：$message", Toast.LENGTH_LONG).show()
             return
         }
+        // 请求期间用户/别处已经保存过分词：不覆盖用户结果。
+        if (runCatching { segmentations.load(trackId) }.getOrNull() != null) return
+        val applied = applySegmentationRows(trackId, lines, result.boundaries)
+        if (applied == 0) {
+            Toast.makeText(appContext, "AI 自动断句没有返回可用结果", Toast.LENGTH_SHORT).show()
+        } else {
+            Log.i(TAG, "AI 自动断句完成：$trackId $applied 行")
+        }
+    }
+
+    /** 把「与 [lines] 一一对应的边界」校验后写盘，并贴到当前歌词上（仍停在同一首才刷新画面）。 */
+    private suspend fun applySegmentationRows(
+        trackId: String,
+        lines: List<ParsedLyricLine>,
+        rows: List<List<String>?>,
+    ): Int {
         val boundaries = LinkedHashMap<String, List<String>>()
         lines.forEachIndexed { index, line ->
-            val row = result.boundaries.getOrNull(index) ?: return@forEachIndexed
+            val row = rows.getOrNull(index) ?: return@forEachIndexed
             if (LyricSegmentation.isValidBoundaries(line.text, row)) {
                 boundaries[LyricSegmentation.lineKey(line)] = row
             }
         }
-        if (boundaries.isEmpty()) return
+        if (boundaries.isEmpty()) return 0
         val record = LyricSegmentationRecord(
             songKey = trackId,
             updatedAt = System.currentTimeMillis(),
@@ -241,7 +299,83 @@ class MonetLyricsViewModel @Inject constructor(
                 _state.value = State.Ready(current.lyrics.copy(lines = nextLines), trackId)
             }
         }
-        Log.i(TAG, "AI 自动断句完成：$trackId ${boundaries.size} 行")
+        return boundaries.size
+    }
+
+    private fun currentSegmentLines(): Pair<State.Ready, List<ParsedLyricLine>>? {
+        val ready = _state.value as? State.Ready ?: return null
+        val lines = ready.lyrics.lines.filter { it.text.isNotBlank() }
+        return if (lines.isEmpty()) null else ready to lines
+    }
+
+    /** 手动入口：为当前歌曲复制完整分词提示词（含歌词行）。 */
+    fun buildSegmentationPromptForCurrentSong(): String? {
+        val (_, lines) = currentSegmentLines() ?: return null
+        return LyricSegmentationPrompt.buildManualPrompt(lines.map { it.text })
+    }
+
+    /** 手动入口：不管自动开关/是否已保存，立即为当前歌曲跑一次 AI 分词并写盘。 */
+    fun runManualSegmentation() {
+        val (ready, lines) = currentSegmentLines() ?: run {
+            _segmentationNotice.value = "当前没有可用的歌词行"
+            return
+        }
+        autoSegmentationJob?.cancel()
+        autoSegmentationJob = viewModelScope.launch {
+            _segmentationNotice.value = "正在用 AI 分词…"
+            try {
+                val result = segmentationAi.segment(lines.map { it.text })
+                val applied = applySegmentationRows(ready.trackId, lines, result.boundaries)
+                _segmentationNotice.value = if (applied > 0) "AI 分词已应用：$applied 行" else "AI 分词没有返回可用结果"
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _segmentationNotice.value = "AI 分词失败：${error.message ?: error.javaClass.simpleName}"
+            }
+        }
+    }
+
+    /** 手动入口：导入外部模型给出的 JSON / 纯文本分词结果，并应用到当前歌词。 */
+    fun importSegmentation(raw: String) {
+        val (ready, lines) = currentSegmentLines() ?: run {
+            _segmentationNotice.value = "当前没有可用的歌词行"
+            return
+        }
+        val rows = LyricSegmentationPrompt.parseSegmentationRowsText(raw, lines.size)
+            ?: run {
+                _segmentationNotice.value = "分词结果格式不对或行数对不上（需要 JSON 或每行以 / 分隔）"
+                return
+            }
+        val parsed = try {
+            LyricSegmentationPrompt.parseSegmentationResponse(rows, lines.map { it.text })
+        } catch (error: IllegalArgumentException) {
+            _segmentationNotice.value = "分词结果无法对应到当前歌词：${error.message ?: "格式错误"}"
+            return
+        }
+        viewModelScope.launch {
+            val applied = applySegmentationRows(ready.trackId, lines, parsed.boundaries)
+            _segmentationNotice.value = if (applied > 0) "已导入分词：$applied 行" else "分词结果没有可用行"
+        }
+    }
+
+    /** 手动入口：删掉当前歌曲保存的分词记录，回到默认/ICU 分词。 */
+    fun resetSegmentation() {
+        val ready = _state.value as? State.Ready ?: run {
+            _segmentationNotice.value = "当前没有可用的歌词"
+            return
+        }
+        viewModelScope.launch {
+            runCatching { segmentations.delete(ready.trackId) }
+            autoSegmentationAttempted.remove(ready.trackId)
+            val current = _state.value
+            if (current is State.Ready && current.trackId == ready.trackId) {
+                val cleared = current.lyrics.copy(
+                    lines = current.lyrics.lines.map { it.copy(wordSegments = null) },
+                )
+                _state.value = State.Ready(cleared, current.trackId)
+            }
+            _segmentationNotice.value = "已重置当前歌曲的分词"
+        }
     }
 
     /** 后台预解析下一首，只成功时入缓存；失败留给真正切过去时重试。 */
@@ -415,6 +549,7 @@ class MonetLyricsViewModel @Inject constructor(
 
     private companion object {
         const val TAG = "MonetLyrics"
+        const val AUTO_SEGMENT_SETTLE_MS = 2_500L
         const val FORMAT_ORDER_KEY = "local_lyric_format_order"
         const val GLOBAL_OFFSET_KEY = "global_lyric_timeline_offset_ms"
         const val KEY_AUTO_SEGMENTATION = "auto_ai_lyric_segmentation"

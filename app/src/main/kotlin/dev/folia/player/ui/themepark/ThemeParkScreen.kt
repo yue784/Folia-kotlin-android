@@ -139,6 +139,7 @@ fun ThemeParkScreen(
     val settingsValues by viewModel.settingsValues.collectAsStateWithLifecycle()
     val systemDark = isSystemInDarkTheme()
     // 预览复用播放页当前的歌词样式与调音参数，保证「预览里看到的就是播放页的」。
+    val themeGenerationSource = settingsValues["theme_generation_source"] ?: "ai"
     val lyricStyle = remember(settingsValues) { LyricVisualStyle.fromKey(settingsValues[LyricStyleKeys.STYLE]) }
     val monetVisuals = remember(settingsValues) { MonetVisuals.fromSettings(settingsValues) }
     val lyricStyleSettings = remember(settingsValues) { LyricStyleSettings.fromSettings(settingsValues) }
@@ -155,7 +156,12 @@ fun ThemeParkScreen(
 
     LaunchedEffect(snapshot) {
         val snap = snapshot ?: return@LaunchedEffect
-        val seed = viewModel.themeParkSeedTheme()
+        // 用同一份快照里的主题做种子，避免从 viewModel 的多个 StateFlow 各读一次时互相错位。
+        val seed = when {
+            snap.activeSource == ThemeSource.CUSTOM && snap.customTheme != null -> snap.customTheme
+            snap.aiTheme != null -> snap.aiTheme
+            else -> viewModel.defaultCustomTheme()
+        }
         val customBase = normalizeParkDual(snap.customTheme ?: seed, ThemeEditTarget.CUSTOM, seed)
         val aiBase = normalizeParkDual(snap.aiTheme ?: seed, ThemeEditTarget.AI, seed)
         listOf(ThemeEditTarget.CUSTOM to customBase, ThemeEditTarget.AI to aiBase).forEach { (key, base) ->
@@ -416,13 +422,24 @@ fun ThemeParkScreen(
                                 ParkTab.CONTENT -> ContentTab(
                                     draft = draft,
                                     mode = mode,
-                                    onUpdateShared = { next ->
-                                        drafts[target] = draft.copy(light = next, dark = next)
+                                    onUpdateShared = { patch ->
+                                        // 只把共享字段（词色 / 重点词 / 图标）写进亮暗两侧，其余字段
+                                        // （名称、描述、四色、字体、provider）保持各自原样。
+                                        fun apply(spec: ThemeSpec) = spec.copy(
+                                            wordColors = patch.wordColors ?: spec.wordColors,
+                                            emphasisWords = patch.emphasisWords ?: spec.emphasisWords,
+                                            lyricsIcons = patch.lyricsIcons ?: spec.lyricsIcons,
+                                        )
+                                        drafts[target] = draft.copy(
+                                            light = apply(draft.light),
+                                            dark = apply(draft.dark),
+                                        )
                                     },
                                 )
                                 ParkTab.AI -> AiTab(
                                     context = context,
                                     generating = generation.generating,
+                                    generateLabel = if (themeGenerationSource == "cover") "用封面取色生成草稿" else "用 AI 生成草稿",
                                     onCopyPrompt = {
                                         viewModel.requestManualPromptForCurrentSong { prompt ->
                                             copyToClipboard(context, prompt)
@@ -431,7 +448,11 @@ fun ThemeParkScreen(
                                     },
                                     onImportJson = {
                                         val raw = readClipboard(context)
-                                        val parsed = raw?.let { ThemeAiJsonParser.parseDualTheme(it) }
+                                        // 缺失字段沿用当前目标的已保存基线（上游 replaceDraft 的
+                                        // fallbackTheme=baseTheme），而不是 AI Light/Dark。
+                                        val parsed = raw?.let {
+                                            ThemeAiJsonParser.parseDualTheme(it, previousBases[target] ?: draft)
+                                        }
                                         if (parsed != null) {
                                             drafts[target] = normalizeParkDual(parsed, target, previousBases[target])
                                             setStatus("已从剪贴板导入草稿（尚未保存）")
@@ -445,12 +466,25 @@ fun ThemeParkScreen(
                                         setStatus("已复制当前草稿 JSON")
                                     },
                                     onGenerate = {
+                                        // 生成是异步的：发起时记下目标，结果写回发起时那一份草稿，
+                                        // 用户中途切换 AI / 自定义目标不会把草稿写错边。
+                                        val requestTarget = target
                                         viewModel.generateDraftFromCurrentSong { result ->
                                             result.onSuccess { dual ->
-                                                drafts[target] = normalizeParkDual(dual, target, previousBases[target])
-                                                setStatus("已基于当前歌曲生成主题草稿")
+                                                drafts[requestTarget] = normalizeParkDual(
+                                                    dual,
+                                                    requestTarget,
+                                                    previousBases[requestTarget],
+                                                )
+                                                if (target == requestTarget) {
+                                                    setStatus("已基于当前歌曲生成主题草稿")
+                                                } else {
+                                                    setStatus("已生成草稿，已写入「${requestTarget.label}」")
+                                                }
                                             }.onFailure { error ->
-                                                setStatus(error.message ?: "生成主题失败", error = true)
+                                                if (target == requestTarget) {
+                                                    setStatus(error.message ?: "生成主题失败", error = true)
+                                                }
                                             }
                                         }
                                     },
@@ -527,18 +561,24 @@ private fun ThemeParkPreview(
     }
     val previewAlbum = if (source == PreviewSource.LIVE) track?.album.orEmpty() else ""
 
-    LaunchedEffect(source) {
-        if (source == PreviewSource.LIVE && liveLyrics == null && !liveLoading) {
-            liveLoading = true
-            liveMessage = null
+    val previewTrackKey = track?.stableId
+    // 切换来源或切歌都重新加载：旧歌词不能配新歌标题；取消时 finally 复位 loading，
+    // 否则从「当前歌曲」切回示例后再次打开会永远卡在加载中。
+    LaunchedEffect(source, previewTrackKey) {
+        if (source != PreviewSource.LIVE) return@LaunchedEffect
+        liveLoading = true
+        liveMessage = null
+        liveLyrics = null
+        try {
             val loaded = viewModel.loadCurrentSongPreviewLyrics()
-            liveLoading = false
             if (loaded != null && loaded.lines.isNotEmpty()) {
                 liveLyrics = loaded
             } else {
                 liveMessage = "当前没有可用的歌曲歌词，已切回内置示例"
                 source = PreviewSource.SAMPLE
             }
+        } finally {
+            liveLoading = false
         }
     }
     LaunchedEffect(lyrics) { positionMs = 0L }
@@ -1036,11 +1076,18 @@ private fun DetailsTab(
 // 内容页签（wordColors / lyricsIcons，亮暗共用）
 // -------------------------------------------------------------------------------------------
 
+/** 内容页签只编辑这三个共享字段；回调不能拿整份 ThemeSpec 覆盖亮暗任一侧。 */
+private data class ThemeSharedPatch(
+    val wordColors: List<WordColor>? = null,
+    val emphasisWords: List<String>? = null,
+    val lyricsIcons: List<String>? = null,
+)
+
 @Composable
 private fun ContentTab(
     draft: DualTheme,
     mode: EditMode,
-    onUpdateShared: (ThemeSpec) -> Unit,
+    onUpdateShared: (ThemeSharedPatch) -> Unit,
 ) {
     val colors = FoliaTheme.colors
     val shared = draft.light
@@ -1064,14 +1111,14 @@ private fun ContentTab(
                         val list = shared.wordColors.toMutableList()
                         if (index in list.indices) {
                             list[index] = next
-                            onUpdateShared(shared.copy(wordColors = list))
+                            onUpdateShared(ThemeSharedPatch(wordColors = list))
                         }
                     },
                     onRemove = {
                         val list = shared.wordColors.toMutableList()
                         if (index in list.indices) {
                             list.removeAt(index)
-                            onUpdateShared(shared.copy(wordColors = list))
+                            onUpdateShared(ThemeSharedPatch(wordColors = list))
                         }
                     },
                 )
@@ -1100,7 +1147,7 @@ private fun ContentTab(
                         val rgb = HexColor.parse(draftColor)
                         if (rgb != null && word.isNotEmpty() && shared.wordColors.size < ThemeLimits.WORD_COLOR_LIMIT) {
                             onUpdateShared(
-                                shared.copy(
+                                ThemeSharedPatch(
                                     wordColors = shared.wordColors + WordColor(
                                         word = word,
                                         color = 0xFF000000L or rgb.toLong(),
@@ -1150,7 +1197,7 @@ private fun ContentTab(
                             val list = shared.emphasisWords.toMutableList()
                             if (index in list.indices) {
                                 list.removeAt(index)
-                                onUpdateShared(shared.copy(emphasisWords = list))
+                                onUpdateShared(ThemeSharedPatch(emphasisWords = list))
                             }
                         },
                         color = colors.textSecondary,
@@ -1179,7 +1226,7 @@ private fun ContentTab(
                             shared.emphasisWords.size < ThemeLimits.EMPHASIS_WORD_LIMIT &&
                             shared.emphasisWords.none { it.equals(word, ignoreCase = true) }
                         ) {
-                            onUpdateShared(shared.copy(emphasisWords = shared.emphasisWords + word))
+                            onUpdateShared(ThemeSharedPatch(emphasisWords = shared.emphasisWords + word))
                             draftEmphasis = ""
                         }
                     },
@@ -1219,7 +1266,7 @@ private fun ContentTab(
                             val list = shared.lyricsIcons.toMutableList()
                             if (index in list.indices) {
                                 list.removeAt(index)
-                                onUpdateShared(shared.copy(lyricsIcons = list))
+                                onUpdateShared(ThemeSharedPatch(lyricsIcons = list))
                             }
                         },
                         color = colors.textSecondary,
@@ -1248,7 +1295,7 @@ private fun ContentTab(
                             icon !in shared.lyricsIcons &&
                             shared.lyricsIcons.size < ThemeLimits.LYRICS_ICON_LIMIT
                         ) {
-                            onUpdateShared(shared.copy(lyricsIcons = shared.lyricsIcons + icon))
+                            onUpdateShared(ThemeSharedPatch(lyricsIcons = shared.lyricsIcons + icon))
                             draftIcon = ""
                         }
                     },
@@ -1331,6 +1378,7 @@ private fun WordColorRow(
 private fun AiTab(
     context: Context,
     generating: Boolean,
+    generateLabel: String,
     onCopyPrompt: () -> Unit,
     onImportJson: () -> Unit,
     onExportJson: () -> Unit,
@@ -1346,7 +1394,7 @@ private fun AiTab(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm)) {
                     FoliaTextButton(
-                        text = if (generating) "生成中…" else "用 AI 生成草稿",
+                        text = if (generating) "生成中…" else generateLabel,
                         onClick = onGenerate,
                         enabled = !generating,
                         color = colors.onAccent,
@@ -1385,7 +1433,7 @@ private fun AiTab(
         }
         FoliaSettingRow(
             title = "说明",
-            subtitle = "AI 生成使用「设置 → 连接 → AI 服务」里的连接；未配置密钥或调用失败时会给出提示，不会伪造主题",
+            subtitle = "生成草稿使用「设置 → 连接 → AI 服务」里的连接与外观页的「主题生成来源」；未配置密钥或调用失败时会给出提示，不会伪造主题",
             sub = true,
             stacked = true,
         ) {}

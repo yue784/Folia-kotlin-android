@@ -604,7 +604,18 @@ object AiProviderRegistry {
         attemptsFor = ::geminiAttempts,
         rejectedParameter = AiParameterRejection::rejectsGeminiThinking,
         models = geminiCatalogue,
-        alwaysThinksPatterns = listOf(Regex("gemini-2\\.5-pro|gemini-3-pro")),
+        retired = listOf(
+            AiRetiredRule(Regex("^gemini-3-pro-preview"), DEFAULT_GEMINI_MODEL),
+            AiRetiredRule(Regex("^gemini-3\\.1-flash-lite-preview"), DEFAULT_GEMINI_MODEL),
+            AiRetiredRule(Regex("^gemini-2\\.0-flash"), DEFAULT_GEMINI_MODEL),
+        ),
+        // 与上游一致：quiet 首阶无法关掉思考（不是零预算）的已知家族才算「总是思考」；
+        // 未知模型不提示（它可能接受 thinkingLevel=minimal）。
+        alwaysThinksFn = { model ->
+            val name = model.trim().lowercase()
+            GEMINI_FAMILIES.firstOrNull { it.pattern.containsMatchIn(name) }
+                ?.let { !it.quiet.first().reasoningOff } ?: false
+        },
     )
 
     // =====================================================================================

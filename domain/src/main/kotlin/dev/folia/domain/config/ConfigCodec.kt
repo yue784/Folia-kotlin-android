@@ -1,5 +1,6 @@
 package dev.folia.domain.config
 
+import dev.folia.domain.ai.AiSettingsKeys
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Base64
@@ -19,6 +20,13 @@ object ConfigCodec {
 
     const val PREFIX = "FOLIA-CFG-1:"
 
+    /**
+     * 配置码只搬可视化/功能设置，凭据永远不进码：AI 密钥与它绑定的站点一旦被编进可复制的码，
+     * 发给别人/贴进聊天窗口就等于公开密钥（导入的 diff 还会把它明文列出来）。上游同样把
+     * AI 密钥放在主进程的凭据存储里，不随任何设置包导出。
+     */
+    fun isSecretKey(key: String): Boolean = AiSettingsKeys.isSecretKey(key)
+
     /** 一条差异：某个键从 [current] 变成 [incoming]（null 表示该侧没有这个键）。 */
     data class Diff(
         val key: String,
@@ -31,7 +39,7 @@ object ConfigCodec {
 
     /** 把设置表编成一段可复制的码。键排序，保证同一份设置每次编出来的码一致（便于比对）。 */
     fun encode(values: Map<String, String>): String {
-        val body = values.toSortedMap().entries.joinToString("\n") { (key, value) ->
+        val body = values.filterKeys { !isSecretKey(it) }.toSortedMap().entries.joinToString("\n") { (key, value) ->
             encodeComponent(key) + "=" + encodeComponent(value)
         }
         val bytes = Base64.getUrlEncoder().withoutPadding().encodeToString(body.toByteArray(Charsets.UTF_8))
@@ -57,7 +65,7 @@ object ConfigCodec {
             if (sep <= 0) return null
             val key = runCatching { decodeComponent(line.substring(0, sep)) }.getOrNull() ?: return null
             val value = runCatching { decodeComponent(line.substring(sep + 1)) }.getOrNull() ?: return null
-            result[key] = value
+            if (!isSecretKey(key)) result[key] = value
         }
         return result.takeIf { it.isNotEmpty() }
     }
@@ -67,7 +75,7 @@ object ConfigCodec {
      * 顺序按 key 排序，界面不用再排一次；两侧都没有的键不会出现。
      */
     fun diff(current: Map<String, String>, incoming: Map<String, String>): List<Diff> {
-        val keys = (current.keys + incoming.keys).toSortedSet()
+        val keys = (current.keys + incoming.keys).filter { !isSecretKey(it) }.toSortedSet()
         return keys.mapNotNull { key ->
             val now = current[key]
             val next = incoming[key]

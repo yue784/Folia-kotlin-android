@@ -13,7 +13,9 @@ import dev.folia.domain.model.ThemeSanitizer
 import dev.folia.domain.model.ThemeSource
 import dev.folia.domain.repository.ThemeRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.themeDataStore: DataStore<Preferences> by preferencesDataStore("theme")
 
@@ -30,6 +32,9 @@ class DataStoreThemeRepository(private val context: Context) : ThemeRepository {
         val CUSTOM_THEME = stringPreferencesKey("custom_dual_theme")
         val AI_THEME = stringPreferencesKey("ai_dual_theme")
         val ACTIVE_SOURCE = stringPreferencesKey("active_theme_source")
+
+        /** 按歌曲保存的双主题：JSON 对象，键是稳定歌曲 key，值是 DualThemeCodec 文本。 */
+        val SONG_THEMES = stringPreferencesKey("song_dual_themes")
     }
 
     override val mode: Flow<ThemeMode> = context.themeDataStore.data.map { prefs ->
@@ -74,6 +79,56 @@ class DataStoreThemeRepository(private val context: Context) : ThemeRepository {
         context.themeDataStore.edit { it[Keys.ACTIVE_SOURCE] = source.name }
     }
 
+    override suspend fun songTheme(songKey: String): DualTheme? {
+        if (songKey.isBlank()) return null
+        val raw = context.themeDataStore.data.first()[Keys.SONG_THEMES] ?: return null
+        return decodeSongThemes(raw)[songKey]
+    }
+
+    override suspend fun setSongTheme(songKey: String, theme: DualTheme?) {
+        if (songKey.isBlank()) return
+        context.themeDataStore.edit { prefs ->
+            val map = LinkedHashMap(decodeSongThemes(prefs[Keys.SONG_THEMES]))
+            // 重新插入：最近写入的排在最后，超出上限时从最久未用的开始丢。
+            map.remove(songKey)
+            if (theme != null) {
+                map[songKey] = ThemeSanitizer.sanitizeDualTheme(theme)
+            }
+            while (map.size > MAX_SONG_THEMES) {
+                map.remove(map.keys.first())
+            }
+            if (map.isEmpty()) {
+                prefs.remove(Keys.SONG_THEMES)
+            } else {
+                prefs[Keys.SONG_THEMES] = encodeSongThemes(map)
+            }
+        }
+    }
+
+    /** 坏掉的单条跳过，不影响其余歌曲的主题。 */
+    private fun decodeSongThemes(raw: String?): LinkedHashMap<String, DualTheme> {
+        val out = LinkedHashMap<String, DualTheme>()
+        if (raw.isNullOrBlank()) return out
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return out
+        obj.keys().forEach { key ->
+            val encoded = obj.optString(key, "")
+            val theme = runCatching { DualThemeCodec.decode(encoded) }.getOrNull()
+            if (theme != null) out[key] = theme
+        }
+        return out
+    }
+
+    private fun encodeSongThemes(map: Map<String, DualTheme>): String {
+        val obj = JSONObject()
+        map.forEach { (key, theme) -> obj.put(key, DualThemeCodec.encode(theme)) }
+        return obj.toString()
+    }
+
     private fun decode(raw: String?): DualTheme? =
         raw?.let { runCatching { DualThemeCodec.decode(it) }.getOrNull() }
+
+    private companion object {
+        /** 每首歌一条，给得足够多；超出按 LRU 丢弃最旧，避免 DataStore 无限膨胀。 */
+        const val MAX_SONG_THEMES = 200
+    }
 }

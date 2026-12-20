@@ -55,6 +55,12 @@ fun AiServiceSettingsSection(viewModel: AiServiceViewModel = hiltViewModel()) {
     val adapter = resolved.adapter
     val retiredHint = adapter.retiredHint(state.model)
     val alwaysThinks = adapter.alwaysThinks(state.model)
+    val connectionReady = viewModel.isConnectionReady(state)
+    val siteMatched = preset.endpoints.firstOrNull {
+        AiConnectionResolver.requestAddressOf(it.baseUrl) == AiConnectionResolver.requestAddressOf(resolved.apiUrl)
+    }
+    val unlistedSite = state.provider != "gemini" && preset.endpoints.size > 1 &&
+        resolved.apiUrl.isNotBlank() && siteMatched == null
 
     val presetLabel: (String) -> String = { id ->
         when (id) {
@@ -81,12 +87,16 @@ fun AiServiceSettingsSection(viewModel: AiServiceViewModel = hiltViewModel()) {
 
         if (state.provider != "gemini" && preset.endpoints.size > 1) {
             FoliaSettingBlock(title = "站点") {
-                FoliaSelect(
-                    value = state.endpointId,
-                    options = preset.endpoints.map { endpoint ->
+                val options = buildList {
+                    if (unlistedSite) add(FoliaSelectOption("__unlisted__", "当前地址 · ${resolved.apiUrl}"))
+                    addAll(preset.endpoints.map { endpoint ->
                         FoliaSelectOption(endpoint.id, "${endpointLabel(endpoint.id)} · ${endpoint.baseUrl}")
-                    },
-                    onSelect = viewModel::selectEndpoint,
+                    })
+                }
+                FoliaSelect(
+                    value = if (unlistedSite) "__unlisted__" else siteMatched?.id ?: state.endpointId,
+                    options = options,
+                    onSelect = { id -> if (id != "__unlisted__") viewModel.selectEndpoint(id) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -119,7 +129,7 @@ fun AiServiceSettingsSection(viewModel: AiServiceViewModel = hiltViewModel()) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FoliaTextButton(
-                        text = "应用地址",
+                        text = "刷新模型列表",
                         onClick = viewModel::onApiUrlCommitted,
                         color = colors.primary,
                         container = colors.fill,
@@ -127,7 +137,7 @@ fun AiServiceSettingsSection(viewModel: AiServiceViewModel = hiltViewModel()) {
                         verticalPadding = 6.dp,
                     )
                     Text(
-                        text = "修改地址后点一下，按域名刷新模型列表",
+                        text = "地址按域名即时生效；点一下按当前地址刷新模型列表",
                         color = colors.textTertiary,
                         fontSize = FoliaType.hint,
                     )
@@ -139,6 +149,7 @@ fun AiServiceSettingsSection(viewModel: AiServiceViewModel = hiltViewModel()) {
             title = "API 密钥",
             subtitle = when {
                 state.hasSavedKey && state.draftKey.isBlank() -> "已保存密钥（不在此回显）；输入新密钥可替换，或点「清除」删除"
+                state.savedKey.isNotBlank() && !state.savedKeyApplies -> "已保存的密钥属于其它服务商 / 站点，当前地址不会使用它；改回原地址可恢复，或输入新密钥"
                 else -> "只保存在本机设置里，界面上不回显"
             },
         ) {
@@ -179,31 +190,33 @@ fun AiServiceSettingsSection(viewModel: AiServiceViewModel = hiltViewModel()) {
                 else -> "可点下方「刷新模型列表」，或直接手动输入模型名"
             },
         ) {
-            val modelOptions = buildModelOptions(state.models, state.suggestedModels)
+            val modelOptions = buildModelOptions(state.models, state.suggestedModels, state.model)
             if (modelOptions.isNotEmpty()) {
                 FoliaSelect(
-                    value = state.model.takeIf { value -> modelOptions.any { it.value == value } }.orEmpty(),
+                    value = state.model,
                     options = modelOptions,
                     onSelect = viewModel::setModel,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = FoliaSpacing.sm),
-                horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FoliaTextButton(
-                    text = if (state.modelsLoading) "获取中…" else "刷新模型列表",
-                    onClick = viewModel::refreshModels,
-                    enabled = !state.modelsLoading,
-                    color = colors.primary,
-                    container = colors.fill,
-                    horizontalPadding = 12.dp,
-                    verticalPadding = 6.dp,
-                )
+            if (adapter.listsModels) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = FoliaSpacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FoliaTextButton(
+                        text = if (state.modelsLoading) "获取中…" else "刷新模型列表",
+                        onClick = viewModel::refreshModels,
+                        enabled = !state.modelsLoading,
+                        color = colors.primary,
+                        container = colors.fill,
+                        horizontalPadding = 12.dp,
+                        verticalPadding = 6.dp,
+                    )
+                }
             }
             FoliaTextField(
                 value = state.model,
@@ -269,7 +282,7 @@ fun AiServiceSettingsSection(viewModel: AiServiceViewModel = hiltViewModel()) {
             FoliaTextButton(
                 text = if (state.testing) "测试中…" else "测试连接",
                 onClick = viewModel::testConnection,
-                enabled = !state.testing,
+                enabled = state.loaded && !state.testing && connectionReady,
                 color = colors.onAccent,
                 container = colors.accent,
                 horizontalPadding = 14.dp,
@@ -317,13 +330,17 @@ fun AiServiceSettingsSection(viewModel: AiServiceViewModel = hiltViewModel()) {
 
         FoliaSettingRow(
             title = "保存 AI 设置",
-            subtitle = state.notice ?: "AI 歌词分词、AI 主题生成与连接测试都使用这份连接",
+            subtitle = state.notice ?: if (connectionReady) {
+                "AI 歌词分词、AI 主题生成与连接测试都使用这份连接"
+            } else {
+                "请先填写有效的模型与接口地址"
+            },
             sub = true,
         ) {
             FoliaTextButton(
                 text = if (state.dirty) "保存" else "已保存",
                 onClick = viewModel::save,
-                enabled = state.loaded && state.dirty,
+                enabled = state.loaded && state.dirty && connectionReady,
                 color = colors.onAccent,
                 container = colors.accent,
                 horizontalPadding = 14.dp,
@@ -345,10 +362,15 @@ private fun endpointLabel(id: String): String = when (id) {
 private fun buildModelOptions(
     models: List<dev.folia.domain.repository.AiModelInfo>,
     suggested: List<String>,
+    current: String,
 ): List<FoliaSelectOption> {
     val out = LinkedHashMap<String, String>()
-    suggested.forEach { id -> if (id.isNotBlank()) out[id] = id }
-    models.take(80).forEach { model ->
+    // 与上游 AiModelPicker 一致：空模型显示「默认 / 请选择」；手输模型不在列表里也作为当前项显示，
+    // 不能让下拉回退到第一条建议、看起来像已经选了别的模型。
+    if (current.isBlank()) out[""] = "默认 / 请选择"
+    if (current.isNotBlank()) out[current] = current
+    suggested.forEach { id -> if (id.isNotBlank()) out.putIfAbsent(id, id) }
+    models.forEach { model ->
         val label = if (model.name.isNotBlank() && model.name != model.id) "${model.name} · ${model.id}" else model.id
         out.putIfAbsent(model.id, label)
     }

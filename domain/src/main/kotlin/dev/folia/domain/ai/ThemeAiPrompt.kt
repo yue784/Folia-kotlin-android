@@ -184,7 +184,13 @@ object ThemeAiProtocol {
 /** 主题生成提示词（与上游 `buildThemeSystemPrompt` / `aiThemePrompts.ts` 保持一致）。 */
 object ThemeAiPrompt {
 
-    fun buildSystemPrompt(includeSchemaText: Boolean = false): String {
+    /**
+     * 生成请求的系统提示词。默认带 schema 文本：使用 `response_format: json_object` 的服务商
+     * （Kimi / DeepSeek / GLM / MiMo / 自定义等）要求 messages 里出现 `json` 字样，缺了会直接
+     * 400；同时 schema 文本本身也是让模型按约定结构输出的契约。手动复制提示词时不需要它
+     * （[MANUAL_PROMPT_PREFIX] 自己拼 OUTPUT CONTRACT），显式传 `false`。
+     */
+    fun buildSystemPrompt(includeSchemaText: Boolean = true): String {
         val instruction = """
 Analyze the mood of the provided song source text and generate TWO visual theme configurations for a music player - one for LIGHT mode and one for DARK mode.
 
@@ -242,7 +248,7 @@ IMPORTANT for 'lyricsIcons':
     }
 
     /** 手动提示词前缀（复制到外部工具时用，要求完整输出结构）。 */
-    val MANUAL_PROMPT_PREFIX: String = buildSystemPrompt(false) + """
+    val MANUAL_PROMPT_PREFIX: String = buildSystemPrompt(includeSchemaText = false) + """
 
 OUTPUT CONTRACT:
 Return one JSON object with required "light" and "dark" objects. Each theme object requires "name", "description", "backgroundColor", "primaryColor", "accentColor", "secondaryColor", "wordColors", "emphasisWords", and "lyricsIcons".
@@ -349,25 +355,45 @@ object ThemeAiJsonParser {
         return isRecord(value["light"]) && isRecord(value["dark"])
     }
 
-    private fun wordColorOf(raw: Any?): WordColor? {
+    private fun wordColorOf(raw: Any?, fallbackColor: String): WordColor? {
         if (raw !is Map<*, *>) return null
         val word = (raw["word"] as? String)?.trim().orEmpty()
         if (word.isEmpty()) return null
-        val hex = ThemeSanitizer.normalizeHexCandidate(raw["color"] as? String) ?: return null
+        // 颜色非法/缺失时按上游 themeSanitizer 的规则退回 accent 色，保留这个词条，
+        // 而不是因为模型偶尔写错一个 hex 就把整条词色丢掉。
+        val hex = ThemeSanitizer.normalizeHexCandidate(raw["color"] as? String)
+            ?: ThemeSanitizer.normalizeHexCandidate(fallbackColor)
+            ?: return null
         val rgb = HexColor.parse(hex) ?: return null
         return WordColor(word, 0xFF000000L or rgb.toLong())
     }
 
     private fun themeOf(raw: Any?, fallback: ThemeSpec): ThemeSpec {
         if (raw !is Map<*, *>) return fallback
-        val wordColors = (raw["wordColors"] as? List<*>).orEmpty().mapNotNull(::wordColorOf)
-        val icons = (raw["lyricsIcons"] as? List<*>).orEmpty().mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
-        val emphasisWords = (raw["emphasisWords"] as? List<*>).orEmpty()
-            .mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+        val accentCandidate = ThemeSanitizer.normalizeHexCandidate(raw["accentColor"] as? String)
+            ?: ThemeSanitizer.normalizeHexCandidate(fallback.accentColor)
+            ?: fallback.accentColor
+        // 缺字段（key 不存在）沿用 fallback；字段存在但为空/非法由 sanitizeTheme 兜底。
+        val wordColors = if (raw.containsKey("wordColors")) {
+            (raw["wordColors"] as? List<*>).orEmpty().mapNotNull { wordColorOf(it, accentCandidate) }
+        } else {
+            fallback.wordColors
+        }
+        val icons = if (raw.containsKey("lyricsIcons")) {
+            (raw["lyricsIcons"] as? List<*>).orEmpty().mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+        } else {
+            fallback.lyricsIcons
+        }
+        val emphasisWords = if (raw.containsKey("emphasisWords")) {
+            (raw["emphasisWords"] as? List<*>).orEmpty()
+                .mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+        } else {
+            fallback.emphasisWords
+        }
         val fontWeight = (raw["fontWeight"] as? Number)?.toInt()?.takeIf { it in 100..900 }
         val spec = ThemeSpec(
             name = (raw["name"] as? String)?.trim().orEmpty(),
-            description = (raw["description"] as? String)?.trim().orEmpty(),
+            description = (raw["description"] as? String)?.trim() ?: fallback.description,
             backgroundColor = (raw["backgroundColor"] as? String).orEmpty(),
             primaryColor = (raw["primaryColor"] as? String).orEmpty(),
             accentColor = (raw["accentColor"] as? String).orEmpty(),
@@ -387,17 +413,25 @@ object ThemeAiJsonParser {
         return ThemeSanitizer.sanitizeTheme(spec, fallback)
     }
 
-    /** 解析为清洗后的 [DualTheme]；没有合法双主题对象时返回 null。 */
-    fun parseDualTheme(input: String): DualTheme? {
+    /**
+     * 解析为清洗后的 [DualTheme]；没有合法双主题对象时返回 null。
+     *
+     * [fallback] 是缺字段时沿用的基线：生成路径用 AI 默认主题，主题乐园导入用当前目标已保存的
+     * 基线，这样只写了一部分的 JSON 不会把缺失部分重置成 AI Light/Dark。
+     */
+    fun parseDualTheme(
+        input: String,
+        fallback: DualTheme = ThemeSanitizer.FALLBACK_AI_DUAL_THEME,
+    ): DualTheme? {
         for (candidate in candidates(input)) {
             val parsed = runCatching { MiniJson.parse(candidate) }.getOrNull() ?: continue
             if (!hasDualShape(parsed)) continue
             val map = parsed as Map<*, *>
             val dual = DualTheme(
-                light = themeOf(map["light"], ThemeSanitizer.FALLBACK_LIGHT),
-                dark = themeOf(map["dark"], ThemeSanitizer.FALLBACK_DARK),
+                light = themeOf(map["light"], fallback.light),
+                dark = themeOf(map["dark"], fallback.dark),
             )
-            return ThemeSanitizer.sanitizeDualTheme(dual)
+            return ThemeSanitizer.sanitizeDualTheme(dual, fallback)
         }
         return null
     }

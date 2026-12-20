@@ -79,6 +79,7 @@ internal object AiHttp {
         connectTimeoutMs: Int = 15_000,
         readTimeoutMs: Int = 120_000,
         stream: Boolean = false,
+        followRedirects: Boolean = true,
     ): AiHttpResponse = withContext(Dispatchers.IO) {
         request(
             method = "POST",
@@ -88,7 +89,7 @@ internal object AiHttp {
             connectTimeoutMs = connectTimeoutMs,
             readTimeoutMs = readTimeoutMs,
             stream = stream,
-            followRedirects = true,
+            followRedirects = followRedirects,
             maxBodyBytes = 0,
         )
     }
@@ -240,7 +241,6 @@ internal object AiHttp {
         val isSse = contentType.contains("text/event-stream", ignoreCase = true)
         val reader = BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8))
         try {
-            var braceDepth = 0
             val foreign = StringBuilder()
             while (true) {
                 val line = reader.readLine() ?: break
@@ -265,13 +265,19 @@ internal object AiHttp {
                             val finish = choice?.optString("finish_reason").orEmpty()
                             // 流式错误帧也提前结束：让上层解析出错误而不是继续等。
                             if (parsed.has("error") && !parsed.isNull("error")) break
-                            if (finish.isNotBlank() && (sawStreamSignal || parsed.has("usage") || finish != "length")) break
+                            // 只有「正常结束且已看到内容」或「帧里带了真正的 usage」才提前断流：
+                            // `usage: null` 不是 usage；被截断的 finish（length / repetition_truncation）
+                            // 即使有内容也要继续等紧随其后的 usage 帧，才能判断是不是思考吃光了预算。
+                            val usagePresent = parsed.has("usage") && !parsed.isNull("usage")
+                            val truncated = finish == "length" || finish == "repetition_truncation"
+                            if (finish.isNotBlank() && (usagePresent || (sawStreamSignal && !truncated))) break
                         }
                     }
                 } else if (trimmed.isNotEmpty() && !trimmed.startsWith(":") && !isSse && !sawData) {
-                    foreign.append(trimmed)
-                    braceDepth += trimmed.count { it == '{' } - trimmed.count { it == '}' }
-                    if (braceDepth <= 0 && foreign.any { it == '{' } && foreign.any { it == '}' }) break
+                    // 代理忽略 stream 直接回整段 JSON：只有整段能被解析时才提前结束。
+                    // 不能只数花括号——歌词字符串里出现 `{` / `}` 会把计数带偏，导致半截 JSON。
+                    foreign.append(trimmed).append('\n')
+                    if (foreign.any { it == '{' } && runCatching { JSONObject(foreign.toString()) }.isSuccess) break
                 }
             }
         } finally {
@@ -281,5 +287,6 @@ internal object AiHttp {
     }
 
     /** 去掉 query（有的服务商允许把 key 放 query）与 userinfo，避免错误回显泄漏密钥。 */
-    fun sanitizeUrl(url: String): String = url.substringBefore('?').substringAfter("://").substringAfter('@')
+    fun sanitizeUrl(url: String): String =
+        url.substringBefore('?').substringBefore('#').substringAfter("://").substringAfter('@')
 }
