@@ -299,6 +299,11 @@ fun SettingsScreen(
 
                                 "ai-service" -> AiServiceSettingsSection()
 
+                                "lyrics" -> {
+                                    SpecList(page, values, settingsViewModel::set, firstGroup = true)
+                                    LyricSegmentationTools()
+                                }
+
                                 "lx-sources" -> LxSourceSettings()
 
                                 "help" -> dev.folia.player.ui.settings.help.HelpPage()
@@ -643,33 +648,51 @@ private fun SearchResults(
     onOpen: (SettingsPage) -> Unit,
 ) {
     val colors = FoliaTheme.colors
+    data class Hit(val page: SettingsPage, val title: String, val subtitle: String, val unavailable: String?)
     val hits = remember(query) {
         SettingsSchema.pages.mapNotNull { p ->
             val matched = p.specs.firstOrNull {
                 it.title.contains(query, ignoreCase = true) ||
                     it.subtitle?.contains(query, ignoreCase = true) == true
-            } ?: if (p.title.contains(query, ignoreCase = true)) p.specs.firstOrNull() else null
-            if (matched != null) p to matched else null
+            }
+            val keywords = SettingsSchema.pageSearchKeywords[p.id].orEmpty()
+            val pageMatched = p.title.contains(query, ignoreCase = true) ||
+                keywords.split(' ').any { it.isNotBlank() && it.contains(query, ignoreCase = true) }
+            when {
+                matched != null -> Hit(
+                    page = p,
+                    title = matched.title,
+                    subtitle = if (matched.unavailable != null) {
+                        "${p.group} / ${p.title} · 本端不适用：${matched.unavailable}"
+                    } else {
+                        "${p.group} / ${p.title}"
+                    },
+                    unavailable = matched.unavailable,
+                )
+                pageMatched -> Hit(
+                    page = p,
+                    title = p.title,
+                    subtitle = "${p.group} / ${p.title}",
+                    unavailable = null,
+                )
+                else -> null
+            }
         }
     }
     FoliaSettingsGroup(bare = true, first = true) {
         if (hits.isEmpty()) {
             FoliaSettingRow(title = "没有匹配的设置项", first = true)
         } else {
-            hits.forEachIndexed { index, (p, spec) ->
+            hits.forEachIndexed { index, hit ->
                 FoliaSettingRow(
-                    title = spec.title,
+                    title = hit.title,
                     // 不适用项也进搜索（用户会来找它），但要当场说清"打开也调不了"。
-                    subtitle = if (spec.unavailable != null) {
-                        "${p.group} / ${p.title} · 本端不适用：${spec.unavailable}"
-                    } else {
-                        "${p.group} / ${p.title}"
-                    },
+                    subtitle = hit.subtitle,
                     first = index == 0,
-                    onClick = { onOpen(p) },
+                    onClick = { onOpen(hit.page) },
                 ) {
                     Text(
-                        text = if (spec.unavailable != null) "不适用" else "打开",
+                        text = if (hit.unavailable != null) "不适用" else "打开",
                         color = colors.textSecondary,
                         fontSize = FoliaType.hint,
                     )

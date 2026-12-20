@@ -1,5 +1,7 @@
 package dev.folia.domain.lyrics.segmentation
 
+import dev.folia.domain.lyrics.MiniJson
+
 /**
  * 上游 `shared/lyricSegmentationPrompt.mjs` 的 Kotlin 移植：
  * 分词系统提示词、把歌词编号成 user 内容，以及把模型回答对齐/hold 回原文的校验。
@@ -82,6 +84,31 @@ object LyricSegmentationPrompt {
         return trimmed
             .replace(Regex("^```(?:json)?[ \\t]*\\n?"), "")
             .replace(Regex("\\n?```$"), "")
+    }
+
+    /**
+     * 把用户粘贴/模型返回的整段文本解析成「每行一个分段数组」，供 [parseSegmentationResponse]
+     * 做真实对齐。接受 `{"lines":[[...]]}`、裸数组，以及手动提示里允许的纯文本兜底格式
+     * （每行用 [DELIMITER] 分隔，行数与歌词行数一致时）。结构不对返回 null。
+     */
+    fun parseSegmentationRowsText(raw: String, expectedLines: Int): List<List<String>?>? {
+        val text = stripCodeFence(raw)
+        if (text.isEmpty()) return null
+        val parsed = runCatching { MiniJson.parse(text) }.getOrNull()
+        val rowsAny = when (parsed) {
+            is List<*> -> parsed
+            is Map<*, *> -> parsed["lines"]
+            else -> null
+        }
+        if (rowsAny is List<*>) {
+            return rowsAny.map { row ->
+                (row as? List<*>)?.map { it?.toString() ?: "" }
+            }
+        }
+        // 纯文本兜底：每行用 `/` 分隔。
+        val plain = raw.lines().map { it.trimEnd('\r') }.filter { it.isNotBlank() }
+        if (plain.size != expectedLines) return null
+        return plain.map { line -> line.split(DELIMITER) }
     }
 
     private fun isJsWhitespace(char: Char): Boolean = when (char.code) {

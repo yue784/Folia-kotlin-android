@@ -23,7 +23,9 @@ import dev.folia.data.FoliaPlaylistImporter
 import dev.folia.data.FoliaPlaylistMigration
 import dev.folia.data.RoomFoliaPlaylistRepository
 import dev.folia.data.DataStoreScratchpadRepository
+import dev.folia.data.AiCredentialStore
 import dev.folia.data.DataStoreSettingsRepository
+import dev.folia.data.SecureSettingsRepository
 import dev.folia.data.DataStoreThemeRepository
 import dev.folia.data.MediaStoreMusicLibrary
 import dev.folia.data.lyrics.LocalLyricFileResolver
@@ -700,7 +702,7 @@ object AppModule {
     @Provides
     @Singleton
     fun provideSettingsRepository(@ApplicationContext context: Context): SettingsRepository =
-        DataStoreSettingsRepository(context)
+        SecureSettingsRepository(DataStoreSettingsRepository(context), AiCredentialStore(context))
 
     /** 资料库界面（suite）选择：与颜色主题正交，独立存储（契约 11 号 §2.4）。 */
     @Provides

@@ -71,7 +71,7 @@ class AiServiceClient : AiServiceRepository {
                 timeoutMs = TEST_TIMEOUT_MS,
             )
             val duration = System.currentTimeMillis() - started
-            val text = completion.text.trim().take(TEST_MAX_REPLY_CHARS)
+            val text = redactSecrets(completion.text.trim(), config.apiKey).take(TEST_MAX_REPLY_CHARS)
             // 与上游一致：空回答也算「连接成功」，但带 emptyReason 提示（思考吃光预算 / 空响应）。
             if (text.isEmpty()) {
                 AiConnectionTestResult(
@@ -118,7 +118,12 @@ class AiServiceClient : AiServiceRepository {
         val adapter = config.adapter
         val suggested = suggestedFor(adapter)
         val catalogue = adapter.models
-            ?: return AiModelListResult(ok = true, models = null, suggestedModels = suggested)
+            ?: return AiModelListResult(
+                ok = false,
+                suggestedModels = suggested,
+                error = "该服务商不提供模型列表，请从建议模型中选择或手动输入",
+                errorKind = AiErrorKind.EMPTY,
+            )
         if (!config.hasKey) {
             return AiModelListResult(
                 ok = false,
@@ -161,7 +166,7 @@ class AiServiceClient : AiServiceRepository {
                         errorKind = kind,
                     )
                 }
-                val data = jsonMap(MiniJson.parse(response.body))
+                val data = runCatching { jsonMap(MiniJson.parse(response.body)) }.getOrNull()
                     ?: return invalidCatalogue(suggested)
                 val rows = catalogue.rows(data) ?: return invalidCatalogue(suggested)
                 rows.forEach { row ->
@@ -247,7 +252,7 @@ class AiServiceClient : AiServiceRepository {
             val completion = execute(
                 config = config,
                 task = AiTask.THEME,
-                systemPrompt = ThemeAiPrompt.buildSystemPrompt(includeSchemaText = false),
+                systemPrompt = ThemeAiPrompt.buildSystemPrompt(includeSchemaText = true),
                 sourcePrompt = ThemeAiPrompt.buildSourcePrompt(snippet, isPureMusic, songTitle),
                 schema = JSONObject(ThemeAiProtocol.JSON_SCHEMA).toMap(),
                 schemaName = ThemeAiProtocol.SCHEMA_NAME,
@@ -293,6 +298,12 @@ class AiServiceClient : AiServiceRepository {
     }
 
     override suspend fun segmentLines(config: AiConnectionConfig, lines: List<String>): List<List<String>?> {
+        if (!config.hasKey) {
+            throw AiHttpException(AiErrorKind.CONFIG, "尚未配置 AI 服务：请填写 API 密钥")
+        }
+        if (config.presetId == "custom" && config.apiUrl.isBlank()) {
+            throw AiHttpException(AiErrorKind.CONFIG, "自定义服务需要填写接口地址")
+        }
         val completion = execute(
             config = config,
             task = AiTask.SEGMENTATION,
@@ -354,7 +365,12 @@ class AiServiceClient : AiServiceRepository {
         val attempts = adapter.attemptsFor(task, model).ifEmpty { listOf(AiAttempt("plain", reasoningOff = true)) }
         val url = requestUrl(config)
         val cacheKey = attemptCacheKey(adapter.id, task, url, model)
-        val learned = learnedAttempts[cacheKey]?.takeIf { it in attempts.indices } ?: 0
+        // 连接测试每次都用完整阶梯试一遍（上游 cache: null），不读也不写已学到的形态。
+        val learned = if (task == AiTask.TEST) {
+            0
+        } else {
+            learnedAttempts[cacheKey]?.takeIf { it in attempts.indices } ?: 0
+        }
         var lastError: AiHttpException? = null
 
         var index = learned
@@ -425,7 +441,7 @@ class AiServiceClient : AiServiceRepository {
 
             val completion = result.completion!!
             if (completion.text.isNotBlank()) {
-                learnedAttempts[cacheKey] = index
+                if (task != AiTask.TEST) learnedAttempts[cacheKey] = index
                 return completion
             }
             // 回答为空：只有「推理吃光预算」才会换下一阶，其余空响应直接作为结果返回。
@@ -621,6 +637,8 @@ class AiServiceClient : AiServiceRepository {
                 connectTimeoutMs = 15_000,
                 readTimeoutMs = timeoutMs,
                 stream = false,
+                // 与上游 Anthropic 客户端一致：不跟随重定向，避免 x-api-key 被带到别的主机。
+                followRedirects = false,
             )
         } catch (error: AiHttpException) {
             throw error
@@ -761,7 +779,16 @@ class AiServiceClient : AiServiceRepository {
             }
         }
         if (!bare && schema != null) {
-            val structured = runCatching { AnthropicStructuredOutput.schema(schema) }.getOrElse { schema }
+            // 与上游一致：schema 不被 Anthropic 接受时直接失败，不偷偷退回原 schema 发出一个
+            // 必然被拒的请求。
+            val structured = try {
+                AnthropicStructuredOutput.schema(schema)
+            } catch (error: IllegalArgumentException) {
+                throw AiHttpException(
+                    AiErrorKind.INVALID,
+                    error.message ?: "Anthropic 结构化输出不支持该 JSON Schema",
+                )
+            }
             outputConfig.put(
                 "format",
                 JSONObject()
@@ -1020,7 +1047,8 @@ class AiServiceClient : AiServiceRepository {
                 text = "",
                 model = model,
                 status = response.status,
-                emptyReason = if (exhausted) "reasoning" else "empty",
+                // 连接测试里 MAX_TOKENS 的空回答按上游口径算 reasoning（预算被思考/截断用掉）。
+                emptyReason = if (exhausted || finishReason == "MAX_TOKENS") "reasoning" else "empty",
                 emptyMessage = message,
                 exhausted = exhausted,
             )
@@ -1077,7 +1105,7 @@ class AiServiceClient : AiServiceRepository {
                 text = "",
                 model = model,
                 status = response.status,
-                emptyReason = if (exhausted) "reasoning" else "empty",
+                emptyReason = if (exhausted || cut) "reasoning" else "empty",
                 emptyMessage = message,
                 exhausted = exhausted,
             )
@@ -1150,15 +1178,19 @@ class AiServiceClient : AiServiceRepository {
         if (body.isBlank()) return null
         val parsed = runCatching { JSONObject(body) }.getOrNull()
         val text = parsed?.let { errorMessageOf(it) } ?: body.trim()
-        val clipped = if (text.length > 300) text.take(300) + "…" else text
-        return redactSecrets(clipped, apiKey)
+        // 先脱敏再截断：反过来会把密钥截成半截而匹配不上。
+        val redacted = redactSecrets(text, apiKey)
+        return if (redacted.length > 300) redacted.take(300) + "…" else redacted
     }
 
     private fun redactSecrets(text: String, apiKey: String): String {
         var out = text
         if (apiKey.length >= 4) out = out.replace(apiKey, "***")
         out = out.replace(Regex("sk-[A-Za-z0-9_-]{8,}"), "sk-***")
-        out = out.replace(Regex("(?i)Bearer\\s+[A-Za-z0-9._\\-]{8,}"), "Bearer ***")
+        out = out.replace(Regex("(?i)(bearer\\s+)[^\\s\"',;]+"), "$1***")
+        // 服务商可能把请求头原样回显（Anthropic / Gemini 的密钥头、URL 查询串里的 key）。
+        out = out.replace(Regex("(?i)((?:x-api-key|x-goog-api-key)[\"']?\\s*[:=]\\s*[\"']?)[^\\s\"',;]+"), "$1***")
+        out = out.replace(Regex("(?i)([?&](?:key|api[_-]?key|token|access_token)=)[^&\\s\"']+"), "$1***")
         return out
     }
 

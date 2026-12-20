@@ -403,4 +403,34 @@ class AiServiceClientTest {
         assertTrue(result is AiThemeOutcome.Success)
         assertTrue("应在连接保持时提前返回，实际耗时 ${elapsed}ms", elapsed < 2_500)
     }
+
+    @Test
+    fun `主题生成系统提示词包含 json 字样与 schema`() = runBlocking {
+        responder = { _, _, _ -> 200 to openAiResponse(themeJson()) }
+        val result = AiServiceClient().generateTheme(customConfig(), "一段歌词", isPureMusic = false, songTitle = "歌名")
+        assertTrue(result is AiThemeOutcome.Success)
+        val json = JSONObject(requests.single().second)
+        val system = json.getJSONArray("messages").getJSONObject(0).getString("content")
+        // json_object 模式的提供商（Kimi / DeepSeek / GLM / MiMo / 自定义）要求 messages 含 json 字样；
+        // 缺了会 400，且重试逻辑不会降级。
+        assertTrue("system prompt 应包含 json 字样", system.contains("json", ignoreCase = true))
+        assertTrue("system prompt 应包含 JSON Schema", system.contains("JSON Schema"))
+    }
+
+    @Test
+    fun `Anthropic 请求不跟随重定向`() = runBlocking {
+        responder = { _, _, _ -> 302 to "{}" }
+        val config = AiConnectionConfig(
+            provider = "openai",
+            presetId = "anthropic",
+            adapterId = "anthropic",
+            protocol = AiProtocol.ANTHROPIC,
+            apiUrl = baseUrl,
+            apiKey = "ant-key",
+            model = "claude-haiku-5-5",
+        )
+        val result = AiServiceClient().generateTheme(config, "歌词", false, null)
+        assertTrue(result is AiThemeOutcome.Failure)
+        assertEquals(1, requests.size)
+    }
 }

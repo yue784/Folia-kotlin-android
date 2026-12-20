@@ -100,16 +100,17 @@ object SettingsSchema {
         visible: (Map<String, String>) -> Boolean = { true },
     ) = SettingSpec(id, title, SettingKind.ACTION, "", subtitle, visible = visible)
 
-    private fun isOn(state: Map<String, String>, id: String): Boolean = state[id] == "true"
+    private fun isOn(state: Map<String, String>, id: String): Boolean =
+        state[id] == "true" || (id == "auto_switch_song_theme" && state[id] == null)
 
     // ---- 界面 / 外观（歌词动画、场景、壁纸按契约 🚫 排除）----
     private val appearance = SettingsPage(
         id = "appearance", group = "界面", title = "外观",
         specs = listOf(
             seg("theme_preset", "主题预设", "default", opts("default" to "默认", "custom" to "自定义")),
-            toggle("auto_switch_song_theme", "按歌曲自动切换主题", false),
+            toggle("auto_switch_song_theme", "按歌曲自动切换主题", true),
             toggle(
-                "auto_generate_song_theme", "自动生成歌曲主题", false,
+                "auto_generate_song_theme", "自动生成歌曲主题", true,
                 visible = { isOn(it, "auto_switch_song_theme") },
             ),
             seg(
@@ -529,4 +530,12 @@ object SettingsSchema {
     fun pagesOf(group: String): List<SettingsPage> = pages.filter { it.group == group }
 
     fun page(id: String): SettingsPage? = pages.firstOrNull { it.id == id }
+
+    /** 空 specs 的自定义页面（AI 服务等）在设置搜索里也要可达：这些关键词命中即返回整页。 */
+    val pageSearchKeywords: Map<String, String> = mapOf(
+        "ai-service" to "AI 服务 密钥 API Key 接口地址 模型 服务商 温度 流式 连接测试 主题 分词",
+        "integration" to "在线服务器 飞牛 Navidrome 服务器 地址 账号",
+        "lx-sources" to "洛雪 音源 自定义 导入 脚本",
+        "help" to "帮助 项目主页 版本 更新 日志",
+    )
 }

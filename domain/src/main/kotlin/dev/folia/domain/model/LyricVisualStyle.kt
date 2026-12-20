@@ -106,6 +106,13 @@ enum class LyricVisualStyle(val key: String, val label: String, val hint: String
 
     ;
 
+    /**
+     * 该样式是否按词排版（上游 registry 的 `usesWordSegmentation`）。自动 AI 分词只在这种样式下
+     * 触发；本端目前只有花火消费 `wordSegments`，其余样式即使跑了也不会改变画面，白花请求。
+     */
+    val usesWordSegmentation: Boolean
+        get() = this == HANABI
+
     companion object {
         fun fromKey(key: String?): LyricVisualStyle =
             entries.firstOrNull { it.key == key } ?: MONET

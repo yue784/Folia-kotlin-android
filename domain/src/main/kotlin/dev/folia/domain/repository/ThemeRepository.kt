@@ -24,4 +24,14 @@ interface ThemeRepository {
     /** 当前生效的主题来源：默认内置 / AI / 自定义。 */
     val activeSource: Flow<ThemeSource>
     suspend fun setActiveSource(source: ThemeSource)
+
+    /**
+     * 按歌曲持久化的主题（上游 `dual_theme_<songKey>`）：AI 生成、主题乐园保存与封面回退
+     * 都会写一份；切歌时「按歌曲自动切换主题」据此恢复，重启后仍然有效。
+     * 键用 [dev.folia.domain.model.Track.stableId]，不要用会随媒体库重建重排的 `Track.id`。
+     */
+    suspend fun songTheme(songKey: String): DualTheme?
+
+    /** 写入或清除某首歌的主题；null 表示清除。 */
+    suspend fun setSongTheme(songKey: String, theme: DualTheme?)
 }

@@ -1,6 +1,7 @@
 package dev.folia.domain.config
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -79,5 +80,21 @@ class ConfigCodecTest {
     @Test
     fun diff_is_empty_when_nothing_changes() {
         assertTrue(ConfigCodec.diff(sample, sample.toMap()).isEmpty())
+    }
+
+    @Test
+    fun ai_credentials_never_enter_config_codes() {
+        val values = mapOf(
+            "theme_preset" to "dark",
+            "ai_api_key" to "sk-very-secret",
+            "ai_api_key_endpoint" to "https://api.deepseek.com",
+            "ai_api_key_gemini" to "gem-very-secret",
+        )
+        val decoded = ConfigCodec.decode(ConfigCodec.encode(values))
+        assertEquals(mapOf("theme_preset" to "dark"), decoded)
+        assertFalse(ConfigCodec.encode(values).contains("secret"))
+        val diff = ConfigCodec.diff(values, values + ("theme_preset" to "light"))
+        assertEquals(listOf("theme_preset"), diff.map { it.key })
+        assertTrue(diff.none { it.current?.contains("secret") == true || it.incoming?.contains("secret") == true })
     }
 }
