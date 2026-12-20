@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
 
@@ -50,6 +51,7 @@ internal fun StillLyrics(
     visuals: MonetVisuals,
     colors: FoliaColors,
     fontFamily: FontFamily,
+    wordColors: List<WordColor> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     val lines = lyrics?.lines.orEmpty()
@@ -102,6 +104,7 @@ internal fun StillLyrics(
                         visuals = visuals,
                         colors = colors,
                         fontFamily = fontFamily,
+                        wordColors = wordColors,
                         compact = compact,
                     )
                 }
@@ -117,6 +120,7 @@ private fun StillLine(
     visuals: MonetVisuals,
     colors: FoliaColors,
     fontFamily: FontFamily,
+    wordColors: List<WordColor>,
     compact: Float,
 ) {
     Column(
@@ -132,7 +136,13 @@ private fun StillLine(
     ) {
         if (line.text.isNotBlank()) {
             Text(
-                text = line.text,
+                text = wordColoredLine(
+                    text = line.text,
+                    baseColor = colors.primary,
+                    wordColors = wordColors,
+                    enabled = visuals.keywordColoringEnabled,
+                    alpha = if (isCurrent) 1f else 0.30f,
+                ),
                 color = colors.primary.copy(alpha = if (isCurrent) 1f else 0.30f),
                 fontFamily = fontFamily,
                 fontSize = ((if (isCurrent) 40f else 30f) * compact).sp,

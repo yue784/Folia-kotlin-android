@@ -400,21 +400,21 @@ private fun ClassicLine(
             val wordModel = model.wordModels.getOrNull(i)
             val word = line.words.getOrNull(i)
             if (word != null && wordModel != null) {
+                // 命中主题词色（含重点词强调色）时，整词基色与高亮都换成词色，
+                // 让一行歌词在没有扫光时也能呈现多个主题颜色。
+                val matchedWordColor = resolveLyricWordColor(
+                    placed.text,
+                    wordColors,
+                    visuals.keywordColoringEnabled,
+                )
                 ClassicWord(
                     word = word,
                     clock = clock,
                     baseX = blockLeft + placed.baseX,
                     baseY = blockTop + placed.baseY,
                     pose = placed.pose,
-                    baseColor = colors.primary,
-                    // 上游 `resolveWordColor(text, theme.wordColors, theme.accentColor)`：
-                    // 命中主题关键词取主题色，否则 accent。
-                    activeColor = keywordColorOf(
-                        placed.text,
-                        wordColors,
-                        colors.accent,
-                        visuals.keywordColoringEnabled,
-                    ),
+                    baseColor = matchedWordColor ?: colors.primary,
+                    activeColor = matchedWordColor ?: colors.accent,
                     rotationEnabled = rotationEnabled,
                     intensity = intensity,
                     poseScale = poseScale,

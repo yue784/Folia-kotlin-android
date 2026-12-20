@@ -54,6 +54,8 @@ import dev.folia.domain.lyrics.sonnet.SonnetShotKind
 import dev.folia.domain.lyrics.sonnet.SonnetTransitions
 import dev.folia.domain.lyrics.sonnet.SonnetTuning
 import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.model.WordColor
+import dev.folia.player.ui.player.lyric.resolveLyricWordColor
 import com.composables.icons.lucide.Flower
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Speaker
@@ -94,6 +96,7 @@ fun SonnetLyrics(
     colors: FoliaColors,
     visuals: dev.folia.domain.model.MonetVisuals,
     settings: LyricStyleSettings,
+    wordColors: List<WordColor> = emptyList(),
     songKey: String,
     intensity: AnimationIntensity = AnimationIntensity.NORMAL,
     /** 整曲节拍表（智能动感 `sonnet.lensTear`：镜头推近 / 轻摆 / 撕裂 / 辉光）。 */
@@ -459,6 +462,8 @@ fun SonnetLyrics(
                     paint = paint,
                     primary = primary,
                     accent = accent,
+                    wordColors = wordColors,
+                    keywordColoring = visuals.keywordColoringEnabled,
                     alpha = paintAlpha,
                     motionScale = camera.motionScale,
                     platformShotKind = shot.kind,
@@ -725,6 +730,8 @@ private fun DrawScope.drawPlacement(
     paint: Paint,
     primary: Color,
     accent: Color,
+    wordColors: List<WordColor>,
+    keywordColoring: Boolean,
     alpha: Int,
     motionScale: Double,
     platformShotKind: SonnetShotKind,
@@ -741,8 +748,18 @@ private fun DrawScope.drawPlacement(
     if (fontPx < 1f) return
     val isDecoration = placement.role == SonnetRole.DECORATION
     val emphasis = placement.role == SonnetRole.HERO || placement.role == SonnetRole.SEMI_HERO
-    val glowColor = if (emphasis) primary else accent
-    val bodyColor = if (isDecoration) accent else primary
+    // 命中词色（含重点词强调色）的词整词上色，未命中的保持上游的 hero/accent/primary 语义。
+    val matchedWordColor = if (isDecoration) {
+        null
+    } else {
+        resolveLyricWordColor(placement.segment.text, wordColors, keywordColoring)
+    }
+    val glowColor = matchedWordColor ?: if (emphasis) primary else accent
+    val bodyColor = when {
+        matchedWordColor != null -> matchedWordColor
+        isDecoration -> accent
+        else -> primary
+    }
     paint.textAlign = Paint.Align.LEFT
     paint.style = if (isDecoration) Paint.Style.STROKE else Paint.Style.FILL
     if (isDecoration) paint.strokeWidth = (fontPx * 0.006f).coerceIn(1f, 8f)

@@ -105,9 +105,13 @@ fun LyricStage(
     onPortraitOffsetChange: (Float) -> Unit = {},
     /** 智能动感设置：各样式按效果 id 取自己的强度（0..2）。 */
     smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
+    /** 主题乐园等小尺寸预览：收紧上下留白，避免歌词被挤成一条缝。 */
+    compactInsets: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val clock = rememberLyricClock(positionMs, playing, audioClock)
+    // 歌词层统一走主题有色基字色：整句字色跟随主题，而不是永远近白的 primary。
+    val stageColors = colors.forLyrics()
     if (style == LyricVisualStyle.MONET) {
         MonetPoster(
             lyrics = lyrics,
@@ -117,7 +121,7 @@ fun LyricStage(
             album = album,
             themeName = themeName,
             themeDescription = themeDescription,
-            colors = colors,
+            colors = stageColors,
             visuals = visuals,
             fontStyle = fontStyle,
             fontWeight = fontWeight,
@@ -145,13 +149,22 @@ fun LyricStage(
                 lyrics = lyrics,
                 clock = clock,
                 visuals = visuals,
-                colors = colors,
+                colors = stageColors,
                 fontFamily = fontFamily,
+                wordColors = wordColors,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
-                        top = if (landscape) 16.dp else 56.dp,
-                        bottom = if (landscape) 16.dp else 96.dp,
+                        top = when {
+                            compactInsets -> 36.dp
+                            landscape -> 16.dp
+                            else -> 56.dp
+                        },
+                        bottom = when {
+                            compactInsets -> 44.dp
+                            landscape -> 16.dp
+                            else -> 96.dp
+                        },
                     ),
             )
             return@BoxWithConstraints
@@ -182,7 +195,7 @@ fun LyricStage(
                         visuals = visuals,
                         title = title,
                         artist = artist,
-                        colors = colors,
+                        colors = stageColors,
                         wordColors = wordColors,
                         fontScale = 1f,
                         widthDp = stageWidth.value,
@@ -200,7 +213,7 @@ fun LyricStage(
                         title = title,
                         artist = artist,
                         album = album,
-                        colors = colors,
+                        colors = stageColors,
                         fontScale = 1f,
                         songKey = songKey,
                         next = nextSong,
@@ -228,9 +241,10 @@ fun LyricStage(
                         clock = clock,
                         widthPx = with(density) { stageWidth.toPx().toInt() },
                         heightPx = with(density) { stageHeight.toPx().toInt() },
-                        colors = colors,
+                        colors = stageColors,
                         visuals = visuals,
                         settings = styleSettings,
+                        wordColors = wordColors,
                         songKey = songKey,
                         intensity = intensity,
                         beatsMs = beatsMs,
@@ -245,7 +259,7 @@ fun LyricStage(
                         audioClock = audioClock,
                         clock = clock,
                         visuals = visuals,
-                        colors = colors,
+                        colors = stageColors,
                         wordColors = wordColors,
                         intensity = intensity,
                         settings = styleSettings,
@@ -271,7 +285,7 @@ fun LyricStage(
                         visuals = visuals,
                         styleSettings = styleSettings,
                         intensity = intensity,
-                        colors = colors,
+                        colors = stageColors,
                         wordColors = wordColors,
                         songKey = songKey,
                         nextSong = nextSong,
@@ -290,7 +304,7 @@ fun LyricStage(
                         visuals = visuals,
                         styleSettings = styleSettings,
                         intensity = intensity,
-                        colors = colors,
+                        colors = stageColors,
                         wordColors = wordColors,
                         songKey = songKey,
                         fontWeight = fontWeight,
@@ -308,7 +322,9 @@ fun LyricStage(
                         positionMs = positionMs,
                         playing = playing,
                         audioClock = audioClock,
-                        colors = colors,
+                        colors = stageColors,
+                        wordColors = wordColors,
+                        keywordColoring = visuals.keywordColoringEnabled,
                         intensity = intensity,
                         settings = styleSettings,
                         durationMs = durationMs,
@@ -321,7 +337,7 @@ fun LyricStage(
                         lyrics = lyrics,
                         clock = clock,
                         visuals = visuals,
-                        colors = colors,
+                        colors = stageColors,
                         fontFamily = fontFamily,
                         widthPx = with(density) { stageWidth.toPx().toInt() },
                         layout = styleSettings.subtitleOverlayLayout,
@@ -329,9 +345,13 @@ fun LyricStage(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .padding(
-                                start = if (landscape) 32.dp else 24.dp,
-                                end = if (landscape) 32.dp else 24.dp,
-                                bottom = if (landscape) 76.dp else 124.dp,
+                                start = if (compactInsets || landscape) 20.dp else 24.dp,
+                                end = if (compactInsets || landscape) 20.dp else 24.dp,
+                                bottom = when {
+                                    compactInsets -> 40.dp
+                                    landscape -> 76.dp
+                                    else -> 124.dp
+                                },
                             ),
                     )
                 }
@@ -339,13 +359,25 @@ fun LyricStage(
             return@BoxWithConstraints
         }
 
-        val horizontalPad = if (landscape) 32.dp else 24.dp
+        val horizontalPad = when {
+            compactInsets -> 14.dp
+            landscape -> 32.dp
+            else -> 24.dp
+        }
         val columnWidth = maxWidth - horizontalPad * 2
-        val topPad = if (landscape) 24.dp else 88.dp
+        val topPad = when {
+            compactInsets -> 36.dp
+            landscape -> 24.dp
+            else -> 88.dp
+        }
         // 横屏底部只有两层：胶囊（8–64）与字幕（76–98），歌词从 116 起。
         // 频谱条只跟莫奈走，其余样式不必再为它留位置；留这 18dp 是让最后一块
         // 与字幕之间还有一口气（云阶的列高常常正好填满歌词区）。
-        val bottomPad = if (landscape) 116.dp else 132.dp
+        val bottomPad = when {
+            compactInsets -> 44.dp
+            landscape -> 116.dp
+            else -> 132.dp
+        }
         val columnPx = with(density) { columnWidth.toPx().toInt() }
         val contentHeight = maxHeight - topPad - bottomPad
         val contentPx = with(density) { contentHeight.toPx().toInt() }
@@ -377,7 +409,7 @@ fun LyricStage(
                         visuals = visuals,
                         settings = styleSettings,
                         intensity = intensity,
-                        colors = colors,
+                        colors = stageColors,
                         fontFamily = fontFamily,
                         wordColors = wordColors,
                     )
@@ -396,7 +428,7 @@ fun LyricStage(
                         visuals = visuals,
                         settings = styleSettings,
                         intensity = intensity,
-                        colors = colors,
+                        colors = stageColors,
                         fontFamily = fontFamily,
                         wordColors = wordColors,
                     )
@@ -414,8 +446,9 @@ fun LyricStage(
                         heightPx = contentPx,
                         visuals = visuals,
                         settings = styleSettings,
-                        colors = colors,
+                        colors = stageColors,
                         fontFamily = fontFamily,
+                        wordColors = wordColors,
                     )
                 }
 
@@ -432,7 +465,7 @@ fun LyricStage(
                         visuals = visuals,
                         settings = styleSettings,
                         intensity = intensity,
-                        colors = colors,
+                        colors = stageColors,
                         fontFamily = fontFamily,
                         wordColors = wordColors,
                     )
@@ -451,7 +484,7 @@ fun LyricStage(
                         visuals = visuals,
                         settings = styleSettings,
                         intensity = intensity,
-                        colors = colors,
+                        colors = stageColors,
                         fontFamily = fontFamily,
                         wordColors = wordColors,
                     )
@@ -470,7 +503,7 @@ fun LyricStage(
                         visuals = visuals,
                         settings = styleSettings,
                         intensity = intensity,
-                        colors = colors,
+                        colors = stageColors,
                         fontFamily = fontFamily,
                         wordColors = wordColors,
                         title = title,
@@ -494,7 +527,7 @@ fun LyricStage(
                         visuals = visuals,
                         settings = styleSettings,
                         intensity = intensity,
-                        colors = colors,
+                        colors = stageColors,
                         fontFamily = fontFamily,
                         wordColors = wordColors,
                     )
@@ -513,7 +546,7 @@ fun LyricStage(
                         visuals = visuals,
                         settings = styleSettings,
                         intensity = intensity,
-                        colors = colors,
+                        colors = stageColors,
                         fontFamily = fontFamily,
                         wordColors = wordColors,
                         beatStrength = smartBeat.strengthOf(BeatEffectIds.PENDOLO_DRUMHEAD),
@@ -547,7 +580,7 @@ fun LyricStage(
                 lyrics = lyrics,
                 clock = clock,
                 visuals = visuals,
-                colors = colors,
+                colors = stageColors,
                 fontFamily = fontFamily,
                 widthPx = with(density) { columnWidth.toPx().toInt() },
                 layout = styleSettings.subtitleOverlayLayout,
@@ -555,7 +588,13 @@ fun LyricStage(
                     .align(Alignment.BottomCenter)
                     .width(columnWidth)
                     // 横屏 76dp：紧贴在胶囊（8–64）上方。
-                    .padding(bottom = if (landscape) 76.dp else 124.dp),
+                    .padding(
+                        bottom = when {
+                            compactInsets -> 40.dp
+                            landscape -> 76.dp
+                            else -> 124.dp
+                        },
+                    ),
             )
         }
     }

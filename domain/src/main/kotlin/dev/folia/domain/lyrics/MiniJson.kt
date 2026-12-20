@@ -6,7 +6,7 @@ package dev.folia.domain.lyrics
  * domain 是纯 Kotlin 模块，不依赖 `org.json`（Android 才有）也不引第三方 JSON 库；
  * 这里支持的正是标准 JSON 的子集：对象 / 数组 / 字符串（含转义与 `\uXXXX`）/ 数字 / 布尔 / null。
  */
-internal object MiniJson {
+object MiniJson {
 
     fun parse(text: String): Any? {
         val parser = Parser(text)

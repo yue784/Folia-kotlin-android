@@ -1,6 +1,8 @@
 package dev.folia.domain.repository
 
+import dev.folia.domain.model.DualTheme
 import dev.folia.domain.model.ThemeMode
+import dev.folia.domain.model.ThemeSource
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -10,4 +12,16 @@ import kotlinx.coroutines.flow.Flow
 interface ThemeRepository {
     val mode: Flow<ThemeMode>
     suspend fun setMode(mode: ThemeMode)
+
+    /** 用户自定义双主题（主题乐园「自定义」目标保存）。 */
+    val customTheme: Flow<DualTheme?>
+    suspend fun setCustomTheme(theme: DualTheme?)
+
+    /** 最近一次 AI / 封面生成的双主题（主题乐园「AI 目标」保存与自动主题应用）。 */
+    val aiTheme: Flow<DualTheme?>
+    suspend fun setAiTheme(theme: DualTheme?)
+
+    /** 当前生效的主题来源：默认内置 / AI / 自定义。 */
+    val activeSource: Flow<ThemeSource>
+    suspend fun setActiveSource(source: ThemeSource)
 }

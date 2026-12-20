@@ -37,14 +37,19 @@ object AlbumPalette {
      * @param darkTheme 当前是否深色主题（决定把颜色往亮还是往暗推）
      * @return `#RRGGBB`；没有可用颜色时 null
      */
-    fun extract(pixels: IntArray, darkTheme: Boolean): String? {
-        if (pixels.isEmpty()) return null
-        // 4 bit/通道量化：4096 个桶足够抵抗噪点与渐变，又不会把同一块颜色拆散。
+    fun extract(pixels: IntArray, darkTheme: Boolean): String? = extractMany(pixels, darkTheme, 1).firstOrNull()
+
+    /**
+     * 从封面像素提取最多 [count] 个互不近似的代表色（对应上游 `extractColors(coverUrl, n)`）：
+     * 用于主题乐园的推荐色——封面颜色排在主题自身八色之前。
+     */
+    fun extractMany(pixels: IntArray, darkTheme: Boolean, count: Int = 4): List<String> {
+        if (pixels.isEmpty() || count <= 0) return emptyList()
         val weight = FloatArray(4096)
         val sumR = LongArray(4096)
         val sumG = LongArray(4096)
         val sumB = LongArray(4096)
-        val count = IntArray(4096)
+        val bucketCount = IntArray(4096)
 
         for (argb in pixels) {
             val a = (argb ushr 24) and 0xFF
@@ -55,33 +60,50 @@ object AlbumPalette {
             val (_, s, l) = ThemeColorMath.rgbToHsl(r shl 16 or (g shl 8) or b)
             if (s < MIN_SATURATION || l < MIN_LIGHTNESS || l > MAX_LIGHTNESS) continue
             val bucket = ((r shr 4) shl 8) or ((g shr 4) shl 4) or (b shr 4)
-            // 鲜艳优先，同时压一压接近两端亮度的颜色。
             val midness = 1.0 - abs(l - 0.5) * 2.0
             weight[bucket] += (s * 0.72 + midness * 0.28).toFloat()
             sumR[bucket] += r.toLong()
             sumG[bucket] += g.toLong()
             sumB[bucket] += b.toLong()
-            count[bucket]++
+            bucketCount[bucket]++
         }
 
-        val best = weight.indices
-            .filter { count[it] > 0 }
-            .maxByOrNull { weight[it] }
-            ?: return null
-        if (weight[best] <= 0f) return null
+        data class Candidate(val r: Int, val g: Int, val b: Int, val weight: Float)
 
-        val n = count[best].toLong()
-        val r = (sumR[best] / n).toInt()
-        val g = (sumG[best] / n).toInt()
-        val b = (sumB[best] / n).toInt()
-        val raw = "#%02X%02X%02X".format(r, g, b)
+        val candidates = weight.indices
+            .filter { bucketCount[it] > 0 && weight[it] > 0f }
+            .sortedByDescending { weight[it] }
+            .map { index ->
+                val n = bucketCount[index].toLong()
+                Candidate(
+                    r = (sumR[index] / n).toInt(),
+                    g = (sumG[index] / n).toInt(),
+                    b = (sumB[index] / n).toInt(),
+                    weight = weight[index],
+                )
+            }
 
-        // 校正到与页面底色可读；深色主题下强调色通常要提亮，日光下要压暗。
-        val adjusted = ThemeColorMath.adjustLightnessForContrast(
-            color = raw,
-            bg = if (darkTheme) DARK_BG else LIGHT_BG,
-            minRatio = MIN_ACCENT_CONTRAST,
-        )
-        return adjusted.uppercase()
+        val picked = ArrayList<Candidate>()
+        // 颜色差异阈值（RGB 每通道 0..255 的欧氏距离平方根）：太近的桶视为同一色。
+        val minDistance = 56.0
+        for (candidate in candidates) {
+            if (picked.size >= count) break
+            val tooClose = picked.any { existing ->
+                val dr = (existing.r - candidate.r).toDouble()
+                val dg = (existing.g - candidate.g).toDouble()
+                val db = (existing.b - candidate.b).toDouble()
+                kotlin.math.sqrt(dr * dr + dg * dg + db * db) < minDistance
+            }
+            if (!tooClose) picked += candidate
+        }
+
+        return picked.map { candidate ->
+            val raw = "#%02X%02X%02X".format(candidate.r, candidate.g, candidate.b)
+            ThemeColorMath.adjustLightnessForContrast(
+                color = raw,
+                bg = if (darkTheme) DARK_BG else LIGHT_BG,
+                minRatio = MIN_ACCENT_CONTRAST,
+            ).uppercase()
+        }
     }
 }

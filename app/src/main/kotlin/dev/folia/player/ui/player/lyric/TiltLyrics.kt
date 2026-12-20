@@ -41,6 +41,8 @@ import dev.folia.domain.lyrics.style.LyricViewport
 import dev.folia.domain.lyrics.style.SentenceSplitter
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.WordColor
+import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.domain.model.TiltColorScheme
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
@@ -72,6 +74,7 @@ internal fun TiltLyrics(
     settings: LyricStyleSettings,
     colors: FoliaColors,
     fontFamily: FontFamily,
+    wordColors: List<WordColor> = emptyList(),
 ) {
     if (lyrics == null || lyrics.lines.isEmpty()) {
         LyricWaiting(colors, widthPx)
@@ -126,6 +129,7 @@ internal fun TiltLyrics(
                 settings = settings,
                 colors = colors,
                 fontFamily = fontFamily,
+                wordColors = wordColors,
                 cache = modelCache,
                 measurer = measurer,
                 density = density,
@@ -269,6 +273,7 @@ private fun TiltLineBlock(
     settings: LyricStyleSettings,
     colors: FoliaColors,
     fontFamily: FontFamily,
+    wordColors: List<WordColor>,
     cache: TiltLineModelCache,
     measurer: TextMeasurer,
     density: Density,
@@ -316,6 +321,8 @@ private fun TiltLineBlock(
                     fontSp = finalSp,
                     normalColor = normalColor,
                     tiltColor = tiltColor,
+                    wordColors = wordColors,
+                    keywordColoring = visuals.keywordColoringEnabled,
                     normalStyle = normalStyle,
                     tiltStyle = tiltStyle,
                 )
@@ -332,6 +339,8 @@ private fun TiltSegmentRow(
     fontSp: Float,
     normalColor: Color,
     tiltColor: Color,
+    wordColors: List<WordColor>,
+    keywordColoring: Boolean,
     normalStyle: TextStyle,
     tiltStyle: TextStyle,
 ) {
@@ -341,7 +350,14 @@ private fun TiltSegmentRow(
         val base = if (segment.isTilt) tiltStyle else normalStyle
         base.copy(fontSize = sizeSp.sp, lineHeight = (sizeSp * if (segment.isTilt) 1.25f else 1.35f).sp)
     }
-    val color = if (segment.isTilt) tiltColor else normalColor
+    val baseColor = if (segment.isTilt) tiltColor else normalColor
+    val wordRanges = remember(segment.text, wordColors, keywordColoring) {
+        if (keywordColoring && wordColors.isNotEmpty()) {
+            WordColoring.buildRanges(segment.text, wordColors, enabled = true)
+        } else {
+            emptyList()
+        }
+    }
     val chars = remember(segment.text) { splitCodePoints(segment.text) }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val yOffsetPx = with(density) { (sizeSp / 6f).dp.toPx() }
@@ -365,7 +381,10 @@ private fun TiltSegmentRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         var visualIndex = 0
+        var utf16Offset = 0
         chars.forEach { ch ->
+            val color = resolveLyricRangeColor(wordRanges, utf16Offset) ?: baseColor
+            utf16Offset += ch.length
             if (ch.isBlank()) {
                 Text(
                     text = "\u00A0",

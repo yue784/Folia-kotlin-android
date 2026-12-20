@@ -26,6 +26,7 @@ import dev.folia.domain.lyrics.lumiere.resolveLumierePalette
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.model.LyricStyleSettings
+import dev.folia.domain.model.WordColor
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.player.integration.RunLog
 import dev.folia.player.ui.player.lyric.NextSong
@@ -54,6 +55,10 @@ fun LumiereLyrics(
     colors: FoliaColors,
     intensity: AnimationIntensity,
     settings: LyricStyleSettings,
+    /** 主题词色：命中的关键字点亮时带词色（字 / 光晕 / 闪点 / 十字爆闪），与其它样式共用词色表。 */
+    wordColors: List<WordColor> = emptyList(),
+    /** 关键词着色开关（全局 + 样式）；关闭时词色不影响文字，仍走 lit / unlit 主题色。 */
+    keywordColoring: Boolean = true,
     /** 歌曲总时长（毫秒）：尾奏与纯音乐的间奏镜头按它铺满，0 表示未知。 */
     durationMs: Long = 0L,
     /** 实时频谱：用 `snapshotFlow` 在组合之外读，避免每帧重组整棵歌词层。 */
@@ -69,13 +74,16 @@ fun LumiereLyrics(
     val palette = remember(accent, primary, secondary, tuning) {
         resolveLumierePalette(accent, primary, secondary, tuning.themeColorMix)
     }
+    val effectiveWordColors = remember(wordColors, keywordColoring, tuning.keywordColors) {
+        if (keywordColoring && tuning.keywordColors) wordColors else emptyList()
+    }
     val dark = remember(background, tuning) { resolveLumiereDarkField(background, tuning.darkField) }
     val motion = remember(intensity) { animationIntensityKey(intensity) }
 
     var view by remember { mutableStateOf<LumiereView?>(null) }
     var prepared by remember { mutableStateOf<LumierePrepared?>(null) }
 
-    LaunchedEffect(lyrics, songKey, palette, dark, tuning, motion, durationMs) {
+    LaunchedEffect(lyrics, songKey, palette, dark, tuning, motion, durationMs, effectiveWordColors) {
         val source = lyrics ?: EMPTY_LYRICS
         // 先把旧程序撤掉，避免用上一首的段落硬画一帧。
         prepared = null
@@ -92,6 +100,7 @@ fun LumiereLyrics(
                     darkFieldAlpha = dark.alpha,
                     seed = seed,
                     animationIntensity = motion,
+                    wordColors = effectiveWordColors,
                     // 本版按「一段一单元」编译，不需要跨段的相机进度表。
                     sections = null,
                 )

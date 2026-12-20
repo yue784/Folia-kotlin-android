@@ -21,6 +21,8 @@ import kotlinx.coroutines.delay
 import dev.folia.domain.model.FoliaTheme as DomainFoliaTheme
 import dev.folia.domain.model.ThemeColorMath
 import dev.folia.domain.model.ThemeMode
+import dev.folia.domain.model.DualTheme
+import dev.folia.domain.model.forMode
 
 /** 运行时颜色 Token 注入点：UI 只读 `FoliaTheme.colors.*`，不直接构造颜色。 */
 val LocalFoliaColors = staticCompositionLocalOf { FoliaColors.from(DomainFoliaTheme.MIDNIGHT) }
@@ -159,10 +161,19 @@ private fun animatedFoliaColors(target: FoliaColors): FoliaColors {
  * 不影响持久化的主题模式；null 时原样使用内置主题。
  */
 @Composable
-fun FoliaThemeRoot(mode: ThemeMode, accentHex: String? = null, content: @Composable () -> Unit) {
+fun FoliaThemeRoot(
+    mode: ThemeMode,
+    accentHex: String? = null,
+    dualTheme: DualTheme? = null,
+    content: @Composable () -> Unit,
+) {
     val base = resolveTheme(mode)
-    val theme = androidx.compose.runtime.remember(base, accentHex) {
-        if (accentHex == null) {
+    // 自定义 / AI / 封面取色的双主题覆盖内置主题：按当前解析出的明暗选 light / dark；
+    // 没有双主题时才退回内置主题 + 强调色覆盖（旧的封面取色路径）。
+    val theme = androidx.compose.runtime.remember(base, accentHex, dualTheme) {
+        if (dualTheme != null) {
+            dualTheme.forMode(isDark = base.isDark, id = dualTheme.light.provider.lowercase())
+        } else if (accentHex == null) {
             base
         } else {
             runCatching {

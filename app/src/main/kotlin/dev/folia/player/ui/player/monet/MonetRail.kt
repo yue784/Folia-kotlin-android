@@ -844,15 +844,13 @@ private fun DrawScope.drawMonetLine(
 
     val baseColorLong = MonetLyricsMath.colorWithAlpha(primary, layout.tone.baseAlpha)
     val baseColor = Color(baseColorLong.toInt())
-    val resolvedAccent = if (layout.line.isChorus) {
-        MonetLyricsMath.mixColors(
-            MonetLyricsMath.colorWithAlpha(primary, 0.98f),
-            accent,
-            0.48f,
-        )
-    } else {
-        MonetLyricsMath.colorWithAlpha(primary, 0.98f)
-    }
+    // 未命中词色的词也用主题强调色混出可读的色相：上游这里直接用 primary（暗色主题近白），
+    // 会让整句看起来只有扫光在变色；混入 accent 后整句字色也跟随主题。
+    val resolvedAccent = MonetLyricsMath.mixColors(
+        MonetLyricsMath.colorWithAlpha(primary, 0.98f),
+        accent,
+        if (layout.line.isChorus) 0.78f else 0.42f,
+    )
 
     val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         typeface = lyricTypeface
@@ -945,8 +943,15 @@ private fun DrawScope.drawMonetLine(
         val xPx = originXPx + placed.xDp * densityValue
         val rowTopPx = padTopPx + placed.rowIndex * lineHeightPx
         val baselinePx = rowTopPx + baselineOffsetPx
-        val wordColor = if (token.timed) {
-            layout.tokenColors[token.key] ?: resolvedAccent
+        val matchedWordColor = if (token.timed) layout.tokenColors[token.key] else null
+        val wordColor = matchedWordColor ?: if (token.timed) resolvedAccent else baseColorLong
+        // 命中词色的词在等待/未唱状态也带上自己的颜色（透明度略高），这样整行歌词
+        // 不靠扫光也能看出主题分配的多色；扫光再从该基色亮到完整词色。
+        val tokenBase = if (matchedWordColor != null) {
+            MonetLyricsMath.colorWithAlpha(
+                matchedWordColor,
+                (layout.tone.baseAlpha + 0.20f).coerceAtMost(0.85f),
+            )
         } else {
             baseColorLong
         }
@@ -1000,7 +1005,7 @@ private fun DrawScope.drawMonetLine(
         val resolvedBase = if ((active && wordStatus == MonetLineStatus.PASSED) || status == MonetLineStatus.PASSED) {
             wordColor
         } else {
-            baseColorLong
+            tokenBase
         }
         paint.shader = null
         paint.maskFilter = null
@@ -1026,7 +1031,7 @@ private fun DrawScope.drawMonetLine(
             val featherEnd = max(sweepEnd, 0f)
             if (featherEnd > 0f) {
                 val progress = ((nowMs - startMs).toFloat() / max(1L, endMs - startMs)).coerceIn(0f, 1f)
-                val fillColor = MonetLyricsMath.resolveFillColor(baseColorLong, wordColor, progress)
+                val fillColor = MonetLyricsMath.resolveFillColor(tokenBase, wordColor, progress)
                 val stops = buildSweepStops(
                     widthDp = fullWidthDp,
                     solidEnd = solidEnd,

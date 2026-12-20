@@ -118,6 +118,7 @@ fun SettingsScreen(
     viewModel: ThemeViewModel,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenThemePark: () -> Unit = {},
     settingsViewModel: SettingsViewModel = hiltViewModel(),
     deviceViewModel: DeviceProfileViewModel = hiltViewModel(),
     playerViewModel: dev.folia.player.ui.PlayerViewModel = hiltViewModel(),
@@ -230,13 +231,36 @@ fun SettingsScreen(
                         } else {
                             when (page.id) {
                                 "appearance" -> {
+                                    val onThemeSetting: (String, String) -> Unit = { key, value ->
+                                        settingsViewModel.set(key, value)
+                                        when (key) {
+                                            "prefer_custom_theme" -> if (value == "true") {
+                                                settingsViewModel.set("auto_switch_song_theme", "false")
+                                                settingsViewModel.set("auto_generate_song_theme", "false")
+                                                viewModel.selectSource(dev.folia.domain.model.ThemeSource.CUSTOM)
+                                            }
+                                            "auto_switch_song_theme" -> if (value == "false") {
+                                                settingsViewModel.set("auto_generate_song_theme", "false")
+                                            } else {
+                                                settingsViewModel.set("prefer_custom_theme", "false")
+                                            }
+                                            "auto_generate_song_theme" -> if (value == "true") {
+                                                settingsViewModel.set("auto_switch_song_theme", "true")
+                                                settingsViewModel.set("prefer_custom_theme", "false")
+                                            }
+                                        }
+                                    }
                                     SectionAnchor("color", anchors) {
-                                        AppearanceThemeSection(viewModel = viewModel, first = true)
+                                        AppearanceThemeSection(
+                                            viewModel = viewModel,
+                                            onOpenThemePark = onOpenThemePark,
+                                            first = true,
+                                        )
                                     }
                                     SectionAnchor("device", anchors) {
                                         AppearanceDeviceSection(deviceViewModel = deviceViewModel)
                                     }
-                                    SpecList(page, values, settingsViewModel::set)
+                                    SpecList(page, values, onThemeSetting)
                                 }
 
                                 "home" -> {
@@ -273,10 +297,7 @@ fun SettingsScreen(
                                     )
                                 }
 
-                                "ai-service" -> AiServiceSettingsSection(
-                                    values = values,
-                                    onSet = settingsViewModel::set,
-                                )
+                                "ai-service" -> AiServiceSettingsSection()
 
                                 "lx-sources" -> LxSourceSettings()
 
@@ -662,9 +683,15 @@ private fun SearchResults(
 @Composable
 private fun AppearanceThemeSection(
     viewModel: ThemeViewModel,
+    onOpenThemePark: () -> Unit,
     first: Boolean,
 ) {
+    val colors = FoliaTheme.colors
     val mode by viewModel.mode.collectAsStateWithLifecycle()
+    val source by viewModel.activeSource.collectAsStateWithLifecycle()
+    val customTheme by viewModel.customTheme.collectAsStateWithLifecycle()
+    val aiTheme by viewModel.aiTheme.collectAsStateWithLifecycle()
+    val generation by viewModel.generation.collectAsStateWithLifecycle()
     FoliaSettingsGroup(title = "颜色主题", first = first) {
         FoliaSettingBlock(
             title = "主题模式",
@@ -678,6 +705,95 @@ private fun AppearanceThemeSection(
                 label = { themeModeLabel(it) },
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+        FoliaSettingBlock(
+            title = "主题来源",
+            subtitle = when (source) {
+                dev.folia.domain.model.ThemeSource.DEFAULT -> "使用内置的午夜墨染 / 日光素白"
+                dev.folia.domain.model.ThemeSource.AI -> "使用 AI / 封面生成的歌曲主题：${
+                    aiTheme?.let { "${it.light.name} / ${it.dark.name}" } ?: "未生成"
+                }"
+                dev.folia.domain.model.ThemeSource.CUSTOM -> "使用自定义主题：${
+                    customTheme?.let { "${it.light.name} / ${it.dark.name}" } ?: "未设置"
+                }"
+            },
+        ) {
+            FoliaSegmented(
+                options = listOf(
+                    dev.folia.domain.model.ThemeSource.DEFAULT,
+                    dev.folia.domain.model.ThemeSource.AI,
+                    dev.folia.domain.model.ThemeSource.CUSTOM,
+                ),
+                selected = source,
+                onSelect = viewModel::selectSource,
+                label = { value ->
+                    when (value) {
+                        dev.folia.domain.model.ThemeSource.DEFAULT -> "默认"
+                        dev.folia.domain.model.ThemeSource.AI -> "AI"
+                        dev.folia.domain.model.ThemeSource.CUSTOM -> "自定义"
+                    }
+                },
+                optionEnabled = { value ->
+                    when (value) {
+                        dev.folia.domain.model.ThemeSource.AI -> aiTheme != null
+                        dev.folia.domain.model.ThemeSource.CUSTOM -> customTheme != null
+                        else -> true
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        FoliaSettingBlock(
+            title = "主题乐园",
+            subtitle = "可视化编辑亮/暗双主题：配色、信息、词色图标与 AI 页签（复制提示词 / 导入 JSON）",
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FoliaTextButton(
+                    text = "打开主题乐园",
+                    onClick = onOpenThemePark,
+                    color = colors.onAccent,
+                    container = colors.accent,
+                    horizontalPadding = 14.dp,
+                    verticalPadding = 7.dp,
+                )
+                FoliaTextButton(
+                    text = if (generation.generating) "生成中…" else "生成当前歌曲主题",
+                    onClick = viewModel::generateCurrentSongTheme,
+                    enabled = !generation.generating,
+                    color = colors.primary,
+                    container = colors.fill,
+                    horizontalPadding = 12.dp,
+                    verticalPadding = 7.dp,
+                )
+            }
+            val message = generation.error ?: generation.message
+            if (!message.isNullOrBlank()) {
+                Text(
+                    text = message,
+                    color = if (generation.error != null) colors.error else colors.textSecondary,
+                    fontSize = FoliaType.hint,
+                    modifier = Modifier.padding(top = FoliaSpacing.xs),
+                )
+            }
+        }
+        if (viewModel.aiTheme.value != null || viewModel.customTheme.value != null) {
+            FoliaSettingRow(
+                title = "重置主题",
+                subtitle = "清空 AI 生成的主题并回到内置默认主题（自定义主题保留）",
+                sub = true,
+            ) {
+                FoliaTextButton(
+                    text = "重置",
+                    onClick = viewModel::resetTheme,
+                    color = colors.textSecondary,
+                    container = colors.fill,
+                    horizontalPadding = 12.dp,
+                    verticalPadding = 6.dp,
+                )
+            }
         }
     }
 }

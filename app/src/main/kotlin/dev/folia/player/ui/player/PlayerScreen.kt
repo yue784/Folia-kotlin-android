@@ -66,6 +66,7 @@ import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.ThemeMode
 import dev.folia.domain.model.ThemeSource
+import dev.folia.domain.model.forMode
 import dev.folia.domain.model.Track
 import dev.folia.domain.playerpanel.CapsuleForm
 import dev.folia.domain.playerpanel.CapsuleGeometry
@@ -185,6 +186,9 @@ fun PlayerScreen(
     }
     val accountState by accountViewModel.state.collectAsStateWithLifecycle()
     val themeMode by themeViewModel.mode.collectAsStateWithLifecycle()
+    val overrideDualTheme by themeViewModel.overrideDualTheme.collectAsStateWithLifecycle()
+    val activeSource by themeViewModel.activeSource.collectAsStateWithLifecycle()
+    val customTheme by themeViewModel.customTheme.collectAsStateWithLifecycle()
     val hudActive by hudViewModel.active.collectAsStateWithLifecycle()
     val hudRemaining by hudViewModel.remaining.collectAsStateWithLifecycle()
     // 调音台是 Sheet（契约 06 §4），不是页签；速记簿同理（附决策 3）。
@@ -367,12 +371,15 @@ fun PlayerScreen(
     }
     val maxPanelHeight = PanelGeometry.maxHeight(heightDp, layout).dp
 
-    // 主题名与亮暗：SYSTEM 模式下解析成实际生效的那一套（日光 / 夜光）。
-    val activeTheme = resolveTheme(themeMode)
+    // 生效主题：与 FoliaThemeRoot 同一数据源——主题乐园保存的自定义/AI 双主题按明暗选
+    // light/dark 派生，没有才回落内置主题。词色、图标、字体、动效强度、主题名都从这里取，
+    // 保证「换主题 = 全换」，而不是只换 FoliaColors 那几个基础色。
+    val baseTheme = resolveTheme(themeMode)
+    val activeTheme = overrideDualTheme?.forMode(isDark = baseTheme.isDark, id = activeSource.name.lowercase())
+        ?: baseTheme
     val isDaylight = !activeTheme.isDark
-    // 主题来源：本端只有「默认 / 自定义」两态（自定义主题层未迁移，故置灰）；
-    // AI 来源需要在线服务，按范围不做，同样置灰占位而不是隐藏（宽度不跳变）。
-    val themeSource = if (settings["theme_preset"] == "custom") ThemeSource.CUSTOM else ThemeSource.DEFAULT
+    // 主题来源直接读仓库的真实生效态；AI 没有主题时由 UI 的 optionEnabled 置灰，不画假控件。
+    val themeSource = activeSource
     val transparentBackground = settings["transparent_player_background"] == "true"
     // 莫奈视觉参数：歌词页签写、这里读，键与解析规则集中在 MonetVisuals.fromSettings。
     val monetVisuals = remember(settings) { MonetVisuals.fromSettings(settings) }
@@ -609,15 +616,8 @@ fun PlayerScreen(
                             onStartSleep = viewModel::startSleepTimer,
                             onCancelSleep = viewModel::cancelSleepTimer,
                             themeSource = themeSource,
-                            // 自定义主题层未迁移：这一格保持置灰占位（不画假入口）。
-                            hasCustomTheme = false,
-                            onSelectThemeSource = { source ->
-                                // AI 不可选（上面的 optionEnabled 已挡住），这里只落默认 / 自定义。
-                                settingsViewModel.set(
-                                    "theme_preset",
-                                    if (source == ThemeSource.CUSTOM) "custom" else "default",
-                                )
-                            },
+                            hasCustomTheme = customTheme != null,
+                            onSelectThemeSource = { source -> themeViewModel.selectSource(source) },
                             onOpenThemeEditor = onOpenSettings,
                             themeName = activeTheme.name,
                             isDaylight = isDaylight,
