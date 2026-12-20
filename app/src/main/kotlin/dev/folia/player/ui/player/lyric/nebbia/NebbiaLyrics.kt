@@ -1,5 +1,6 @@
 package dev.folia.player.ui.player.lyric.nebbia
 
+import dev.folia.player.ui.player.lyric.GlRenderLifecycle
 import android.graphics.Typeface
 import android.util.Log
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyric.NextSong
 import dev.folia.player.ui.player.monet.toFontFamily
@@ -42,6 +44,7 @@ fun NebbiaLyrics(
     next: NextSong?,
     positionMs: Long,
     playing: Boolean,
+    audioClock: AudioClock? = null,
     visuals: dev.folia.domain.model.MonetVisuals,
     title: String,
     artist: String,
@@ -157,6 +160,8 @@ fun NebbiaLyrics(
         }
     }
 
+    view?.let { GlRenderLifecycle(it) }
+
     AndroidView(
         factory = { ctx ->
             NebbiaView(ctx).also {
@@ -170,13 +175,17 @@ fun NebbiaLyrics(
                         }
                     }
                 }
+                it.audioClock = audioClock
                 prepared?.let(it::submit)
             }
         },
         update = { v ->
+            v.audioClock = audioClock
             v.update(positionMs, playing, palette)
             prepared?.let(v::submit)
         },
+        // 样式切走/离开播放页时立刻释放：停掉渲染线程，不等视图 detach 才回收。
+        onRelease = { it.release() },
         modifier = modifier.fillMaxSize(),
     )
 }

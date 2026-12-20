@@ -24,6 +24,8 @@ data class CorridorSegment(
 data class SequencerState(
     var segments: MutableList<CorridorSegment> = ArrayList(),
     var nextGlobalStart: Int = 0,
+    /** 结构/行内容每次变更递增；渲染端据此判断几何缓存是否失效（不参与任何视觉计算）。 */
+    var revision: Int = 0,
 )
 
 data class ResolvedGlobalLine(
@@ -62,6 +64,7 @@ fun appendSegment(
     )
     state.segments.add(segment)
     state.nextGlobalStart += span
+    state.revision += 1
     return segment
 }
 
@@ -75,6 +78,7 @@ fun updateActiveSegmentLines(state: SequencerState, lines: List<DioramaLine>) {
     seg.frames = translateFrames(raw, seg.placementOrigin)
     seg.span = span
     seg.linesEpoch += 1
+    state.revision += 1
 }
 
 fun totalGlobalLines(state: SequencerState): Int = state.nextGlobalStart
@@ -97,7 +101,9 @@ fun resolveGlobal(state: SequencerState, globalIndex: Int): ResolvedGlobalLine? 
 /** 丢弃完全落在 `keepFromGlobal` 之后的段落（至少保留一段）。 */
 fun pruneSegments(state: SequencerState, keepFromGlobal: Int) {
     if (state.segments.size <= 1) return
+    val before = state.segments.size
     state.segments = state.segments.filterTo(ArrayList()) { segment ->
         segment.globalStart + segment.span - 1 >= keepFromGlobal
     }
+    if (state.segments.size != before) state.revision += 1
 }

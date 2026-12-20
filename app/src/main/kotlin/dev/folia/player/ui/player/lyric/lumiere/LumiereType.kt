@@ -48,9 +48,9 @@ class LumierePaintMeasurer(
             cachedSize = size
             cache.clear()
         }
-        cache["$size|$text"]?.let { return it }
+        cache[text]?.let { return it }
         val width = paint.measureText(text).toDouble()
-        cache["$size|$text"] = width
+        cache[text] = width
         return width
     }
 }
@@ -73,6 +73,29 @@ class LumiereGlyphRaster(
         isSubpixelText = true
     }
 
+    private class EntryMetrics(
+        val key: String,
+        val size: Float,
+        val pad: Int,
+        val left: Int,
+        val baseline: Int,
+        val width: Int,
+        val height: Int,
+    )
+
+    // 按图集 generation 失效的条目缓存：命中时不再逐帧建 key 字符串 / Rect / getTextBounds。
+    private var entryCacheGen = -1
+    private val entryCache = HashMap<String, GlTextAtlas.Entry>()
+    private var entryMetricsSize = -1.0
+    private val entryMetrics = HashMap<String, EntryMetrics>()
+
+    private var outlineCacheGen = -1
+    private val outlineCache = HashMap<String, GlTextAtlas.Entry>()
+    private var outlineMetricsSize = -1.0
+    private var outlineMetricsStroke = -1f
+    private var outlineMetricsFill = -1
+    private val outlineMetrics = HashMap<String, EntryMetrics>()
+
     /** 栅格字号（设备像素）。 */
     fun rasterFontPx(heroPx: Double): Double = heroPx * LUMIERE_MAX_WORD_SCALE
 
@@ -84,27 +107,38 @@ class LumiereGlyphRaster(
      */
     fun entry(char: String, fontPx: Double): GlTextAtlas.Entry? {
         if (char.trim().isEmpty()) return null
-        val size = max(fontPx, 6.0)
-        val key = "lumiere|${size.toInt()}|$char|${typeface.hashCode()}"
-        val previousSize = paint.textSize
-        paint.textSize = size.toFloat()
-        // 按墨迹包围盒裁，不按「行高 × 1.5」。中文方块字的行高有大量空白，
-        // 按行高开条目会让图集大小翻倍——图集一满就要清空，清空会让已提交的顶点采到别的字。
-        val bounds = Rect()
-        paint.getTextBounds(char, 0, char.length, bounds)
-        val pad = max(2, ceil(size * 0.06).toInt())
-        val width = max(1, bounds.width()) + pad * 2
-        val height = max(1, bounds.height()) + pad * 2
-        val metricsBaseline = pad - bounds.top
-        paint.textSize = previousSize
-        if (width <= 0 || height <= 0) return null
-
-        return atlas.obtain(key, width, height) { canvas, _ ->
-            paint.textSize = size.toFloat()
-            // 墨迹左上角落在 (pad, pad)：条目中心即字面中心。
-            canvas.drawText(char, (pad - bounds.left).toFloat(), metricsBaseline.toFloat(), paint)
-            paint.textSize = previousSize
+        if (entryCacheGen != atlas.generation) {
+            entryCacheGen = atlas.generation
+            entryCache.clear()
         }
+        entryCache[char]?.let { return it }
+        val size = max(fontPx, 6.0)
+        if (size != entryMetricsSize) {
+            entryMetricsSize = size
+            entryMetrics.clear()
+        }
+        val m = entryMetrics.getOrPut(char) {
+            paint.textSize = size.toFloat()
+            val bounds = Rect()
+            paint.getTextBounds(char, 0, char.length, bounds)
+            val pad = max(2, ceil(size * 0.06).toInt())
+            EntryMetrics(
+                key = "lumiere|${size.toInt()}|$char|${typeface.hashCode()}",
+                size = size.toFloat(),
+                pad = pad,
+                left = bounds.left,
+                baseline = pad - bounds.top,
+                width = max(1, bounds.width()) + pad * 2,
+                height = max(1, bounds.height()) + pad * 2,
+            )
+        }
+        if (m.width <= 0 || m.height <= 0) return null
+        val entry = atlas.obtain(m.key, m.width, m.height) { canvas, _ ->
+            paint.textSize = m.size
+            canvas.drawText(char, (m.pad - m.left).toFloat(), m.baseline.toFloat(), paint)
+        } ?: return null
+        entryCache[char] = entry
+        return entry
     }
 
     /**
@@ -114,31 +148,48 @@ class LumiereGlyphRaster(
     fun outlineEntry(char: String, fontPx: Double, outlineWidth: Double, fillAlpha: Double): GlTextAtlas.Entry? {
         if (char.trim().isEmpty()) return null
         val size = max(fontPx, 6.0)
-        val key = "lumiere-outline|${size.toInt()}|$char|${outlineWidth}"
-        val previousSize = paint.textSize
-        paint.textSize = size.toFloat()
-        val bounds = Rect()
-        paint.getTextBounds(char, 0, char.length, bounds)
-        // 描边往外扩，留够半个描边宽，否则细笔画会被裁。
+        if (outlineCacheGen != atlas.generation) {
+            outlineCacheGen = atlas.generation
+            outlineCache.clear()
+        }
+        outlineCache[char]?.let { return it }
         val stroke = outlineWidth.toFloat() * size.toFloat()
-        val pad = max(2, ceil(size * 0.06 + stroke).toInt())
-        val width = max(1, bounds.width()) + pad * 2
-        val height = max(1, bounds.height()) + pad * 2
-        val baseline = pad - bounds.top
-        paint.textSize = previousSize
-        if (width <= 0 || height <= 0) return null
-        return atlas.obtain(key, width, height) { canvas, _ ->
+        val fillAlphaInt = (fillAlpha.coerceIn(0.0, 1.0) * 255).toInt()
+        if (size != outlineMetricsSize || stroke != outlineMetricsStroke || fillAlphaInt != outlineMetricsFill) {
+            outlineMetricsSize = size
+            outlineMetricsStroke = stroke
+            outlineMetricsFill = fillAlphaInt
+            outlineMetrics.clear()
+        }
+        val m = outlineMetrics.getOrPut(char) {
             paint.textSize = size.toFloat()
+            val bounds = Rect()
+            paint.getTextBounds(char, 0, char.length, bounds)
+            val pad = max(2, ceil(size * 0.06 + stroke).toInt())
+            EntryMetrics(
+                key = "lumiere-outline|${size.toInt()}|$char|$outlineWidth",
+                size = size.toFloat(),
+                pad = pad,
+                left = bounds.left,
+                baseline = pad - bounds.top,
+                width = max(1, bounds.width()) + pad * 2,
+                height = max(1, bounds.height()) + pad * 2,
+            )
+        }
+        if (m.width <= 0 || m.height <= 0) return null
+        val entry = atlas.obtain(m.key, m.width, m.height) { canvas, _ ->
+            paint.textSize = m.size
             paint.style = Paint.Style.FILL
-            paint.alpha = (fillAlpha.coerceIn(0.0, 1.0) * 255).toInt()
-            canvas.drawText(char, (pad - bounds.left).toFloat(), baseline.toFloat(), paint)
+            paint.alpha = fillAlphaInt
+            canvas.drawText(char, (m.pad - m.left).toFloat(), m.baseline.toFloat(), paint)
             paint.alpha = 255
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = stroke
-            canvas.drawText(char, (pad - bounds.left).toFloat(), baseline.toFloat(), paint)
+            canvas.drawText(char, (m.pad - m.left).toFloat(), m.baseline.toFloat(), paint)
             paint.style = Paint.Style.FILL
-            paint.textSize = previousSize
-        }
+        } ?: return null
+        outlineCache[char] = entry
+        return entry
     }
 }
 

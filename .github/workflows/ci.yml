@@ -61,7 +61,9 @@ jobs:
   # AudioProcessor。旧工作流里 `cmake -S engine` 指向一个从来不存在的
   # CMakeLists.txt，所有 PR（含 main 自身）必红，已移除。
   #
-  # SDK 只装 compileSdk 35 与对应 build-tools；NDK / CMake 不再需要。
+  # SDK 装 compileSdk 37（Compose BOM 2026.12 / AGP 9.1 依赖的下限）与对应
+  # build-tools；NDK / CMake 不再需要。targetSdk 保持 35，不另装 35 平台，
+  # 因为编译期只用 compileSdk 37 的平台与 37 的 build-tools。
   # -------------------------------------------------------------------------
   android-build:
     name: Android 构建与单测 (AGP 9 / Kotlin 2.4)
@@ -86,8 +88,8 @@ jobs:
           echo "SDKMANAGER=$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" --install \
-            "platforms;android-35" \
-            "build-tools;36.0.0" \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0" \
             "platform-tools"
 
       - name: 缓存 Gradle 依赖

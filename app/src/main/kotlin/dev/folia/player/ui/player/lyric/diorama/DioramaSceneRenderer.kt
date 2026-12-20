@@ -4,9 +4,11 @@ import android.opengl.GLES30
 import dev.folia.domain.lyrics.LyricGraphemeTiming
 import dev.folia.domain.lyrics.diorama.DioramaConst
 import dev.folia.domain.lyrics.diorama.DioramaGeometryMode
+import dev.folia.domain.lyrics.diorama.DioramaGeometryVisibility
 import dev.folia.domain.lyrics.diorama.DioramaLayoutProfile
 import dev.folia.domain.lyrics.diorama.DioramaLine
 import dev.folia.domain.lyrics.diorama.DioramaMotionParams
+import dev.folia.domain.lyrics.diorama.DioramaSubMode
 import dev.folia.domain.lyrics.diorama.DioramaTuning
 import dev.folia.domain.lyrics.diorama.DioramaUnitRasterMetrics
 import dev.folia.domain.lyrics.diorama.LyricUnit
@@ -45,6 +47,8 @@ import dev.folia.domain.lyrics.diorama.resolveTextLife
 import dev.folia.domain.lyrics.diorama.shouldResetDioramaUnitState
 import dev.folia.domain.lyrics.diorama.splitDioramaLyricUnits
 import dev.folia.domain.lyrics.diorama.totalGlobalLines
+import dev.folia.domain.lyrics.style.WordColoring
+import dev.folia.domain.model.WordColor
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
@@ -113,6 +117,135 @@ internal class DioramaSceneRenderer(
     private var cachedMotion: DioramaMotionParams? = null
     private var transitionEpoch = 0
 
+    // tuning/motion/目标色缓存
+    private var tuningRaw: DioramaTuning? = null
+    private var tuningClean: DioramaTuning? = null
+    private var motionTuning: DioramaTuning? = null
+    private var motionIntensity: String? = null
+
+    private var targetHexValid = false
+    private var targetPrimaryHex = 0L
+    private var targetAccentHex = 0L
+    private var targetSecondaryHex = 0L
+    private var targetBackgroundHex = 0L
+    private var targetPrimary = Rgb(0.0, 0.0, 0.0)
+    private var targetAccent = Rgb(0.0, 0.0, 0.0)
+    private var targetSecondary = Rgb(0.0, 0.0, 0.0)
+    private var targetBackground = Rgb(0.0, 0.0, 0.0)
+
+    private var fontKeyStyle: String? = null
+    private var fontKeyWeight = -1
+    private var fontKeyValue: String = ""
+
+    // 可见行几何缓存
+    private var visibleSeqRevision = -1
+    private var visibleGlobal = -1
+    private var visibleOutgoing: Int? = null
+    private var visibleOutgoingValid = false
+    private var visibleWeave = Double.NaN
+    private var lookaheadIndexCache = -1
+    private var lookaheadTextCache: String = ""
+    private var visibleLinesCache: List<VisibleLineEntry> = emptyList()
+    private var mountedCache: List<Int> = emptyList()
+    private var activeResolvedCache: ResolvedGlobalLine? = null
+    private var activeEntryCache: VisibleLineEntry? = null
+
+    // 当前行时间线与单元缓存
+    private var lineCacheLine: DioramaLine? = null
+    private var lineCacheLocal = -1
+    private var lineCachePreparedLine: DioramaPrepared.Line? = null
+    private var timelineCache: List<LyricGraphemeTiming.GraphemeTiming> = emptyList()
+    private var unitsCache: List<LyricUnit> = emptyList()
+    private var renderEndSecCache = 0.0
+
+    // 关键字着色缓存
+    private var kwActive = false
+    private var kwLine: DioramaLine? = null
+    private var kwUnits: List<LyricUnit>? = null
+    private var kwWordColors: List<WordColor>? = null
+    private var matchersInput: List<WordColor>? = null
+    private var matchersCache: List<WordColoring.Matcher> = emptyList()
+    private var kwPrimary = Rgb(0.0, 0.0, 0.0)
+    private var kwAccent = Rgb(0.0, 0.0, 0.0)
+    private var kwBackground = Rgb(0.0, 0.0, 0.0)
+    private var kwColors: Map<Int, Rgb> = emptyMap()
+
+    // 当前行布局缓存
+    private var layoutLine: DioramaLine? = null
+    private var layoutUnits: List<LyricUnit>? = null
+    private var layoutRastersRef: List<UnitRaster>? = null
+    private var layoutScale = Double.NaN
+    private var layoutPlacementScale = Double.NaN
+    private var layoutAspect = Double.NaN
+    private var layoutProfile: DioramaLayoutProfile? = null
+    private var layoutValid = false
+    private var layoutPlaced: List<PlacedUnitSlot> = emptyList()
+    private var layoutFit = 1.0
+    private var layoutWidthWorld = 0.0
+    private var activeFit = 1.0
+
+    // 单元栅格失效键
+    private var unitLine: DioramaLine? = null
+    private var unitPreparedLine: DioramaPrepared.Line? = null
+    private var unitFontKey: String? = null
+    private var unitLocal = -1
+    private var unitEpoch = -1
+    private var unitGlobal = -1
+
+    // 下一行单元栅格预取（空闲帧分帧构建，切行直接换用）
+    private var prefSegKey: String? = null
+    private var prefLocal = -1
+    private var prefFontKey: String? = null
+    private var prefEpoch = -1
+    private var prefPreparedLine: DioramaPrepared.Line? = null
+    private var prefUnits: List<LyricUnit> = emptyList()
+    private var prefRasters: Array<UnitRaster?> = emptyArray()
+    private var prefCursor = 0
+
+    // 粒子几何缓存
+    private var particleSeqRevision = -1
+    private var particleGlobal = -1
+    private var particleOutgoing: Int? = null
+    private var particleOutgoingValid = false
+    private var particleMode: DioramaGeometryMode? = null
+    private var particleWeave = Double.NaN
+    private var particleSubMode: DioramaSubMode? = null
+    private var particleVisibility: DioramaGeometryVisibility? = null
+    private var particleScaleKey = Double.NaN
+    private var particleDensityKey = -1
+    private var particleHasGeometry = false
+
+    // 邻行绘制复用池
+    private class NeighborDraw {
+        var dist = 0.0
+        var textureId = 0
+        var color: Rgb = Rgb(0.0, 0.0, 0.0)
+        var opacity = 0.0
+        val model = FloatArray(16)
+        val mv = FloatArray(16)
+    }
+    private val neighborPool = ArrayList<NeighborDraw>()
+    private val neighborOrder = IntArray(32)
+    private var neighborCount = 0
+
+    // 活跃单元绘制复用池
+    private class PlaneSlot {
+        var textureId = 0
+        var color: Rgb = Rgb(0.0, 0.0, 0.0)
+        var opacity = 0.0
+        var additive = false
+        val local = FloatArray(16)
+        val mv = FloatArray(16)
+    }
+    private val glowPlanes = ArrayList<PlaneSlot>()
+    private val soulPlanes = ArrayList<PlaneSlot>()
+    private val basePlanes = ArrayList<PlaneSlot>()
+    private var glowCount = 0
+    private var soulCount = 0
+    private var baseCount = 0
+    private val groupModel = FloatArray(16)
+    private val groupView = FloatArray(16)
+
     fun setup() {
         meshProgram = DioramaGl.MeshProgram()
         moteProgram = DioramaGl.MoteProgram()
@@ -128,8 +261,25 @@ internal class DioramaSceneRenderer(
         damped = null; trebleEnv = 0.0; powerEnv = 0.0
         prevActiveGlobal = -1; lightVals = FloatArray(0); soulVals = FloatArray(0)
         disposeUnitRasters(); hopUnit = -1; hopBeats = null
-        clusterKey = null; unitRasterKey = null; writtenInitialized = false
+        clearPrefetchedUnits()
+        unitRasterKey = null; writtenInitialized = false
         cameraRig.reset()
+        visibleSeqRevision = -1; visibleGlobal = -1; visibleOutgoingValid = false
+        visibleLinesCache = emptyList(); mountedCache = emptyList()
+        activeResolvedCache = null; activeEntryCache = null
+        lineCacheLine = null; lineCacheLocal = -1; lineCachePreparedLine = null
+        timelineCache = emptyList(); unitsCache = emptyList(); renderEndSecCache = 0.0
+        kwActive = false; kwLine = null; kwUnits = null; kwWordColors = null
+        matchersInput = null; matchersCache = emptyList(); kwColors = emptyMap()
+        layoutValid = false; layoutLine = null; layoutUnits = null; layoutRastersRef = null
+        layoutPlaced = emptyList(); layoutFit = 1.0; layoutWidthWorld = 0.0
+        unitLine = null; unitPreparedLine = null; unitFontKey = null
+        unitLocal = -1; unitEpoch = -1; unitGlobal = -1
+        neighborCount = 0; glowCount = 0; soulCount = 0; baseCount = 0
+        particleSeqRevision = -1; particleGlobal = -1; particleOutgoingValid = false
+        particleMode = null; particleWeave = Double.NaN; particleSubMode = null
+        particleVisibility = null; particleScaleKey = Double.NaN; particleDensityKey = -1
+        particleHasGeometry = false
     }
 
     fun onSurfaceChanged(w: Int, h: Int) {
@@ -149,13 +299,196 @@ internal class DioramaSceneRenderer(
         DioramaGl.perspective(layout.fovDeg, aspect, DioramaGl.NEAR, DioramaGl.FAR, proj)
     }
 
+    private fun tuningFor(prepared: DioramaPrepared): DioramaTuning {
+        val raw = prepared.tuning
+        val cached = tuningClean
+        if (cached != null && (raw === tuningRaw || raw == tuningRaw)) return cached
+        val clean = raw.sanitized()
+        tuningRaw = raw; tuningClean = clean
+        return clean
+    }
+
     private fun motionFor(prepared: DioramaPrepared): DioramaMotionParams {
         val t = prepared.tuning
-        val key = "${t.cameraSpeed}|${t.motionAmount}|${t.audioReactivity}|${prepared.intensityKey}"
-        if (motionCacheKey == key && cachedMotion != null) return cachedMotion!!
+        val cached = cachedMotion
+        if (cached != null && (t === motionTuning || t == motionTuning) && prepared.intensityKey == motionIntensity) {
+            return cached
+        }
         val m = resolveDioramaMotionParams(t, prepared.intensityKey)
-        motionCacheKey = key; cachedMotion = m
+        motionTuning = t; motionIntensity = prepared.intensityKey; cachedMotion = m
         return m
+    }
+
+    private fun updateTargetColors(prepared: DioramaPrepared) {
+        val p = prepared.primaryColor
+        val a = prepared.accentColor
+        val s = prepared.secondaryColor
+        val b = prepared.backgroundColor
+        if (targetHexValid && targetPrimaryHex == p && targetAccentHex == a &&
+            targetSecondaryHex == s && targetBackgroundHex == b) return
+        targetPrimaryHex = p; targetAccentHex = a; targetSecondaryHex = s; targetBackgroundHex = b
+        targetPrimary = fromHex(p); targetAccent = fromHex(a)
+        targetSecondary = fromHex(s); targetBackground = fromHex(b)
+        targetHexValid = true
+    }
+
+    private fun fontKeyFor(prepared: DioramaPrepared): String {
+        val style = prepared.fontStyleKey
+        val weight = prepared.fontWeight
+        if (style == fontKeyStyle && weight == fontKeyWeight) return fontKeyValue
+        val key = "$style|$weight"
+        fontKeyStyle = style; fontKeyWeight = weight; fontKeyValue = key
+        return key
+    }
+
+    private fun planeAt(list: ArrayList<PlaneSlot>, index: Int): PlaneSlot {
+        while (list.size <= index) list.add(PlaneSlot())
+        return list[index]
+    }
+
+    private fun distance3(a: Vec3, b: Vec3): Double =
+        hypot(hypot(a.x - b.x, a.y - b.y), a.z - b.z)
+
+    private fun updateActiveLayout(
+        prepared: DioramaPrepared,
+        activeLine: DioramaLine?,
+        activeEntry: VisibleLineEntry?,
+        units: List<LyricUnit>,
+        camPos: Vec3,
+    ): Double {
+        val ready = activeLine != null && activeEntry != null &&
+            unitRasters.size == units.size && units.isNotEmpty()
+        if (!ready) {
+            layoutValid = false
+            placedUnits = emptyList()
+            activeFit = 1.0
+            activeLineWidthWorld = 0.0
+            return 0.0
+        }
+        val entry = activeEntry!!
+        val pScale = entry.placement.scale
+        val scale = prepared.lyricsFontScale
+        val same = layoutValid && layoutLine === activeLine && layoutUnits === units &&
+            layoutRastersRef === unitRasters && layoutScale == scale &&
+            layoutPlacementScale == pScale && layoutAspect == aspect && layoutProfile == layout &&
+            layoutLine != null
+        if (same) {
+            placedUnits = layoutPlaced
+            activeFit = layoutFit
+            activeLineWidthWorld = layoutWidthWorld
+        } else {
+            val totalPx = textRasterizer.measure(activeLine!!.fullText)
+            val result = layoutDioramaActiveUnits(activeLine, units, totalPx, unitRasters.map { it.metrics }) {
+                textRasterizer.measure(it)
+            }
+            if (result == null) {
+                layoutValid = false
+                placedUnits = emptyList()
+                activeFit = 1.0
+                activeLineWidthWorld = 0.0
+            } else {
+                placedUnits = result.first
+                val lineWidthWorld = result.second
+                val rawFit = resolveProfileFrameFitScale(lineWidthWorld, layout.heroDistance, layout, aspect) *
+                    pScale * scale
+                activeFit = min(rawFit, resolveProfileMaxFitScale(lineWidthWorld, layout, aspect))
+                activeLineWidthWorld = lineWidthWorld * activeFit
+                layoutPlaced = placedUnits
+                layoutFit = activeFit
+                layoutWidthWorld = activeLineWidthWorld
+                layoutLine = activeLine
+                layoutUnits = units
+                layoutRastersRef = unitRasters
+                layoutScale = scale
+                layoutPlacementScale = pScale
+                layoutAspect = aspect
+                layoutProfile = layout
+                layoutValid = true
+            }
+        }
+        return if (layoutValid) resolveTextLife(distance3(entry.position, camPos)) else 0.0
+    }
+
+    private fun clearPrefetchedUnits() {
+        val arr = prefRasters
+        for (i in arr.indices) {
+            val r = arr[i] ?: continue
+            DioramaGl.deleteTexture(r.baseTexture)
+            DioramaGl.deleteTexture(r.glowTexture)
+        }
+        prefRasters = emptyArray()
+        prefUnits = emptyList()
+        prefCursor = 0
+        prefSegKey = null
+        prefLocal = -1
+        prefFontKey = null
+        prefEpoch = -1
+        prefPreparedLine = null
+    }
+
+    private fun takePrefetchedUnits(
+        segKey: String?, localIndex: Int, fontKey: String, epoch: Int,
+        preparedLine: DioramaPrepared.Line?, units: List<LyricUnit>,
+    ): List<UnitRaster>? {
+        val arr = prefRasters
+        if (prefCursor < arr.size) return null
+        if (prefSegKey != segKey || prefLocal != localIndex || prefFontKey != fontKey ||
+            prefEpoch != epoch || prefPreparedLine !== preparedLine) return null
+        if (units.size != prefUnits.size) return null
+        val out = ArrayList<UnitRaster>(arr.size)
+        for (r in arr) out.add(r ?: return null)
+        prefRasters = emptyArray()
+        prefUnits = emptyList()
+        prefCursor = 0
+        prefSegKey = null; prefLocal = -1; prefFontKey = null; prefEpoch = -1; prefPreparedLine = null
+        return out
+    }
+
+    private fun prefetchNextUnits(
+        prepared: DioramaPrepared,
+        resolved: ResolvedGlobalLine?,
+        fontKey: String,
+        linesEpoch: Int,
+    ) {
+        if (resolved == null) {
+            if (prefRasters.isNotEmpty() || prefCursor > 0 || prefLocal != -1) clearPrefetchedUnits()
+            return
+        }
+        val seg = resolved.segment
+        val nextLocal = resolved.localIndex + 1
+        val nextView = if (nextLocal < seg.span) seg.lines.getOrNull(nextLocal) else null
+        val nextPrepared = if (nextView != null && nextView.fullText.isNotEmpty()) {
+            prepared.lines.getOrNull(nextLocal)
+        } else null
+        if (nextView == null || nextPrepared == null || nextPrepared.view.fullText != nextView.fullText) {
+            if (prefRasters.isNotEmpty() || prefCursor > 0 || prefLocal != -1) clearPrefetchedUnits()
+            return
+        }
+        val same = prefSegKey == seg.key && prefLocal == nextLocal && prefFontKey == fontKey &&
+            prefEpoch == linesEpoch && prefPreparedLine === nextPrepared
+        if (!same) {
+            clearPrefetchedUnits()
+            prefSegKey = seg.key
+            prefLocal = nextLocal
+            prefFontKey = fontKey
+            prefEpoch = linesEpoch
+            prefPreparedLine = nextPrepared
+            prefUnits = splitDioramaLyricUnits(nextView, nextPrepared.timeline)
+            prefRasters = arrayOfNulls(prefUnits.size)
+            prefCursor = 0
+        }
+        if (prefCursor >= prefRasters.size) return
+        val unit = prefUnits[prefCursor]
+        val bmp = textRasterizer.rasterUnit(unit.text)
+        val baseTex = DioramaGl.uploadTextBitmap(bmp.base, maxAnisotropy)
+        val glowTex = DioramaGl.uploadTextBitmap(bmp.glow, maxAnisotropy)
+        bmp.base.recycle()
+        bmp.glow.recycle()
+        prefRasters[prefCursor] = UnitRaster(
+            baseTex, glowTex,
+            DioramaUnitRasterMetrics(bmp.advancePx, bmp.canvasWidthPx.toDouble(), bmp.canvasHeightPx.toDouble()),
+        )
+        prefCursor += 1
     }
 
     /**
@@ -174,60 +507,87 @@ internal class DioramaSceneRenderer(
         val seq = owner.sequencer
         val globalIndex = owner.globalIndex
         val outgoingIndex = owner.transitionOutgoingIndex
-        // 每帧声明一次 viewport：别的样式/外部代码可能改过 GL viewport，且转屏后必须与投影 aspect 对齐。
         GLES30.glViewport(0, 0, width, height)
-        val tuning = prepared.tuning.sanitized()
+        val tuning = tuningFor(prepared)
         val motion = motionFor(prepared)
+        updateTargetColors(prepared)
 
         // ─── 颜色阻尼 ─────────────────────────────────────────────────────────
-        val targetPrimary = fromHex(prepared.primaryColor)
-        val targetAccent = fromHex(prepared.accentColor)
-        val targetSecondary = fromHex(prepared.secondaryColor)
-        val targetBg = fromHex(prepared.backgroundColor)
-        if (damped == null) damped = DampedColors(targetPrimary, targetAccent, targetSecondary, targetBg)
+        if (damped == null) damped = DampedColors(targetPrimary, targetAccent, targetSecondary, targetBackground)
         val k = 1 - exp(-DioramaConst.COLOR_DAMP_RATE * delta)
         damped!!.primary = damped!!.primary.lerp(targetPrimary, k)
         damped!!.accent = damped!!.accent.lerp(targetAccent, k)
         damped!!.secondary = damped!!.secondary.lerp(targetSecondary, k)
-        damped!!.bg = damped!!.bg.lerp(targetBg, k)
+        damped!!.bg = damped!!.bg.lerp(targetBackground, k)
         val fog = damped!!.bg
 
-        // ─── 音频包络（上游 0..255 → 0..1）──────────────────────────────────
+        // ─── 音频包络 ─────────────────────────────────────────────────────────
         val audioK = motion.audioLevel
         val treble01 = min(1.0, treble) * audioK
-        val power01 = min(1.0, bass) * audioK // 上游 audioPower=(bass+lowMid)/2，本端以 bass 近似
+        val power01 = min(1.0, bass) * audioK
         trebleEnv = DioramaConst.stepEnvelope(trebleEnv, treble01, 14.0, 3.2, delta)
         powerEnv = DioramaConst.stepEnvelope(powerEnv, power01, 18.0, 3.5, delta)
 
-        // ─── 挂载 / 可见行 ────────────────────────────────────────────────────
-        val total = totalGlobalLines(seq)
-        val mounted = resolveDioramaMountedIndices(globalIndex, outgoingIndex, total)
-        val visibleLines = buildDioramaVisibleLines(
-            seq, mounted, globalIndex, outgoingIndex, resolveProfileWeave(motion, layout),
-        )
-        val activeResolved = resolveGlobal(seq, globalIndex)
-        val activeEntry = visibleLines.firstOrNull { it.index == globalIndex }
+        // ─── 挂载 / 可见行（按序列修订号/读头/转场/weave 缓存）──────────────────
+        val weave = resolveProfileWeave(motion, layout)
+        val seqRev = seq.revision
+        if (visibleSeqRevision != seqRev || visibleGlobal != globalIndex || !visibleOutgoingValid ||
+            visibleOutgoing != outgoingIndex || visibleWeave != weave) {
+            val total = totalGlobalLines(seq)
+            val mounted = resolveDioramaMountedIndices(globalIndex, outgoingIndex, total)
+            val visible = buildDioramaVisibleLines(seq, mounted, globalIndex, outgoingIndex, weave)
+            visibleSeqRevision = seqRev
+            visibleGlobal = globalIndex
+            visibleOutgoing = outgoingIndex
+            visibleOutgoingValid = true
+            visibleWeave = weave
+            mountedCache = mounted
+            visibleLinesCache = visible
+            var entry: VisibleLineEntry? = null
+            for (e in visible) {
+                if (e.index == globalIndex) { entry = e; break }
+            }
+            activeEntryCache = entry
+            activeResolvedCache = resolveGlobal(seq, globalIndex)
+            val laIndex = globalIndex + DioramaConst.LINES_AHEAD + 1
+            val laText = resolveGlobal(seq, laIndex)?.line?.fullText ?: ""
+            lookaheadIndexCache = if (laText.isNotEmpty()) laIndex else -1
+            lookaheadTextCache = laText
+        }
+        val visibleLines = visibleLinesCache
+        val mounted = mountedCache
+        val activeResolved = activeResolvedCache
+        val activeEntry = activeEntryCache
         val activeLine = activeResolved?.line
         val linesEpoch = activeSegment(seq)?.linesEpoch ?: 0
 
-        val fontKey = "${prepared.fontStyleKey}|${prepared.fontWeight}"
+        val fontKey = fontKeyFor(prepared)
+        lineRasterCache.setLookahead(lookaheadIndexCache, lookaheadTextCache)
         lineRasterCache.sync(visibleLines, globalIndex, fontKey, linesEpoch)
         if (outgoingIndex != null) lineRasterCache.ensureOutgoing(outgoingIndex, visibleLines)
 
-        // ─── 当前行字素时间线 / 单元 ──────────────────────────────────────────
-        var timeline = emptyList<Pair<Long, Long>>()
-        var units = emptyList<LyricUnit>()
-        var renderEndSec = (activeLine?.endTime ?: 0.0)
-        if (activeLine != null && activeLine.fullText.isNotEmpty()) {
-            val localIndex = activeResolved?.localIndex ?: 0
-            val preparedLine = prepared.lines.getOrNull(localIndex)
-            if (preparedLine != null) {
-                val t = LyricGraphemeTiming.buildLineGraphemeTimeline(preparedLine.parsed)
-                timeline = t.map { it.startMs to it.endMs }
-                renderEndSec = preparedLine.renderEndMs / 1000.0
-                units = splitDioramaLyricUnits(activeLine, t)
+        // ─── 当前行字素时间线 / 单元（按行缓存）──────────────────────────────────
+        val localIndex = activeResolved?.localIndex ?: 0
+        val preparedLine = if (activeLine != null && activeLine.fullText.isNotEmpty()) {
+            prepared.lines.getOrNull(localIndex)
+        } else null
+        if (activeLine !== lineCacheLine || localIndex != lineCacheLocal || preparedLine !== lineCachePreparedLine) {
+            lineCacheLine = activeLine
+            lineCacheLocal = localIndex
+            lineCachePreparedLine = preparedLine
+            if (activeLine != null && preparedLine != null) {
+                timelineCache = preparedLine.timeline
+                renderEndSecCache = preparedLine.renderEndMs / 1000.0
+                unitsCache = splitDioramaLyricUnits(activeLine, preparedLine.timeline)
+            } else {
+                timelineCache = emptyList()
+                renderEndSecCache = activeLine?.endTime ?: 0.0
+                unitsCache = emptyList()
             }
         }
+        val timeline = timelineCache
+        val units = unitsCache
+        val renderEndSec = renderEndSecCache
 
         // ─── 相机 ─────────────────────────────────────────────────────────────
         cameraRig.update(
@@ -240,46 +600,63 @@ internal class DioramaSceneRenderer(
         val camQuat = cameraRig.quaternion
         DioramaGl.viewMatrix(camPos, camQuat, view)
 
-        // ─── 当前行栅格 ───────────────────────────────────────────────────────
-        val unitKey = "${activeLine?.fullText ?: ""}|$fontKey|$linesEpoch|$globalIndex"
-        if (activeLine != null && activeLine.fullText.isNotEmpty() && unitKey != unitRasterKey) {
-            rebuildUnitRasters(units)
-            unitRasterKey = unitKey
+        // unit rasters cache by active line / font / epoch / index
+        val needUnitRaster = activeLine != null && activeLine.fullText.isNotEmpty() &&
+            (activeLine !== unitLine || preparedLine !== unitPreparedLine || fontKey != unitFontKey ||
+                linesEpoch != unitEpoch || globalIndex != unitGlobal)
+        if (needUnitRaster) {
+            val adopted = takePrefetchedUnits(
+                activeResolved?.segment?.key, localIndex, fontKey, linesEpoch, preparedLine, units,
+            )
+            if (adopted != null) {
+                disposeUnitRasters()
+                unitRasters = adopted
+                lightVals = FloatArray(units.size); soulVals = FloatArray(units.size); hopUnit = -1
+            } else {
+                rebuildUnitRasters(units)
+            }
+            unitLine = activeLine
+            unitPreparedLine = preparedLine
+            unitFontKey = fontKey
+            unitEpoch = linesEpoch
+            unitGlobal = globalIndex
         } else if (activeLine == null || activeLine.fullText.isEmpty()) {
-            disposeUnitRasters(); unitRasterKey = null
+            if (unitRasters.isNotEmpty()) disposeUnitRasters()
+            unitLine = null; unitPreparedLine = null; unitFontKey = null
+            unitEpoch = -1; unitGlobal = -1
         }
 
-        // 关键字着色（用 colorTargets，与上游一致）
-        val keywordColors = if (tuning.keywordColoringEnabled && activeLine != null) {
-            val matchers = prepareDioramaKeywordMatchers(prepared.wordColors, true)
-            resolveDioramaKeywordUnitColors(activeLine.fullText, units, matchers, targetPrimary, targetAccent, targetBg)
-        } else emptyMap()
-
-        // ─── 当前行布局 + fit ─────────────────────────────────────────────────
-        var unitLife = 0.0
-        var activeFit = 1.0
-        if (activeLine != null && activeEntry != null && unitRasters.size == units.size && units.isNotEmpty()) {
-            val totalPx = textRasterizer.measure(activeLine.fullText)
-            val layout = layoutDioramaActiveUnits(activeLine, units, totalPx, unitRasters.map { it.metrics }) {
-                textRasterizer.measure(it)
+        // keyword colors cache by active line / units / word colors / theme
+        val keywordColors: Map<Int, Rgb>
+        if (tuning.keywordColoringEnabled && activeLine != null) {
+            val wordColors = prepared.wordColors
+            if (wordColors !== matchersInput) {
+                matchersInput = wordColors
+                matchersCache = prepareDioramaKeywordMatchers(wordColors, true)
             }
-            if (layout != null) {
-                placedUnits = layout.first
-                val lineWidthWorld = layout.second
-                val rawFit = resolveProfileFrameFitScale(lineWidthWorld, this@DioramaSceneRenderer.layout.heroDistance, this@DioramaSceneRenderer.layout, aspect) *
-                    activeEntry.placement.scale * prepared.lyricsFontScale
-                // 兜底：乘完 placement.scale / lyricsFontScale 后仍不能超过「镜头最近处」的可视宽度，
-                // 否则手机竖屏整行会左右出框（桌面宽屏因 fit 被上限顶住而不显）。
-                activeFit = min(
-                    rawFit,
-                    resolveProfileMaxFitScale(lineWidthWorld, this@DioramaSceneRenderer.layout, aspect),
+            if (kwActive && kwLine === activeLine && kwUnits === units && kwWordColors === wordColors &&
+                kwPrimary == targetPrimary && kwAccent == targetAccent && kwBackground == targetBackground) {
+                keywordColors = kwColors
+            } else {
+                val resolved = resolveDioramaKeywordUnitColors(
+                    activeLine.fullText, units, matchersCache, targetPrimary, targetAccent, targetBackground,
                 )
-                activeLineWidthWorld = lineWidthWorld * activeFit
-                unitLife = resolveTextLife(length(activeEntry.position - camPos))
+                kwColors = resolved
+                kwLine = activeLine
+                kwUnits = units
+                kwWordColors = wordColors
+                kwPrimary = targetPrimary
+                kwAccent = targetAccent
+                kwBackground = targetBackground
+                kwActive = true
+                keywordColors = resolved
             }
         } else {
-            activeLineWidthWorld = 0.0
+            kwActive = false
+            keywordColors = emptyMap()
         }
+
+        val unitLife = updateActiveLayout(prepared, activeLine, activeEntry, units, camPos)
 
         // ─── 绘制 ─────────────────────────────────────────────────────────────
         DioramaGl.clearTransparent(0f)
@@ -289,7 +666,7 @@ internal class DioramaSceneRenderer(
         meshProgram.end()
 
         drawParticles(prepared, tuning, motion, seq, globalIndex, outgoingIndex, now, delta, beatClock,
-            bass, mid, treble, camPos, camQuat, fog)
+            bass, mid, treble, camPos, camQuat, fog, mounted)
 
         if (showLyrics && activeLine != null && activeEntry != null && units.isNotEmpty() && unitRasters.size == units.size) {
             meshProgram.begin(proj, fog)
@@ -298,6 +675,7 @@ internal class DioramaSceneRenderer(
                 prepared.beatStrength > 0f, camPos)
             meshProgram.end()
         }
+        prefetchNextUnits(prepared, activeResolved, fontKey, linesEpoch)
     }
 
     // ─── 当前行栅格 ───────────────────────────────────────────────────────────
@@ -305,9 +683,14 @@ internal class DioramaSceneRenderer(
         disposeUnitRasters()
         unitRasters = units.map { unit ->
             val bmp = textRasterizer.rasterUnit(unit.text)
+            val baseTexture = DioramaGl.uploadTextBitmap(bmp.base, maxAnisotropy)
+            val glowTexture = DioramaGl.uploadTextBitmap(bmp.glow, maxAnisotropy)
+            // 像素已上传到纹理，两张原生位图立即回收，切行/切样式时不再留一堆 Bitmap 等 GC。
+            bmp.base.recycle()
+            bmp.glow.recycle()
             UnitRaster(
-                DioramaGl.uploadTextBitmap(bmp.base, maxAnisotropy),
-                DioramaGl.uploadTextBitmap(bmp.glow, maxAnisotropy),
+                baseTexture,
+                glowTexture,
                 DioramaUnitRasterMetrics(bmp.advancePx, bmp.canvasWidthPx.toDouble(), bmp.canvasHeightPx.toDouble()),
             )
         }
@@ -360,40 +743,52 @@ internal class DioramaSceneRenderer(
         visibleLines: List<VisibleLineEntry>, globalIndex: Int, outgoingIndex: Int?,
         camPos: Vec3, lyricsFontScale: Double,
     ) {
-        val drawables = ArrayList<Pair<Double, () -> Unit>>()
+        var count = 0
+        val dc = damped!!
         for (entry in visibleLines) {
             if (entry.index == globalIndex) continue
             val raster = lineRasterCache.get(entry.index) ?: continue
             val rawFit = resolveProfileFrameFitScale(raster.worldWidth, layout.heroDistance, layout, aspect) *
                 entry.placement.scale * lyricsFontScale
             val fit = min(rawFit, resolveProfileMaxFitScale(raster.worldWidth, layout, aspect))
-            val life = resolveTextLife(length(entry.position - camPos))
+            val dist = distance3(entry.position, camPos)
+            val life = resolveTextLife(dist)
             val opacity: Double
             val color: Rgb
             if (entry.isOutgoing) {
                 opacity = resolveOutgoingLineOpacity(entry.index - (outgoingIndex ?: entry.index)) * life
-                color = damped!!.primary
+                color = dc.primary
             } else {
                 val offset = entry.index - globalIndex
                 opacity = resolveNeighborLineOpacity(offset) * life
-                color = if (offset < 0) damped!!.primary else damped!!.secondary
+                color = if (offset < 0) dc.primary else dc.secondary
             }
             if (opacity <= 0.0005) continue
-            // 邻行 plane 必须用栅格的真实宽高比（上游 planeGeometry=[canvasWidthPx*worldPerPx,
-            // canvasHeightPx*worldPerPx] 再 scale.setScalar(fit)）。之前误用单位方形 quad × (fit,fit)，
-            // 把宽幅整行文字压成正方形，远端缩小后采样成竖排条纹/点阵马赛克。
-            val model = DioramaGl.mat4Compose(
-                entry.position, entry.quaternion,
-                raster.planeWidth * fit, raster.planeHeight * fit, 1.0,
-            )
-            val mv = DioramaGl.mat4Mul(view, model)
-            val dist = length(entry.position - camPos)
-            drawables += dist to {
-                meshProgram.draw(mv, raster.textureId, color, opacity, additive = false, quadVao = quadVao)
-            }
+            val draw = if (count < neighborPool.size) neighborPool[count] else NeighborDraw().also { neighborPool.add(it) }
+            draw.dist = dist
+            draw.textureId = raster.textureId
+            draw.color = color
+            draw.opacity = opacity
+            DioramaGl.mat4Compose(entry.position, entry.quaternion, raster.planeWidth * fit, raster.planeHeight * fit, 1.0, draw.model)
+            DioramaGl.mat4Mul(view, draw.model, draw.mv)
+            neighborOrder[count] = count
+            count += 1
         }
-        drawables.sortByDescending { it.first }
-        drawables.forEach { it.second() }
+        for (i in 1 until count) {
+            val key = neighborOrder[i]
+            val keyDist = neighborPool[key].dist
+            var j = i - 1
+            while (j >= 0 && neighborPool[neighborOrder[j]].dist < keyDist) {
+                neighborOrder[j + 1] = neighborOrder[j]
+                j -= 1
+            }
+            neighborOrder[j + 1] = key
+        }
+        neighborCount = count
+        for (i in 0 until count) {
+            val d = neighborPool[neighborOrder[i]]
+            meshProgram.draw(d.mv, d.textureId, d.color, d.opacity, false, quadVao)
+        }
     }
 
     // ─── 粒子 ─────────────────────────────────────────────────────────────────
@@ -402,30 +797,45 @@ internal class DioramaSceneRenderer(
         seq: SequencerState, globalIndex: Int, outgoingIndex: Int?,
         now: Double, delta: Double, beatClock: DioramaBeatClock,
         bass: Double, mid: Double, treble: Double,
-        camPos: Vec3, camQuat: Quat, fog: Rgb,
+        camPos: Vec3, camQuat: Quat, fog: Rgb, mountedIndices: List<Int>,
     ) {
         if (!tuning.geometryVisibility.enabled) return
         val mode = tuning.geometryVisibility.mode
-        val total = totalGlobalLines(seq)
-        val mounted = resolveDioramaMountedIndices(globalIndex, outgoingIndex, total)
-        val clusters = if (mode == DioramaGeometryMode.CLOUDS) {
-            buildDioramaParticleClusters(seq, mounted, mode, motion, tuning.geometryVisibility, tuning.particleScale)
-        } else emptyList()
-        val spans = if (mode == DioramaGeometryMode.CORRIDOR) {
-            buildDioramaCorridorSpans(seq, globalIndex, outgoingIndex, tuning.geometryVisibility, mode)
-        } else emptyList()
-        if (clusters.isEmpty() && spans.isEmpty()) return
-
-        val key = "${activeSegment(seq)?.key}|${clusters.size}|${spans.size}|${tuning.particleDensity}|$mode"
-        if (key != clusterKey) {
-            val data = if (mode == DioramaGeometryMode.CORRIDOR) {
-                buildDioramaCorridorGeometryData(spans, tuning.particleDensity)
-            } else {
-                buildDioramaCloudGeometryData(clusters, tuning.particleDensity)
+        val weave = resolveProfileWeave(motion, layout)
+        val changed = particleSeqRevision != seq.revision || particleGlobal != globalIndex ||
+            !particleOutgoingValid || particleOutgoing != outgoingIndex || particleMode != mode ||
+            particleWeave != weave || particleSubMode != motion.subMode ||
+            particleVisibility != tuning.geometryVisibility || particleScaleKey != tuning.particleScale ||
+            particleDensityKey != tuning.particleDensity
+        if (changed) {
+            val clusters = if (mode == DioramaGeometryMode.CLOUDS) {
+                buildDioramaParticleClusters(seq, mountedIndices, mode, motion, tuning.geometryVisibility, tuning.particleScale)
+            } else emptyList()
+            val spans = if (mode == DioramaGeometryMode.CORRIDOR) {
+                buildDioramaCorridorSpans(seq, globalIndex, outgoingIndex, tuning.geometryVisibility, mode)
+            } else emptyList()
+            val has = clusters.isNotEmpty() || spans.isNotEmpty()
+            if (has) {
+                val data = if (mode == DioramaGeometryMode.CORRIDOR) {
+                    buildDioramaCorridorGeometryData(spans, tuning.particleDensity)
+                } else {
+                    buildDioramaCloudGeometryData(clusters, tuning.particleDensity)
+                }
+                particles.uploadGeometry(data)
             }
-            particles.uploadGeometry(data)
-            clusterKey = key
+            particleHasGeometry = has
+            particleSeqRevision = seq.revision
+            particleGlobal = globalIndex
+            particleOutgoing = outgoingIndex
+            particleOutgoingValid = true
+            particleMode = mode
+            particleWeave = weave
+            particleSubMode = motion.subMode
+            particleVisibility = tuning.geometryVisibility
+            particleScaleKey = tuning.particleScale
+            particleDensityKey = tuning.particleDensity
         }
+        if (!particleHasGeometry) return
         particles.updateAndDraw(
             mode = mode,
             bass = bass, mid = mid, treble = treble,
@@ -438,8 +848,8 @@ internal class DioramaSceneRenderer(
             view = view, proj = proj, cameraPos = camPos,
             viewportHeight = height,
             glowEnabled = tuning.particleGlowEnabled, glowIntensity = tuning.particleGlowIntensity,
-            primary = fromHex(prepared.primaryColor), accent = fromHex(prepared.accentColor),
-            secondary = fromHex(prepared.secondaryColor), background = fog,
+            primary = targetPrimary, accent = targetAccent,
+            secondary = targetSecondary, background = fog,
         )
     }
 
@@ -465,8 +875,8 @@ internal class DioramaSceneRenderer(
         prevActiveGlobal = entry.index
         val lv = lightVals; val sv = soulVals
 
-        val groupModel = DioramaGl.mat4Compose(entry.position, entry.quaternion, activeFit, activeFit, 1.0)
-        val groupView = DioramaGl.mat4Mul(view, groupModel)
+        DioramaGl.mat4Compose(entry.position, entry.quaternion, activeFit, activeFit, 1.0, groupModel)
+        DioramaGl.mat4Mul(view, groupModel, groupView)
 
         // 渐变/辉光/灵魂颜色轴（上游调色）
         val gradientStrength = min(1.5, tuning.gradientIntensity)
@@ -487,15 +897,15 @@ internal class DioramaSceneRenderer(
         val fired = beatClock.firedBeats()
         if (beatReactive && hopBeats != null && fired > hopBeats!!) {
             var picked = -1
-            units.forEachIndexed { index, u -> if (u.startTime <= now) picked = index }
+            for (index in units.indices) {
+                if (units[index].startTime <= now) picked = index
+            }
             hopUnit = picked
         }
         hopBeats = fired
         val hop = if (beatReactive) resolveDioramaLyricHop(beatClock.scaledBeatImpact, beatClock.scaledDownbeatImpact) else 0.0
 
-        data class Plane(val order: Int, val dist: Double, val mv: FloatArray, val tex: Int, val color: Rgb, val opacity: Double, val additive: Boolean)
-        val planes = ArrayList<Plane>()
-        val dist = length(entry.position - camPos)
+        glowCount = 0; soulCount = 0; baseCount = 0
         for (i in units.indices) {
             val u = units[i]
             val raster = rasters[i]
@@ -519,9 +929,13 @@ internal class DioramaSceneRenderer(
             val glowStrength = min(1.5, tuning.glowIntensity)
             val glowLevel = lv[i] * life * breath * (0.6 + 0.4 * powerEnv) * glowStrength
             if (glowLevel > 0.012) {
-                val glowLocal = DioramaGl.mat4TranslateScale(slot.centerX, lift, -0.01, planeW, planeH)
-                planes += Plane(17, dist, DioramaGl.mat4Mul(groupView, glowLocal), raster.glowTexture,
-                    baseColor, minOf(1.0, 0.9 * glowLevel), true)
+                val p = planeAt(glowPlanes, glowCount++)
+                DioramaGl.mat4TranslateScale(slot.centerX, lift, -0.01, planeW, planeH, p.local)
+                DioramaGl.mat4Mul(groupView, p.local, p.mv)
+                p.textureId = raster.glowTexture
+                p.color = baseColor
+                p.opacity = minOf(1.0, 0.9 * glowLevel)
+                p.additive = true
             }
             // 灵魂（renderOrder 18）
             sv[i] = DioramaConst.stepEnvelope(sv[i].toDouble(), if (isCurrent) 1.0 else 0.0, 12.0, 2.2, delta).toFloat()
@@ -534,21 +948,39 @@ internal class DioramaSceneRenderer(
             if (soulOpacity > 0.015) {
                 val soulLift = DioramaConst.LINE_FONT_SIZE * (0.06 * onGlyph + 0.5 * flown)
                 val swell = 1 + 0.1 * onGlyph + 0.3 * flown
-                val soulLocal = DioramaGl.mat4TranslateScale(slot.centerX, lift + soulLift, -0.005, planeW * swell, planeH * swell)
-                planes += Plane(18, dist, DioramaGl.mat4Mul(groupView, soulLocal), raster.baseTexture,
-                    baseColor, soulOpacity, true)
+                val p = planeAt(soulPlanes, soulCount++)
+                DioramaGl.mat4TranslateScale(slot.centerX, lift + soulLift, -0.005, planeW * swell, planeH * swell, p.local)
+                DioramaGl.mat4Mul(groupView, p.local, p.mv)
+                p.textureId = raster.baseTexture
+                p.color = baseColor
+                p.opacity = soulOpacity
+                p.additive = true
             }
-            // 本体（renderOrder 19）
-            val baseLocal = DioramaGl.mat4TranslateScale(slot.centerX, lift, 0.0, planeW, planeH)
-            planes += Plane(19, dist, DioramaGl.mat4Mul(groupView, baseLocal), raster.baseTexture,
-                baseColor, baseOpacity, false)
+            val p = planeAt(basePlanes, baseCount++)
+            DioramaGl.mat4TranslateScale(slot.centerX, lift, 0.0, planeW, planeH, p.local)
+            DioramaGl.mat4Mul(groupView, p.local, p.mv)
+            p.textureId = raster.baseTexture
+            p.color = baseColor
+            p.opacity = baseOpacity
+            p.additive = false
         }
-        planes.sortWith(compareBy<Plane> { it.order }.thenByDescending { it.dist })
-        planes.forEach { meshProgram.draw(it.mv, it.tex, it.color, it.opacity, it.additive, quadVao) }
+        for (i in 0 until glowCount) {
+            val p = glowPlanes[i]
+            meshProgram.draw(p.mv, p.textureId, p.color, p.opacity, true, quadVao)
+        }
+        for (i in 0 until soulCount) {
+            val p = soulPlanes[i]
+            meshProgram.draw(p.mv, p.textureId, p.color, p.opacity, true, quadVao)
+        }
+        for (i in 0 until baseCount) {
+            val p = basePlanes[i]
+            meshProgram.draw(p.mv, p.textureId, p.color, p.opacity, false, quadVao)
+        }
     }
 
     fun release() {
         disposeUnitRasters()
+        clearPrefetchedUnits()
         if (moteVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(moteVbo), 0)
         if (moteVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(moteVao), 0)
         lineRasterCache.disposeAll()

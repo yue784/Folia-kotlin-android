@@ -202,12 +202,15 @@ fun MonetPoster(
     }
     LaunchedEffect(songIdentifier) {
         var lastTimeSec = 0f
-        snapshotFlow { clock.value }.collect { timeMs ->
-            val latest = timeMs / 1000f
-            if (latest < 0.1f && lastTimeSec > 2f) {
+        // 只关心「是否回到曲首」这一布尔阈值，snapshotFlow 会自动去重：
+        // 旧写法每个 50ms/逐帧位置都发射一次，白白唤醒主线程协程。
+        snapshotFlow { clock.value < 100L }.collect { nearStart ->
+            if (nearStart && lastTimeSec > 2f) {
                 introKey += 1
+                lastTimeSec = 0f
+            } else if (!nearStart) {
+                lastTimeSec = 3f
             }
-            lastTimeSec = latest
         }
     }
 

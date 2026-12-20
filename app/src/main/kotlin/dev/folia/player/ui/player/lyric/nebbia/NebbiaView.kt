@@ -5,6 +5,7 @@ import android.opengl.GLES30
 import dev.folia.domain.lyrics.nebbia.NebbiaLaidLine
 import dev.folia.domain.lyrics.nebbia.NebbiaScene
 import dev.folia.domain.lyrics.nebbia.NebbiaSceneParams
+import dev.folia.domain.playback.AudioClock
 import dev.folia.gl.GlCapabilities
 import dev.folia.gl.GlTextureView
 import kotlin.math.max
@@ -22,6 +23,10 @@ class NebbiaView(context: Context) : GlTextureView(context) {
 
     @Volatile
     var playing: Boolean = false
+
+    /** 统一音频时钟：有值时逐帧直接读连续播放位置；为 null 时退回快照锚定外推。 */
+    @Volatile
+    var audioClock: AudioClock? = null
 
     /** 主题配色；场景与排版已经由 [NebbiaSceneCache] 预烘焙好，这里只剩颜色。 */
     @Volatile
@@ -52,10 +57,13 @@ class NebbiaView(context: Context) : GlTextureView(context) {
         this.positionMs = positionMs
         this.playing = playing
         this.palette = palette
+        setAnimating(playing)
+        invalidateFrame()
     }
 
     fun submit(p: NebbiaPrepared?) {
         prepared = p
+        invalidateFrame()
     }
 
     override fun onDetachedFromWindow() {
@@ -69,6 +77,7 @@ private class NebbiaRenderer(
     private val view: NebbiaView,
 ) : GlTextureView.Renderer {
 
+    @Volatile
     private var gl: NebbiaGl? = null
     private var mask: NebbiaMask? = null
     private val motion = NebbiaGlassMotion()
@@ -127,11 +136,16 @@ private class NebbiaRenderer(
         lastNow = now
         if (playing) sceneTime = (sceneTime + dt) % 3600
 
-        // 快照只是锚点，写字时间靠渲染线程逐帧外推，才能看到一笔一笔写出来的过程。
-        // 直接读 snapshot.positionMs 是几百毫秒一跳的阶梯值，一个 1s 的字两三跳就写满了。
-        playClock.anchor(view.positionMs / 1000.0)
-        if (playing) playClock.advance(dt)
-        val t = playClock.seconds
+        // 有统一音频时钟就直接读连续时间（引擎平滑外推）；没有时退回快照锚定 + 逐帧外推，
+        // 不能直接读几百毫秒一跳的 snapshot.positionMs，否则 1s 的字两三跳就写满了。
+        val audioClock = view.audioClock
+        val t = if (audioClock != null) {
+            audioClock.positionMs() / 1000.0
+        } else {
+            playClock.anchor(view.positionMs / 1000.0)
+            if (playing) playClock.advance(dt)
+            playClock.seconds
+        }
 
         motion.beginFrame(now, !playing)
         hits.advance(

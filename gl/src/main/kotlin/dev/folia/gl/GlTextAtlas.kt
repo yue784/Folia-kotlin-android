@@ -8,6 +8,8 @@ import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.opengl.GLES20
 import android.opengl.GLUtils
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * 文字图集：把文字先栅格化到一张 Bitmap，再作为单张纹理交给 GL。
@@ -34,7 +36,7 @@ class GlTextAtlas(
     )
 
     private val packer = ShelfPacker(sizePx, sizePx, paddingPx)
-    private val bitmap: Bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    private val bitmap: Bitmap = AtlasBitmapPool.acquire(sizePx)
     private val canvas = Canvas(bitmap)
     private val entries = HashMap<String, Entry>()
 
@@ -59,7 +61,12 @@ class GlTextAtlas(
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+        // 只分配显存，不上传整张 16MB 空白位图：所有条目在首次使用前都会按区域清空并单独上传
+        // （见 uploadRegion），整张上传纯属每次切样式/重建图集时白烧的带宽。
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+            sizePx, sizePx, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
+        )
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
     }
 
@@ -112,16 +119,18 @@ class GlTextAtlas(
         return entry
     }
 
-    /** 清空图集并整张重传；所有既有 Entry 失效。 */
+    /**
+     * 清空图集；所有既有 Entry 失效。
+     *
+     * 不需要（也不应该）整张重传：Entry 清空后旧像素不会再被任何顶点采样；新条目写入前
+     * 都会先 CLEAR 自己的矩形（见 [obtain]）再把该矩形上传到 GPU。旧实现每次写满都
+     * `eraseColor` + 整张 16MB `texImage2D`，重特效样式里图集一满就卡一下，正是这个来源。
+     */
     fun clear() {
         check(!released) { "GlTextAtlas 已释放" }
-        bitmap.eraseColor(Color.TRANSPARENT)
         packer.reset()
         entries.clear()
         generation++
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
     }
 
     fun release() {
@@ -131,19 +140,56 @@ class GlTextAtlas(
             GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
             textureId = 0
         }
-        bitmap.recycle()
+        entries.clear()
+        AtlasBitmapPool.release(bitmap)
     }
+
+    /** 供 [uploadRegion] 复用的像素/直传缓冲区，避免每个新字形都新建/回收一张 Bitmap。 */
+    private var patchPixels = IntArray(0)
+    private var uploadBuffer: ByteBuffer? = null
 
     private fun uploadRegion(x: Int, y: Int, widthPx: Int, heightPx: Int) {
         if (widthPx <= 0 || heightPx <= 0) return
-        // texSubImage2D 的 Bitmap 变体不接受尺寸参数，这里裁一小块再按偏移上传。
-        // 单条文字通常只有几百像素见方，这点临时分配可以接受；真要优化可换成
-        // glTexSubImage2D + 像素 Buffer。
-        val patch = Bitmap.createBitmap(bitmap, x, y, widthPx, heightPx)
+        // 旧实现用 Bitmap.createBitmap(bitmap, x, y, w, h) 裁一小块再 GLUtils.texSubImage2D：
+        // 每出现一个新字都要分配一张 Bitmap + 再拷一次像素 + 回收。换行时新行的字逐个
+        // 进图集，连续分配回收直接拖慢一帧。这里改为复用 IntArray + direct ByteBuffer，
+        // 通过 glTexSubImage2D 只上传该矩形。
+        val count = widthPx * heightPx
+        if (patchPixels.size < count) patchPixels = IntArray(count)
+        val pixels = patchPixels
+        bitmap.getPixels(pixels, 0, widthPx, x, y, widthPx, heightPx)
+        var buf = uploadBuffer
+        if (buf == null || buf.capacity() < count * 4) {
+            buf = ByteBuffer.allocateDirect(count * 4).order(ByteOrder.nativeOrder())
+            uploadBuffer = buf
+        }
+        buf.clear()
+        var i = 0
+        var o = 0
+        while (i < count) {
+            val p = pixels[i]
+            buf.put(o, ((p shr 16) and 0xFF).toByte())
+            buf.put(o + 1, ((p shr 8) and 0xFF).toByte())
+            buf.put(o + 2, (p and 0xFF).toByte())
+            buf.put(o + 3, ((p ushr 24) and 0xFF).toByte())
+            i++
+            o += 4
+        }
+        buf.position(0)
+        buf.limit(count * 4)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
-        GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, x, y, patch)
+        GLES20.glTexSubImage2D(
+            GLES20.GL_TEXTURE_2D,
+            0,
+            x,
+            y,
+            widthPx,
+            heightPx,
+            GLES20.GL_RGBA,
+            GLES20.GL_UNSIGNED_BYTE,
+            buf,
+        )
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
-        patch.recycle()
     }
 
     /** 供调用方在绘制前设置采样状态（例如线性过滤 vs 最近邻）。 */
@@ -153,6 +199,42 @@ class GlTextAtlas(
     }
 
     companion object {
+        /**
+         * 图集位图复用池：重特效样式反复切换时每张 2048² 位图 16MB，新建/回收会带来明显
+         * 原生内存分配与 GC 抖动。这里保留一张同尺寸位图循环使用（复用前不需要清空整张，
+         * 每个条目写入前会清自己的区域），真正淘汰时才 recycle。
+         */
+        private object AtlasBitmapPool {
+            private const val MAX_IDLE = 1
+            private val lock = Any()
+            private val idle = ArrayDeque<Bitmap>()
+
+            fun acquire(sizePx: Int): Bitmap {
+                synchronized(lock) {
+                    val it = idle.iterator()
+                    while (it.hasNext()) {
+                        val b = it.next()
+                        if (!b.isRecycled && b.width == sizePx && b.height == sizePx) {
+                            it.remove()
+                            return b
+                        }
+                    }
+                }
+                return Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            }
+
+            fun release(bitmap: Bitmap) {
+                if (bitmap.isRecycled) return
+                synchronized(lock) {
+                    if (idle.size < MAX_IDLE) {
+                        idle.addLast(bitmap)
+                        return
+                    }
+                }
+                bitmap.recycle()
+            }
+        }
+
         /** 常用文本画笔：抗锯齿 + 子像素定位，与 Canvas 文字默认观感一致。 */
         fun textPaint(textSizePx: Float, color: Int = Color.WHITE): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.textSize = textSizePx

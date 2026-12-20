@@ -1,6 +1,8 @@
 package dev.folia.player.ui.player.lyric
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -154,10 +156,7 @@ internal fun LyricSubtitleOverlay(
 
     AnimatedContent(
         targetState = line.startMs,
-        transitionSpec = {
-            (fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 3 }) togetherWith
-                (fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 3 })
-        },
+        transitionSpec = SubtitleLineTransition,
         label = "subtitleLine",
         modifier = modifier,
     ) { _ ->
@@ -225,4 +224,9 @@ internal fun LyricSubtitleOverlay(
             }
         }
     }
+}
+
+private val SubtitleLineTransition: AnimatedContentTransitionScope<Long>.() -> ContentTransform = {
+    (fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 3 }) togetherWith
+        (fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 3 })
 }

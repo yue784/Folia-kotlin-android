@@ -1,6 +1,8 @@
 package dev.folia.player.ui.player.lyric
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +12,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -21,12 +24,14 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyricLine
@@ -40,6 +45,7 @@ import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -88,14 +94,34 @@ internal fun CadenzaLyrics(
     }
     val lines = lyrics.lines
     val index by remember(lines) { derivedStateOf { findLineIndex(lines, clock.value) } }
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer(cacheSize = 96)
+    val modelCache = remember { CadenzaLineModelCache() }
+    val fontScale = visuals.fontScale
+    fun specFor(target: ParsedLyricLine) = CadenzaLineSpec(
+        line = target,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        fontScale = fontScale,
+        intensity = intensity,
+        fontFamily = fontFamily,
+    )
+    // 下一行预热：心象的落点求解（hero 选择 + 极坐标碰撞搜索）在换行首帧同步做最重，
+    // 放到过渡结束后的空闲时间提前算好，换行首帧只取缓存。
+    LaunchedEffect(
+        index, lines, widthPx, heightPx, fontScale, intensity, fontFamily, modelCache, measurer,
+    ) {
+        val next = lines.getOrNull(index + 1) ?: return@LaunchedEffect
+        delay(420)
+        val spec = specFor(next)
+        if (modelCache.peek(spec) == null) {
+            modelCache.getOrBuild(spec) { buildCadenzaModel(spec, measurer, density) }
+        }
+    }
 
     AnimatedContent(
         targetState = index,
-        transitionSpec = {
-            // 上游 `getClassicLineEnvelope` normal 档：进场 opacity 0→1、scale 0.9→1、blur 10→0。
-            (fadeIn(tween(300)) + scaleIn(initialScale = 0.9f, animationSpec = tween(300))) togetherWith
-                (fadeOut(tween(300)) + scaleOut(targetScale = 1.1f, animationSpec = tween(300)))
-        },
+        transitionSpec = CadenzaLineTransition,
         label = "cadenzaLine",
         modifier = Modifier.fillMaxSize(),
     ) { shownIndex ->
@@ -113,9 +139,18 @@ internal fun CadenzaLyrics(
                 colors = colors,
                 fontFamily = fontFamily,
                 wordColors = wordColors,
+                cache = modelCache,
+                measurer = measurer,
+                density = density,
             )
         }
     }
+}
+
+// 上游 `getClassicLineEnvelope` normal 档：进场 opacity 0→1、scale 0.9→1、blur 10→0。
+private val CadenzaLineTransition: AnimatedContentTransitionScope<Int>.() -> ContentTransform = {
+    (fadeIn(tween(300)) + scaleIn(initialScale = 0.9f, animationSpec = tween(300))) togetherWith
+        (fadeOut(tween(300)) + scaleOut(targetScale = 1.1f, animationSpec = tween(300)))
 }
 
 private data class CadPlacement(
@@ -140,31 +175,52 @@ private data class CadRect(val left: Float, val top: Float, val right: Float, va
         left < o.right && right > o.left && top < o.bottom && bottom > o.top
 }
 
-@Composable
-private fun CadenzaLine(
-    line: ParsedLyricLine,
-    clock: State<Long>,
-    widthPx: Int,
-    heightPx: Int,
-    visuals: MonetVisuals,
-    intensity: AnimationIntensity,
-    colors: FoliaColors,
-    fontFamily: FontFamily,
-    wordColors: List<WordColor>,
-) {
-    if (widthPx <= 0 || heightPx <= 0) return
-    val density = LocalDensity.current
-    val measurer = rememberTextMeasurer(cacheSize = 48)
+private data class CadenzaLineSpec(
+    val line: ParsedLyricLine,
+    val widthPx: Int,
+    val heightPx: Int,
+    val fontScale: Float,
+    val intensity: AnimationIntensity,
+    val fontFamily: FontFamily,
+)
 
-    val widthDp = widthPx / density.density
-    val heightDp = heightPx / density.density
+private class CadenzaModel(
+    val placements: List<CadPlacement>,
+    val layouts: List<TextLayoutResult>,
+)
+
+private class CadenzaLineModelCache {
+    private val entries = object : LinkedHashMap<CadenzaLineSpec, CadenzaModel>(6, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CadenzaLineSpec, CadenzaModel>?): Boolean =
+            size > 6
+    }
+
+    fun peek(spec: CadenzaLineSpec): CadenzaModel? = entries[spec]
+
+    fun getOrBuild(spec: CadenzaLineSpec, build: () -> CadenzaModel?): CadenzaModel? {
+        entries[spec]?.let { return it }
+        val model = build() ?: return null
+        entries[spec] = model
+        return model
+    }
+}
+
+private fun buildCadenzaModel(
+    spec: CadenzaLineSpec,
+    measurer: TextMeasurer,
+    density: Density,
+): CadenzaModel? {
+    val line = spec.line
+    val widthDp = spec.widthPx / density.density
+    val heightDp = spec.heightPx / density.density
+    if (widthDp <= 0f || heightDp <= 0f) return null
     val viewport = LyricViewport(widthDp, heightDp)
 
     // `cadenzaPreparedState.ts:12-19`：fontPx = clamp(width*0.086, 34, 94)，减去长度/密度惩罚，
     // 再乘 tuning.fontScale（默认 1.12），最后 clamp 24..132。
     // 上游字号只看宽度：手机横屏宽度富余、字号被顶到 94，但歌词区只有 253dp 高，词沿焦点上下
     // 散开就会冲出画布。这里横屏用统一度量的高度收幅压住基准字号（竖屏不收）。
-    val graphemeCount = remember(line.text) { SemanticLayout.splitGraphemes(line.text).size }
+    val graphemeCount = SemanticLayout.splitGraphemes(line.text).size
     val wordCount = line.words.size.coerceAtLeast(1)
     val widthBase = ((widthDp * 0.086f).coerceIn(34f, 94f) * viewport.landscapeHeightCompact)
         .coerceIn(24f, 94f)
@@ -172,7 +228,7 @@ private fun CadenzaLine(
     val densityPenalty = if (wordCount > 7) min((wordCount - 7) * 1.5f, 18f) else 0f
     val fontPx = ((widthBase - lengthPenalty - densityPenalty).coerceIn(24f, 104f) * 1.12f)
         .coerceIn(24f, 132f)
-    val isCjk = remember(line.text) { line.text.any { it in '\u4e00'..'\u9fa5' || it in '\u3040'..'\u30ff' || it in '\uac00'..'\ud7af' } }
+    val isCjk = line.text.any { it in '\u4e00'..'\u9fa5' || it in '\u3040'..'\u30ff' || it in '\uac00'..'\ud7af' }
     val lineHeight = fontPx * if (isCjk) 1.22f else 1.10f
     // `cadenzaPreparedState.ts:41-47`：可用宽 = 视口宽-48，wrapCompression 按字数收，maxWidth 上限 820。
     val availableWidth = max(widthDp - 48f, 120f)
@@ -181,31 +237,25 @@ private fun CadenzaLine(
     } else 0.92f
     val maxWidth = (min(widthDp * 0.72f * wrapCompression, 820f)).coerceIn(min(220f, availableWidth), availableWidth)
 
-    val style = remember(fontPx, fontFamily) {
-        TextStyle(
-            fontFamily = fontFamily,
-            fontSize = fontPx.sp,
-            fontWeight = FontWeight.Bold,
-            lineHeight = (fontPx * 1.18f).sp,
-        )
-    }
+    val style = TextStyle(
+        fontFamily = spec.fontFamily,
+        fontSize = fontPx.sp,
+        fontWeight = FontWeight.Bold,
+        lineHeight = (fontPx * 1.18f).sp,
+    )
 
     // 词单元：有词表就按词，否则整行一个；间奏（"......"）不选 hero。
-    val units = remember(line) {
-        if (line.words.isNotEmpty()) line.words.map { it.text to (it.startMs to it.endMs) }
-        else listOf(line.text to (line.startMs to line.endMs))
-    }.filter { it.first.trim().isNotEmpty() }
+    val units = (if (line.words.isNotEmpty()) line.words.map { it.text to (it.startMs to it.endMs) }
+    else listOf(line.text to (line.startMs to line.endMs)))
+        .filter { it.first.trim().isNotEmpty() }
     val isInterlude = line.text.trim() == "......"
 
-    val widths = remember(units, style, maxWidth) {
-        units.map { (text, _) ->
-            measurer.measure(text, style, maxLines = 1, softWrap = false).size.width / density.density
-        }
+    val widths = units.map { (text, _) ->
+        measurer.measure(text, style, maxLines = 1, softWrap = false).size.width / density.density
     }
 
     // 换行：上游在字素级折行；这里按词折行（不拆词），行宽上限 maxWidth。
-    val linesOfWords = remember(units, widths, maxWidth) {
-        if (units.isEmpty()) return@remember emptyList()
+    val linesOfWords = if (units.isEmpty()) emptyList() else {
         val rows = mutableListOf<MutableList<Int>>()
         var row = mutableListOf<Int>()
         var used = 0f
@@ -224,7 +274,7 @@ private fun CadenzaLine(
     }
 
     val totalHeight = max(linesOfWords.size, 1) * lineHeight
-    val animationIntensity = intensity
+    val animationIntensity = spec.intensity
     val baseScale = when (animationIntensity) {
         AnimationIntensity.CHAOTIC -> 1.02f
         AnimationIntensity.CALM -> 1.00f
@@ -234,8 +284,7 @@ private fun CadenzaLine(
 
     // 每行水平居中：`lineLeft = -rowWidth/2`；`baselineY = -totalHeight/2 + fontPx + lineIndex*lineHeight`。
     // 落点语义与上游一致：`x` 是词的**左边缘**，`y` 是**基线**（`cadenzaPlacements.ts:143-180`）。
-    val placements = remember(units, widths, linesOfWords, totalHeight, maxWidth, fontPx, isInterlude, animationIntensity) {
-        if (units.isEmpty()) return@remember emptyList<CadPlacement>()
+    val placements: List<CadPlacement> = if (units.isEmpty()) emptyList() else {
         val list = mutableListOf<CadPlacement>()
         val seed = line.startMs / 1000.0
         val rowWidths = linesOfWords.map { row ->
@@ -408,6 +457,41 @@ private fun CadenzaLine(
         }
         list
     }
+    val layouts = placements.map { measurer.measure(it.text, style, maxLines = 1, softWrap = false) }
+    return CadenzaModel(placements, layouts)
+}
+
+@Composable
+private fun CadenzaLine(
+    line: ParsedLyricLine,
+    clock: State<Long>,
+    widthPx: Int,
+    heightPx: Int,
+    visuals: MonetVisuals,
+    intensity: AnimationIntensity,
+    colors: FoliaColors,
+    fontFamily: FontFamily,
+    wordColors: List<WordColor>,
+    cache: CadenzaLineModelCache,
+    measurer: TextMeasurer,
+    density: Density,
+) {
+    if (widthPx <= 0 || heightPx <= 0) return
+    val spec = CadenzaLineSpec(
+        line = line,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        fontScale = visuals.fontScale,
+        intensity = intensity,
+        fontFamily = fontFamily,
+    )
+    val model = remember(spec) {
+        cache.getOrBuild(spec) { buildCadenzaModel(spec, measurer, density) }
+    } ?: return
+    val placements = model.placements
+    val wordLayouts = model.layouts
+    val widthDp = widthPx / density.density
+    val heightDp = heightPx / density.density
 
     // 焦点位置：`height*0.42 + sin(t*2.3)*(3 + energy*8)`；无能量时取 3px。
     val glowRadiusPx = with(density) { 18.dp.toPx() }
@@ -476,9 +560,7 @@ private fun CadenzaLine(
             val accent = keywordColorOf(p.text, wordColors, colors.accent, visuals.keywordColoringEnabled)
             val textColor = if (status == 1) lerpColor(colors.primary, accent, enter) else colors.primary
             drawCadWord(
-                measurer = measurer,
-                style = style,
-                text = p.text,
+                layout = wordLayouts[i],
                 x = x,
                 y = y,
                 width = p.width,
@@ -505,9 +587,7 @@ private fun CadenzaLine(
  * 所以缩放、旋转的视觉中心与上游一致。
  */
 private fun DrawScope.drawCadWord(
-    measurer: TextMeasurer,
-    style: TextStyle,
-    text: String,
+    layout: TextLayoutResult,
     x: Float,
     y: Float,
     width: Float,
@@ -521,15 +601,16 @@ private fun DrawScope.drawCadWord(
     color: Color,
     densityScale: Float,
 ) {
-    val shadowStyle = if (glow > 0.01f) {
-        style.copy(shadow = Shadow(color = glowColor.copy(alpha = 0.55f * glow), blurRadius = glowRadiusPx))
-    } else style
-    val layout = measurer.measure(text, shadowStyle, maxLines = 1, softWrap = false)
-    val ascent = layout.getLineBaseline(0).toFloat()
+    val ascent = layout.getLineBaseline(0)
     val anchorX = (x + width / 2f) * densityScale
     val anchorY = (y - height * 0.42f) * densityScale
     val textLeft = -width / 2f * densityScale
     val textTop = height * 0.42f * densityScale - ascent
+    val shadow = if (glow > 0.01f) {
+        Shadow(color = glowColor.copy(alpha = 0.55f * glow), blurRadius = glowRadiusPx)
+    } else {
+        null
+    }
     withTransform({
         translate(anchorX, anchorY)
         rotate(rotation, Offset.Zero)
@@ -539,6 +620,7 @@ private fun DrawScope.drawCadWord(
             textLayoutResult = layout,
             topLeft = Offset(textLeft, textTop),
             color = color.copy(alpha = alpha),
+            shadow = shadow,
         )
     }
 }

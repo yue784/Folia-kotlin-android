@@ -3,6 +3,7 @@ package dev.folia.player.ui.player.lyric.diorama
 import android.content.Context
 import android.graphics.Typeface
 import android.os.SystemClock
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.gl.GlTextureView
 import dev.folia.player.ui.player.lyric.LyricPlaybackClock
@@ -21,6 +22,7 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
     // ─── 主线程写入的 volatile 输入 ───────────────────────────────────────────
     @Volatile private var positionMs = 0L
     @Volatile private var playing = false
+    @Volatile var audioClock: AudioClock? = null
     @Volatile private var engineInput: DioramaEngine.Input? = null
     @Volatile private var audio = RealtimeFrame.SILENT
     @Volatile private var styleConfig: StyleConfig? = null
@@ -43,13 +45,30 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
     fun update(positionMs: Long, playing: Boolean) {
         this.positionMs = positionMs
         this.playing = playing
+        // 镜台自己管 elapsedTime（转场飞行 / 呼吸）与播放无关，暂停时仍要保持出帧；
+        // 其它样式才跟随 playing 停帧（与上游 `paused` 时停 ticker 一致）。
+        invalidateFrame()
     }
 
-    fun setEngineInput(input: DioramaEngine.Input) { engineInput = input }
-    fun setAudio(frame: RealtimeFrame) { audio = frame }
-    fun setStyleConfig(config: StyleConfig) { styleConfig = config }
+    fun setEngineInput(input: DioramaEngine.Input) {
+        engineInput = input
+        invalidateFrame()
+    }
+
+    fun setAudio(frame: RealtimeFrame) {
+        audio = frame
+        invalidateFrame()
+    }
+
+    fun setStyleConfig(config: StyleConfig) {
+        styleConfig = config
+        invalidateFrame()
+    }
 
     private val glRenderer = Renderer()
+
+    /** 主线程置位、GL 线程读取：必须是 volatile，否则旧样式的循环可能一直看不到。 */
+    @Volatile
     private var destroyed = false
 
     init {
@@ -61,12 +80,11 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
     override fun onDetachedFromWindow() {
         destroyed = true
         super.onDetachedFromWindow()
-        glRenderer.destroy()
     }
 
     fun destroy() {
         destroyed = true
-        glRenderer.destroy()
+        release()
     }
 
     /** GL 线程渲染器，整合时钟 / 引擎 / 节拍时钟 / 场景。 */
@@ -87,6 +105,7 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
         private var installedDownbeats: List<Long>? = null
         private var broken = false
         private var loggedError = false
+        private var glReleased = false
 
         override fun onSurfaceCreated() {
             try {
@@ -126,8 +145,27 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
             sceneRenderer?.onSurfaceChanged(w, h)
         }
 
+        override fun onReleased() {
+            destroyed = true
+            if (!glReleased) {
+                glReleased = true
+                runCatching { sceneRenderer?.release() }
+                sceneRenderer = null
+            }
+        }
+
         override fun onDrawFrame() {
-            if (broken || destroyed) {
+            if (destroyed) {
+                // GL 释放只在 GL 线程做（旧实现从主线程调 sceneRenderer.release()，没有当前上下文）。
+                if (!glReleased) {
+                    glReleased = true
+                    runCatching { sceneRenderer?.release() }
+                    sceneRenderer = null
+                }
+                DioramaGl.clearTransparent(0f)
+                return
+            }
+            if (broken) {
                 DioramaGl.clearTransparent(0f)
                 return
             }
@@ -137,9 +175,14 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
                 val dt = if (lastWallMs == 0L) 0.0 else min(0.5, max(0.0, (wall - lastWallMs) / 1000.0))
                 lastWallMs = wall
 
-                clock.anchor(positionMs / 1000.0)
-                if (playing) clock.advance(dt)
-                val now = clock.seconds
+                val clockNow = audioClock
+                val now = if (clockNow != null) {
+                    clockNow.positionMs() / 1000.0
+                } else {
+                    clock.anchor(positionMs / 1000.0)
+                    if (playing) clock.advance(dt)
+                    clock.seconds
+                }
 
                 // 自管 elapsedTime（转场飞行 / 呼吸），与播放无关，暂停时仍走。
                 elapsed += dt
@@ -231,11 +274,6 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
             }
         }
 
-        fun destroy() {
-            sceneRenderer?.release()
-            sceneRenderer = null
-        }
-
         // 由外部（View）转发的额外 payload（节拍表/时长/调参/强度档），避免 StyleConfig 过宽。
         @Volatile var beatsMsPayload: List<Long> = emptyList()
         @Volatile var downbeatsMsPayload: List<Long> = emptyList()
@@ -261,5 +299,6 @@ internal class DioramaView(context: Context) : GlTextureView(context) {
         r.durationMsPayload = durationMs
         r.currentTuning = tuning
         r.intensityKey = intensityKey
+        invalidateFrame()
     }
 }

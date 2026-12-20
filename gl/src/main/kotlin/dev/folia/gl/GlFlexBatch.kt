@@ -40,6 +40,11 @@ class GlFlexBatch(private val maxQuads: Int = 4096) {
     private var drawing = false
     private var released = false
 
+    // 每次 quad/line 都 new doubleArrayOf/DoubleArray 会让逐帧绘制成千上万个短命数组，
+    // 换行/转场时集中触发 GC 抖动。GL 线程单线程调用，这里复用固定暂存区。
+    private val scratchPx = DoubleArray(4)
+    private val scratchPy = DoubleArray(4)
+
     /** 整层不透明度：逐顶点乘进 alpha，不改变混合模式，也不额外 flush。 */
     var alpha: Float = 1f
 
@@ -115,15 +120,19 @@ class GlFlexBatch(private val maxQuads: Int = 4096) {
         if (halfW <= 0.0 || halfH <= 0.0 || a <= 0.002f) return
         val c = cos(rotation)
         val s = sin(rotation)
-        val lx = doubleArrayOf(-halfW, halfW, halfW, -halfW)
-        val ly = doubleArrayOf(-halfH, -halfH, halfH, halfH)
-        val px = DoubleArray(4)
-        val py = DoubleArray(4)
-        for (i in 0..3) {
-            px[i] = cx + lx[i] * c - ly[i] * s
-            py[i] = cy + lx[i] * s + ly[i] * c
-        }
-        emitQuad(textureId, px, py, u0, v0, u1, v1, r, g, b, a)
+        val wc = halfW * c
+        val ws = halfW * s
+        val hc = halfH * c
+        val hs = halfH * s
+        scratchPx[0] = cx - wc + hs
+        scratchPy[0] = cy - ws - hc
+        scratchPx[1] = cx + wc + hs
+        scratchPy[1] = cy + ws - hc
+        scratchPx[2] = cx + wc - hs
+        scratchPy[2] = cy + ws + hc
+        scratchPx[3] = cx - wc - hs
+        scratchPy[3] = cy - ws + hc
+        emitQuad(textureId, scratchPx, scratchPy, u0, v0, u1, v1, r, g, b, a)
     }
 
     /** 四个角已经变换到屏幕坐标的四边形（左上、右上、右下、左下）。 */
@@ -153,6 +162,7 @@ class GlFlexBatch(private val maxQuads: Int = 4096) {
     ) {
         if (a <= 0.002f) return
         ensureWhite()
+        if (count + 3 > maxQuads * 6) flush()
         push(x0, y0, r, g, b, a)
         push(x1, y1, r, g, b, a)
         push(x2, y2, r, g, b, a)
@@ -174,25 +184,27 @@ class GlFlexBatch(private val maxQuads: Int = 4096) {
         }
         cx /= count
         cy /= count
+        ensureWhite()
         for (i in 0 until count) {
             val j = (i + 1) % count
-            triangle(cx, cy, xs[i], ys[i], xs[j], ys[j], r, g, b, a)
+            if (count + 3 > maxQuads * 6) flush()
+            push(cx, cy, r, g, b, a)
+            push(xs[i], ys[i], r, g, b, a)
+            push(xs[j], ys[j], r, g, b, a)
         }
     }
 
     /** 实心圆。 */
     fun circle(cx: Double, cy: Double, radius: Double, r: Float, g: Float, b: Float, a: Float, segments: Int = 24) {
-        if (radius <= 0.0) return
+        if (radius <= 0.0 || a <= 0.002f) return
         ensureWhite()
         for (i in 0 until segments) {
             val a0 = i.toDouble() / segments * Math.PI * 2
             val a1 = (i + 1).toDouble() / segments * Math.PI * 2
-            triangle(
-                cx, cy,
-                cx + cos(a0) * radius, cy + sin(a0) * radius,
-                cx + cos(a1) * radius, cy + sin(a1) * radius,
-                r, g, b, a,
-            )
+            if (count + 3 > maxQuads * 6) flush()
+            push(cx, cy, r, g, b, a)
+            push(cx + cos(a0) * radius, cy + sin(a0) * radius, r, g, b, a)
+            push(cx + cos(a1) * radius, cy + sin(a1) * radius, r, g, b, a)
         }
     }
 
@@ -203,30 +215,19 @@ class GlFlexBatch(private val maxQuads: Int = 4096) {
     ) {
         val rad = max(0.0, min(radius, min(halfW, halfH)))
         if (rad <= 0.01) {
-            poly(
-                doubleArrayOf(cx - halfW, cx + halfW, cx + halfW, cx - halfW),
-                doubleArrayOf(cy - halfH, cy - halfH, cy + halfH, cy + halfH),
-                r, g, b, a,
-            )
+            emitSolidRect(cx - halfW, cy - halfH, cx + halfW, cy + halfH, r, g, b, a)
             return
         }
-        poly(
-            doubleArrayOf(cx - halfW + rad, cx + halfW - rad, cx + halfW - rad, cx - halfW + rad),
-            doubleArrayOf(cy - halfH, cy - halfH, cy + halfH, cy + halfH),
-            r, g, b, a,
-        )
-        poly(
-            doubleArrayOf(cx - halfW, cx + halfW, cx + halfW, cx - halfW),
-            doubleArrayOf(cy - halfH + rad, cy - halfH + rad, cy + halfH - rad, cy + halfH - rad),
-            r, g, b, a,
-        )
+        // 十字填充 + 四角圆弧；不再每次 roundRect 都分配 doubleArrayOf/arrayOf 临时数组。
+        emitSolidRect(cx - halfW + rad, cy - halfH, cx + halfW - rad, cy + halfH, r, g, b, a)
+        emitSolidRect(cx - halfW, cy - halfH + rad, cx + halfW, cy + halfH - rad, r, g, b, a)
+        ensureWhite()
         val corners = arrayOf(
             doubleArrayOf(cx - halfW + rad, cy - halfH + rad, Math.PI, Math.PI * 1.5),
             doubleArrayOf(cx + halfW - rad, cy - halfH + rad, Math.PI * 1.5, Math.PI * 2),
             doubleArrayOf(cx + halfW - rad, cy + halfH - rad, 0.0, Math.PI * 0.5),
             doubleArrayOf(cx - halfW + rad, cy + halfH - rad, Math.PI * 0.5, Math.PI),
         )
-        ensureWhite()
         for (corner in corners) {
             val ox = corner[0]
             val oy = corner[1]
@@ -236,27 +237,50 @@ class GlFlexBatch(private val maxQuads: Int = 4096) {
             for (i in 0 until steps) {
                 val a0 = from + (to - from) * i / steps
                 val a1 = from + (to - from) * (i + 1) / steps
-                triangle(ox, oy, ox + cos(a0) * rad, oy + sin(a0) * rad, ox + cos(a1) * rad, oy + sin(a1) * rad, r, g, b, a)
+                if (count + 3 > maxQuads * 6) flush()
+                push(ox, oy, r, g, b, a)
+                push(ox + cos(a0) * rad, oy + sin(a0) * rad, r, g, b, a)
+                push(ox + cos(a1) * rad, oy + sin(a1) * rad, r, g, b, a)
             }
         }
     }
 
-    /** 粗线段。 */
+    /** 粗线段。直接写两个三角形，避免 line→poly→triangle 的数组分配与额外三角化。 */
     fun line(
         x0: Double, y0: Double, x1: Double, y1: Double, thickness: Double,
         r: Float, g: Float, b: Float, a: Float,
     ) {
+        if (a <= 0.002f) return
         val dx = x1 - x0
         val dy = y1 - y0
         val len = Math.hypot(dx, dy)
         if (len < 0.01 || thickness <= 0.01) return
         val nx = -dy / len * thickness / 2
         val ny = dx / len * thickness / 2
-        poly(
-            doubleArrayOf(x0 + nx, x1 + nx, x1 - nx, x0 - nx),
-            doubleArrayOf(y0 + ny, y1 + ny, y1 - ny, y0 - ny),
-            r, g, b, a,
-        )
+        val ax = x0 + nx; val ay = y0 + ny
+        val bx = x1 + nx; val by = y1 + ny
+        val cx = x1 - nx; val cy = y1 - ny
+        val dx2 = x0 - nx; val dy2 = y0 - ny
+        ensureWhite()
+        if (count + 6 > maxQuads * 6) flush()
+        push(ax, ay, r, g, b, a)
+        push(bx, by, r, g, b, a)
+        push(dx2, dy2, r, g, b, a)
+        push(bx, by, r, g, b, a)
+        push(cx, cy, r, g, b, a)
+        push(dx2, dy2, r, g, b, a)
+    }
+
+    private fun emitSolidRect(x0: Double, y0: Double, x1: Double, y1: Double, r: Float, g: Float, b: Float, a: Float) {
+        if (x1 <= x0 || y1 <= y0 || a <= 0.002f) return
+        ensureWhite()
+        if (count + 6 > maxQuads * 6) flush()
+        push(x0, y0, r, g, b, a)
+        push(x1, y0, r, g, b, a)
+        push(x0, y1, r, g, b, a)
+        push(x1, y0, r, g, b, a)
+        push(x1, y1, r, g, b, a)
+        push(x0, y1, r, g, b, a)
     }
 
     fun release() {

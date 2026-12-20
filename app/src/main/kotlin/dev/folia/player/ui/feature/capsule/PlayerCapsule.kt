@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -117,6 +119,11 @@ fun PlayerCapsule(
     hidePanelButton: Boolean = false,
     /** `always_show_track_switch_buttons`：没有上/下一首时也保持可用外观（仍按队列实际判断点击）。 */
     alwaysShowSwitchButtons: Boolean = false,
+    /**
+     * 实时播放进度。传入时 [snapshot] 可以只是结构快照（positionMs 清零），进度条只在这里
+     * 读取并在绘制阶段生效，不推动整页或胶囊重组；测试 / 预览不传时仍读 snapshot.positionMs。
+     */
+    positionState: State<Long>? = null,
 ) {
     val colors = FoliaTheme.colors
     val skin = dev.folia.player.ui.feature.playerpanel.PanelSkins.of(colors.isDark)
@@ -243,6 +250,7 @@ fun PlayerCapsule(
                     if (!hideProgress) {
                         ProgressRow(
                             snapshot = snapshot,
+                            positionState = positionState,
                             alpha = revealAlpha,
                             rise = revealRise,
                             onSeek = onSeek,
@@ -254,6 +262,7 @@ fun PlayerCapsule(
                 MainRow(
                     track = track,
                     snapshot = snapshot,
+                    positionState = positionState,
                     loadCover = loadCover,
                     enabled = controlsEnabled,
                     onTapForm = onTapForm,
@@ -271,6 +280,7 @@ fun PlayerCapsule(
 private fun MainRow(
     track: Track?,
     snapshot: PlaybackSnapshot,
+    positionState: State<Long>?,
     loadCover: suspend (Long, Int) -> Bitmap?,
     enabled: Boolean,
     onTapForm: () -> Unit,
@@ -330,10 +340,23 @@ private fun MainRow(
                             .clip(RoundedCornerShape(2.dp))
                             .background(colors.track),
                     ) {
+                        // 进度只写 graphicsLayer.scaleX（绘制阶段读 State），20Hz 进度更新不会
+                        // 让 MainRow 随胶囊整行重组。没有 positionState 时退回 snapshot.progress。
+                        val durationMs = snapshot.durationMs
+                        val liveProgress = positionState
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(snapshot.progress.coerceIn(0f, 1f))
+                                .fillMaxWidth()
                                 .height(3.dp)
+                                .graphicsLayer {
+                                    val fraction = if (liveProgress != null && durationMs > 0) {
+                                        (liveProgress.value.toFloat() / durationMs).coerceIn(0f, 1f)
+                                    } else {
+                                        snapshot.progress.coerceIn(0f, 1f)
+                                    }
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                    scaleX = fraction
+                                }
                                 .background(colors.accent),
                         )
                     }
@@ -443,6 +466,7 @@ private fun HeaderRow(
 @Composable
 private fun ProgressRow(
     snapshot: PlaybackSnapshot,
+    positionState: State<Long>?,
     alpha: Float,
     rise: Dp,
     enabled: Boolean,
@@ -451,7 +475,9 @@ private fun ProgressRow(
     val colors = FoliaTheme.colors
     // 拖动/刚松手时显示手指位置对应的时间，避免音频位置把标签拽回去。
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
-    val shownPositionMs = scrubFraction?.let { (it * snapshot.durationMs).toLong() } ?: snapshot.positionMs
+    // 只有这一行订阅实时进度；百分比滑块与时间标签本来就该按位置刷新。
+    val livePositionMs = positionState?.value ?: snapshot.positionMs
+    val shownPositionMs = scrubFraction?.let { (it * snapshot.durationMs).toLong() } ?: livePositionMs
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -466,7 +492,11 @@ private fun ProgressRow(
             fontWeight = FontWeight.Medium,
         )
         FoliaProgressBar(
-            progress = snapshot.progress,
+            progress = if (snapshot.durationMs > 0) {
+                (livePositionMs.toFloat() / snapshot.durationMs).coerceIn(0f, 1f)
+            } else {
+                0f
+            },
             onSeekFraction = { fraction ->
                 if (snapshot.durationMs > 0) onSeek((fraction * snapshot.durationMs).toLong())
             },

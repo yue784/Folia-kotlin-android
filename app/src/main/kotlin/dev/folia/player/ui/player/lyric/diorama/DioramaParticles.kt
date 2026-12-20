@@ -291,6 +291,11 @@ void main() {
     private var curPrimary = Rgb(1.0, 1.0, 1.0)
     private var curAccent = Rgb(1.0, 1.0, 1.0)
     private var curSecondary = Rgb(1.0, 1.0, 1.0)
+    private var contrastValid = false
+    private var contrastPrimary = Rgb(0.0, 0.0, 0.0)
+    private var contrastAccent = Rgb(0.0, 0.0, 0.0)
+    private var contrastSecondary = Rgb(0.0, 0.0, 0.0)
+    private var contrastBackground = Rgb(0.0, 0.0, 0.0)
 
     fun isReady(): Boolean = program != 0 && pointCount > 0
 
@@ -453,9 +458,12 @@ void main() {
         val isCorridor = mode == DioramaGeometryMode.CORRIDOR
         val readHeadAlong = readHeadLine * CORRIDOR_UNITS_PER_LINE
         if (gain > 0.001) {
-            val signals = listOf(bassSig, midSig, trebleSig)
-            for (index in signals.indices) {
-                val sig = signals[index]
+            for (index in 0 until 3) {
+                val sig = when (index) {
+                    0 -> bassSig
+                    1 -> midSig
+                    else -> trebleSig
+                }
                 if (!sig.onset) continue
                 if (beatFxActive && index < 2) continue
                 spawnRipple(index, sig.transient, flowTime, isCorridor, readHeadAlong)
@@ -486,10 +494,16 @@ void main() {
             elastic, resolveDioramaPulseTarget(pulseTarget, gain, isCorridor), dt,
         )
 
-        // 颜色：目标对比适配 + 缓动。
-        targetColors = resolveDioramaParticleContrastColors(
-            DioramaParticleColors(primary, accent, secondary), background,
-        )
+        // 颜色：目标对比适配只在输入色变化时重算（内含多次 WCAG/幂运算），否则沿用缓存目标色。
+        if (!contrastValid || contrastPrimary != primary || contrastAccent != accent ||
+            contrastSecondary != secondary || contrastBackground != background) {
+            targetColors = resolveDioramaParticleContrastColors(
+                DioramaParticleColors(primary, accent, secondary), background,
+            )
+            contrastPrimary = primary; contrastAccent = accent
+            contrastSecondary = secondary; contrastBackground = background
+            contrastValid = true
+        }
         val colorAmount = 1 - exp(-1.2 * dt)
         curPrimary = curPrimary.lerp(targetColors.primary, colorAmount)
         curAccent = curAccent.lerp(targetColors.accent, colorAmount)

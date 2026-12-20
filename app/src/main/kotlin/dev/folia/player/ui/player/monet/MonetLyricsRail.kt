@@ -158,9 +158,12 @@ fun MonetLyricsRail(
             ),
         )
 
+        // 焦点滚动越过半个行距时窗口才移动一格；不加 key 会让 for 循环按下标复用节点，
+        // 窗口一移所有可见行都被换掉 line 参数并重新测量（换行滚动时成片重组）。
         for (index in window) {
             if (index !in lines.indices) continue
             val line = lines[index]
+            androidx.compose.runtime.key(index) {
             MonetLyricLine(
                 line = line,
                 index = index,
@@ -184,6 +187,7 @@ fun MonetLyricsRail(
                         )
                     },
             )
+            }
         }
     }
 }

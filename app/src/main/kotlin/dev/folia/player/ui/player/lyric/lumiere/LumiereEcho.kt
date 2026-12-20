@@ -70,6 +70,9 @@ class LumiereEcho(
     private val fontPx = sizeRatio * heightPx
     private val fragments: List<Fragment>
     private val outlineWidth = 0.012
+    // 逐字逐帧四角复用的暂存区（GL 线程单线程调用）。
+    private val cornerXs = DoubleArray(4)
+    private val cornerYs = DoubleArray(4)
 
     init {
         val rng = LumiereRng("$seed:echo")
@@ -208,16 +211,16 @@ class LumiereEcho(
                 // 四角：条目中心的矩形 → 斜切 → 缩放 → 自转 → 位置。
                 val hw = entry.widthPx / 2.0
                 val hh = entry.heightPx / 2.0
-                val localCornersX = doubleArrayOf(-hw, hw, hw, -hw)
-                val localCornersY = doubleArrayOf(-hh, -hh, hh, hh)
                 val cosG = cos(rot)
                 val sinG = sin(rot)
-                val xs = DoubleArray(4)
-                val ys = DoubleArray(4)
+                val xs = cornerXs
+                val ys = cornerYs
                 for (k in 0..3) {
+                    val lx0 = if (k == 1 || k == 2) hw else -hw
+                    val ly0 = if (k >= 2) hh else -hh
                     // 斜切作用在 holder 的局部坐标上。
-                    val px = localCornersX[k] * sx + localCornersY[k] * shear
-                    val py = localCornersY[k] * sy
+                    val px = lx0 * sx + ly0 * shear
+                    val py = ly0 * sy
                     val gx = px * cosG - py * sinG + lx
                     val gy = px * sinG + py * cosG + ly
                     xs[k] = x + gx * cosR - gy * sinR

@@ -39,6 +39,7 @@ internal class DioramaSequencerStateHolder {
     fun reset() {
         sequencer.segments.clear()
         sequencer.nextGlobalStart = 0
+        sequencer.revision += 1
         globalIndex = 0
         transitionOutgoingIndex = null
         transitionEpoch = 0

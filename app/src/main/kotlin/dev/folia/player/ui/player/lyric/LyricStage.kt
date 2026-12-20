@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -25,6 +26,7 @@ import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.WordColor
+import dev.folia.domain.playback.AudioClock
 import dev.folia.player.ui.player.lyrics.rememberLyricClock
 import dev.folia.player.ui.player.monet.MonetPoster
 import dev.folia.player.ui.player.lyric.diorama.DioramaLyrics
@@ -54,6 +56,8 @@ fun LyricStage(
     lyrics: ParsedLyrics?,
     positionMs: Long,
     playing: Boolean,
+    /** 全应用统一的连续音频时钟：逐帧外推的歌词时间来自它，避免 50ms 快照把动画拽成阶梯。 */
+    audioClock: AudioClock? = null,
     style: LyricVisualStyle,
     visuals: MonetVisuals,
     styleSettings: LyricStyleSettings,
@@ -103,7 +107,7 @@ fun LyricStage(
     smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
     modifier: Modifier = Modifier,
 ) {
-    val clock = rememberLyricClock(positionMs, playing)
+    val clock = rememberLyricClock(positionMs, playing, audioClock)
     if (style == LyricVisualStyle.MONET) {
         MonetPoster(
             lyrics = lyrics,
@@ -166,11 +170,15 @@ fun LyricStage(
             // （`VisualizerShell.tsx` 的容器是 transparent，绘光再叠 6% 主题色暗场、花火夜空按 tuning.sky 给 alpha）。
             // 铺一块纯色会把封面/壁纸背景整块盖掉，绘光的暗场也会变成「叠在黑上」。
             Box(modifier = Modifier.fillMaxSize()) {
+                // 按 style 建独立组：切样式时旧样式的整个子树（GL 视图 / 帧循环 / 预处理协程）
+                // 立即离开组合并释放，而不是留在原位置等状态被复用。
+                key(style) {
                 when (style) {
                     LyricVisualStyle.NEBBIA -> NebbiaLyrics(
                         lyrics = lyrics,
                         positionMs = positionMs,
                         playing = playing,
+                        audioClock = audioClock,
                         visuals = visuals,
                         title = title,
                         artist = artist,
@@ -187,6 +195,7 @@ fun LyricStage(
                         lyrics = lyrics,
                         positionMs = positionMs,
                         playing = playing,
+                        audioClock = audioClock,
                         visuals = visuals,
                         title = title,
                         artist = artist,
@@ -233,6 +242,8 @@ fun LyricStage(
                         lyrics = lyrics,
                         positionMs = positionMs,
                         playing = playing,
+                        audioClock = audioClock,
+                        clock = clock,
                         visuals = visuals,
                         colors = colors,
                         wordColors = wordColors,
@@ -256,6 +267,7 @@ fun LyricStage(
                         lyrics = lyrics,
                         positionMs = positionMs,
                         playing = playing,
+                        audioClock = audioClock,
                         visuals = visuals,
                         styleSettings = styleSettings,
                         intensity = intensity,
@@ -274,6 +286,7 @@ fun LyricStage(
                         lyrics = lyrics,
                         positionMs = positionMs,
                         playing = playing,
+                        audioClock = audioClock,
                         visuals = visuals,
                         styleSettings = styleSettings,
                         intensity = intensity,
@@ -294,12 +307,14 @@ fun LyricStage(
                         next = nextSong,
                         positionMs = positionMs,
                         playing = playing,
+                        audioClock = audioClock,
                         colors = colors,
                         intensity = intensity,
                         settings = styleSettings,
                         durationMs = durationMs,
                         realtime = realtime,
                     )
+                }
                 }
                 if (styleSettings.subtitleOverlayLayout != "off") {
                     LyricSubtitleOverlay(
@@ -347,6 +362,7 @@ fun LyricStage(
             // 横竖屏都居中：其余样式的歌词列在横屏下已经是整幅宽度，不再需要靠左。
             contentAlignment = Alignment.Center,
         ) {
+            key(style) {
             when (style) {
                 LyricVisualStyle.CLASSIC -> Box(
                     Modifier
@@ -509,6 +525,7 @@ fun LyricStage(
                 LyricVisualStyle.MONET, LyricVisualStyle.STILL, LyricVisualStyle.NEBBIA,
                 LyricVisualStyle.HANABI, LyricVisualStyle.LUMIERE, LyricVisualStyle.SONNET,
                 LyricVisualStyle.TEMPERA, LyricVisualStyle.DIORAMA, LyricVisualStyle.TUNE -> Unit
+            }
             }
         }
 

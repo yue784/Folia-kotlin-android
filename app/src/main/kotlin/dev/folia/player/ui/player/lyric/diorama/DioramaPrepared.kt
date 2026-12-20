@@ -1,5 +1,6 @@
 package dev.folia.player.ui.player.lyric.diorama
 
+import dev.folia.domain.lyrics.LyricGraphemeTiming
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.diorama.DioramaGeometryVisibility
 import dev.folia.domain.lyrics.diorama.DioramaTuning
@@ -49,6 +50,8 @@ internal data class DioramaPrepared(
         val view: dev.folia.domain.lyrics.diorama.DioramaLine,
         /** 渲染结束毫秒（buildLineRenderHints.renderEndMs）。 */
         val renderEndMs: Long,
+        /** 本行字素时间线（GL 线程逐帧不复算）。 */
+        val timeline: List<LyricGraphemeTiming.GraphemeTiming>,
     )
 
     val geometryVisibility: DioramaGeometryVisibility get() = tuning.geometryVisibility

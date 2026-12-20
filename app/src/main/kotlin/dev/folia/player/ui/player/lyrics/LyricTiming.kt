@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import dev.folia.domain.lyrics.ParsedLyricLine
+import dev.folia.domain.playback.AudioClock
+import kotlin.math.abs
 
 /**
  * 各歌词样式共用的时间/切分工具。
@@ -39,28 +41,57 @@ internal fun lineRenderEnd(lines: List<ParsedLyricLine>, index: Int): Long {
 }
 
 /**
- * 以播放器快照为锚点、逐帧外推的歌词时钟。快照每次刷新会重锚，避免长时间累积漂移。
- * 暂停时不外推。
+ * 逐帧推进的歌词时钟。
+ *
+ * 注入 [audioClock]（全应用统一的连续音频时钟）时每帧直接读它：引擎按 50ms 采样并做平滑
+ * 修正，读侧拿到的是连续时间，不受播放器快照的离散刷新影响。
+ *
+ * 没有统一时钟（预览 / 截图测试）时退回「快照锚定 + 逐帧外推」：
+ *  - 快照更新**不再重启**外推循环（旧实现每次 50ms 快照都重启，既丢掉一帧，又把已经外推
+ *    出去的时间拽回快照值）；
+ *  - 只有暂停中 seek 或偏差超过 [CLOCK_RESYNC_MS] 的大跳（seek / 切歌）才重锚。
  *
  * 返回 `State<Long>` 而不是解包后的值：调用方应在绘制 / 图层阶段读取它，
  * 这样每帧只重绘、不重组。
  */
 @Composable
-internal fun rememberLyricClock(positionMs: Long, playing: Boolean): State<Long> {
+internal fun rememberLyricClock(
+    positionMs: Long,
+    playing: Boolean,
+    audioClock: AudioClock? = null,
+): State<Long> {
     val state = remember { mutableStateOf(positionMs) }
-    LaunchedEffect(positionMs, playing) {
-        state.value = positionMs
+    LaunchedEffect(audioClock, playing) {
+        state.value = audioClock?.positionMs() ?: positionMs
         if (!playing) return@LaunchedEffect
         var last = 0L
         while (true) {
             withFrameNanos { now ->
-                if (last != 0L) state.value += (now - last) / 1_000_000L
+                if (audioClock != null) {
+                    state.value = audioClock.positionMs()
+                } else if (last != 0L) {
+                    state.value += (now - last) / 1_000_000L
+                }
                 last = now
             }
         }
     }
+    // 没有统一音频时钟时（预览 / 截图测试）才用快照兜底「暂停中 seek」与「大跳」：
+    // 播放中的小幅滞后交给上面的逐帧外推。有 audioClock 时快照位置完全不用——否则每次
+    // 状态翻转（暂停→播放）或调用方把 positionMs 置零做节流，都会把时钟短暂拽回快照值。
+    LaunchedEffect(positionMs, audioClock) {
+        if (audioClock != null) return@LaunchedEffect
+        if (!playing) {
+            state.value = positionMs
+        } else if (abs(positionMs - state.value) > CLOCK_RESYNC_MS) {
+            state.value = positionMs
+        }
+    }
     return state
 }
+
+/** 快照与逐帧外推值偏差超过它才视为 seek / 切歌（与 LyricPlaybackClock 同语义）。 */
+private const val CLOCK_RESYNC_MS = 350L
 
 /**
  * 行内字符时间轴：把 `ParsedLyricWord` 的时间按字均分到每个 UTF-16 单元。

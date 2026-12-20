@@ -116,9 +116,17 @@ class LumiereLineArt(
             val end = min(path.lengths[i], limit)
             if (end <= start) continue
             if (dash == null) {
-                val a = pointAt(path, i, start)
-                val b = pointAt(path, i, end)
-                batch.line(a.x * h, a.y * h, b.x * h, b.y * h, widthPx, color.r.toFloat(), color.g.toFloat(), color.b.toFloat(), alpha.toFloat())
+                val f0 = if (path.lengths[i] - path.lengths[i - 1] > 1e-9) {
+                    (start - path.lengths[i - 1]) / (path.lengths[i] - path.lengths[i - 1])
+                } else 0.0
+                val f1 = if (path.lengths[i] - path.lengths[i - 1] > 1e-9) {
+                    (end - path.lengths[i - 1]) / (path.lengths[i] - path.lengths[i - 1])
+                } else 0.0
+                val ax = (points[i - 1].x + (points[i].x - points[i - 1].x) * f0) * h
+                val ay = (points[i - 1].y + (points[i].y - points[i - 1].y) * f0) * h
+                val bx = (points[i - 1].x + (points[i].x - points[i - 1].x) * f1) * h
+                val by = (points[i - 1].y + (points[i].y - points[i - 1].y) * f1) * h
+                batch.line(ax, ay, bx, by, widthPx, color.r.toFloat(), color.g.toFloat(), color.b.toFloat(), alpha.toFloat())
                 continue
             }
             // 虚线：按周期的整数下标取出落在本段里的每一截实线（不用浮点游标，避免卡在边界上）。
@@ -127,9 +135,14 @@ class LumiereLineArt(
                 val from = max(start, k * period)
                 val to = min(end, k * period + dash.first)
                 if (to > from) {
-                    val a = pointAt(path, i, from)
-                    val b = pointAt(path, i, to)
-                    batch.line(a.x * h, a.y * h, b.x * h, b.y * h, widthPx, color.r.toFloat(), color.g.toFloat(), color.b.toFloat(), alpha.toFloat())
+                    val seg = path.lengths[i] - path.lengths[i - 1]
+                    val f0 = if (seg > 1e-9) (from - path.lengths[i - 1]) / seg else 0.0
+                    val f1 = if (seg > 1e-9) (to - path.lengths[i - 1]) / seg else 0.0
+                    val ax = (points[i - 1].x + (points[i].x - points[i - 1].x) * f0) * h
+                    val ay = (points[i - 1].y + (points[i].y - points[i - 1].y) * f0) * h
+                    val bx = (points[i - 1].x + (points[i].x - points[i - 1].x) * f1) * h
+                    val by = (points[i - 1].y + (points[i].y - points[i - 1].y) * f1) * h
+                    batch.line(ax, ay, bx, by, widthPx, color.r.toFloat(), color.g.toFloat(), color.b.toFloat(), alpha.toFloat())
                 }
                 k += 1
             }

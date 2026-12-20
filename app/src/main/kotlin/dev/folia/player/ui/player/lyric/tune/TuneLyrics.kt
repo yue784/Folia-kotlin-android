@@ -1,5 +1,6 @@
 package dev.folia.player.ui.player.lyric.tune
 
+import dev.folia.player.ui.player.lyric.GlRenderLifecycle
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -14,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RealtimeFrame
@@ -33,6 +35,7 @@ fun TuneLyrics(
     lyrics: ParsedLyrics?,
     positionMs: Long,
     playing: Boolean,
+    audioClock: AudioClock? = null,
     visuals: MonetVisuals,
     styleSettings: LyricStyleSettings,
     intensity: AnimationIntensity,
@@ -80,7 +83,8 @@ fun TuneLyrics(
         view.setSong(TuneView.SongInput(songKey.ifEmpty { "tune" }, lyrics?.lines ?: emptyList()))
     }
 
-    LaunchedEffect(positionMs, playing) {
+    LaunchedEffect(positionMs, playing, audioClock) {
+        view.audioClock = audioClock
         view.update(positionMs, playing)
     }
 
@@ -96,13 +100,16 @@ fun TuneLyrics(
         }
     }
 
+    GlRenderLifecycle(view)
+
     DisposableEffect(view) {
-        onDispose { view.destroy() }
+        onDispose { view.release() }
     }
 
     AndroidView(
         factory = { view },
         update = { /* 所有更新走上面的 LaunchedEffect → volatile 输入 */ },
+        onRelease = { it.release() },
         modifier = modifier.fillMaxSize(),
     )
 }

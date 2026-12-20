@@ -132,6 +132,8 @@ internal fun FumeLyrics(
         }
     }
     val lastMs = remember(lines) { longArrayOf(0L) }
+    // 打印中的焦点块：已打印前缀每多一个字素才需要重新排版一次；其余帧直接命中缓存。
+    val printedLayoutCache = remember(lines, measurer) { HashMap<Int, Pair<String, TextLayoutResult>>() }
     val glowRadiusPx = with(density) { 12.dp.toPx() }
     val minSideDp = min(widthDp, heightDp)
     // 上游 `clamp(minSide*0.115, 64, 124)` 是按桌面视口（≈900 高）定的绝对值；手机上 64dp 行高
@@ -197,19 +199,28 @@ internal fun FumeLyrics(
                     )
                     val printed = resolveFumePrintedText(block.line, now)
                     if (printed.isNotEmpty()) {
-                        val printedLayout = measurer.measure(
-                            text = printed,
-                            style = block.style.copy(
-                                shadow = Shadow(color = colors.accent.copy(alpha = 0.45f), blurRadius = glowRadiusPx),
-                            ),
-                            maxLines = 8,
-                            softWrap = true,
-                            constraints = Constraints(maxWidth = bw.toInt().coerceAtLeast(1)),
-                        )
+                        // 只按基础样式测量（缓存可命中），发光阴影在绘制参数里叠加：
+                        // 旧实现把随帧变化的 accent shadow 拼进 TextStyle，每帧都要重新排版整段。
+                        val cached = printedLayoutCache[block.lineIndex]
+                        val printedLayout = if (cached != null && cached.first == printed) {
+                            cached.second
+                        } else {
+                            measurer.measure(
+                                text = printed,
+                                style = block.style,
+                                maxLines = 8,
+                                softWrap = true,
+                                constraints = Constraints(maxWidth = bw.toInt().coerceAtLeast(1)),
+                            ).also { printedLayoutCache[block.lineIndex] = printed to it }
+                        }
                         drawText(
                             textLayoutResult = printedLayout,
                             topLeft = Offset(bx, by),
                             color = colors.primary,
+                            shadow = Shadow(
+                                color = colors.accent.copy(alpha = 0.45f),
+                                blurRadius = glowRadiusPx,
+                            ),
                         )
                     }
                 } else {

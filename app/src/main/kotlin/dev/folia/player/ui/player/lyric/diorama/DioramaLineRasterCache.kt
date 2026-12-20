@@ -36,6 +36,21 @@ internal class DioramaLineRasterCache(
     private val rasters = LinkedHashMap<Int, Raster>()
     private var fontKey: String? = null
     private var epochKey: Int = -1
+    private var lastVisible: List<VisibleLineEntry>? = null
+    private var lastGlobal = -1
+    private var pending = false
+
+    /** 预取目标（当前窗口前再一行）：空闲帧提前栅格，换行时该行进入可见窗口即可直接命中。 */
+    private var lookaheadIndex = -1
+    private var lookaheadText: String = ""
+
+    fun setLookahead(index: Int, text: String) {
+        if (index == lookaheadIndex && text == lookaheadText) return
+        lookaheadIndex = index
+        lookaheadText = text
+        // 触发下一帧重新检查 wanted/缺失（不直接在此删旧，sync 统一处理）。
+        lastVisible = null
+    }
 
     /** 每帧同步缓存；返回是否有新增（渲染器据此决定是否重排）。 */
     fun sync(
@@ -48,25 +63,51 @@ internal class DioramaLineRasterCache(
             disposeAll()
             fontKey = fontKeyNow
             epochKey = linesEpoch
+            pending = true
+            lastVisible = null
         }
+        // 稳态快路径：可见窗口、读头、字体/行 epoch 都没变且上一轮已补齐 → 什么都不做。
+        if (!pending && visibleLines === lastVisible && globalIndex == lastGlobal) return false
+
         val wanted = LinkedHashSet<Int>()
         for (entry in visibleLines) {
             if (entry.line.fullText.isNotEmpty() && entry.index != globalIndex) wanted.add(entry.index)
         }
-        // 丢弃不再需要的。
-        val stale = rasters.keys.filter { it !in wanted }
-        stale.forEach { remove(it) }
+        val prefetchValid = lookaheadIndex >= 0 && lookaheadIndex != globalIndex &&
+            lookaheadText.isNotEmpty() && visibleLines.none { it.index == lookaheadIndex }
+        if (prefetchValid) wanted.add(lookaheadIndex)
 
-        // 找 missing（按 wanted 插入序）。
-        val missing = wanted.filter { !rasters.containsKey(it) }
-        if (missing.isEmpty()) return false
+        // 丢弃不再需要的（原地删，避免每帧建 stale/filter 列表）。
+        val it = rasters.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (e.key !in wanted) {
+                DioramaGl.deleteTexture(e.value.textureId)
+                it.remove()
+            }
+        }
 
         var built = 0
-        for (index in missing) {
-            if (built >= DioramaConst.NEIGHBOR_RASTER_BUDGET) break
-            val entry = visibleLines.firstOrNull { it.index == index } ?: continue
-            val bmp = rasterizer.rasterLine(entry.line.fullText)
+        var stillMissing = false
+        for (index in wanted) {
+            if (rasters.containsKey(index)) continue
+            if (built >= DioramaConst.NEIGHBOR_RASTER_BUDGET) {
+                stillMissing = true
+                break
+            }
+            val text = if (index == lookaheadIndex && visibleLines.none { it.index == index }) {
+                lookaheadText
+            } else {
+                var found: String? = null
+                for (entry in visibleLines) {
+                    if (entry.index == index) { found = entry.line.fullText; break }
+                }
+                found
+            } ?: continue
+            if (text.isEmpty()) continue
+            val bmp = rasterizer.rasterLine(text)
             val textureId = DioramaGl.uploadTextBitmap(bmp.bitmap, maxAnisotropy)
+            bmp.bitmap.recycle()
             rasters[index] = Raster(
                 textureId = textureId,
                 advancePx = bmp.advancePx,
@@ -76,6 +117,9 @@ internal class DioramaLineRasterCache(
             )
             built += 1
         }
+        pending = stillMissing
+        lastVisible = visibleLines
+        lastGlobal = globalIndex
         return built > 0
     }
 
@@ -86,6 +130,7 @@ internal class DioramaLineRasterCache(
         if (entry.line.fullText.isEmpty()) return
         val bmp = rasterizer.rasterLine(entry.line.fullText)
         val textureId = DioramaGl.uploadTextBitmap(bmp.bitmap, maxAnisotropy)
+        bmp.bitmap.recycle()
         rasters[index] = Raster(
             textureId = textureId,
             advancePx = bmp.advancePx,
@@ -97,13 +142,10 @@ internal class DioramaLineRasterCache(
 
     fun get(index: Int): Raster? = rasters[index]
 
-    private fun remove(index: Int) {
-        val r = rasters.remove(index) ?: return
-        DioramaGl.deleteTexture(r.textureId)
-    }
-
     fun disposeAll() {
         rasters.values.forEach { DioramaGl.deleteTexture(it.textureId) }
         rasters.clear()
+        pending = false
+        lastVisible = null
     }
 }

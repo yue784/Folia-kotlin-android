@@ -59,15 +59,40 @@ internal class DioramaTextRasterizer(val typeface: Typeface, val fontWeight: Int
         color = Color.WHITE
     }
 
+    /** 辉光绘制复用一支 Paint（逐字新建 Paint + Xfermode 是换行时的主要分配来源之一）。 */
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = this@DioramaTextRasterizer.typeface
+        textSize = DioramaTextRasterConst.RASTER_FONT_PX.toFloat()
+        isSubpixelText = true
+        letterSpacing = 0f
+        textAlign = Paint.Align.LEFT
+        style = Paint.Style.FILL
+        color = Color.WHITE
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
+    }
+
+    /** 复用 Canvas（每次绘制前 setBitmap、画完 detach，避免持有已回收位图）。 */
+    private val baseCanvas = Canvas()
+    private val glowCanvas = Canvas()
+
+    /** 中央基线偏移 `(ascent + descent) / 2`：按字号缓存，避免每次 `paint.fontMetrics` 分配对象。 */
+    private var metricsFontPx = -1f
+    private var metricsMiddleOffset = 0f
+
+    private fun middleOffset(fontPx: Float): Float {
+        if (metricsFontPx != fontPx) {
+            measurePaint.textSize = fontPx
+            val fm = measurePaint.fontMetrics
+            metricsMiddleOffset = (fm.ascent + fm.descent) / 2f
+            metricsFontPx = fontPx
+        }
+        return metricsMiddleOffset
+    }
+
     fun measure(text: String, fontPx: Float = DioramaTextRasterConst.RASTER_FONT_PX.toFloat()): Double {
         if (text.isEmpty()) return 0.0
         if (measurePaint.textSize != fontPx) measurePaint.textSize = fontPx
         return measurePaint.measureText(text).toDouble()
-    }
-
-    private fun baselineFor(paint: Paint, centerY: Float): Float {
-        val fm = paint.fontMetrics
-        return centerY - (fm.ascent + fm.descent) / 2f
     }
 
     private fun setPaintSize(paint: Paint, fontPx: Float) {
@@ -89,15 +114,14 @@ internal class DioramaTextRasterizer(val typeface: Typeface, val fontWeight: Int
         drawPaint.color = Color.WHITE
         drawPaint.clearShadowLayer()
         drawPaint.xfermode = null
-        val baseline = baselineFor(drawPaint, centerY)
+        val baseline = centerY - middleOffset(em)
 
         val baseBitmap = Bitmap.createBitmap(canvasWidthPx, canvasHeightPx, Bitmap.Config.ARGB_8888)
-        Canvas(baseBitmap).apply {
-            drawText(text, drawX, baseline, drawPaint)
-        }
+        baseCanvas.setBitmap(baseBitmap)
+        baseCanvas.drawText(text, drawX, baseline, drawPaint)
 
         val glowBitmap = Bitmap.createBitmap(canvasWidthPx, canvasHeightPx, Bitmap.Config.ARGB_8888)
-        val glowCanvas = Canvas(glowBitmap)
+        glowCanvas.setBitmap(glowBitmap)
         drawGlowGlyph(glowCanvas, text, drawX, baseline, em * DioramaTextRasterConst.GLOW_BLUR_EM.toFloat())
 
         return UnitBitmap(
@@ -115,16 +139,8 @@ internal class DioramaTextRasterizer(val typeface: Typeface, val fontWeight: Int
      */
     private fun drawGlowGlyph(canvas: Canvas, text: String, x: Float, baseline: Float, blur: Float) {
         val offscreen = 10000f
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = this@DioramaTextRasterizer.typeface
-            textSize = DioramaTextRasterConst.RASTER_FONT_PX.toFloat()
-            isSubpixelText = true
-            letterSpacing = 0f
-            textAlign = Paint.Align.LEFT
-            style = Paint.Style.FILL
-            color = Color.WHITE
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
-        }
+        val paint = glowPaint
+        paint.color = Color.WHITE
         fun haloPass(passBlur: Float, alpha: Float) {
             paint.setShadowLayer(
                 passBlur,
@@ -160,10 +176,11 @@ internal class DioramaTextRasterizer(val typeface: Typeface, val fontWeight: Int
         drawPaint.clearShadowLayer()
         drawPaint.xfermode = null
         val centerY = canvasHeightPx / 2f
-        val baseline = baselineFor(drawPaint, centerY)
+        val baseline = centerY - middleOffset(fontPx.toFloat())
 
         val bitmap = Bitmap.createBitmap(canvasWidthPx, canvasHeightPx, Bitmap.Config.ARGB_8888)
-        Canvas(bitmap).drawText(text, pad.toFloat(), baseline, drawPaint)
+        baseCanvas.setBitmap(bitmap)
+        baseCanvas.drawText(text, pad.toFloat(), baseline, drawPaint)
         return LineBitmap(
             bitmap = bitmap,
             advancePx = advancePx,

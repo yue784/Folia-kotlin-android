@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -137,7 +138,33 @@ fun PlayerScreen(
     /** HUD 投影：横屏 + 最亮 + 镜像的唯一状态源（Activity 作用域，与 MainActivity 共用）。 */
     hudViewModel: HudProjectionViewModel = hiltViewModel(),
 ) {
-    val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+    // 播放快照里的 positionMs 每 50ms 变一次（交叉淡化时 16ms）。整页直接读取整个快照会让
+    // PlayerScreen（含歌词层、面板、控件）每秒重组 20–60 次，帧预算被整棵子树吃掉。
+    // 这里把快照只读成「结构字段」：进度清零后的副本在结构不变时与原值相等，derivedStateOf
+    // 不会通知重组；进度另外以 State 交给进度条/歌词层，只在各自作用域读取。
+    val snapshotState = viewModel.snapshot.collectAsStateWithLifecycle()
+    val snapshot by remember {
+        derivedStateOf {
+            val live = snapshotState.value
+            if (live.positionMs == 0L && live.bufferedPositionMs == 0L) {
+                live
+            } else {
+                live.copy(positionMs = 0L, bufferedPositionMs = 0L)
+            }
+        }
+    }
+    // 进度条 / 胶囊需要连续位置：只创建 State 对象，不在播放页组合阶段读值。
+    val playerPositionState = remember {
+        derivedStateOf { snapshotState.value.positionMs }
+    }
+    // 歌词层的快照兜底位置：有统一音频时钟时播放中位置由它驱动，不需要 20Hz 重组歌词层；
+    // 只在暂停（含暂停中拖动进度）时跟随快照位置，避免播放中每次快照都触发歌词层重组。
+    val lyricFallbackPosition by remember {
+        derivedStateOf {
+            val live = snapshotState.value
+            if (live.status == PlaybackStatus.PLAYING) 0L else live.positionMs
+        }
+    }
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val volume by viewModel.volume.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
@@ -445,8 +472,9 @@ fun PlayerScreen(
                 // 歌词层：按设置分发到莫奈 / 流光 / 静止 / 倾诉，叠加在背景之上、控件之下。
                 LyricStage(
                     lyrics = monetLyricsReady?.lyrics,
-                    positionMs = snapshot.positionMs,
+                    positionMs = lyricFallbackPosition,
                     playing = snapshot.status == PlaybackStatus.PLAYING,
+                    audioClock = viewModel.lyricClock,
                     style = lyricStyle,
                     visuals = monetVisuals,
                     styleSettings = lyricStyleSettings,
@@ -701,6 +729,7 @@ fun PlayerScreen(
                 form = form,
                 track = track,
                 snapshot = snapshot,
+                positionState = playerPositionState,
                 loadCover = viewModel::loadCover,
                 onTapForm = {
                     formName = if (form == CapsuleForm.REST) {
