@@ -43,11 +43,16 @@ class NebbiaHandwritingTest {
         val first = p.laid.first().chars.firstOrNull { it.glyph != null }!!
         val params = NebbiaSceneParams()
 
+        // 这个测试只锁「手写过程」：笔画段数必须在书写窗口内逐笔增加、写完后不再增加。
+        // 写完后的水珠（drips）会在 write 完成后继续淌出擦痕水痕，段数随时间增长是产品预期效果，
+        // 不属于「笔画是否写完」，会污染这里的段数采样。故用去掉 drips 的副本，只度量笔画本身。
+        val strokeOnly = first.copy(drips = emptyList())
+
         // 直接按精确 t 采样这个字：段数必须随 t 单调增加。
         fun segsAt(t: Double): Int {
             val seg = NebbiaSegments()
             val ink = InkContext(seg, NebbiaGlassMotion(), params.strokeWidth, params.writeSpeed, 0.5)
-            drawNebbiaChar(ink, first, t, 1.0, 1.0)
+            drawNebbiaChar(ink, strokeOnly, t, 1.0, 1.0)
             return seg.count
         }
 
