@@ -9,7 +9,7 @@ enum class LibraryCollectionSource { ONLINE, LOCAL, NAVIDROME, CLOUD }
  * 集合描述符 —— 集合导航栈的载荷（契约 04 §1）。
  *
  * 对应 sonnet `GridViewCollectionDescriptor`（`collection.contract.ts:14-118`）的四路联合：
- * 在线 / 本地 / Navidrome / 云（AI 主题）。
+ * 在线 / 本地 / Navidrome / 云。
  *
  * ## 与首页卡的区别（重要）
  * 本类型**不是**首页卡 `dev.folia.player.state.home.HomeCard`——后者是「首页一张卡」的视图模型，
@@ -116,7 +116,7 @@ sealed interface LibraryCollectionDescriptor {
     }
 
     /**
-     * 云集合（`source:'cloud'`，AI 主题，type 固定 `playlist`）。
+     * 云集合（`source:'cloud'`，type 固定 `playlist`）。
      */
     data class Cloud(
         override val id: String,

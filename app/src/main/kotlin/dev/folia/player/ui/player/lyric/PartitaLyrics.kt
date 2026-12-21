@@ -181,6 +181,8 @@ private class PartitaRender(
     val columnHeight: Float = 0f,
     val top: Float = 0f,
     val wordModels: List<List<ClassicWordModel>> = emptyList(),
+    /** 每个块的每个词在整行原文里的字符区间（用于关键词区间匹配）。 */
+    val wordSpans: List<List<IntRange?>> = emptyList(),
 )
 
 private class PartitaLineModelCache {
@@ -341,6 +343,13 @@ private fun buildPartitaRender(
             buildClassicWordModel(partitaWord.text, partitaWord.word, style, measurer, density)
         }
     }
+    // 把按块顺序排列的显示词对回整行原文的字符区间；块内的词顺序与行内顺序一致。
+    val flatTexts = render.layout.chunks.flatMap { chunk -> chunk.words.map { it.text } }
+    val flatSpans = WordColoring.locateSequential(line.text, flatTexts)
+    var spanCursor = 0
+    val wordSpans = render.layout.chunks.map { chunk ->
+        chunk.words.map { flatSpans.getOrNull(spanCursor++) }
+    }
     return PartitaRender(
         layout = render.layout,
         chunkWidths = render.chunkWidths,
@@ -351,6 +360,7 @@ private fun buildPartitaRender(
         columnHeight = columnHeight,
         top = top,
         wordModels = wordModels,
+        wordSpans = wordSpans,
     )
 }
 
@@ -431,6 +441,11 @@ private fun PartitaLine(
         label = "partitaFloatScale",
     )
 
+    val keywordEnabled = visuals.keywordColoringEnabled
+    val keywordRanges = remember(line.text, wordColors, keywordEnabled) {
+        if (keywordEnabled && wordColors.isNotEmpty()) WordColoring.buildRanges(line.text, wordColors) else emptyList()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -444,6 +459,18 @@ private fun PartitaLine(
         var cursor = top
         render.layout.chunks.forEachIndexed { index, chunk ->
             val blockHeight = render.fontSp * chunk.scale
+            // 关键词按「整行区间 × 每个词的字符区间」相交，避免分词比关键词粗时整词漏色。
+            val matchedWordColors = chunk.words.mapIndexed { wi, partitaWord ->
+                val span = render.wordSpans.getOrNull(index)?.getOrNull(wi)
+                val hit = if (keywordEnabled) span?.let { WordColoring.colorOfSpan(keywordRanges, it) } else null
+                hit?.let { Color(it) }
+                    ?: if (keywordEnabled) {
+                        // 区间未命中时退回旧的按词包含匹配，保持与其它样式的兼容语义。
+                        resolveLyricWordColor(partitaWord.text, wordColors, true)
+                    } else {
+                        null
+                    }
+            }
             PartitaChunkView(
                 chunk = chunk,
                 chunkTop = cursor,
@@ -456,7 +483,8 @@ private fun PartitaLine(
                 baseColor = colors.primary,
                 accentColor = colors.accent,
                 wordColors = wordColors,
-                keywordColoring = visuals.keywordColoringEnabled,
+                keywordColoring = keywordEnabled,
+                matchedWordColors = matchedWordColors,
                 intensity = intensity,
                 showGuideLines = settings.partitaGuideLines,
                 poseScale = render.poseScale,
@@ -494,6 +522,8 @@ private fun PartitaChunkView(
     accentColor: Color,
     wordColors: List<WordColor>,
     keywordColoring: Boolean,
+    /** 与 `chunk.words` 一一对应；已按整行关键词区间算好（null = 未命中）。 */
+    matchedWordColors: List<Color?>,
     intensity: AnimationIntensity,
     showGuideLines: Boolean,
     poseScale: Float,
@@ -554,11 +584,7 @@ private fun PartitaChunkView(
         ) {
             chunk.words.forEachIndexed { wi, partitaWord ->
                 val wordModel = wordModels.getOrNull(wi) ?: return@forEachIndexed
-                val matchedWordColor = resolveLyricWordColor(
-                    partitaWord.text,
-                    wordColors,
-                    keywordColoring,
-                )
+                val matchedWordColor = matchedWordColors.getOrNull(wi)
                 ClassicWord(
                     word = partitaWord.word,
                     clock = clock,

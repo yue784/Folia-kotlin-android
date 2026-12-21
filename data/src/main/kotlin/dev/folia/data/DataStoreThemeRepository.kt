@@ -22,7 +22,7 @@ private val Context.themeDataStore: DataStore<Preferences> by preferencesDataSto
 /**
  * 主题偏好存储：独立 DataStore，不与调音方案库混在一起。
  *
- * 同时持久化：明暗模式（默认跟随系统）、自定义双主题、最近一次 AI/封面生成双主题、
+ * 同时持久化：明暗模式（默认跟随系统）、自定义双主题、最近一次封面生成双主题、
  * 当前生效的主题来源。主题内容按 JSON 字符串存（[DualThemeCodec]），读回时再清洗一遍，
  * 损坏的值回退 null 而不是让整页崩掉。
  */
@@ -30,7 +30,9 @@ class DataStoreThemeRepository(private val context: Context) : ThemeRepository {
     private object Keys {
         val MODE = stringPreferencesKey("theme_mode")
         val CUSTOM_THEME = stringPreferencesKey("custom_dual_theme")
-        val AI_THEME = stringPreferencesKey("ai_dual_theme")
+        val GENERATED_THEME = stringPreferencesKey("generated_dual_theme")
+        /** 旧版本键：AI 服务移除后把已保存的生成主题迁移到新键。 */
+        val LEGACY_AI_THEME = stringPreferencesKey("ai_dual_theme")
         val ACTIVE_SOURCE = stringPreferencesKey("active_theme_source")
 
         /** 按歌曲保存的双主题：JSON 对象，键是稳定歌曲 key，值是 DualThemeCodec 文本。 */
@@ -56,20 +58,21 @@ class DataStoreThemeRepository(private val context: Context) : ThemeRepository {
         }
     }
 
-    override val aiTheme: Flow<DualTheme?> = context.themeDataStore.data.map { prefs ->
-        decode(prefs[Keys.AI_THEME])
+    override val generatedTheme: Flow<DualTheme?> = context.themeDataStore.data.map { prefs ->
+        decode(prefs[Keys.GENERATED_THEME] ?: prefs[Keys.LEGACY_AI_THEME])
     }
 
-    override suspend fun setAiTheme(theme: DualTheme?) {
+    override suspend fun setGeneratedTheme(theme: DualTheme?) {
         context.themeDataStore.edit { prefs ->
-            if (theme == null) prefs.remove(Keys.AI_THEME)
-            else prefs[Keys.AI_THEME] = DualThemeCodec.encode(ThemeSanitizer.sanitizeDualTheme(theme))
+            prefs.remove(Keys.LEGACY_AI_THEME)
+            if (theme == null) prefs.remove(Keys.GENERATED_THEME)
+            else prefs[Keys.GENERATED_THEME] = DualThemeCodec.encode(ThemeSanitizer.sanitizeDualTheme(theme))
         }
     }
 
     override val activeSource: Flow<ThemeSource> = context.themeDataStore.data.map { prefs ->
         when (prefs[Keys.ACTIVE_SOURCE]) {
-            ThemeSource.AI.name -> ThemeSource.AI
+            ThemeSource.SONG.name, "AI" -> ThemeSource.SONG
             ThemeSource.CUSTOM.name -> ThemeSource.CUSTOM
             else -> ThemeSource.DEFAULT
         }

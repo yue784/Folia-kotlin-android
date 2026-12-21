@@ -142,7 +142,7 @@ private fun PanelMetaRow(label: String, value: String) {
  * 音量 → 睡眠定时 → 主题来源 → 主题名与亮暗 → HUD 投影 → 循环 → 队列 → 透明背景 → 调音台。
  *
  * 只装配不持状态：每个控件都是「值 + 回调」，写设置与真实生效由调用方负责。
- * sonnet 里附带的「生成 AI 主题 / 匹配 MV / 云端同步」需要在线服务，本端按范围不画假按钮。
+ * sonnet 里附带的「生成主题 / 匹配 MV / 云端同步」本端没有对应入口，不画假按钮。
  */
 @Composable
 fun PanelControlsTab(
@@ -160,12 +160,12 @@ fun PanelControlsTab(
     sleepDeadline: Long? = null,
     onStartSleep: (Int) -> Unit = {},
     onCancelSleep: () -> Unit = {},
-    /** 主题来源（sonnet `ThemeSourceRow`）：默认 / AI / 自定义，AI 与无自定义主题时置灰占位。 */
+    /** 主题来源：默认 / 歌曲 / 自定义，缺少对应主题时置灰占位。 */
     themeSource: ThemeSource = ThemeSource.DEFAULT,
     hasCustomTheme: Boolean = false,
     onSelectThemeSource: (ThemeSource) -> Unit = {},
     onOpenThemeEditor: () -> Unit = {},
-    /** 主题名与亮暗（sonnet `ThemeNameRow`，AI/MV 两键因无在线服务不画）。 */
+    /** 主题名与亮暗。 */
     themeName: String = "",
     isDaylight: Boolean = false,
     onSelectDaylight: (Boolean) -> Unit = {},
@@ -241,7 +241,7 @@ fun PanelControlsTab(
                     when (source) {
                         ThemeSource.DEFAULT -> true
                         ThemeSource.CUSTOM -> hasCustomTheme
-                        ThemeSource.AI -> false
+                        ThemeSource.SONG -> false
                     }
                 },
                 leading = { source ->
@@ -249,7 +249,7 @@ fun PanelControlsTab(
                         color = when (source) {
                             ThemeSource.DEFAULT -> colors.background
                             ThemeSource.CUSTOM -> if (hasCustomTheme) colors.accent else null
-                            ThemeSource.AI -> null
+                            ThemeSource.SONG -> null
                         },
                     )
                 },
@@ -376,13 +376,13 @@ fun PanelControlsTab(
     }
 }
 
-/** 主题来源三档（顺序与 sonnet `ThemeSourceRow` 一致：默认 / AI / 自定义）。 */
-private val THEME_SOURCES = listOf(ThemeSource.DEFAULT, ThemeSource.AI, ThemeSource.CUSTOM)
+/** 主题来源三档（默认 / 歌曲 / 自定义）。 */
+private val THEME_SOURCES = listOf(ThemeSource.DEFAULT, ThemeSource.SONG, ThemeSource.CUSTOM)
 
 private val ThemeSource.label: String
     get() = when (this) {
         ThemeSource.DEFAULT -> "默认"
-        ThemeSource.AI -> "AI"
+        ThemeSource.SONG -> "歌曲"
         ThemeSource.CUSTOM -> "自定义"
     }
 
@@ -812,38 +812,6 @@ fun PanelNaviTab(
             fontSize = FoliaType.tag,
             lineHeight = FoliaType.tagLineHeight,
         )
-    }
-}
-
-/**
- * 占位页签：在线歌词 / AI 导演。
- *
- * 契约 20 号 §4.3 允许「能力不在本期则降级为占位并登记接口缺口」，
- * 所以这里如实说明缺哪条接口，不假装实现。
- */
-@Composable
-fun PanelPlaceholderTab(
-    title: String,
-    gap: String,
-    modifier: Modifier = Modifier,
-) {
-    val colors = FoliaTheme.colors
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(140.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(text = title, color = colors.textSecondary, fontSize = FoliaType.row)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = gap,
-                color = colors.textTertiary,
-                fontSize = FoliaType.tag,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-        }
     }
 }
 

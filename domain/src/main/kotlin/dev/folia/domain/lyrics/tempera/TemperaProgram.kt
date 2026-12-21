@@ -110,6 +110,8 @@ object TemperaProgramCompiler {
                     endTime = word.endMs / 1000.0,
                 )
             },
+            wordSegments = line.wordSegments,
+            autoWordSegments = line.autoWordSegments,
         )
 
     /** 从解析结果直接编译；[lines] 保留调用方顺序，`sourceIndex` 即列表下标。 */
@@ -312,12 +314,13 @@ object TemperaProgramCompiler {
     private data class WordPiece(val segment: String, val index: Int, val isWordLike: Boolean)
 
     /**
-     * `segmentLyricWords`：统一走 icu-folia（[dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords]），
-     * 中文 jieba、日文 BudouX；引擎未就绪时退回系统 ICU，再不行退回启发式。
+     * `segmentLyricWords`：走公共 [dev.folia.domain.lyrics.LyricWordSegmentation.segmentLyricWords]
+     * （保存分词 → icu-folia 预切 → icu-folia/ICU/启发式），中文 jieba、日文 BudouX。
      */
-    private fun segmentLyricWords(text: String): List<WordPiece> {
-        if (text.isEmpty()) return emptyList()
-        return dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords(text)
+    private fun segmentLyricWords(line: TemperaSourceLine): List<WordPiece> {
+        if (line.fullText.isEmpty()) return emptyList()
+        return dev.folia.domain.lyrics.LyricWordSegmentation
+            .segmentLyricWords(line.fullText, line.wordSegments, line.autoWordSegments)
             .map { WordPiece(it.text, it.index, it.isWordLike) }
     }
 
@@ -337,7 +340,7 @@ object TemperaProgramCompiler {
             cursor = range.second
             range
         }
-        val parts = segmentLyricWords(line.fullText)
+        val parts = segmentLyricWords(line)
         val segments = parts.mapIndexed { index, part ->
             val startOffset = part.index
             val endOffset = parts.getOrNull(index + 1)?.index ?: line.fullText.length

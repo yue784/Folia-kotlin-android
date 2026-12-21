@@ -10,7 +10,7 @@ data class ThemeSongText(
 )
 
 /**
- * 主题生成（AI / 封面之外的歌词提示）读取歌曲文本的契约。
+ * 主题乐园预览读取当前歌曲歌词文本的契约（主题按歌曲生成只用封面取色，不再生成 AI 提示词）。
  * 实现负责复用本地 sidecar 歌词与在线歌词，不把歌词加载逻辑耦合进主题控制器。
  */
 interface ThemeSongTextSource {

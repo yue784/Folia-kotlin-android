@@ -17,16 +17,16 @@ interface ThemeRepository {
     val customTheme: Flow<DualTheme?>
     suspend fun setCustomTheme(theme: DualTheme?)
 
-    /** 最近一次 AI / 封面生成的双主题（主题乐园「AI 目标」保存与自动主题应用）。 */
-    val aiTheme: Flow<DualTheme?>
-    suspend fun setAiTheme(theme: DualTheme?)
+    /** 最近一次按歌曲生成的双主题（封面取色；主题乐园「歌曲主题」目标保存与自动主题应用）。 */
+    val generatedTheme: Flow<DualTheme?>
+    suspend fun setGeneratedTheme(theme: DualTheme?)
 
-    /** 当前生效的主题来源：默认内置 / AI / 自定义。 */
+    /** 当前生效的主题来源：默认内置 / 歌曲生成 / 自定义。 */
     val activeSource: Flow<ThemeSource>
     suspend fun setActiveSource(source: ThemeSource)
 
     /**
-     * 按歌曲持久化的主题（上游 `dual_theme_<songKey>`）：AI 生成、主题乐园保存与封面回退
+     * 按歌曲持久化的主题（上游 `dual_theme_<songKey>`）：封面生成、主题乐园保存与封面回退
      * 都会写一份；切歌时「按歌曲自动切换主题」据此恢复，重启后仍然有效。
      * 键用 [dev.folia.domain.model.Track.stableId]，不要用会随媒体库重建重排的 `Track.id`。
      */

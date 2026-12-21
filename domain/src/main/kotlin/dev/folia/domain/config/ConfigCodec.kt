@@ -1,6 +1,5 @@
 package dev.folia.domain.config
 
-import dev.folia.domain.ai.AiSettingsKeys
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Base64
@@ -21,11 +20,10 @@ object ConfigCodec {
     const val PREFIX = "FOLIA-CFG-1:"
 
     /**
-     * 配置码只搬可视化/功能设置，凭据永远不进码：AI 密钥与它绑定的站点一旦被编进可复制的码，
-     * 发给别人/贴进聊天窗口就等于公开密钥（导入的 diff 还会把它明文列出来）。上游同样把
-     * AI 密钥放在主进程的凭据存储里，不随任何设置包导出。
+     * 配置码只搬可视化/功能设置。旧版本可能仍在设置里残留 AI 服务密钥/地址；这些键永远
+     * 不编进可复制的码，避免旧密钥被导出。
      */
-    fun isSecretKey(key: String): Boolean = AiSettingsKeys.isSecretKey(key)
+    fun isSecretKey(key: String): Boolean = key.startsWith("ai_") || key == "use_system_proxy_for_ai"
 
     /** 一条差异：某个键从 [current] 变成 [incoming]（null 表示该侧没有这个键）。 */
     data class Diff(

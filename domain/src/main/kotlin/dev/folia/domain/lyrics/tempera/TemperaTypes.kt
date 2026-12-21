@@ -353,6 +353,10 @@ data class TemperaSourceLine(
     val blockIndex: Int?,
     /** 解析层的逐词时间（行文本偏移需自洽），可为空。 */
     val words: List<TemperaSourceWord>,
+    /** 用户保存的手动分词（上游 `Line.wordSegments`）；null 时走预切/自动。 */
+    val wordSegments: List<String>? = null,
+    /** icu-folia 预切分词（上游 `Line.autoWordSegments`）。 */
+    val autoWordSegments: List<String>? = null,
 )
 
 data class TemperaSourceWord(

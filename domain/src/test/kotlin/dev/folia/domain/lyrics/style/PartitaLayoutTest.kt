@@ -6,6 +6,7 @@ import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.WordColor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -293,5 +294,104 @@ class PartitaLayoutTest {
         assertEquals(2, ranges.size)
         assertEquals(0, ranges[0].startOffset)
         assertEquals(5, ranges[1].startOffset)
+    }
+
+    // ---- 保存分词驱动的语义排版 ----
+
+    private fun charLine(text: String, wordSegments: List<String>? = null, autoWordSegments: List<String>? = null) =
+        ParsedLyricLine(
+            startMs = 1_000,
+            endMs = 9_000,
+            text = text,
+            words = text.mapIndexed { i, c -> ParsedLyricWord(c.toString(), i * 100L, i * 100L + 99L) },
+            wordSegments = wordSegments,
+            autoWordSegments = autoWordSegments,
+        )
+
+    @Test
+    fun `saved cjk segmentation splits layout units at saved boundaries`() {
+        val l = charLine("星光落在海面", wordSegments = listOf("星光", "落在", "海面"))
+        val units = SemanticLayout.buildPostLyricLayoutUnits(l, semantic = true, sticky = true)
+        assertEquals(listOf("星光", "落在", "海面"), units.map { it.text })
+        assertEquals(l.text, units.joinToString("") { it.text })
+        // 语义单元内仍保留原始逐字词，逐字时间不被切掉。
+        assertEquals(2, units[0].words.size)
+    }
+
+    @Test
+    fun `saved latin segmentation is honoured even without cjk`() {
+        val l = line("hello world", "hello" to 0L..300L, " " to 300L..320L, "world" to 320L..700L)
+            .copy(wordSegments = listOf("hello ", "world"))
+        val units = SemanticLayout.buildPostLyricLayoutUnits(l, semantic = true, sticky = true)
+        // 拉丁行通常回落到逐词（上游语义合词只对 CJK）；保存过整行分词后按保存边界成单元。
+        assertEquals(listOf("hello ", "world"), units.map { it.text })
+        assertTrue(units.none { it.isSemantic })
+    }
+
+    @Test
+    fun `stale saved segmentation falls back without breaking text`() {
+        val l = charLine("星光落在海面", wordSegments = listOf("星", "光"))
+        val units = SemanticLayout.buildPostLyricLayoutUnits(l, semantic = true, sticky = true)
+        assertEquals(l.text, units.joinToString("") { it.text })
+        assertTrue(units.isNotEmpty())
+    }
+
+    @Test
+    fun `autoWordSegments drives semantic units when no saved split`() {
+        val l = charLine("星光落在海面", autoWordSegments = listOf("星光", "落在", "海面"))
+        val units = SemanticLayout.buildPostLyricLayoutUnits(l, semantic = true, sticky = true)
+        assertEquals(listOf("星光", "落在", "海面"), units.map { it.text })
+    }
+
+    // ---- 关键词区间 × 词区间 ----
+
+    @Test
+    fun `keyword shorter than token still matches by character span`() {
+        val colors = listOf(WordColor("光", 0xFFFF0000))
+        val ranges = WordColoring.buildRanges("星光落在海面", colors)
+        val spans = WordColoring.locateSequential("星光落在海面", listOf("星光", "落在", "海面"))
+        assertEquals(listOf(0..1, 2..3, 4..5), spans)
+        // 关键词「光」落在 token「星光」内部：整 token 命中（而不是要求关键词包含整个 token）。
+        assertEquals(0xFFFF0000, WordColoring.colorOfSpan(ranges, spans[0]))
+        assertNull(WordColoring.colorOfSpan(ranges, spans[1]))
+        assertNull(WordColoring.colorOfSpan(ranges, spans[2]))
+    }
+
+    @Test
+    fun `english keyword keeps whole word matching in span mode`() {
+        val night = listOf(WordColor("night", 0xFFFF0000))
+        val ranges = WordColoring.buildRanges("the night", night)
+        val spans = WordColoring.locateSequential("the night", listOf("the", "night"))
+        assertNull(WordColoring.colorOfSpan(ranges, spans[0]))
+        assertEquals(0xFFFF0000, WordColoring.colorOfSpan(ranges, spans[1]))
+        // 真正的子串不算命中：`he` 不应配到 `the` 里。
+        val he = listOf(WordColor("he", 0xFFFF0000))
+        assertNull(WordColoring.colorOfSpan(WordColoring.buildRanges("the night", he), spans[0]))
+    }
+
+    @Test
+    fun `token span map matches overlapping ranges and keeps key order`() {
+        val colors = listOf(WordColor("灯火", 0xFF112233), WordColor("海", 0xFF445566))
+        val ranges = WordColoring.buildRanges("灯火阑珊海面", colors)
+        val tokens = listOf(
+            WordColoring.TokenSpan("a", 0, 2), // 灯火
+            WordColoring.TokenSpan("b", 2, 4), // 阑珊
+            WordColoring.TokenSpan("c", 4, 6), // 海面
+            WordColoring.TokenSpan("d", 0, 1, timed = false),
+        )
+        val map = WordColoring.resolveTokenColorMap(tokens, ranges)
+        assertEquals(0xFF112233, map["a"])
+        assertNull(map["b"])
+        assertEquals(0xFF445566, map["c"])
+        assertNull(map["d"])
+    }
+
+    @Test
+    fun `located spans ignore missing tokens and keep cursor moving`() {
+        val spans = WordColoring.locateSequential("星光落在海面", listOf("星光", "不存在", "海面"))
+        assertNotNull(spans[0])
+        assertNull(spans[1])
+        assertNotNull(spans[2])
+        assertEquals(4..5, spans[2])
     }
 }

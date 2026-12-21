@@ -49,7 +49,7 @@ fun <T> FoliaSegmented(
     fill: Boolean = true,
     /** 每个选项前置的内容（图标 / 色点）；传了就画在文字左边。 */
     leading: (@Composable (T) -> Unit)? = null,
-    /** 单个选项是否可用（主题来源里「AI / 自定义」没就绪时置灰占位，不整格消失）。 */
+    /** 单个选项是否可用（主题来源里「歌曲 / 自定义」没就绪时置灰占位，不整格消失）。 */
     optionEnabled: (T) -> Boolean = { true },
     /** 只画 [leading] 不画文字（Sonnet `iconOnly`，亮暗切换那两个太阳/月亮）。 */
     iconOnly: Boolean = false,

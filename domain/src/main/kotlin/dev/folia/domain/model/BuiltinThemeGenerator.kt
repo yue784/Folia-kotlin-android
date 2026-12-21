@@ -5,7 +5,7 @@ import kotlin.math.max
 import kotlin.random.Random
 
 /**
- * 封面取色 / 无 AI 密钥时的双主题生成（逐项移植上游
+ * 封面取色主题生成（逐项移植上游
  * `src/utils/builtinTheme/generateBuiltinDualTheme.ts` + `coverPaletteAnalysis.ts` +
  * `themeColorRanges.ts`）。
  *
@@ -441,7 +441,6 @@ object BuiltinThemeGenerator {
             fontStyle = FontStyle.SANS,
             animationIntensity = AnimationIntensity.NORMAL,
             wordColors = emptyList(),
-            emphasisWords = emptyList(),
             lyricsIcons = emptyList(),
             provider = "Built-in",
         )

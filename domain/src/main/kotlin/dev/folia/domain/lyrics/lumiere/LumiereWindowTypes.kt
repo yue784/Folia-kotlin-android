@@ -1,5 +1,6 @@
 package dev.folia.domain.lyrics.lumiere
 
+import dev.folia.domain.lyrics.LyricWordSegmentation
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -614,37 +615,37 @@ fun lumiereWordJags(words: List<LumiereWord>, scales: List<Double>, rng: () -> D
 }
 
 /**
- * 把一行切成词（字素区间）。词表按序在字素序列里匹配，找不到就顺延；没有词表时整行一个词。
+ * 把一行切成词（字素区间）。走公共 [LyricWordSegmentation.segmentLyricWords]
+ * （保存分词 → icu-folia 预切 → 自动分词）：用户保存的精细分词、以及 icu-folia 的中文词粒度
+ * 都会改变词形/字号层级。时间仍由 `lumiereBuildWords` 之外的逐词时间轴单独映射。
  */
 fun lumiereBuildWords(line: dev.folia.domain.lyrics.hanabi.HanabiLine, graphemes: List<String>): List<LumiereWord> {
-    if (line.words.isEmpty()) {
+    if (graphemes.isEmpty()) return emptyList()
+    val segments = LyricWordSegmentation.segmentLyricWords(line.text, line.wordSegments, line.autoWordSegments)
+    if (segments.isEmpty()) {
         return listOf(LumiereWord(line.text, 0, graphemes.size, blank = false))
     }
-    val words = ArrayList<LumiereWord>(line.words.size)
-    var cursor = 0
-    for (word in line.words) {
-        val target = lumiereGraphemes(word.text)
-        if (target.isEmpty()) continue
-        var start = -1
-        var index = cursor
-        while (index <= graphemes.size - target.size) {
-            var matched = true
-            for (k in target.indices) {
-                if (graphemes[index + k] != target[k]) {
-                    matched = false
-                    break
-                }
-            }
-            if (matched) {
-                start = index
-                break
-            }
-            index += 1
+    val starts = ArrayList<Int>(graphemes.size)
+    var offset = 0
+    for (g in graphemes) {
+        starts += offset
+        offset += g.length
+    }
+    fun indexAt(unit: Int): Int {
+        var k = 0
+        while (k + 1 < starts.size && starts[k + 1] <= unit) k += 1
+        return k
+    }
+    val words = ArrayList<LumiereWord>(segments.size)
+    for (segment in segments) {
+        if (segment.text.isEmpty()) continue
+        val length = lumiereGraphemes(segment.text).size
+        if (length == 0) continue
+        val start = indexAt(segment.index)
+        val end = min(start + length, graphemes.size)
+        if (end > start) {
+            words += LumiereWord(segment.text, start, end, blank = !segment.isWordLike)
         }
-        if (start < 0) start = cursor
-        val end = min(start + target.size, graphemes.size)
-        if (end > start) words += LumiereWord(word.text, start, end, blank = word.text.trim().isEmpty())
-        cursor = max(cursor, end)
     }
     if (words.isEmpty()) return listOf(LumiereWord(line.text, 0, graphemes.size, blank = false))
     return words

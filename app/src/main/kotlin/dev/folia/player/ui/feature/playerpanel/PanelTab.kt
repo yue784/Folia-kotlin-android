@@ -19,8 +19,7 @@ import dev.folia.player.ui.icons.FoliaIcons
  * `onlineLyrics` / `aiDirector` 都是条件页签，不是常驻页签。kt 里：
  * - `LOCAL`：当前曲目来自本机媒体库时出现；
  * - `NAVI`：Navidrome 已登录时出现（对应 sonnet 的 `navi`）；
- * - `ONLINE_LYRICS` / `AI_DIRECTOR`：能力未接入（歌词层按范围后置、无 AI 服务），
- *   恒不出现——枚举保留只为与真源的 8 页签集合一一对应，将来接上时改 [visible] 一行即可。
+ * - `ONLINE_LYRICS` 承载莫奈的视觉参数。
  *
  * **调音不是页签**：sonnet 的调音台是 controls 页里弹出的 Sheet（`AudioEqualizerDialog`），
  * 所以这里没有 CONSOLE / EQUALIZER 两页；入口在控制页的「音频效果」格与面板标题栏。
@@ -38,7 +37,6 @@ enum class PanelTab(
     QUEUE("播放列表", FoliaIcons.QueueMusic),
     ACCOUNT("账户", FoliaIcons.VolumeUp, narrow = true),
     ONLINE_LYRICS("歌词", FoliaIcons.Subtitles, narrow = true),
-    AI_DIRECTOR("AI 导演", FoliaIcons.AutoAwesome, narrow = true),
     ;
 
     companion object {
@@ -48,8 +46,7 @@ enum class PanelTab(
         /**
          * 这一屏该有哪些页签、按什么顺序——sonnet `UnifiedPanel.tsx:280-308` 的装配表。
          *
-         * [navidromeSignedIn] 决定 `navi`；[localTrack] 决定 `local`；
-         * 歌词与 AI 导演两项能力不在本端，恒不出现。
+         * [navidromeSignedIn] 决定 `navi`；[localTrack] 决定 `local`。
          */
         fun visible(navidromeSignedIn: Boolean, localTrack: Boolean): List<PanelTab> = buildList {
             add(COVER)

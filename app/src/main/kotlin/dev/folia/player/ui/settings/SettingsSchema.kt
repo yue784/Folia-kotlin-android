@@ -7,7 +7,7 @@ import dev.folia.domain.model.PlayerControlSlotAction
  * `id` = 存储键（原样沿用 sonnet），`default` = 默认值，`kind` = 控件形态。
  *
  * 只收录「本地真实生效」的项；歌词样式/背景视觉（15/16 号）、液态玻璃、云端缓存、
- * 桌面专属（🖥️）、在线音源与 AI（需网络/凭证）按契约排除，不在导航中伪造入口。
+ * 桌面专属（🖥️）、在线音源等按契约排除，不在导航中伪造入口；AI 服务已整体移除。
  * 每项的默认值与键名逐条取自契约 23 号 §三。
  */
 enum class SettingKind { TOGGLE, SEGMENTED, SLIDER, SELECT, PICTURE, COLOR, ACTION }
@@ -107,18 +107,14 @@ object SettingsSchema {
     private val appearance = SettingsPage(
         id = "appearance", group = "界面", title = "外观",
         specs = listOf(
-            seg("theme_preset", "主题预设", "default", opts("default" to "默认", "custom" to "自定义")),
+            // 主题预设/来源由外观页顶部的「主题来源」分段控件（ThemeViewModel.activeSource）负责；
+            // 不再保留一个无人读取的 theme_preset 死开关（17 号记录里 ThemeSourceRow 的分工）。
             toggle("auto_switch_song_theme", "按歌曲自动切换主题", true),
             toggle(
                 "auto_generate_song_theme", "自动生成歌曲主题", true,
                 visible = { isOn(it, "auto_switch_song_theme") },
             ),
-            seg(
-                "theme_generation_source", "主题生成来源", "ai",
-                opts("ai" to "AI", "cover" to "封面取色"),
-            ),
             toggle("prefer_custom_theme", "优先自定义主题", false),
-            toggle("keyword_coloring_enabled", "全局关键词着色", true),
         ),
     )
 
@@ -236,8 +232,6 @@ object SettingsSchema {
     private val graphics = SettingsPage(
         id = "graphics", group = "界面", title = "动画与性能",
         specs = listOf(
-            toggle("folia_ai_inference_disabled", "禁用 AI 推理", true,
-            unavailable = "本端不含 AI 推理，没有可禁用的模型"),
             toggle("enable_static_mode", "静态模式", false),
             toggle("disable_home_dynamic_background", "禁用首页动态背景", false),
             toggle("enable_player_page_native_blur", "播放页原生模糊", false,
@@ -359,8 +353,8 @@ object SettingsSchema {
     )
 
     // ---- 音乐 / 歌词 ----
-    // 与上游 LyricsPage.tsx 的 8 项对齐。本端歌词层已接入：首选本地歌词格式、整段时间轴偏移、
-    // AI 自动断句，以及「自动选择最佳歌词 / 匹配优先来源 / 保留音源逐字 / 本地与在线优先级」四项
+    // 与上游 LyricsPage.tsx 对齐（AI 自动断句已随 AI 服务移除）。本端歌词层已接入：
+    // 首选本地歌词格式、整段时间轴偏移，以及「自动选择最佳歌词 / 匹配优先来源 / 保留音源逐字 / 本地与在线优先级」四项
     // 均已真实生效（本地歌曲可按歌名歌手匹配多平台在线歌词，逐字/翻译/罗马音随 ParsedLyrics 保留）。
     // 上游第 8 项「歌词过滤」是一行打开正则对话框的工具入口，本端没有那个对话框，故不列此项。
     private val lyrics = SettingsPage(
@@ -394,11 +388,6 @@ object SettingsSchema {
             slider(
                 "global_lyric_timeline_offset_ms", "整段歌词时间轴偏移", 0f, -3000f, 3000f, 100f, unit = "ms",
                 subtitle = "把整首歌词整体提前（负数）或延后（正数）；对本地与在线歌词同时生效",
-            ),
-            toggle(
-                "auto_ai_lyric_segmentation", "AI 自动断句", false,
-                subtitle = "播放含中文或日文歌词、且还没有保存分词的歌曲时，自动用 AI 给歌词分词；" +
-                    "只影响按词排版的歌词样式，每首歌只自动跑一次，会消耗 AI 请求额度",
             ),
             select(
                 "local_lyric_format_order", "首选本地歌词格式", "lrc",
@@ -476,15 +465,6 @@ object SettingsSchema {
         specs = emptyList(),
     )
 
-    // ---- 连接 / AI 服务 ----
-    // 页面条目不是设置项，是连接表单（接口地址 / API 密钥 / 模型 + 保存），
-    // 由 SettingsScreen 的 "ai-service" 分支画（对应上游 `AiProviderSettings.tsx`）。
-    // 歌词页的「AI 自动断句」使用这份连接。
-    private val aiService = SettingsPage(
-        id = "ai-service", group = "连接", title = "AI 服务",
-        specs = emptyList(),
-    )
-
     // ---- 连接 / 洛雪音源 ----
     // 同样不是设置项：音源是一张可增删的列表（导入 / 启用 / 重试 / 删除），
     // 由 SettingsScreen 的 "lx-sources" 分支画（见 LxSourceSettings）。
@@ -524,16 +504,15 @@ object SettingsSchema {
     val groups: List<String> = listOf("界面", "音乐", "连接", "应用", "高级", "帮助")
 
     val pages: List<SettingsPage> = listOf(
-        appearance, player, home, graphics, playback, lyrics, integration, aiService, lxSources, general, interaction, storage, mods, developer, help,
+        appearance, player, home, graphics, playback, lyrics, integration, lxSources, general, interaction, storage, mods, developer, help,
     )
 
     fun pagesOf(group: String): List<SettingsPage> = pages.filter { it.group == group }
 
     fun page(id: String): SettingsPage? = pages.firstOrNull { it.id == id }
 
-    /** 空 specs 的自定义页面（AI 服务等）在设置搜索里也要可达：这些关键词命中即返回整页。 */
+    /** 空 specs 的自定义页面（洛雪音源等）在设置搜索里也要可达：这些关键词命中即返回整页。 */
     val pageSearchKeywords: Map<String, String> = mapOf(
-        "ai-service" to "AI 服务 密钥 API Key 接口地址 模型 服务商 温度 流式 连接测试 主题 分词",
         "integration" to "在线服务器 飞牛 Navidrome 服务器 地址 账号",
         "lx-sources" to "洛雪 音源 自定义 导入 脚本",
         "help" to "帮助 项目主页 版本 更新 日志",

@@ -72,7 +72,7 @@ import dev.folia.player.ui.theme.FoliaTheme
  * | 底部开关 | 两段「开灯 / 关灯」、段宽 44、`10.5px/650` | 同 |
  * | 操作提示 | `32×32` 的 ? 按钮 + 可展开的列表（行 30、`12px`） | 同 |
  *
- * 唯一不画的是 sonnet 的「生成主题」格（要 AI 主题生成，本端没有这个能力）。
+ * 唯一不画的是 sonnet 的「生成主题」格（本端没有该入口）。
  * sonnet 自己也按「缺的跳过」处理（`useWallToolsCommonActions` 返回 null 就不占格）。
  */
 @Composable
@@ -188,7 +188,7 @@ fun WallToolsPanel(
  * 顶部一排纯图标快捷格（`WallToolsQuickRow`）：**固定 6 列**，缺的格子留空而不是把剩下的拉宽。
  *
  * sonnet 的固定顺序是 shuffle / theme / queue / destination / open-player / open-settings；
- * 本端没有「生成主题」（要 AI 主题生成），所以是 5 格 + 1 个空格。
+ * 本端没有「生成主题」入口，所以是 5 格 + 1 个空格。
  */
 @Composable
 private fun QuickRow(

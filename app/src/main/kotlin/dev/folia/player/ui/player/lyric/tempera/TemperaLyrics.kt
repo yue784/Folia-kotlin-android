@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.folia.domain.lyrics.LyricWordSegmentation
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.tempera.TemperaColorExtractor
@@ -426,6 +427,14 @@ private fun lyricsSignature(lines: List<ParsedLyricLine>): String {
                 hash = (hash * 16777619L) and 0xFFFFFFFFL
             }
         }
+        // 保存分词 / 预切也是歌词内容的一部分：只改分词时签名也必须变，否则换歌闸门不会提交新歌词。
+        val segmentation = LyricWordSegmentation.wordSegmentationKey(line)
+        if (segmentation.isNotEmpty()) {
+            hash = (hash xor index.toLong() xor 0x51ED270BL) and 0xFFFFFFFFL
+            hash = (hash * 16777619L) and 0xFFFFFFFFL
+            hash = (hash xor segmentation.hashCode().toLong()) and 0xFFFFFFFFL
+            hash = (hash * 16777619L) and 0xFFFFFFFFL
+        }
     }
     return "${lines.size}|${lines.firstOrNull()?.text.orEmpty()}|${hash.toString(16)}"
 }
@@ -451,7 +460,11 @@ private object TemperaProgramCache {
 
             else -> emptyList()
         }
-        val key = "$seed|$virtual|$wholeLineLyrics|${lines.hashCode()}"
+        // 分词指纹单独进 key：TemperaProgramCache 里保存的是切好的 segments，重分词后必须重编译。
+        val segmentationKey = lines.joinToString("|") {
+            LyricWordSegmentation.wordSegmentationKey(it.wordSegments, it.autoWordSegments)
+        }
+        val key = "$seed|$virtual|$wholeLineLyrics|$segmentationKey|${lines.hashCode()}"
         synchronized(entries) { entries[key]?.let { return it } }
         val program = TemperaProgramCompiler.compileLines(lines, seed, wholeLineLyrics)
         synchronized(entries) { entries[key] = program }

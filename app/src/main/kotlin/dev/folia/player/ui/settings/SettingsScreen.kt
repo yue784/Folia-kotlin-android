@@ -297,11 +297,8 @@ fun SettingsScreen(
                                     )
                                 }
 
-                                "ai-service" -> AiServiceSettingsSection()
-
                                 "lyrics" -> {
                                     SpecList(page, values, settingsViewModel::set, firstGroup = true)
-                                    LyricSegmentationTools()
                                 }
 
                                 "lx-sources" -> LxSourceSettings()
@@ -713,7 +710,7 @@ private fun AppearanceThemeSection(
     val mode by viewModel.mode.collectAsStateWithLifecycle()
     val source by viewModel.activeSource.collectAsStateWithLifecycle()
     val customTheme by viewModel.customTheme.collectAsStateWithLifecycle()
-    val aiTheme by viewModel.aiTheme.collectAsStateWithLifecycle()
+    val generatedTheme by viewModel.generatedTheme.collectAsStateWithLifecycle()
     val generation by viewModel.generation.collectAsStateWithLifecycle()
     FoliaSettingsGroup(title = "颜色主题", first = first) {
         FoliaSettingBlock(
@@ -733,8 +730,8 @@ private fun AppearanceThemeSection(
             title = "主题来源",
             subtitle = when (source) {
                 dev.folia.domain.model.ThemeSource.DEFAULT -> "使用内置的午夜墨染 / 日光素白"
-                dev.folia.domain.model.ThemeSource.AI -> "使用 AI / 封面生成的歌曲主题：${
-                    aiTheme?.let { "${it.light.name} / ${it.dark.name}" } ?: "未生成"
+                dev.folia.domain.model.ThemeSource.SONG -> "使用按歌曲生成的封面取色主题：${
+                    generatedTheme?.let { "${it.light.name} / ${it.dark.name}" } ?: "未生成"
                 }"
                 dev.folia.domain.model.ThemeSource.CUSTOM -> "使用自定义主题：${
                     customTheme?.let { "${it.light.name} / ${it.dark.name}" } ?: "未设置"
@@ -744,7 +741,7 @@ private fun AppearanceThemeSection(
             FoliaSegmented(
                 options = listOf(
                     dev.folia.domain.model.ThemeSource.DEFAULT,
-                    dev.folia.domain.model.ThemeSource.AI,
+                    dev.folia.domain.model.ThemeSource.SONG,
                     dev.folia.domain.model.ThemeSource.CUSTOM,
                 ),
                 selected = source,
@@ -752,13 +749,13 @@ private fun AppearanceThemeSection(
                 label = { value ->
                     when (value) {
                         dev.folia.domain.model.ThemeSource.DEFAULT -> "默认"
-                        dev.folia.domain.model.ThemeSource.AI -> "AI"
+                        dev.folia.domain.model.ThemeSource.SONG -> "歌曲"
                         dev.folia.domain.model.ThemeSource.CUSTOM -> "自定义"
                     }
                 },
                 optionEnabled = { value ->
                     when (value) {
-                        dev.folia.domain.model.ThemeSource.AI -> aiTheme != null
+                        dev.folia.domain.model.ThemeSource.SONG -> generatedTheme != null
                         dev.folia.domain.model.ThemeSource.CUSTOM -> customTheme != null
                         else -> true
                     }
@@ -768,7 +765,7 @@ private fun AppearanceThemeSection(
         }
         FoliaSettingBlock(
             title = "主题乐园",
-            subtitle = "可视化编辑亮/暗双主题：配色、信息、词色图标与 AI 页签（复制提示词 / 导入 JSON）",
+            subtitle = "可视化编辑亮/暗双主题：配色、信息与词色/图标；自动主题按歌曲使用封面取色",
         ) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
@@ -783,7 +780,7 @@ private fun AppearanceThemeSection(
                     verticalPadding = 7.dp,
                 )
                 FoliaTextButton(
-                    text = if (generation.generating) "生成中…" else "生成当前歌曲主题",
+                    text = if (generation.generating) "生成中…" else "生成封面取色主题",
                     onClick = viewModel::generateCurrentSongTheme,
                     enabled = !generation.generating,
                     color = colors.primary,
@@ -802,10 +799,10 @@ private fun AppearanceThemeSection(
                 )
             }
         }
-        if (viewModel.aiTheme.value != null || viewModel.customTheme.value != null) {
+        if (viewModel.generatedTheme.value != null || viewModel.customTheme.value != null) {
             FoliaSettingRow(
                 title = "重置主题",
-                subtitle = "清空 AI 生成的主题并回到内置默认主题（自定义主题保留）",
+                subtitle = "清空生成的主题并回到内置默认主题（自定义主题保留）",
                 sub = true,
             ) {
                 FoliaTextButton(

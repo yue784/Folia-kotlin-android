@@ -348,7 +348,7 @@ fun StorageExtras(
     FoliaSettingsGroup(title = "配置码（备份与导入）") {
         FoliaSettingRow(
             title = "导出设置",
-            subtitle = "把 ${values.count { !dev.folia.domain.config.ConfigCodec.isSecretKey(it.key) }} 项已保存的设置编成一段码，可复制到另一台设备（不含 AI 密钥）",
+            subtitle = "把 ${values.count { !dev.folia.domain.config.ConfigCodec.isSecretKey(it.key) }} 项已保存的设置编成一段码，可复制到另一台设备（不含旧版凭据）",
             first = true,
         ) {
             FoliaTextButton(

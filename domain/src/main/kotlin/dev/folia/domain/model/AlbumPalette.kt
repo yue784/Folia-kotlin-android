@@ -4,7 +4,7 @@ import kotlin.math.abs
 
 /**
  * 封面取色（自动主题）—— 契约 23 号外观组：`auto_switch_song_theme` / `auto_generate_song_theme` /
- * `theme_generation_source = cover` / `prefer_custom_theme`。
+ * `prefer_custom_theme`。
  *
  * 纯整数运算：输入是一张封面缩略图的 ARGB 像素，输出一个能当强调色用的 hex。
  * 不依赖 Android 的 Palette 库（那会引入 View 体系），也不做任何绘制。

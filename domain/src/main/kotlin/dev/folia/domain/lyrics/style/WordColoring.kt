@@ -179,27 +179,85 @@ object WordColoring {
         return matched?.color ?: fallback
     }
 
+    /** 一个要着色的 token 在整行原文里的字符区间（`[startOffset, endOffset)`）。 */
+    data class TokenSpan(
+        val key: String,
+        val startOffset: Int,
+        val endOffset: Int,
+        val timed: Boolean = true,
+    )
+
     /**
      * 上游 `resolveTokenColorMap`：按 token 的字符区间找第一个相交的着色区间。
+     *
+     * 与 `resolve` 的区别：这里判断的是**区间相交**而不是「目标包含整个 token」。
+     * 因此关键词比 token 短（例子：关键词「光」、token「星光」）也能命中；英文仍由
+     * [buildRanges] 保证整词匹配。Classic / Partita / Cadenza / Sonnet 这类按词绘制、
+     * 词文本来自分词结果的样式用它，避免按词切分比关键词粗时整行写着色。
      *
      * 颜色区间与 token 都按起点排序，所以一次线性扫描就够（`rangeIndex` 不回退）。
      */
     fun resolveTokenColorMap(
-        tokens: List<Triple<String, Boolean, IntRange>>,
+        tokens: List<TokenSpan>,
         ranges: List<ColorRange>,
     ): Map<String, Long> {
         if (tokens.isEmpty() || ranges.isEmpty()) return emptyMap()
         val colors = LinkedHashMap<String, Long>()
         var rangeIndex = 0
-        tokens.forEach { (key, timed, span) ->
-            if (!timed) return@forEach
-            while (rangeIndex < ranges.size && ranges[rangeIndex].endOffset <= span.first) {
+        tokens.forEach { token ->
+            if (!token.timed) return@forEach
+            while (rangeIndex < ranges.size && ranges[rangeIndex].endOffset <= token.startOffset) {
                 rangeIndex += 1
             }
             val range = ranges.getOrNull(rangeIndex) ?: return@forEach
-            val tokenRange = ColorRange(span.first, span.last + 1, range.color, range.priority)
-            if (overlaps(range, tokenRange)) colors[key] = range.color
+            val tokenRange = ColorRange(token.startOffset, token.endOffset, range.color, range.priority)
+            if (overlaps(range, tokenRange)) colors[token.key] = range.color
         }
         return colors
+    }
+
+    /**
+     * 把按出现顺序排列的显示词文本对回整行原文的字符区间（找不到的词是 null）。
+     *
+     * 只给「有词文本、没有字符偏移」的样式用：Classic / Partita / Cadenza / Sonnet 的分词
+     * 结果保留整行字符，按顺序 `indexOf` 即可还原每个 token 的 `[start, end)`。
+     */
+    fun locateSequential(lineText: String, texts: List<String>): List<IntRange?> {
+        val out = ArrayList<IntRange?>(texts.size)
+        var cursor = 0
+        for (raw in texts) {
+            if (raw.isEmpty()) {
+                out += null
+                continue
+            }
+            var matched = raw
+            var at = lineText.indexOf(matched, cursor)
+            if (at < 0) {
+                val trimmed = raw.trim()
+                if (trimmed.isNotEmpty()) {
+                    at = lineText.indexOf(trimmed, cursor)
+                    if (at >= 0) matched = trimmed
+                }
+            }
+            if (at < 0) {
+                out += null
+                continue
+            }
+            out += at until (at + matched.length)
+            cursor = at + matched.length
+        }
+        return out
+    }
+
+    /** 给定一串词色区间与一个 token 的字符区间，返回第一个相交区间的颜色；无命中返回 null。 */
+    fun colorOfSpan(ranges: List<ColorRange>, startOffset: Int, endOffset: Int): Long? {
+        if (ranges.isEmpty() || endOffset <= startOffset) return null
+        return ranges.firstOrNull { it.startOffset < endOffset && startOffset < it.endOffset }?.color
+    }
+
+    /** [IntRange] 版 [colorOfSpan]；区间按闭区间处理。 */
+    fun colorOfSpan(ranges: List<ColorRange>, span: IntRange?): Long? {
+        if (span == null) return null
+        return colorOfSpan(ranges, span.first, span.last + 1)
     }
 }

@@ -71,7 +71,7 @@ fun resolveDioramaKeywordUnitColors(
     val ranges = WordColoring.buildRanges(lineText, matchers)
     if (ranges.isEmpty()) return resolved
     val tokens = units.mapIndexed { index, unit ->
-        Triple(index.toString(), true, unit.charStart until unit.charEnd)
+        WordColoring.TokenSpan(index.toString(), unit.charStart, unit.charEnd)
     }
     val colorByKey = WordColoring.resolveTokenColorMap(tokens, ranges)
     val adapted = HashMap<Long, Rgb>()

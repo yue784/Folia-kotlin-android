@@ -71,12 +71,11 @@ data class FoliaTheme(
 }
 
 /**
- * 主题来源（sonnet `ThemeMode` 的 default / ai / custom 三态，播放页面板的「主题来源」行）。
+ * 主题来源（播放页面板的「主题来源」行）：内置默认 / 按歌曲生成（封面取色）/ 自定义。
  *
  * 与 [ThemeMode] 正交：[ThemeMode] 决定亮暗，本枚举决定这套颜色从哪来。
- * 本端只有 默认 与 自定义 两态真实可用（AI 需要在线服务，未接），不可用的显示为置灰占位。
  */
-enum class ThemeSource { DEFAULT, AI, CUSTOM }
+enum class ThemeSource { DEFAULT, SONG, CUSTOM }
 
 /** 主题模式：跟随系统 / 强制深色 / 强制浅色。 */
 enum class ThemeMode {
@@ -93,5 +92,5 @@ enum class FontStyle { SANS, SERIF, MONO }
 /** 动画强度（对齐 sonnet `animationIntensity`：calm|normal|chaotic）。 */
 enum class AnimationIntensity { CALM, NORMAL, CHAOTIC }
 
-/** 词色：AI 主题给特定词指定颜色（对齐 sonnet `{ word, color }`）。 */
+/** 词色：主题给特定词指定颜色（对齐 sonnet `{ word, color }`）。 */
 data class WordColor(val word: String, val color: Long)

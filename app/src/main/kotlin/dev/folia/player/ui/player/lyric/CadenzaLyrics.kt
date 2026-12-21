@@ -39,6 +39,7 @@ import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.style.LyricStyleMath
 import dev.folia.domain.lyrics.style.LyricViewport
 import dev.folia.domain.lyrics.style.SemanticLayout
+import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
@@ -157,6 +158,8 @@ private data class CadPlacement(
     val text: String,
     val startMs: Long,
     val endMs: Long,
+    /** 该词在整行原文里的字符区间；按词做关键词区间匹配用。 */
+    val span: IntRange? = null,
     val baseX: Float,
     val baseY: Float,
     val width: Float,
@@ -248,6 +251,7 @@ private fun buildCadenzaModel(
     val units = (if (line.words.isNotEmpty()) line.words.map { it.text to (it.startMs to it.endMs) }
     else listOf(line.text to (line.startMs to line.endMs)))
         .filter { it.first.trim().isNotEmpty() }
+    val unitSpans = WordColoring.locateSequential(line.text, units.map { it.first })
     val isInterlude = line.text.trim() == "......"
 
     val widths = units.map { (text, _) ->
@@ -302,6 +306,7 @@ private fun buildCadenzaModel(
                         text = text,
                         startMs = times.first,
                         endMs = times.second,
+                        span = unitSpans.getOrNull(wi),
                         baseX = lineLeft + cursor,
                         baseY = baselineY,
                         width = widths[wi].coerceAtLeast(fontPx * 0.18f),
@@ -490,6 +495,10 @@ private fun CadenzaLine(
     } ?: return
     val placements = model.placements
     val wordLayouts = model.layouts
+    val keywordEnabled = visuals.keywordColoringEnabled
+    val keywordRanges = remember(line.text, wordColors, keywordEnabled) {
+        if (keywordEnabled && wordColors.isNotEmpty()) WordColoring.buildRanges(line.text, wordColors) else emptyList()
+    }
     val widthDp = widthPx / density.density
     val heightDp = heightPx / density.density
 
@@ -557,12 +566,14 @@ private fun CadenzaLine(
 
             if (alpha < 0.015f && glow < 0.015f) return@forEach
 
-            val matchedWordColor = resolveLyricWordColor(
-                p.text,
-                wordColors,
-                visuals.keywordColoringEnabled,
-            )
-            val accent = matchedWordColor ?: keywordColorOf(p.text, wordColors, colors.accent, visuals.keywordColoringEnabled)
+            // 关键词按「整行区间 × 词的字素区间」相交：分词比关键词粗时也能命中；区间缺失时退回按词包含。
+            val matchedWordColor = if (!keywordEnabled || wordColors.isEmpty()) {
+                null
+            } else {
+                val hit = p.span?.let { WordColoring.colorOfSpan(keywordRanges, it) }
+                hit?.let { Color(it) } ?: resolveLyricWordColor(p.text, wordColors, keywordEnabled)
+            }
+            val accent = matchedWordColor ?: keywordColorOf(p.text, wordColors, colors.accent, keywordEnabled)
             val baseTextColor = matchedWordColor ?: colors.primary
             val textColor = if (status == 1) lerpColor(baseTextColor, accent, enter) else baseTextColor
             drawCadWord(

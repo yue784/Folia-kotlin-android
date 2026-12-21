@@ -101,4 +101,64 @@ class SonnetProgramTest {
         assertTrue(glyphs.zipWithNext().all { (a, b) -> b.start >= a.start })
         assertFalse(glyphs.first().start < 0.0)
     }
+
+    @Test
+    fun `saved segmentation controls sonnet segments`() {
+        val text = "星光落在海面"
+        val chars = text.mapIndexed { i, c -> ParsedLyricWord(c.toString(), i * 100L, i * 100L + 99L) }
+        val lyrics = ParsedLyrics(
+            lines = listOf(
+                ParsedLyricLine(
+                    startMs = 0,
+                    endMs = 1_000,
+                    text = text,
+                    words = chars,
+                    wordSegments = listOf("星光", "落在", "海面"),
+                ),
+            ),
+            isWordByWord = false,
+        )
+        val program = SonnetProgramCompiler.compile(lyrics, "seg")
+        assertEquals(listOf("星光", "落在", "海面"), program.lines.single().segments.map { it.text })
+    }
+
+    @Test
+    fun `saved single segment keeps the whole line as one sonnet segment`() {
+        val text = "星光落在海面"
+        val chars = text.mapIndexed { i, c -> ParsedLyricWord(c.toString(), i * 100L, i * 100L + 99L) }
+        val lyrics = ParsedLyrics(
+            lines = listOf(
+                ParsedLyricLine(
+                    startMs = 0,
+                    endMs = 1_000,
+                    text = text,
+                    words = chars,
+                    wordSegments = listOf(text),
+                ),
+            ),
+            isWordByWord = false,
+        )
+        val program = SonnetProgramCompiler.compile(lyrics, "whole")
+        assertEquals(listOf(text), program.lines.single().segments.map { it.text })
+    }
+
+    @Test
+    fun `autoWordSegments drives sonnet when no saved split`() {
+        val text = "星光落在海面"
+        val chars = text.mapIndexed { i, c -> ParsedLyricWord(c.toString(), i * 100L, i * 100L + 99L) }
+        val lyrics = ParsedLyrics(
+            lines = listOf(
+                ParsedLyricLine(
+                    startMs = 0,
+                    endMs = 1_000,
+                    text = text,
+                    words = chars,
+                    autoWordSegments = listOf("星光", "落在", "海面"),
+                ),
+            ),
+            isWordByWord = false,
+        )
+        val program = SonnetProgramCompiler.compile(lyrics, "auto")
+        assertEquals(listOf("星光", "落在", "海面"), program.lines.single().segments.map { it.text })
+    }
 }

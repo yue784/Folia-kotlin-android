@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.folia.domain.lyrics.LyricWordSegmentation
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.hanabi.toHanabiLines
 import dev.folia.domain.lyrics.lumiere.LumiereParams
@@ -208,7 +209,9 @@ private object LumiereProgramCache {
     }
 
     fun get(seed: String, lyrics: ParsedLyrics, duration: Double?): LumiereProgram {
-        val key = "$seed|${duration ?: 0.0}|${lyrics.hashCode()}"
+        // 分词指纹单独进 key：窗口几何/词形按公共分词切词，重分词后必须重编译。
+        val segmentationKey = lyrics.lines.joinToString("|") { LyricWordSegmentation.wordSegmentationKey(it) }
+        val key = "$seed|${duration ?: 0.0}|$segmentationKey|${lyrics.hashCode()}"
         synchronized(entries) { entries[key]?.let { return it } }
         // 编译放在锁外：几毫秒的纯计算，别让并发的预编译互相等。
         val program = compileLumiereProgram(

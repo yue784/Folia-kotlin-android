@@ -49,13 +49,15 @@ import dev.folia.domain.lyrics.sonnet.SonnetProgram
 import dev.folia.domain.lyrics.sonnet.SonnetProgramCompiler
 import dev.folia.domain.lyrics.sonnet.SonnetRandom
 import dev.folia.domain.lyrics.sonnet.SonnetRole
+import dev.folia.domain.lyrics.sonnet.SonnetSegment
 import dev.folia.domain.lyrics.sonnet.SonnetShot
 import dev.folia.domain.lyrics.sonnet.SonnetShotKind
 import dev.folia.domain.lyrics.sonnet.SonnetTransitions
 import dev.folia.domain.lyrics.sonnet.SonnetTuning
+import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.WordColor
-import dev.folia.player.ui.player.lyric.resolveLyricWordColor
+import java.util.IdentityHashMap
 import com.composables.icons.lucide.Flower
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Speaker
@@ -135,6 +137,10 @@ fun SonnetLyrics(
         compiled?.let { displayed = it }
     }
     val program = displayed?.program
+    // 关键词着色按「整行区间 × 每个语义段的字符区间」相交，避免分词比关键词粗时（如「星光」vs「光」）漏色。
+    val keywordColors = remember(program, wordColors, visuals.keywordColoringEnabled) {
+        sonnetKeywordColors(program, wordColors, visuals.keywordColoringEnabled)
+    }
     val tuning = remember(settings) { settings.toSonnetTuning() }
     val flowerPainter = rememberVectorPainter(Lucide.Flower)
     val speakerPainter = rememberVectorPainter(Lucide.Speaker)
@@ -462,8 +468,7 @@ fun SonnetLyrics(
                     paint = paint,
                     primary = primary,
                     accent = accent,
-                    wordColors = wordColors,
-                    keywordColoring = visuals.keywordColoringEnabled,
+                    keywordColors = keywordColors,
                     alpha = paintAlpha,
                     motionScale = camera.motionScale,
                     platformShotKind = shot.kind,
@@ -723,6 +728,34 @@ private fun DrawScope.drawTextBgShapes(
     }
 }
 
+/**
+ * 整首歌每个语义段的关键词颜色。按行建 `buildRanges`，再用 `locateSequential` 把段文本对回
+ * 行内字符区间；`IdentityHashMap` 保证不同行里文本相同的段不会互相串色。
+ */
+private fun sonnetKeywordColors(
+    program: SonnetProgram?,
+    wordColors: List<WordColor>,
+    enabled: Boolean,
+): Map<SonnetSegment, Color> {
+    if (program == null || !enabled || wordColors.isEmpty()) return emptyMap()
+    val out = IdentityHashMap<SonnetSegment, Color>()
+    for (line in program.lines) {
+        val ranges = WordColoring.buildRanges(line.text, wordColors)
+        if (ranges.isEmpty()) continue
+        val spans = WordColoring.locateSequential(line.text, line.segments.map { it.text })
+        line.segments.forEachIndexed { index, segment ->
+            val span = spans.getOrNull(index)
+            val rangeColor = span?.let { WordColoring.colorOfSpan(ranges, it) }
+            // 区间规则覆盖 CJK 短关键词 / 英文整词；区间对不上时退回旧的按词包含匹配（如 It’s 这类带撇号的词）。
+            val color = rangeColor
+                ?: WordColoring.resolve(segment.text, wordColors, 0L, enabled = true).takeIf { it != 0L }
+                ?: return@forEachIndexed
+            out[segment] = Color(color)
+        }
+    }
+    return out
+}
+
 private fun DrawScope.drawPlacement(
     placement: SonnetPlacement,
     now: Double,
@@ -730,8 +763,7 @@ private fun DrawScope.drawPlacement(
     paint: Paint,
     primary: Color,
     accent: Color,
-    wordColors: List<WordColor>,
-    keywordColoring: Boolean,
+    keywordColors: Map<SonnetSegment, Color>,
     alpha: Int,
     motionScale: Double,
     platformShotKind: SonnetShotKind,
@@ -748,11 +780,13 @@ private fun DrawScope.drawPlacement(
     if (fontPx < 1f) return
     val isDecoration = placement.role == SonnetRole.DECORATION
     val emphasis = placement.role == SonnetRole.HERO || placement.role == SonnetRole.SEMI_HERO
-    // 命中词色（含重点词强调色）的词整词上色，未命中的保持上游的 hero/accent/primary 语义。
+    // 命中词色的词整词上色，未命中的保持上游的 hero/accent/primary 语义。
+    // 与上游 `sonnetTextViewBuilder` 的 exact 匹配相比，这里沿用全站统一的「行内区间 × 段区间」
+    // 规则（CJK 关键词短于段也能命中，英文仍整词）；上游只染 glow，本端 body 也染同色。
     val matchedWordColor = if (isDecoration) {
         null
     } else {
-        resolveLyricWordColor(placement.segment.text, wordColors, keywordColoring)
+        keywordColors[placement.segment]
     }
     val glowColor = matchedWordColor ?: if (emphasis) primary else accent
     val bodyColor = when {

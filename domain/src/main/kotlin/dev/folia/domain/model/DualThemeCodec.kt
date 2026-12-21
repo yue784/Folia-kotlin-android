@@ -1,6 +1,5 @@
 package dev.folia.domain.model
 
-import dev.folia.domain.ai.ThemeAiJsonParser
 import dev.folia.domain.color.HexColor
 
 /**
@@ -30,12 +29,6 @@ object DualThemeCodec {
             append('}')
         }
         append("],")
-        append("\"emphasisWords\":[")
-        spec.emphasisWords.forEachIndexed { index, word ->
-            if (index > 0) append(',')
-            append(quote(word))
-        }
-        append("],")
         append("\"lyricsIcons\":[")
         spec.lyricsIcons.forEachIndexed { index, icon ->
             if (index > 0) append(',')
@@ -51,7 +44,7 @@ object DualThemeCodec {
 
     fun decode(raw: String): DualTheme? {
         if (raw.isBlank()) return null
-        return ThemeAiJsonParser.parseDualTheme(raw)
+        return ThemeJsonParser.parseDualTheme(raw)
     }
 
     private fun quote(value: String): String = buildString {
