@@ -30,7 +30,7 @@ class ControlsTabContractTest {
     @Test
     fun `主题来源三档顺序与 sonnet 一致`() {
         assertEquals(
-            listOf(ThemeSource.DEFAULT, ThemeSource.AI, ThemeSource.CUSTOM),
+            listOf(ThemeSource.DEFAULT, ThemeSource.SONG, ThemeSource.CUSTOM),
             ThemeSource.entries.toList(),
         )
     }

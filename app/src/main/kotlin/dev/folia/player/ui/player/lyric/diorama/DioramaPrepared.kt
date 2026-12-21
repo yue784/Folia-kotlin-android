@@ -24,7 +24,7 @@ internal data class DioramaPrepared(
     val accentColor: Long,
     val secondaryColor: Long,
     val backgroundColor: Long,
-    /** AI/主题关键字着色。 */
+    /** 主题关键字着色。 */
     val wordColors: List<WordColor>,
     /** 用户调参（已经 sanitized 一次）。 */
     val tuning: DioramaTuning,

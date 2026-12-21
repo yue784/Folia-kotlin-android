@@ -63,10 +63,11 @@ object SonnetProgramCompiler {
         // 不做云阶那种 CJK 语义合词：原版一屏里「有 / 轻 / 狂 / 有人 / 在」的逐词大字
         // 正是靠这个粒度撑起来的；合词后会变成两三字一块，观感完全不同。
         // 标点仍然贴到前一个词上。
-        // 上游 `segmentLyricWords` 用 ICU 词粒度 + icu-folia（中文 jieba / 日文 BudouX）：
+        // 上游 `segmentLyricWords` 用 ICU 词粒度 + icu-folia（中文 jieba / 日文 BudouX），
+        // 并优先采用用户保存的分词 / icu-folia 预切（见 `LyricWordSegmentation`）：
         // 「不会有人总是过得去」应切成「不会有|人|总是|过得|去」而不是逐字。
         // 引擎未就绪退回 ICU / 启发式；仍拿不到多段时退回逐词（解析器给的词）。
-        val icuUnits = icuWordSegments(line.text)?.let { SemanticLayout.buildSegmentedUnits(line, it) }
+        val icuUnits = icuWordSegments(line)?.let { SemanticLayout.buildSegmentedUnits(line, it) }
         val units = (icuUnits ?: SemanticLayout.buildPostLyricLayoutUnits(line, semantic = false, sticky = true))
             .ifEmpty {
                 listOf(
@@ -325,16 +326,25 @@ object SonnetProgramCompiler {
     }
 
     /**
-     * 词切分：统一走 icu-folia（[dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords]），
-     * 中文为词、日文为文节；引擎未就绪时退回系统 ICU，再不行退回启发式。
+     * 词切分：走公共 [dev.folia.domain.lyrics.LyricWordSegmentation.segmentLyricWords]
+     * （保存分词 → icu-folia 预切 → icu-folia/ICU/启发式自动分词），中文为词、日文为文节。
      * 返回 null 表示这行没有分出多于一段（单字/空行），调用方会退回逐词。
      */
-    private fun icuWordSegments(text: String): List<String>? {
-        if (text.isEmpty()) return null
-        val segments = dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords(text)
+    private fun icuWordSegments(line: ParsedLyricLine): List<String>? {
+        if (line.text.isEmpty()) return null
+        val hasSavedSplit = dev.folia.domain.lyrics.LyricWordSegmentation.isValidWordSegmentation(
+            line.text,
+            line.wordSegments,
+        ) || dev.folia.domain.lyrics.LyricWordSegmentation.isValidWordSegmentation(
+            line.text,
+            line.autoWordSegments,
+        )
+        val segments = dev.folia.domain.lyrics.LyricWordSegmentation.segmentLyricWords(line)
             .map { it.text }
             .filter { it.isNotBlank() }
-        return if (segments.size <= 1 && text.length > 1) null else segments
+        if (segments.isEmpty()) return null
+        // 默认分词在桌面/无引擎环境可能把整句当一个词：退回逐词；保存分词 / 预切即使只给一段也要照用。
+        return if (!hasSavedSplit && segments.size <= 1 && line.text.length > 1) null else segments
     }
 
     private fun medianOr(values: List<Double>, fallback: Double): Double {

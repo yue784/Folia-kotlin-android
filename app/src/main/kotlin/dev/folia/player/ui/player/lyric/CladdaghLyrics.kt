@@ -130,7 +130,7 @@ internal fun CladdaghLyrics(
     }
     val baseColor = colors.primary.copy(alpha = 0.55f)
     val highlight = colors.accent
-    // 每行的词色区间：命中词色（含重点词强调色）的字在未唱时也带自己的颜色，
+    // 每行的词色区间：命中词色的字在未唱时也带自己的颜色，
     // 唱到时再高亮到同一词色，整圈歌词就能呈现多色而不是只有 accent 一种。
     val wordRangesByLine = remember(lines, wordColors, visuals.keywordColoringEnabled) {
         if (!visuals.keywordColoringEnabled || wordColors.isEmpty()) {

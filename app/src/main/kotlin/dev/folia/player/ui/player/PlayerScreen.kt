@@ -81,7 +81,6 @@ import dev.folia.player.ui.feature.playerpanel.PanelLocalTab
 import dev.folia.player.ui.feature.playerpanel.PanelLyricsTab
 import dev.folia.player.ui.feature.playerpanel.PanelMetrics
 import dev.folia.player.ui.feature.playerpanel.PanelNaviTab
-import dev.folia.player.ui.feature.playerpanel.PanelPlaceholderTab
 import dev.folia.player.ui.feature.playerpanel.PanelQueueTab
 import dev.folia.player.ui.account.AccountViewModel
 import dev.folia.player.ui.feature.playerpanel.AudioConsoleSheet
@@ -371,14 +370,14 @@ fun PlayerScreen(
     }
     val maxPanelHeight = PanelGeometry.maxHeight(heightDp, layout).dp
 
-    // 生效主题：与 FoliaThemeRoot 同一数据源——主题乐园保存的自定义/AI 双主题按明暗选
+    // 生效主题：与 FoliaThemeRoot 同一数据源——主题乐园保存的自定义/歌曲主题按明暗选
     // light/dark 派生，没有才回落内置主题。词色、图标、字体、动效强度、主题名都从这里取，
     // 保证「换主题 = 全换」，而不是只换 FoliaColors 那几个基础色。
     val baseTheme = resolveTheme(themeMode)
     val activeTheme = overrideDualTheme?.forMode(isDark = baseTheme.isDark, id = activeSource.name.lowercase())
         ?: baseTheme
     val isDaylight = !activeTheme.isDark
-    // 主题来源直接读仓库的真实生效态；AI 没有主题时由 UI 的 optionEnabled 置灰，不画假控件。
+    // 主题来源直接读仓库的真实生效态；缺少对应主题时由 UI 的 optionEnabled 置灰，不画假控件。
     val themeSource = activeSource
     val transparentBackground = settings["transparent_player_background"] == "true"
     // 莫奈视觉参数：歌词页签写、这里读，键与解析规则集中在 MonetVisuals.fromSettings。
@@ -659,8 +658,7 @@ fun PlayerScreen(
 
                         PanelTab.NAVI -> PanelNaviTab(onSearchOnline = onOpenSearch)
 
-                        // 歌词与 AI 导演两个条件页签在本端恒不可见（PanelTab.visible），
-                        // 分支保留只是为了让 when 穷尽：真接上内容时不用再改结构。
+                        // 歌词页签承载莫奈视觉参数。
                         PanelTab.ONLINE_LYRICS -> PanelLyricsTab(
                             visuals = monetVisuals,
                             style = lyricStyle,
@@ -669,10 +667,6 @@ fun PlayerScreen(
                             smartBeat = smartBeat,
                         )
 
-                        PanelTab.AI_DIRECTOR -> PanelPlaceholderTab(
-                            title = tab.label,
-                            gap = "无 AI 服务",
-                        )
                     }
                 },
             )
@@ -1031,7 +1025,7 @@ private fun Context.findActivity(): Activity? {
     return null
 }
 
-/** 页签 → 面板动作（歌词 / AI 导演不在本端，返回 null 即不进命令面板）。 */
+/** 页签 → 面板动作（歌词页不进命令面板，返回 null）。 */
 private fun panelActionOf(tab: PanelTab): PanelAction? = when (tab) {
     PanelTab.COVER -> PanelAction.TAB_COVER
     PanelTab.LOCAL -> PanelAction.TAB_LOCAL
@@ -1039,5 +1033,5 @@ private fun panelActionOf(tab: PanelTab): PanelAction? = when (tab) {
     PanelTab.CONTROLS -> PanelAction.TAB_CONTROLS
     PanelTab.QUEUE -> PanelAction.TAB_QUEUE
     PanelTab.ACCOUNT -> PanelAction.TAB_ACCOUNT
-    PanelTab.ONLINE_LYRICS, PanelTab.AI_DIRECTOR -> null
+    PanelTab.ONLINE_LYRICS -> null
 }

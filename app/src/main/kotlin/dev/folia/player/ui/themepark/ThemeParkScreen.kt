@@ -1,7 +1,5 @@
 package dev.folia.player.ui.themepark
 
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,20 +38,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.folia.domain.ai.ThemeAiJsonParser
-import dev.folia.domain.ai.ThemeAiPrompt
 import dev.folia.domain.color.HexColor
 import dev.folia.domain.lyrics.LyricParsers
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.DualTheme
-import dev.folia.domain.model.DualThemeCodec
 import dev.folia.domain.model.FontStyle
 import dev.folia.domain.model.LucideIconCatalog
 import dev.folia.domain.model.LyricStyleKeys
@@ -94,7 +88,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.sin
 
 private enum class ThemeEditTarget(val label: String) {
-    AI("AI 主题"),
+    SONG("歌曲主题"),
     CUSTOM("自定义主题"),
 }
 
@@ -107,7 +101,6 @@ private enum class ParkTab(val id: String, val label: String) {
     COLORS("colors", "配色"),
     DETAILS("details", "信息"),
     CONTENT("content", "内容"),
-    AI("ai", "AI"),
 }
 
 private enum class ColorField(val key: String, val label: String, val hint: String) {
@@ -120,9 +113,9 @@ private enum class ColorField(val key: String, val label: String, val hint: Stri
 /**
  * 主题乐园（对应上游 `components/modal/ThemePark.tsx` + `theme-park 子组件`）。
  *
- * 四页签：配色 / 信息 / 内容 / AI；AI 与自定义两个目标各自保留一份草稿，亮暗两面分开编辑；
- * 支持取色器 + 推荐色（封面色在前）、名称 / 描述校验、wordColors / lyricsIcons 编辑、
- * 复制提示词 / 粘贴 JSON 导入草稿 / 导出草稿 JSON，以及基于当前歌曲的草稿生成。
+ * 三页签：配色 / 信息 / 内容；歌曲主题与自定义两个目标各自保留一份草稿，亮暗两面分开编辑；
+ * 支持取色器 + 推荐色（封面色在前）、名称 / 描述校验、wordColors / lyricsIcons 编辑；
+ * 只保留手动编辑，不包含联网生成或提示词导入。
  */
 @Composable
 fun ThemeParkScreen(
@@ -130,21 +123,19 @@ fun ThemeParkScreen(
     onDismiss: () -> Unit,
 ) {
     val colors = FoliaTheme.colors
-    val context = LocalContext.current
     val customTheme by viewModel.customTheme.collectAsStateWithLifecycle()
-    val aiTheme by viewModel.aiTheme.collectAsStateWithLifecycle()
+    val generatedTheme by viewModel.generatedTheme.collectAsStateWithLifecycle()
     val coverColors by viewModel.coverColors.collectAsStateWithLifecycle()
     val generation by viewModel.generation.collectAsStateWithLifecycle()
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val settingsValues by viewModel.settingsValues.collectAsStateWithLifecycle()
     val systemDark = isSystemInDarkTheme()
     // 预览复用播放页当前的歌词样式与调音参数，保证「预览里看到的就是播放页的」。
-    val themeGenerationSource = settingsValues["theme_generation_source"] ?: "ai"
     val lyricStyle = remember(settingsValues) { LyricVisualStyle.fromKey(settingsValues[LyricStyleKeys.STYLE]) }
     val monetVisuals = remember(settingsValues) { MonetVisuals.fromSettings(settingsValues) }
     val lyricStyleSettings = remember(settingsValues) { LyricStyleSettings.fromSettings(settingsValues) }
 
-    var target by remember { mutableStateOf(ThemeEditTarget.AI) }
+    var target by remember { mutableStateOf(ThemeEditTarget.SONG) }
     var mode by remember { mutableStateOf(if (systemDark) EditMode.DARK else EditMode.LIGHT) }
     var hasChosenTarget by remember { mutableStateOf(false) }
     var defaultsApplied by remember { mutableStateOf(false) }
@@ -159,12 +150,12 @@ fun ThemeParkScreen(
         // 用同一份快照里的主题做种子，避免从 viewModel 的多个 StateFlow 各读一次时互相错位。
         val seed = when {
             snap.activeSource == ThemeSource.CUSTOM && snap.customTheme != null -> snap.customTheme
-            snap.aiTheme != null -> snap.aiTheme
+            snap.generatedTheme != null -> snap.generatedTheme
             else -> viewModel.defaultCustomTheme()
         }
         val customBase = normalizeParkDual(snap.customTheme ?: seed, ThemeEditTarget.CUSTOM, seed)
-        val aiBase = normalizeParkDual(snap.aiTheme ?: seed, ThemeEditTarget.AI, seed)
-        listOf(ThemeEditTarget.CUSTOM to customBase, ThemeEditTarget.AI to aiBase).forEach { (key, base) ->
+        val songBase = normalizeParkDual(snap.generatedTheme ?: seed, ThemeEditTarget.SONG, seed)
+        listOf(ThemeEditTarget.CUSTOM to customBase, ThemeEditTarget.SONG to songBase).forEach { (key, base) ->
             val previous = previousBases[key]
             val current = drafts[key]
             // 别处保存/重新生成的主题刷新基线；但用户改到一半的草稿绝不覆盖。
@@ -243,7 +234,7 @@ fun ThemeParkScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "编辑亮 / 暗双主题；AI 与自定义各保留一份草稿",
+                                text = "编辑亮 / 暗双主题；歌曲主题与自定义各保留一份草稿",
                                 color = colors.textSecondary,
                                 fontSize = FoliaType.hint,
                             )
@@ -309,7 +300,7 @@ fun ThemeParkScreen(
                         )
                         FoliaTextButton(
                             text = when (target) {
-                                ThemeEditTarget.AI -> "保存 AI 主题"
+                                ThemeEditTarget.SONG -> "保存歌曲主题"
                                 ThemeEditTarget.CUSTOM -> "保存并应用自定义"
                             },
                             onClick = {
@@ -318,9 +309,9 @@ fun ThemeParkScreen(
                                     setStatus("亮色与暗色的主题名称都不能为空，且不超过 ${ThemeLimits.NAME_MAX_LENGTH} 字", error = true)
                                 } else {
                                     val finalTheme = normalizeParkDual(current, target, previousBases[target])
-                                    if (target == ThemeEditTarget.AI) {
-                                        viewModel.saveAiTheme(finalTheme)
-                                        setStatus("已保存 AI 主题并应用")
+                                    if (target == ThemeEditTarget.SONG) {
+                                        viewModel.saveGeneratedTheme(finalTheme)
+                                        setStatus("已保存歌曲主题并应用")
                                     } else {
                                         viewModel.saveCustomTheme(finalTheme)
                                         setStatus("已保存自定义主题并应用")
@@ -423,70 +414,16 @@ fun ThemeParkScreen(
                                     draft = draft,
                                     mode = mode,
                                     onUpdateShared = { patch ->
-                                        // 只把共享字段（词色 / 重点词 / 图标）写进亮暗两侧，其余字段
+                                        // 只把共享字段（词色 / 图标）写进亮暗两侧，其余字段
                                         // （名称、描述、四色、字体、provider）保持各自原样。
                                         fun apply(spec: ThemeSpec) = spec.copy(
                                             wordColors = patch.wordColors ?: spec.wordColors,
-                                            emphasisWords = patch.emphasisWords ?: spec.emphasisWords,
                                             lyricsIcons = patch.lyricsIcons ?: spec.lyricsIcons,
                                         )
                                         drafts[target] = draft.copy(
                                             light = apply(draft.light),
                                             dark = apply(draft.dark),
                                         )
-                                    },
-                                )
-                                ParkTab.AI -> AiTab(
-                                    context = context,
-                                    generating = generation.generating,
-                                    generateLabel = if (themeGenerationSource == "cover") "用封面取色生成草稿" else "用 AI 生成草稿",
-                                    onCopyPrompt = {
-                                        viewModel.requestManualPromptForCurrentSong { prompt ->
-                                            copyToClipboard(context, prompt)
-                                            setStatus("已复制提示词（含当前歌曲文本），可粘贴到外部 AI 工具")
-                                        }
-                                    },
-                                    onImportJson = {
-                                        val raw = readClipboard(context)
-                                        // 缺失字段沿用当前目标的已保存基线（上游 replaceDraft 的
-                                        // fallbackTheme=baseTheme），而不是 AI Light/Dark。
-                                        val parsed = raw?.let {
-                                            ThemeAiJsonParser.parseDualTheme(it, previousBases[target] ?: draft)
-                                        }
-                                        if (parsed != null) {
-                                            drafts[target] = normalizeParkDual(parsed, target, previousBases[target])
-                                            setStatus("已从剪贴板导入草稿（尚未保存）")
-                                        } else {
-                                            setStatus("剪贴板内容不是合法的双主题 JSON", error = true)
-                                        }
-                                    },
-                                    onExportJson = {
-                                        val exported = normalizeParkDual(draft, target, previousBases[target])
-                                        copyToClipboard(context, DualThemeCodec.encode(exported))
-                                        setStatus("已复制当前草稿 JSON")
-                                    },
-                                    onGenerate = {
-                                        // 生成是异步的：发起时记下目标，结果写回发起时那一份草稿，
-                                        // 用户中途切换 AI / 自定义目标不会把草稿写错边。
-                                        val requestTarget = target
-                                        viewModel.generateDraftFromCurrentSong { result ->
-                                            result.onSuccess { dual ->
-                                                drafts[requestTarget] = normalizeParkDual(
-                                                    dual,
-                                                    requestTarget,
-                                                    previousBases[requestTarget],
-                                                )
-                                                if (target == requestTarget) {
-                                                    setStatus("已基于当前歌曲生成主题草稿")
-                                                } else {
-                                                    setStatus("已生成草稿，已写入「${requestTarget.label}」")
-                                                }
-                                            }.onFailure { error ->
-                                                if (target == requestTarget) {
-                                                    setStatus(error.message ?: "生成主题失败", error = true)
-                                                }
-                                            }
-                                        }
                                     },
                                 )
                             }
@@ -536,7 +473,9 @@ private fun ThemeParkPreview(
     val c = remember(theme) { FoliaColors.from(theme) }
     val sampleLyrics = remember { LyricParsers.parseLrc(PREVIEW_SAMPLE_LRC) }
 
-    var source by remember { mutableStateOf(PreviewSource.SAMPLE) }
+    // 默认优先预览当前歌曲：主题词色来自当前歌曲歌词，示例歌词里通常没有这些词，
+    // 默认停在示例会让人误以为「没有关键字着色」。没有歌 / 取不到歌词时自动回落示例。
+    var source by remember { mutableStateOf(PreviewSource.LIVE) }
     var liveLyrics by remember { mutableStateOf<ParsedLyrics?>(null) }
     var liveLoading by remember { mutableStateOf(false) }
     var liveMessage by remember { mutableStateOf<String?>(null) }
@@ -545,21 +484,22 @@ private fun ThemeParkPreview(
 
     val track by viewModel.currentTrack.collectAsStateWithLifecycle()
     val cover = rememberMonetCover(track, viewModel::loadCoverBitmap)
-    val lyrics = if (source == PreviewSource.LIVE) liveLyrics ?: sampleLyrics else sampleLyrics
+    val liveReady = source == PreviewSource.LIVE && liveLyrics != null
+    val lyrics = if (liveReady) liveLyrics ?: sampleLyrics else sampleLyrics
     val totalMs = remember(lyrics) {
         ((lyrics.lines.lastOrNull()?.endMs ?: 12_000L) + 900L).coerceAtLeast(4_000L)
     }
-    val previewTitle = if (source == PreviewSource.LIVE) {
+    val previewTitle = if (liveReady) {
         track?.title?.takeIf { it.isNotBlank() } ?: "Cappella Preview"
     } else {
         "Cappella Preview"
     }
-    val previewArtist = if (source == PreviewSource.LIVE) {
+    val previewArtist = if (liveReady) {
         track?.artist?.takeIf { it.isNotBlank() } ?: "Folia"
     } else {
         "Folia"
     }
-    val previewAlbum = if (source == PreviewSource.LIVE) track?.album.orEmpty() else ""
+    val previewAlbum = if (liveReady) track?.album.orEmpty() else ""
 
     val previewTrackKey = track?.stableId
     // 切换来源或切歌都重新加载：旧歌词不能配新歌标题；取消时 finally 复位 loading，
@@ -834,7 +774,7 @@ private fun ThemeParkPreview(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "预览 ${if (target == ThemeEditTarget.AI) "AI 主题" else "自定义主题"} · ${mode.label} · ${style.label} · ${formatPreviewTime(positionMs)} / ${formatPreviewTime(totalMs)}",
+                text = "预览 ${if (target == ThemeEditTarget.SONG) "歌曲主题" else "自定义主题"} · ${mode.label} · ${style.label} · ${formatPreviewTime(positionMs)} / ${formatPreviewTime(totalMs)}",
                 color = appColors.textSecondary,
                 fontSize = FoliaType.hint,
                 modifier = Modifier.weight(1f),
@@ -1079,7 +1019,6 @@ private fun DetailsTab(
 /** 内容页签只编辑这三个共享字段；回调不能拿整份 ThemeSpec 覆盖亮暗任一侧。 */
 private data class ThemeSharedPatch(
     val wordColors: List<WordColor>? = null,
-    val emphasisWords: List<String>? = null,
     val lyricsIcons: List<String>? = null,
 )
 
@@ -1091,10 +1030,8 @@ private fun ContentTab(
 ) {
     val colors = FoliaTheme.colors
     val shared = draft.light
-    val emphasisAccent = HexColor.parse(if (mode == EditMode.LIGHT) draft.light.accentColor else draft.dark.accentColor) ?: 0xEA580C
     var draftWord by remember { mutableStateOf("") }
     var draftColor by remember { mutableStateOf("#ffffff") }
-    var draftEmphasis by remember { mutableStateOf("") }
     var draftIcon by remember { mutableStateOf("") }
     val iconValid = draftIcon.isBlank() || LucideIconCatalog.has(draftIcon)
 
@@ -1160,79 +1097,6 @@ private fun ContentTab(
                     enabled = draftWord.trim().isNotEmpty() &&
                         shared.wordColors.size < ThemeLimits.WORD_COLOR_LIMIT &&
                         HexColor.parse(draftColor) != null,
-                    color = colors.primary,
-                    container = colors.fill,
-                    horizontalPadding = 10.dp,
-                    verticalPadding = 6.dp,
-                )
-            }
-        }
-
-        FoliaSettingBlock(
-            title = "重点词（${shared.emphasisWords.size} / ${ThemeLimits.EMPHASIS_WORD_LIMIT}）",
-            subtitle = "一行歌词的情绪核心词；渲染时用当前亮 / 暗面的强调色上色，无需再写进词色表",
-        ) {
-            shared.emphasisWords.forEachIndexed { index, word ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF000000L or emphasisAccent.toLong()))
-                            .border(1.dp, colors.line2, CircleShape),
-                    )
-                    Text(
-                        text = word,
-                        color = colors.primary,
-                        fontSize = FoliaType.hint,
-                        modifier = Modifier.weight(1f),
-                    )
-                    FoliaTextButton(
-                        text = "移除",
-                        onClick = {
-                            val list = shared.emphasisWords.toMutableList()
-                            if (index in list.indices) {
-                                list.removeAt(index)
-                                onUpdateShared(ThemeSharedPatch(emphasisWords = list))
-                            }
-                        },
-                        color = colors.textSecondary,
-                        container = colors.fill,
-                        horizontalPadding = 8.dp,
-                        verticalPadding = 4.dp,
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                FoliaTextField(
-                    value = draftEmphasis,
-                    onValueChange = { draftEmphasis = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = "重点词，如 侧脸",
-                )
-                FoliaTextButton(
-                    text = "添加",
-                    onClick = {
-                        val word = draftEmphasis.trim()
-                        if (word.isNotEmpty() &&
-                            shared.emphasisWords.size < ThemeLimits.EMPHASIS_WORD_LIMIT &&
-                            shared.emphasisWords.none { it.equals(word, ignoreCase = true) }
-                        ) {
-                            onUpdateShared(ThemeSharedPatch(emphasisWords = shared.emphasisWords + word))
-                            draftEmphasis = ""
-                        }
-                    },
-                    enabled = draftEmphasis.trim().isNotEmpty() &&
-                        shared.emphasisWords.size < ThemeLimits.EMPHASIS_WORD_LIMIT &&
-                        shared.emphasisWords.none { it.equals(draftEmphasis.trim(), ignoreCase = true) },
                     color = colors.primary,
                     container = colors.fill,
                     horizontalPadding = 10.dp,
@@ -1371,83 +1235,13 @@ private fun WordColorRow(
 }
 
 // -------------------------------------------------------------------------------------------
-// AI 页签
-// -------------------------------------------------------------------------------------------
-
-@Composable
-private fun AiTab(
-    context: Context,
-    generating: Boolean,
-    generateLabel: String,
-    onCopyPrompt: () -> Unit,
-    onImportJson: () -> Unit,
-    onExportJson: () -> Unit,
-    onGenerate: () -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    Column(modifier = Modifier.fillMaxWidth().padding(top = FoliaSpacing.sm)) {
-        FoliaSettingBlock(
-            title = "AI 生成与导入",
-            subtitle = "导入只替换草稿，不会直接保存；确认预览后再点顶部保存",
-            first = true,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm)) {
-                    FoliaTextButton(
-                        text = if (generating) "生成中…" else generateLabel,
-                        onClick = onGenerate,
-                        enabled = !generating,
-                        color = colors.onAccent,
-                        container = colors.accent,
-                        horizontalPadding = 12.dp,
-                        verticalPadding = 7.dp,
-                    )
-                    FoliaTextButton(
-                        text = "复制提示词",
-                        onClick = onCopyPrompt,
-                        color = colors.primary,
-                        container = colors.fill,
-                        horizontalPadding = 12.dp,
-                        verticalPadding = 7.dp,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm)) {
-                    FoliaTextButton(
-                        text = "粘贴 JSON 导入草稿",
-                        onClick = onImportJson,
-                        color = colors.primary,
-                        container = colors.fill,
-                        horizontalPadding = 12.dp,
-                        verticalPadding = 7.dp,
-                    )
-                    FoliaTextButton(
-                        text = "导出草稿 JSON",
-                        onClick = onExportJson,
-                        color = colors.primary,
-                        container = colors.fill,
-                        horizontalPadding = 12.dp,
-                        verticalPadding = 7.dp,
-                    )
-                }
-            }
-        }
-        FoliaSettingRow(
-            title = "说明",
-            subtitle = "生成草稿使用「设置 → 连接 → AI 服务」里的连接与外观页的「主题生成来源」；未配置密钥或调用失败时会给出提示，不会伪造主题",
-            sub = true,
-            stacked = true,
-        ) {}
-    }
-}
-
-// -------------------------------------------------------------------------------------------
 // 工具
 // -------------------------------------------------------------------------------------------
 
 private fun resolveInitialParkTarget(snap: ThemeSnapshot): ThemeEditTarget {
     if (snap.activeSource == ThemeSource.CUSTOM && snap.customTheme != null) return ThemeEditTarget.CUSTOM
-    if (snap.activeSource == ThemeSource.AI) return ThemeEditTarget.AI
-    return if (snap.aiTheme != null) ThemeEditTarget.AI else ThemeEditTarget.CUSTOM
+    if (snap.activeSource == ThemeSource.SONG) return ThemeEditTarget.SONG
+    return if (snap.generatedTheme != null) ThemeEditTarget.SONG else ThemeEditTarget.CUSTOM
 }
 
 private fun normalizeParkDual(
@@ -1455,7 +1249,7 @@ private fun normalizeParkDual(
     target: ThemeEditTarget,
     fallback: DualTheme?,
 ): DualTheme {
-    val provider = if (target == ThemeEditTarget.CUSTOM) "Custom" else "AI"
+    val provider = if (target == ThemeEditTarget.CUSTOM) "Custom" else "Built-in"
     fun normalizeSpec(spec: ThemeSpec, fallbackSpec: ThemeSpec, sideName: String): ThemeSpec = spec.copy(
         name = spec.name.trim().ifEmpty { sideName },
         provider = spec.provider.trim().ifEmpty { provider },
@@ -1498,16 +1292,4 @@ private fun defaultDualTheme(provider: String, lightName: String, darkName: Stri
         light = spec(lightName, "#F5F5F4", "#1C1917", "#EA580C", "#44403C"),
         dark = spec(darkName, "#09090B", "#F4F4F5", "#F4F4F5", "#71717A"),
     )
-}
-
-private fun copyToClipboard(context: Context, text: String) {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    manager.setPrimaryClip(android.content.ClipData.newPlainText("Folia Theme", text))
-}
-
-private fun readClipboard(context: Context): String? {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
-    val clip = manager.primaryClip ?: return null
-    if (clip.itemCount == 0) return null
-    return clip.getItemAt(0).coerceToText(context)?.toString()
 }

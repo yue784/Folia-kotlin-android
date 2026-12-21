@@ -1,5 +1,6 @@
 package dev.folia.domain.lyrics.style
 
+import dev.folia.domain.lyrics.LyricWordSegmentation
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyricWord
 
@@ -60,19 +61,38 @@ object SemanticLayout {
     }
 
     /**
-     * 用调用方给的分词结果（例如 Android ICU 的 `BreakIterator`）生成排版单元。
+     * 用公共分词结果（保存分词 → icu-folia 预切 → ICU/jieba）生成排版单元。
      *
-     * 上游商籁的 `segmentLyricWords` 就是 ICU 词粒度；桌面 JVM 的 BreakIterator 不分中文，
-     * 调用方拿不到多段时会退回自己的分段。返回 null 表示分词结果与逐词时间对不上。
+     * 上游 `buildSonnetSemanticSegments` 直接用 `segmentLyricWords(line)`；本端把同一逻辑
+     * 收在这里，商籁只需调这个单参数重载。返回 null 表示分词结果与逐词时间对不上。
+     */
+    fun buildSegmentedUnits(line: ParsedLyricLine): List<LyricLayoutUnit>? {
+        if (line.words.isEmpty()) return null
+        val texts = LyricWordSegmentation.segmentLyricWords(line).map { it.text }
+        return buildSegmentedUnits(line, texts)
+    }
+
+    /**
+     * 用调用方给的分词结果（例如 Android ICU 的 `BreakIterator`）生成排版单元。
+     * 两参数重载保留给已经自行切好词的调用方；单参数重载会按行上的保存分词优先解析。
      */
     fun buildSegmentedUnits(line: ParsedLyricLine, segmentTexts: List<String>): List<LyricLayoutUnit>? {
         if (line.words.isEmpty()) return null
-        val segments = segmentTexts.map { text ->
+        // 行上带保存分词 / 预切时以它为准；否则才用调用方给的分词结果（例如旧调用方的 ICU 分词）。
+        val resolvedTexts = if (hasWordSegmentationOverride(line) || hasAutoSegmentation(line)) {
+            LyricWordSegmentation.segmentLyricWords(line).map { it.text }
+        } else {
+            segmentTexts
+        }
+        val segments = resolvedTexts.map { text ->
             Segment(text, text.any { it.isLetterOrDigit() })
         }
         val mapped = mapSegmentsToWords(segments, line.words) ?: return null
         return applyStickyPunctuation(mapped)
     }
+
+    private fun hasAutoSegmentation(line: ParsedLyricLine): Boolean =
+        LyricWordSegmentation.isValidWordSegmentation(line.text, line.autoWordSegments)
 
     /**
      * 上游 `buildPostLyricLayoutUnits(line, { semantic, sticky })`。
@@ -106,27 +126,22 @@ object SemanticLayout {
 
     // ---- 语义合词 ----
 
-    /** 上游 `buildCjkSemanticLayoutUnits`：非 CJK 行整体回落到单词元。 */
+    /** 上游 `buildCjkSemanticLayoutUnits`：非 CJK 行整体回落到单词元；用户保存过整行分词时拉丁行也按它切。 */
     private fun buildCjkSemanticUnits(line: ParsedLyricLine): List<LyricLayoutUnit> {
         val fallback = singleWordUnits(line.words)
-        if (!hasCjk(line.text)) return fallback
-        return mapSegmentsToWords(segmentWords(line.text), line.words) ?: fallback
+        // 上游 `hasWordSegmentationOverride`：CJK 才值得重切；但用户显式保存的分词在任何文字上都优先。
+        if (!hasCjk(line.text) && !hasWordSegmentationOverride(line)) return fallback
+        val segments = LyricWordSegmentation.segmentLyricWords(line)
+            .filter { it.text.isNotEmpty() }
+            .map { Segment(it.text, it.isWordLike) }
+        if (segments.isEmpty()) return fallback
+        return mapSegmentsToWords(segments, line.words) ?: fallback
     }
 
+    private fun hasWordSegmentationOverride(line: ParsedLyricLine): Boolean =
+        LyricWordSegmentation.isValidWordSegmentation(line.text, line.wordSegments)
+
     private data class Segment(val text: String, val wordLike: Boolean)
-
-
-    /**
-     * 上游 `Intl.Segmenter(granularity: 'word')` 的等价物：统一走 icu-folia
-     * （[dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords]），
-     * 中文 jieba、日文 BudouX，比本文件原先的双字启发式准确；引擎未就绪时自动退回 ICU / 启发式。
-     *
-     * 云阶只关心「块的长度是否参差」；若某个分段边界落在解析词的内部，
-     * [mapSegmentsToWords] 会把这个词整体并进来。
-     */
-    private fun segmentWords(text: String): List<Segment> =
-        dev.folia.domain.lyrics.hanabi.HanabiWordSegmentation.segmentTextWords(text)
-            .map { Segment(it.text, it.isWordLike) }
 
     /**
      * 上游 `mapSegmentsToWords`：把分段结果对回解析器的词。

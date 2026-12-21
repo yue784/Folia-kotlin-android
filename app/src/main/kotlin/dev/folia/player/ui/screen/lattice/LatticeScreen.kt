@@ -100,7 +100,9 @@ import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
+import dev.folia.player.ui.player.lyric.wordColoredLine
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.LocalFoliaWordColors
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.LocalReducedMotion
 import androidx.compose.foundation.clickable
@@ -714,8 +716,12 @@ private fun PosterLyricLine(
     active: Boolean = false,
     maxLines: Int = 1,
 ) {
+    val wordColors = LocalFoliaWordColors.current
+    val colored = remember(text, wordColors, alpha) {
+        wordColoredLine(text, Color.White, wordColors, enabled = wordColors.isNotEmpty(), alpha = alpha)
+    }
     Text(
-        text = text,
+        text = colored,
         style = TextStyle(
             shadow = Shadow(
                 color = Color.Black.copy(alpha = 0.75f),
@@ -1043,9 +1049,18 @@ private fun LatticeWallLyrics(
                 val previous = lines.getOrNull(active - 1)
                 val upcoming = (1..2).mapNotNull { lines.getOrNull(active + it) }
                 if (upcoming.isEmpty() && previous == null) {
-                    // 只有一行歌词：直接居中，不摆那一串空行。
+                    // 只有一行歌词：直接居中，不摆那一串空行。词色同样从当前主题读取。
+                    val wordColors = LocalFoliaWordColors.current
+                    val colored = remember(lines[active].text, wordColors) {
+                        wordColoredLine(
+                            lines[active].text,
+                            Color.White,
+                            wordColors,
+                            enabled = wordColors.isNotEmpty(),
+                        )
+                    }
                     Text(
-                        text = lines[active].text,
+                        text = colored,
                         color = Color.White,
                         fontSize = base.sp,
                         lineHeight = lineHeight.sp,
@@ -1123,8 +1138,12 @@ private fun LyricLine(
     active: Boolean = false,
     align: TextAlign = TextAlign.Start,
 ) {
+    val wordColors = LocalFoliaWordColors.current
+    val colored = remember(text, wordColors, alpha) {
+        wordColoredLine(text, Color.White, wordColors, enabled = wordColors.isNotEmpty(), alpha = alpha)
+    }
     Text(
-        text = text,
+        text = colored,
         color = Color.White.copy(alpha = alpha),
         fontSize = size.sp,
         lineHeight = lineHeight.sp,

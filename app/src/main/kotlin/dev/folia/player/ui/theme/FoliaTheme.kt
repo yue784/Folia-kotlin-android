@@ -22,10 +22,19 @@ import dev.folia.domain.model.FoliaTheme as DomainFoliaTheme
 import dev.folia.domain.model.ThemeColorMath
 import dev.folia.domain.model.ThemeMode
 import dev.folia.domain.model.DualTheme
+import dev.folia.domain.model.WordColor
 import dev.folia.domain.model.forMode
 
 /** 运行时颜色 Token 注入点：UI 只读 `FoliaTheme.colors.*`，不直接构造颜色。 */
 val LocalFoliaColors = staticCompositionLocalOf { FoliaColors.from(DomainFoliaTheme.MIDNIGHT) }
+
+/**
+ * 当前生效主题的词色表（主题的 `wordColors`，与上游一致）。
+ *
+ * 播放页歌词通过参数显式传入；队列拼贴 / 电台卡 / 歌词墙这类复用 `FoliaTheme` 的 Composable
+ * 没有主题参数，从 composition local 读取，保证同一份词色在所有歌词表面生效。
+ */
+val LocalFoliaWordColors = staticCompositionLocalOf { emptyList<WordColor>() }
 
 /** 供 Composable 内便捷读取（等价于 LocalFoliaColors.current）。 */
 object FoliaTheme {
@@ -168,7 +177,7 @@ fun FoliaThemeRoot(
     content: @Composable () -> Unit,
 ) {
     val base = resolveTheme(mode)
-    // 自定义 / AI / 封面取色的双主题覆盖内置主题：按当前解析出的明暗选 light / dark；
+    // 自定义 / 歌曲生成（封面取色）的双主题覆盖内置主题：按当前解析出的明暗选 light / dark；
     // 没有双主题时才退回内置主题 + 强调色覆盖（旧的封面取色路径）。
     val theme = androidx.compose.runtime.remember(base, accentHex, dualTheme) {
         if (dualTheme != null) {
@@ -188,7 +197,10 @@ fun FoliaThemeRoot(
     // 深/浅选型标记晚半程翻，避免「先闪一套玻璃、再慢慢变色」。
     val branchDark = rememberDarkBranch(target.isDark)
     val colors = if (animated.isDark == branchDark) animated else animated.copy(isDark = branchDark)
-    androidx.compose.runtime.CompositionLocalProvider(LocalFoliaColors provides colors) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalFoliaColors provides colors,
+        LocalFoliaWordColors provides theme.wordColors,
+    ) {
         MaterialTheme(colorScheme = schemeFor(colors), content = content)
     }
 }

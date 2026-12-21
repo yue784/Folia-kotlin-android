@@ -844,13 +844,14 @@ private fun DrawScope.drawMonetLine(
 
     val baseColorLong = MonetLyricsMath.colorWithAlpha(primary, layout.tone.baseAlpha)
     val baseColor = Color(baseColorLong.toInt())
-    // 未命中词色的词也用主题强调色混出可读的色相：上游这里直接用 primary（暗色主题近白），
-    // 会让整句看起来只有扫光在变色；混入 accent 后整句字色也跟随主题。
-    val resolvedAccent = MonetLyricsMath.mixColors(
-        MonetLyricsMath.colorWithAlpha(primary, 0.98f),
-        accent,
-        if (layout.line.isChorus) 0.78f else 0.42f,
-    )
+    // 未命中词色的词：非副歌用主字色（@0.98），副歌向主题强调色偏 48%（对齐上游
+    // MonetRailTokens 的 resolvedAccentColor）；不再把整句基色向 accent 混色。
+    val primaryAccent = MonetLyricsMath.colorWithAlpha(primary, 0.98f)
+    val resolvedAccent = if (layout.line.isChorus) {
+        MonetLyricsMath.mixColors(primaryAccent, accent, 0.48f)
+    } else {
+        primaryAccent
+    }
 
     val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         typeface = lyricTypeface

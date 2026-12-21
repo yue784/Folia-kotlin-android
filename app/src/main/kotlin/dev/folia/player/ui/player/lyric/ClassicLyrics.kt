@@ -53,6 +53,7 @@ import dev.folia.domain.lyrics.ParsedLyricWord
 import dev.folia.domain.lyrics.style.LyricStyleMath
 import dev.folia.domain.lyrics.style.LyricViewport
 import dev.folia.domain.lyrics.style.SemanticLayout
+import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
@@ -172,7 +173,8 @@ private data class ClassicLineSpec(
 )
 
 private class ClassicLineModel(
-    val words: List<String>,
+    /** 实际要绘制的词（含逐词时间）。非 legacy 来自 `buildPostLyricLayoutUnits` 的显示词。 */
+    val words: List<ParsedLyricWord>,
     val style: TextStyle,
     val layout: LyricStyleMath.ClassicLineLayout,
     val blockTop: Float,
@@ -226,8 +228,20 @@ private fun buildClassicLineModel(
     // 字号撞到 4.5rem 上限时比例为 1，与源码一致，窄屏上等比收小。
     val poseScale = (fontSp / maxSp).coerceIn(0.35f, 1f)
 
-    val words = if (line.words.isNotEmpty()) line.words.map { it.text }
-    else listOf(line.text).filter { it.isNotEmpty() }
+    // 非 legacy 走上游的语义排版单元（`buildPostLyricLayoutUnits` 会优先使用行上保存的分词 /
+    // icu-folia 预切）；legacy 保持解析器逐词。显示词的时间仍来自原始 ParsedLyricWord。
+    val layoutWords: List<ParsedLyricWord> = if (spec.legacyLayout) {
+        line.words
+    } else {
+        SemanticLayout.buildDisplayWords(
+            SemanticLayout.buildPostLyricLayoutUnits(line, semantic = true, sticky = true),
+        )
+    }
+    val displayWords: List<ParsedLyricWord> = layoutWords.ifEmpty { line.words }.ifEmpty {
+        if (line.text.isEmpty()) emptyList()
+        else listOf(ParsedLyricWord(line.text, line.startMs, line.endMs))
+    }
+    val words = displayWords.map { it.text }
     val isInterlude = line.text == "......"
     val rtl = isRtlText(line.text)
     val rotationEnabled = spec.rotationEnabled
@@ -293,11 +307,11 @@ private fun buildClassicLineModel(
     // 内容比 1152 窄时内层块居中；窄屏上 areaWidth < 1152，块就是整行。
     val blockLeft = CLASSIC_PADDING_DP + ((areaWidth - contentWidth) / 2f).coerceAtLeast(0f)
     val wordModels = layout.words.mapIndexed { i, placed ->
-        val word = line.words.getOrNull(i)
+        val word = displayWords.getOrNull(i)
         if (word == null) null else buildClassicWordModel(placed.text, word, style, measurer, density)
     }
     return ClassicLineModel(
-        words = words,
+        words = displayWords,
         style = style,
         layout = layout,
         blockTop = blockTop,
@@ -386,6 +400,16 @@ private fun ClassicLine(
         )
     }
 
+    // 词色按「整行区间 × 显示词的字符区间」相交匹配：分词比关键词粗（如「星光」vs「光」）也能命中，
+    // 英文仍由 WordColoring 的整词规则约束。找不到字符区间的词退回旧的按词包含匹配。
+    val keywordEnabled = visuals.keywordColoringEnabled
+    val wordSpans = remember(model, line.text) {
+        WordColoring.locateSequential(line.text, model.words.map { it.text })
+    }
+    val keywordRanges = remember(line.text, wordColors, keywordEnabled) {
+        if (keywordEnabled && wordColors.isNotEmpty()) WordColoring.buildRanges(line.text, wordColors) else emptyList()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -398,15 +422,17 @@ private fun ClassicLine(
     ) {
         layout.words.forEachIndexed { i, placed ->
             val wordModel = model.wordModels.getOrNull(i)
-            val word = line.words.getOrNull(i)
+            val word = model.words.getOrNull(i)
             if (word != null && wordModel != null) {
-                // 命中主题词色（含重点词强调色）时，整词基色与高亮都换成词色，
+                // 命中主题词色时，整词基色与高亮都换成词色，
                 // 让一行歌词在没有扫光时也能呈现多个主题颜色。
-                val matchedWordColor = resolveLyricWordColor(
-                    placed.text,
-                    wordColors,
-                    visuals.keywordColoringEnabled,
-                )
+                val matchedWordColor = if (!keywordEnabled || wordColors.isEmpty()) {
+                    null
+                } else {
+                    val hit = wordSpans.getOrNull(i)?.let { WordColoring.colorOfSpan(keywordRanges, it) }
+                    hit?.let { androidx.compose.ui.graphics.Color(it) }
+                        ?: resolveLyricWordColor(placed.text, wordColors, keywordEnabled)
+                }
                 ClassicWord(
                     word = word,
                     clock = clock,

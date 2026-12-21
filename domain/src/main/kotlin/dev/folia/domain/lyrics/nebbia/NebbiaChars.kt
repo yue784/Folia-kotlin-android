@@ -1,14 +1,15 @@
 package dev.folia.domain.lyrics.nebbia
 
 import dev.folia.domain.lyrics.LyricGraphemeTiming
+import dev.folia.domain.lyrics.LyricWordSegmentation
 import dev.folia.domain.lyrics.ParsedLyricLine
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * 上游 `src/components/visualizer/nebbia/nebbiaChars.ts` 的移植：把 [ParsedLyricLine] 整理成雾笺要写的逐字序列。
  *
- * 时间来自已有的 [LyricGraphemeTiming]（逐字时间轴），词分组优先用解析器给的词级时间；
+ * 时间来自已有的 [LyricGraphemeTiming]（逐字时间轴）；词分组走公共分词
+ * （保存分词 → icu-folia 预切 → 自动分词），与上游 `groupWords` 一致。
  * 行尾渲染时刻用同一套 `buildLineRenderHints`，与上游 `getLineRenderEndTime` 对齐。
  *
  * M1 范围说明：这里只产出「字 + 时间 + 词分组」。上游还做两件事，留到字形阶段（M3）随图标/笔顺一起接：
@@ -48,55 +49,57 @@ object NebbiaChars {
         }
 
     /**
-     * 词的分组：有词表时按字素序列逐词匹配（同上游 `groupWords` 的 `indexAt` 思路），
-     * 词表没覆盖到的尾部字素逐个成词，保证不丢字；没有词表时每个非空字素单独成词。
+     * 词的分组：走公共 [LyricWordSegmentation.segmentLyricWords]（保存分词 → icu-folia 预切 →
+     * 自动分词），再按 UTF-16 偏移把段对到字素下标；纯空白段不成词，没有覆盖到的字素逐个成词。
      */
     private fun groupWords(
         line: ParsedLyricLine,
         graphemes: List<String>,
         chars: List<NebbiaChar>,
     ): List<List<Int>> {
-        if (line.words.isEmpty()) return singleCharWords(chars)
+        if (graphemes.isEmpty()) return emptyList()
+        val starts = ArrayList<Int>(graphemes.size)
+        var offset = 0
+        for (g in graphemes) {
+            starts += offset
+            offset += g.length
+        }
+        fun indexAt(unit: Int): Int {
+            var k = 0
+            while (k + 1 < starts.size && starts[k + 1] <= unit) k += 1
+            return k
+        }
+
+        val segments = LyricWordSegmentation.segmentLyricWords(
+            line.text,
+            line.wordSegments,
+            line.autoWordSegments,
+        )
+        if (segments.isEmpty()) return singleCharWords(chars)
 
         val out = ArrayList<List<Int>>()
-        var cursor = 0
-        for (word in line.words) {
-            val wordGraphemes = splitGraphemes(word.text)
-            if (wordGraphemes.isEmpty()) continue
-            val matched = findSequence(graphemes, wordGraphemes, cursor)
-            val start = if (matched >= 0) matched else cursor
-            val end = min(start + wordGraphemes.size, graphemes.size)
-            val run = ArrayList<Int>(end - start)
-            for (k in start until end) {
-                if (chars[k].ch.isBlank()) continue
+        val covered = BooleanArray(graphemes.size)
+        for (segment in segments) {
+            if (segment.text.trim().isEmpty()) continue
+            val from = indexAt(segment.index)
+            val to = indexAt(segment.index + segment.text.length - 1)
+            val run = ArrayList<Int>(to - from + 1)
+            for (k in from..to) {
+                if (k !in chars.indices || chars[k].ch.isBlank()) continue
                 run.add(k)
+                covered[k] = true
             }
             if (run.isNotEmpty()) out.add(run)
-            cursor = max(cursor, end)
         }
-        for (k in cursor until graphemes.size) {
-            if (chars[k].ch.isNotBlank()) out.add(listOf(k))
+        // 分词覆盖不到的尾部/空洞字素逐个成词，保证不丢字。
+        for (k in graphemes.indices) {
+            if (!covered[k] && chars.getOrNull(k)?.ch?.isNotBlank() == true) out.add(listOf(k))
         }
-        return out
+        return out.ifEmpty { singleCharWords(chars) }
     }
 
     private fun singleCharWords(chars: List<NebbiaChar>): List<List<Int>> =
         chars.indices.filter { chars[it].ch.isNotBlank() }.map { listOf(it) }
-
-    private fun findSequence(source: List<String>, target: List<String>, from: Int): Int {
-        if (target.isEmpty()) return from
-        for (start in from..source.size - target.size) {
-            var matched = true
-            for (j in target.indices) {
-                if (source[start + j] != target[j]) {
-                    matched = false
-                    break
-                }
-            }
-            if (matched) return start
-        }
-        return -1
-    }
 
     /** Unicode 码点级字素切分（与 `LyricGraphemeTiming` / `SemanticLayout` 同一近似）。 */
     fun splitGraphemes(text: String): List<String> {

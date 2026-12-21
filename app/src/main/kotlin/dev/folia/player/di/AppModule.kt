@@ -23,17 +23,12 @@ import dev.folia.data.FoliaPlaylistImporter
 import dev.folia.data.FoliaPlaylistMigration
 import dev.folia.data.RoomFoliaPlaylistRepository
 import dev.folia.data.DataStoreScratchpadRepository
-import dev.folia.data.AiCredentialStore
 import dev.folia.data.DataStoreSettingsRepository
-import dev.folia.data.SecureSettingsRepository
 import dev.folia.data.DataStoreThemeRepository
 import dev.folia.data.MediaStoreMusicLibrary
 import dev.folia.data.lyrics.LocalLyricFileResolver
 import dev.folia.data.lyrics.OnlineLyricCache
-import dev.folia.data.lyrics.LyricSegmentationAiClient
-import dev.folia.data.ai.AiServiceClient
 import dev.folia.data.theme.DataThemeSongTextSource
-import dev.folia.data.lyrics.LyricSegmentationStore
 import dev.folia.data.analysis.BeatAnalysisRequest
 import dev.folia.data.analysis.FeatureAnalysisScheduler
 import dev.folia.data.analysis.FoliaFeatureDatabase
@@ -70,7 +65,6 @@ import dev.folia.domain.repository.HudProjectionRepository
 import dev.folia.domain.repository.FavoritesRepository
 import dev.folia.domain.repository.LibrarySuiteRepository
 import dev.folia.domain.repository.LibraryWallLookRepository
-import dev.folia.domain.repository.LyricSegmentationRepository
 import dev.folia.domain.repository.MusicLibrary
 import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlineArtist
@@ -95,7 +89,6 @@ import dev.folia.domain.repository.QueueController
 import dev.folia.domain.repository.ScratchpadRepository
 import dev.folia.domain.repository.SettingsRepository
 import dev.folia.domain.repository.ThemeRepository
-import dev.folia.domain.repository.AiServiceRepository
 import dev.folia.domain.repository.ThemeSongTextSource
 import dev.folia.domain.tone.ToneController
 import dev.folia.domain.tone.ToneSession
@@ -396,30 +389,6 @@ object AppModule {
     @Singleton
     fun provideLocalLyricFileResolver(): LocalLyricFileResolver = LocalLyricFileResolver()
 
-    /** 每首歌保存的分词记录（独立 DataStore 文件，按 songKey 归档）。 */
-    @Provides
-    @Singleton
-    fun provideLyricSegmentationRepository(
-        @ApplicationContext context: Context,
-    ): LyricSegmentationRepository = LyricSegmentationStore(context)
-
-    /** 统一 AI 客户端（OpenAI 兼容 / Gemini / Anthropic + 尝试阶梯 + 预算 + 模型发现）。 */
-    @Provides
-    @Singleton
-    fun provideAiServiceClient(): AiServiceClient = AiServiceClient()
-
-    @Provides
-    @Singleton
-    fun provideAiServiceRepository(client: AiServiceClient): AiServiceRepository = client
-
-    /** AI 歌词分词：复用统一 AI 客户端，读设置里的 AI 服务连接。 */
-    @Provides
-    @Singleton
-    fun provideLyricSegmentationAiClient(
-        settings: SettingsRepository,
-        ai: AiServiceClient,
-    ): LyricSegmentationAiClient = LyricSegmentationAiClient(settings, ai)
-
     /** 主题生成用的歌曲文本来源：本地 sidecar → 在线歌词 → 标题回退。 */
     @Provides
     @Singleton
@@ -702,7 +671,7 @@ object AppModule {
     @Provides
     @Singleton
     fun provideSettingsRepository(@ApplicationContext context: Context): SettingsRepository =
-        SecureSettingsRepository(DataStoreSettingsRepository(context), AiCredentialStore(context))
+        DataStoreSettingsRepository(context)
 
     /** 资料库界面（suite）选择：与颜色主题正交，独立存储（契约 11 号 §2.4）。 */
     @Provides

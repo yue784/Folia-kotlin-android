@@ -107,11 +107,14 @@ enum class LyricVisualStyle(val key: String, val label: String, val hint: String
     ;
 
     /**
-     * 该样式是否按词排版（上游 registry 的 `usesWordSegmentation`）。自动 AI 分词只在这种样式下
-     * 触发；本端目前只有花火消费 `wordSegments`，其余样式即使跑了也不会改变画面，白花请求。
+     * 该样式是否按词排版（上游 registry 的 `usesWordSegmentation`）。
+     *
+     * 与上游一致：classic / partita / sonnet / tempera / nebbia / lumiere / hanabi 都是 true。
+     * icu-folia 预切只在这种样式下触发；`wordSegments` 也由这些样式消费。
      */
     val usesWordSegmentation: Boolean
-        get() = this == HANABI
+        get() = this == CLASSIC || this == PARTITA || this == SONNET || this == TEMPERA ||
+            this == NEBBIA || this == LUMIERE || this == HANABI
 
     companion object {
         fun fromKey(key: String?): LyricVisualStyle =
@@ -941,7 +944,7 @@ data class LyricStyleSettings(
                 dioramaKeywordColoringEnabled = boolOr(
                     LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED,
                     base.dioramaKeywordColoringEnabled,
-                ) && boolOr("keyword_coloring_enabled", true),
+                ),
                 sonnetCameraIntensity = rangeIn(
                     LyricStyleKeys.SONNET_CAMERA_INTENSITY,
                     base.sonnetCameraIntensity,

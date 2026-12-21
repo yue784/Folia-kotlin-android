@@ -125,9 +125,6 @@ import dev.folia.player.ui.settings.SettingsScreen
 import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.settings.ThemeViewModel
 import dev.folia.player.ui.themepark.ThemeParkScreen
-import dev.folia.player.ui.player.monet.MonetLyricsViewModel
-import dev.folia.domain.model.LyricStyleKeys
-import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.player.ui.state.device.DeviceProfileViewModel
 import dev.folia.player.ui.state.suite.LibrarySuiteViewModel
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
@@ -215,7 +212,7 @@ class MainActivity : ComponentActivity() {
             val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
             val tracks by viewModel.tracks.collectAsStateWithLifecycle()
             val themeMode by themeViewModel.mode.collectAsStateWithLifecycle()
-            // 自定义 / AI / 自动生成的歌曲主题（双主题）；null 时用内置午夜/日光主题。
+            // 自定义 / 按歌曲生成的封面主题（双主题）；null 时用内置午夜/日光主题。
             val overrideDualTheme by themeViewModel.overrideDualTheme.collectAsStateWithLifecycle()
             val deviceProfile by deviceViewModel.profile.collectAsStateWithLifecycle()
             val settings by settingsViewModel.values.collectAsStateWithLifecycle()
@@ -532,20 +529,6 @@ private fun AppNav(
         viewModel.snapshot.map { it.currentTrack?.id }.distinctUntilChanged()
     }
     val currentTrackId by currentTrackFlow.collectAsStateWithLifecycle(initialValue = null)
-    // 歌词与「AI 自动断句」提到 Activity 级：从首页 / 队列直接播放、没打开播放页时也要加载歌词并
-    // 触发一次自动分词（上游 AutoLyricSegmentationHost 挂在 App 根）。MonetLyricsViewModel 是
-    // Activity 作用域，播放页里的同名 hiltViewModel() 拿到的是同一份实例。
-    val autoLyricsViewModel: MonetLyricsViewModel = hiltViewModel()
-    val autoLyricsTrack by remember(viewModel) {
-        viewModel.snapshot.map { it.currentTrack }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null)
-    // 只在「AI 自动断句」开启且当前歌词样式按词排版时，才在后台加载歌词触发分词；否则不增加
-    // 无谓的歌词加载。播放页自身仍会加载歌词。
-    val autoSegmentationEnabled = settingsValues["auto_ai_lyric_segmentation"] == "true" &&
-        LyricVisualStyle.fromKey(settingsValues[LyricStyleKeys.STYLE]).usesWordSegmentation
-    LaunchedEffect(autoSegmentationEnabled, autoLyricsTrack?.id) {
-        if (autoSegmentationEnabled) autoLyricsViewModel.load(autoLyricsTrack)
-    }
     // 搜索结果的「加入歌单 / 存进速记簿」：两个弹窗的当前曲目，null = 关着。
     // 与播放页的速记簿共用同一份 note 存储，搜索里写下的备注在播放页能直接看到。
     // 「加入歌单」的目标既可能是本地曲目也可能是在线歌曲，统一收进 PlaylistAddTarget。

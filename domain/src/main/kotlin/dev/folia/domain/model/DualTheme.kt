@@ -4,7 +4,7 @@ import dev.folia.domain.color.HexColor
 
 /**
  * 可编辑 / 可持久化的主题（对应上游 `Theme`）：颜色以 `#rrggbb` 字符串表达，
- * 与 AI 生成 JSON、主题乐园编辑器、自定义/AI 主题存储同一形态。
+ * 与主题 JSON、主题乐园编辑器、自定义/歌曲主题存储同一形态。
  *
  * 渲染用的 [FoliaTheme] 由 [toFoliaTheme] 派生——渲染层仍然只消费 ARGB Long。
  */
@@ -20,10 +20,8 @@ data class ThemeSpec(
     val fontWeight: Int? = null,
     val animationIntensity: AnimationIntensity = AnimationIntensity.NORMAL,
     val wordColors: List<WordColor> = emptyList(),
-    /** 重点词：AI / 用户标记的情绪重音词，渲染时统一换成该主题的强调色（accent）。 */
-    val emphasisWords: List<String> = emptyList(),
     val lyricsIcons: List<String> = emptyList(),
-    val provider: String = "AI",
+    val provider: String = "Built-in",
 )
 
 data class DualTheme(
@@ -37,7 +35,6 @@ object ThemeLimits {
     const val DESCRIPTION_MAX_LENGTH = 120
     const val LYRICS_ICON_LIMIT = 12
     const val WORD_COLOR_LIMIT = 40
-    const val EMPHASIS_WORD_LIMIT = 24
     const val RECOMMENDED_COLOR_LIMIT = 12
     const val PROMPT_SNIPPET_LIMIT = 2000
 }
@@ -47,24 +44,24 @@ object ThemeSanitizer {
     private val HEX_PATTERN = Regex("^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
     val FALLBACK_LIGHT: ThemeSpec = ThemeSpec(
-        name = "AI Light",
+        name = "Light",
         backgroundColor = "#ffffff",
         primaryColor = "#111827",
         accentColor = "#2563eb",
         secondaryColor = "#475569",
-        provider = "AI",
+        provider = "Built-in",
     )
 
     val FALLBACK_DARK: ThemeSpec = ThemeSpec(
-        name = "AI Dark",
+        name = "Dark",
         backgroundColor = "#0f172a",
         primaryColor = "#f8fafc",
         accentColor = "#7dd3fc",
         secondaryColor = "#cbd5e1",
-        provider = "AI",
+        provider = "Built-in",
     )
 
-    val FALLBACK_AI_DUAL_THEME: DualTheme = DualTheme(FALLBACK_LIGHT, FALLBACK_DARK)
+    val FALLBACK_DUAL_THEME: DualTheme = DualTheme(FALLBACK_LIGHT, FALLBACK_DARK)
 
     fun normalizeHexCandidate(value: String?): String? {
         val trimmed = value?.trim().orEmpty()
@@ -101,13 +98,6 @@ object ThemeSanitizer {
             .distinct()
             .take(ThemeLimits.LYRICS_ICON_LIMIT)
 
-    private fun normalizeEmphasisWords(raw: List<String>?): List<String> =
-        raw.orEmpty()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .take(ThemeLimits.EMPHASIS_WORD_LIMIT)
-
     fun sanitizeTheme(value: ThemeSpec?, fallback: ThemeSpec = FALLBACK_DARK): ThemeSpec {
         if (value == null) return fallback
         val accent = normalizeHex(value.accentColor, fallback.accentColor)
@@ -123,7 +113,6 @@ object ThemeSanitizer {
             fontWeight = value.fontWeight,
             animationIntensity = value.animationIntensity,
             wordColors = normalizeWordColors(value.wordColors, accent),
-            emphasisWords = normalizeEmphasisWords(value.emphasisWords),
             lyricsIcons = normalizeLyricsIcons(value.lyricsIcons),
             provider = value.provider.trim().ifEmpty { fallback.provider },
         )
@@ -131,7 +120,7 @@ object ThemeSanitizer {
 
     fun sanitizeDualTheme(
         value: DualTheme?,
-        fallback: DualTheme = FALLBACK_AI_DUAL_THEME,
+        fallback: DualTheme = FALLBACK_DUAL_THEME,
     ): DualTheme {
         if (value == null) return fallback
         return DualTheme(
@@ -152,11 +141,6 @@ object ThemeSanitizer {
             accentColor = normalizeHex(spec.accentColor, fallbackSpec.accentColor),
             secondaryColor = normalizeHex(spec.secondaryColor, fallbackSpec.secondaryColor),
             wordColors = spec.wordColors.map { WordColor(it.word.trim(), it.color) }.filter { it.word.isNotEmpty() }.take(ThemeLimits.WORD_COLOR_LIMIT),
-            emphasisWords = spec.emphasisWords
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .distinct()
-                .take(ThemeLimits.EMPHASIS_WORD_LIMIT),
             lyricsIcons = spec.lyricsIcons.map { it.trim() }.filter { it.isNotEmpty() }.take(ThemeLimits.LYRICS_ICON_LIMIT),
         )
         return DualTheme(
@@ -230,26 +214,11 @@ fun ThemeSpec.toFoliaTheme(
         return 0xFF000000L or rgb.toLong()
     }
 
-    // 重点词统一使用本面（亮/暗各自）的强调色：把它们并入词色表，所有歌词样式共用同一份
-    // WordColoring 匹配逻辑即可得到「一行多色 + 重点字强调色」，不需要每个样式各写一套。
-    val mergedWordColors = run {
-        val emphasis = emphasisWords
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .take(ThemeLimits.EMPHASIS_WORD_LIMIT)
-        if (emphasis.isEmpty()) {
-            wordColors
-        } else {
-            val emphasisSet = emphasis.map { it.lowercase() }.toSet()
-            val accentColor = 0xFF000000L or accentRgb.toLong()
-            val kept = wordColors.filter { it.word.trim().lowercase() !in emphasisSet }
-                .map { it.copy(word = it.word.trim()) }
-                .filter { it.word.isNotEmpty() }
-            val emphasisEntries = emphasis.map { WordColor(it, accentColor) }
-            (emphasisEntries + kept).take(ThemeLimits.WORD_COLOR_LIMIT + ThemeLimits.EMPHASIS_WORD_LIMIT)
-        }
-    }
+    // 关键词颜色全部来自主题的 wordColors（与上游一致）；不再有独立的重点词 accent 色表。
+    val mergedWordColors = wordColors
+        .map { it.copy(word = it.word.trim()) }
+        .filter { it.word.isNotEmpty() }
+        .take(ThemeLimits.WORD_COLOR_LIMIT)
 
     return FoliaTheme(
         id = id,
@@ -290,7 +259,6 @@ fun FoliaTheme.toThemeSpec(
     accentColor = HexColor.format((accent and 0xFFFFFF).toInt()),
     secondaryColor = HexColor.format((secondary and 0xFFFFFF).toInt()),
     wordColors = emptyList(),
-    emphasisWords = emptyList(),
     lyricsIcons = emptyList(),
     provider = provider,
 )
