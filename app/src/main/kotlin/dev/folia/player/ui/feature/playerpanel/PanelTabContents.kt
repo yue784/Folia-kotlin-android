@@ -1,7 +1,6 @@
 package dev.folia.player.ui.feature.playerpanel
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,8 +36,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,6 +44,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.account.RowStatus
 import dev.folia.domain.account.rowStatus
 import dev.folia.domain.model.PlaybackSnapshot
+import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.model.LyricStyleSettings
+import dev.folia.domain.model.LyricVisualStyle
+import dev.folia.domain.model.MonetBackgroundLayout
+import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.ThemeSource
 import dev.folia.domain.model.Track
@@ -69,7 +71,14 @@ import dev.folia.player.ui.util.formatClock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.domain.model.PlayerControlSlotAction
+import dev.folia.player.ui.player.controlSlotIcon
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.style.TextAlign
 
 /** 封面页签：大封面 + 歌曲信息 + 主题来源（契约 17 号 §2 cover）。 */
 @Composable
@@ -139,22 +148,26 @@ private fun PanelMetaRow(label: String, value: String) {
 
 /**
  * 控制页签（契约 06 §9.6，装配对齐 sonnet `ControlsTab.tsx`）：
- * 音量 → 睡眠定时 → 主题来源 → 主题名与亮暗 → HUD 投影 → 循环 → 队列 → 透明背景 → 调音台。
  *
+ * 三组自上而下：
+ * 1. 声音：音量行（喇叭随音量变）→ 三块快捷格（循环 / 智能过渡 / 音频效果器）→ 睡眠定时；
+ * 2. 外观：歌词样式步进行（‹ 字形 样式⌄ 动画强度 › + 样式快捷参数）、背景步进行
+ *   （‹ 整体 / 半屏 › + 漂移 / 模糊 / 斜纹快捷参数）、播放页透明背景开关、HUD 投影；
+ * 3. 主题：主题来源分段 + 快速编辑入口、主题名 + 亮暗切换。
+ *
+ * 两个步进行点开是三级图片选择层（三列小图 + 更多设置）；「更多设置」打开 [LyricSettingsSheet]
+ * 的对应页签（歌词样式 / 背景），那里是二级页签 + 三级分组卡片的完整设置界面。
  * 只装配不持状态：每个控件都是「值 + 回调」，写设置与真实生效由调用方负责。
- * sonnet 里附带的「生成主题 / 匹配 MV / 云端同步」本端没有对应入口，不画假按钮。
  */
 @Composable
 fun PanelControlsTab(
     volume: Float,
     onVolume: (Float) -> Unit,
-    /** 静音（sonnet 音量行左侧的喇叭键）：true 时音量为 0，原值由调用方记住。 */
+    /** 静音（音量行左侧的喇叭键）：true 时音量为 0，原值由调用方记住。 */
     muted: Boolean = false,
     onToggleMute: () -> Unit = {},
     repeatMode: RepeatMode,
     onRepeatMode: (RepeatMode) -> Unit,
-    onShuffle: () -> Unit,
-    onOpenAppearance: () -> Unit,
     onOpenConsole: () -> Unit,
     /** 睡眠定时：null = 未开启；值 = 到点时间戳。 */
     sleepDeadline: Long? = null,
@@ -164,55 +177,137 @@ fun PanelControlsTab(
     themeSource: ThemeSource = ThemeSource.DEFAULT,
     hasCustomTheme: Boolean = false,
     onSelectThemeSource: (ThemeSource) -> Unit = {},
+    /** 快速编辑当前主题（主题快速编辑 Sheet，对齐 sonnet `ThemeQuickEditor`）。 */
     onOpenThemeEditor: () -> Unit = {},
     /** 主题名与亮暗。 */
     themeName: String = "",
     isDaylight: Boolean = false,
     onSelectDaylight: (Boolean) -> Unit = {},
-    /** HUD 投影（sonnet `HdrProjectionRow`）：active 含倒计时中，remaining > 0 显示还剩几秒。 */
+    /** HUD 投影：active 含倒计时中，remaining > 0 显示还剩几秒。 */
     hudActive: Boolean = false,
     hudRemaining: Int = 0,
     onToggleHud: (Boolean) -> Unit = {},
     /** 播放页透明背景（sonnet `AppearanceSection` 末行）。 */
     transparentBackground: Boolean = false,
     onToggleTransparentBackground: (Boolean) -> Unit = {},
+    /** 外观组：歌词样式步进行（样式 / 参数快照 / 动画强度 / 写设置回调）。 */
+    lyricStyle: LyricVisualStyle = LyricVisualStyle.MONET,
+    onSelectLyricStyle: (LyricVisualStyle) -> Unit = {},
+    lyricStyleSettings: LyricStyleSettings = LyricStyleSettings(),
+    monetVisuals: MonetVisuals = MonetVisuals(),
+    onSetting: (String, String) -> Unit = { _, _ -> },
+    animationIntensity: AnimationIntensity = AnimationIntensity.NORMAL,
+    onCycleAnimationIntensity: () -> Unit = {},
+    onSelectBackgroundLayout: (MonetBackgroundLayout) -> Unit = {},
+    /** 歌词样式步进行选择层的「更多设置」：进歌词与外观设置弹层的「歌词样式」页签；null = 不显示入口。 */
+    onOpenLyricStyleSettings: (() -> Unit)? = null,
+    /** 背景步进行选择层的「更多设置」：进歌词与外观设置弹层的「背景」页签；null = 不显示入口。 */
+    onOpenBackgroundSettings: (() -> Unit)? = null,
+    /** 智能过渡（sonnet `SoundTiles` 第二格，`automix_enabled`）：开 / 关。 */
+    automixEnabled: Boolean = false,
+    onToggleAutomix: (Boolean) -> Unit = {},
+    /** 音频效果链是否开启（快捷格亮起，对应 sonnet `isEqualizerOn`）。 */
+    audioEffectsOn: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
     Column(modifier = modifier.fillMaxWidth()) {
-        PanelSectionLabel("音量")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // 静音键：sonnet 音量行左侧的喇叭（VolumeRow 的 toggleMute）。
+        // ---- 声音组：音量行 → 三块快捷格（循环 / 智能过渡 / 音频效果器）----
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(FoliaSize.panelRow),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
+        ) {
             FoliaIconButton(
-                icon = if (muted) FoliaIcons.VolumeOff else FoliaIcons.VolumeUp,
+                icon = when {
+                    muted || volume <= 0f -> FoliaIcons.VolumeOff
+                    volume < 0.5f -> FoliaIcons.VolumeLow
+                    else -> FoliaIcons.VolumeUp
+                },
                 contentDescription = if (muted) "取消静音" else "静音",
                 onClick = onToggleMute,
-                size = 28.dp,
-                iconSize = 16.dp,
-                tint = if (muted) colors.accent else colors.textSecondary,
+                size = FoliaSize.iconButton,
+                iconSize = FoliaSize.panelNavIcon,
+                tint = colors.textSecondary,
             )
-            Spacer(Modifier.width(FoliaSpacing.xs))
             FoliaSlider(
                 value = volume,
                 onValueChange = onVolume,
                 modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.width(FoliaSpacing.sm))
             Text(
-                text = "${(volume * 100).toInt()}%",
+                text = "${(volume * 100).roundToInt()}%",
                 color = colors.textSecondary,
                 fontSize = FoliaType.tag,
                 fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.width(FoliaSize.volumePercent),
             )
         }
 
-        Spacer(Modifier.height(FoliaSpacing.md))
-        PanelSectionLabel("睡眠定时")
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.height(FoliaSpacing.sm))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
+        ) {
+            QuickTile(
+                icon = controlSlotIcon(PlayerControlSlotAction.LOOP, repeatMode, liked = false),
+                label = when (repeatMode) {
+                    RepeatMode.OFF -> "循环关闭"
+                    RepeatMode.ALL -> "列表循环"
+                    RepeatMode.ONE -> "单曲循环"
+                },
+                lit = repeatMode != RepeatMode.OFF,
+                onClick = {
+                    onRepeatMode(
+                        when (repeatMode) {
+                            RepeatMode.OFF -> RepeatMode.ALL
+                            RepeatMode.ALL -> RepeatMode.ONE
+                            RepeatMode.ONE -> RepeatMode.OFF
+                        },
+                    )
+                },
+                modifier = Modifier.weight(1f),
+            )
+            QuickTile(
+                icon = FoliaIcons.Blend,
+                label = "智能过渡",
+                lit = automixEnabled,
+                onClick = { onToggleAutomix(!automixEnabled) },
+                modifier = Modifier.weight(1f),
+            )
+            QuickTile(
+                icon = FoliaIcons.Tune,
+                label = "音频效果器",
+                lit = audioEffectsOn,
+                showChevron = true,
+                onClick = onOpenConsole,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        // ---- 睡眠定时（本端真实能力，保留在声音组末行）----
+        Spacer(Modifier.height(FoliaSpacing.xs))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(FoliaSize.panelRow),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = FoliaIcons.Timer,
+                contentDescription = null,
+                tint = if (sleepDeadline != null) colors.accent else colors.textTertiary,
+                modifier = Modifier.size(FoliaSize.panelNavIcon),
+            )
+            Spacer(Modifier.width(FoliaSpacing.sm))
             Text(
-                text = if (sleepDeadline == null) "未开启" else "到点自动暂停",
-                color = if (sleepDeadline == null) colors.textTertiary else colors.accent,
-                fontSize = FoliaType.tag,
+                text = if (sleepDeadline == null) "睡眠定时" else "到点自动暂停",
+                color = if (sleepDeadline == null) colors.primary else colors.accent,
+                fontSize = FoliaType.row,
                 modifier = Modifier.weight(1f),
             )
             listOf(15, 30, 60).forEach { minutes ->
@@ -227,9 +322,63 @@ fun PanelControlsTab(
             }
         }
 
-        // ---- 主题来源（ThemeSourceRow）----
-        Spacer(Modifier.height(FoliaSpacing.md))
-        PanelSectionLabel("主题来源")
+        PanelGroupLine()
+
+        // ---- 外观组：歌词样式步进行 / 背景步进行 / 透明背景 / HUD 投影（对齐 sonnet AppearanceSection）----
+        LyricStyleStepper(
+            style = lyricStyle,
+            styleSettings = lyricStyleSettings,
+            visuals = monetVisuals,
+            animationIntensity = animationIntensity,
+            onSelect = onSelectLyricStyle,
+            onSetting = onSetting,
+            onCycleAnimationIntensity = onCycleAnimationIntensity,
+            onOpenMore = onOpenLyricStyleSettings,
+        )
+        BackgroundLayoutStepper(
+            layout = monetVisuals.backgroundLayout,
+            visuals = monetVisuals,
+            onSelect = onSelectBackgroundLayout,
+            onSetting = onSetting,
+            onOpenMore = onOpenBackgroundSettings,
+        )
+        PanelSwitchRow(
+            label = "播放页背景透明",
+            checked = transparentBackground,
+            onCheckedChange = onToggleTransparentBackground,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = FoliaSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = FoliaIcons.BrightnessHigh,
+                contentDescription = null,
+                tint = if (hudActive) colors.accent else colors.textTertiary,
+                modifier = Modifier.size(FoliaSize.panelNavIcon),
+            )
+            Spacer(Modifier.width(FoliaSpacing.sm))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("HUD 投影", color = colors.primary, fontSize = FoliaType.row)
+                Text(
+                    text = if (hudRemaining > 0) "${hudRemaining} 秒后生效" else "横屏 · 最亮 · 镜像",
+                    color = if (hudRemaining > 0) colors.accent else colors.textTertiary,
+                    fontSize = FoliaType.tag,
+                )
+            }
+            if (hudRemaining > 0) {
+                FoliaTextButton(
+                    text = "取消",
+                    onClick = { onToggleHud(false) },
+                    color = colors.textSecondary,
+                )
+            }
+            FoliaToggle(checked = hudActive, onCheckedChange = onToggleHud)
+        }
+
+        PanelGroupLine()
+
+        // ---- 主题组：主题来源 + 主题名与亮暗（对齐 sonnet ThemeSourceRow / ThemeNameRow）----
         Row(verticalAlignment = Alignment.CenterVertically) {
             FoliaSegmented(
                 options = THEME_SOURCES,
@@ -258,14 +407,16 @@ fun PanelControlsTab(
             Spacer(Modifier.width(FoliaSpacing.sm))
             FoliaIconButton(
                 icon = FoliaIcons.Palette,
-                contentDescription = "编辑当前主题",
+                contentDescription = "快速编辑当前主题",
                 onClick = onOpenThemeEditor,
+                container = colors.fill,
             )
         }
-
-        // ---- 主题名 + 亮暗（ThemeNameRow）----
         Spacer(Modifier.height(FoliaSpacing.sm))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(FoliaSize.panelRow),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 text = themeName,
                 color = colors.textSecondary,
@@ -284,95 +435,13 @@ fun PanelControlsTab(
                         imageVector = if (daylight) FoliaIcons.WbSunny else FoliaIcons.Nightlight,
                         contentDescription = null,
                         tint = colors.textSecondary,
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(FoliaSize.panelTabIcon),
                     )
                 },
                 iconOnly = true,
                 fill = false,
             )
         }
-
-        // ---- HUD 投影（HdrProjectionRow）----
-        Spacer(Modifier.height(FoliaSpacing.sm))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = FoliaIcons.BrightnessHigh,
-                contentDescription = null,
-                tint = if (hudActive) colors.accent else colors.textTertiary,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(FoliaSpacing.sm))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("HUD 投影", color = colors.primary, fontSize = FoliaType.row)
-                Text(
-                    text = if (hudRemaining > 0) "${hudRemaining} 秒后生效" else "横屏 · 最亮 · 镜像",
-                    color = if (hudRemaining > 0) colors.accent else colors.textTertiary,
-                    fontSize = FoliaType.tag,
-                )
-            }
-            if (hudRemaining > 0) {
-                FoliaTextButton(
-                    text = "取消",
-                    onClick = { onToggleHud(false) },
-                    color = colors.textSecondary,
-                )
-            }
-            FoliaToggle(checked = hudActive, onCheckedChange = onToggleHud)
-        }
-        Text(
-            text = "屏幕朝上放着，画面经挡风玻璃反射回来才是正的 —— 关掉即还原。",
-            color = colors.textTertiary,
-            fontSize = FoliaType.tag,
-        )
-
-        Spacer(Modifier.height(FoliaSpacing.lg))
-        PanelSectionLabel("循环")
-        FoliaSegmented(
-            options = listOf(RepeatMode.OFF, RepeatMode.ALL, RepeatMode.ONE),
-            selected = repeatMode,
-            onSelect = onRepeatMode,
-            label = { mode ->
-                when (mode) {
-                    RepeatMode.OFF -> "关闭"
-                    RepeatMode.ALL -> "列表"
-                    RepeatMode.ONE -> "单曲"
-                }
-            },
-        )
-
-        Spacer(Modifier.height(FoliaSpacing.md))
-        PanelSectionLabel("队列")
-        Row(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm)) {
-            FoliaTextButton(text = "打乱队列", onClick = onShuffle)
-            FoliaTextButton(text = "外观与动画", onClick = onOpenAppearance)
-        }
-
-        // ---- 播放页透明背景（AppearanceSection 末行）----
-        Spacer(Modifier.height(FoliaSpacing.md))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "播放页背景透明",
-                color = colors.primary,
-                fontSize = FoliaType.row,
-                modifier = Modifier.weight(1f),
-            )
-            FoliaToggle(
-                checked = transparentBackground,
-                onCheckedChange = onToggleTransparentBackground,
-            )
-        }
-
-        // 「音频效果」格（sonnet SoundTiles 的同一入口）：调音台是 Sheet，不是页签。
-        Spacer(Modifier.height(FoliaSpacing.md))
-        PanelSectionLabel("声音")
-        FoliaTextButton(
-            text = "音频效果 · 调音台",
-            onClick = onOpenConsole,
-            color = colors.onAccent,
-            container = colors.accent,
-            horizontalPadding = 14.dp,
-            verticalPadding = 8.dp,
-        )
     }
 }
 
@@ -387,31 +456,112 @@ private val ThemeSource.label: String
     }
 
 /**
- * 来源色点（sonnet `SourceDot`）：有色 = 实心点 + 一圈内描边；无 = 虚线空心圈。
- * 直径 8dp，与 sonnet `h-2 w-2` 同尺寸。
+ * 来源色点（sonnet `SourceDot`）：有色 = 实心点 + 一圈内描边；无 = 空心圈。
+ * 直径 8dp，与 sonnet `h-2 w-2` 同尺寸；用 Box 布局表达，不用 Canvas 手绘。
  */
 @Composable
 private fun SourceDot(color: Color?) {
     val colors = FoliaTheme.colors
-    Canvas(modifier = Modifier.size(8.dp)) {
-        val radius = size.minDimension / 2f
-        if (color != null) {
-            drawCircle(color = color, radius = radius)
-            drawCircle(
-                color = colors.outline,
-                radius = radius,
-                style = Stroke(width = 0.6.dp.toPx()),
+    Box(
+        modifier = Modifier
+            .size(FoliaSpacing.sm)
+            .clip(CircleShape)
+            .background(color ?: Color.Transparent)
+            .border(
+                width = if (color != null) FoliaSize.panelLine else FoliaSize.panelLine,
+                color = if (color != null) colors.outline else colors.textTertiary,
+                shape = CircleShape,
+            ),
+    )
+}
+
+/** 面板内分组分隔线（sonnet `GroupLine`：左右缩进 4、上下 8、1px 发丝线）。 */
+@Composable
+private fun PanelGroupLine() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = FoliaSize.panelGroupLineInset,
+                vertical = FoliaSize.panelGroupLineGap,
             )
-        } else {
-            drawCircle(
-                color = colors.textTertiary,
-                radius = radius - 0.5.dp.toPx(),
-                style = Stroke(
-                    width = 1.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(1.6f, 1.6f), 0f),
-                ),
+            .height(FoliaSize.panelLine)
+            .background(FoliaTheme.colors.line),
+    )
+}
+
+/** 控制页签的三块快捷格（sonnet `QuickTile`）：图标在上、名字在下；开着的格亮起。 */
+@Composable
+private fun QuickTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    lit: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    showChevron: Boolean = false,
+) {
+    val colors = FoliaTheme.colors
+    val shape = RoundedCornerShape(FoliaRadius.lg)
+    Column(
+        modifier = modifier
+            .heightIn(min = FoliaSize.quickTileMinHeight)
+            .clip(shape)
+            .background(if (lit) colors.raise else colors.fill)
+            .foliaClickable(onClick = onClick)
+            .padding(horizontal = FoliaSize.panelTabPaddingH, vertical = FoliaSpacing.sm),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (lit) colors.accent else colors.textTertiary,
+                modifier = Modifier.size(FoliaSize.quickTileIcon),
             )
+            if (showChevron) {
+                Icon(
+                    imageVector = FoliaIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.textSecondary.copy(alpha = 0.7f),
+                    modifier = Modifier.size(FoliaSize.quickTileChevron),
+                )
+            }
         }
+        Spacer(Modifier.height(FoliaSpacing.xs))
+        Text(
+            text = label,
+            color = if (lit) colors.primary else colors.textSecondary,
+            fontSize = FoliaType.hint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 面板内开关行。 */
+@Composable
+private fun PanelSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(FoliaSize.panelRow),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = FoliaTheme.colors.primary,
+            fontSize = FoliaType.row,
+            modifier = Modifier.weight(1f),
+        )
+        FoliaToggle(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

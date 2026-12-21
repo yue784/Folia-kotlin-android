@@ -116,8 +116,6 @@ class ScreenshotGalleryTest {
                         onToggleMute = {},
                         repeatMode = RepeatMode.ALL,
                         onRepeatMode = {},
-                        onShuffle = {},
-                        onOpenAppearance = {},
                         onOpenConsole = {},
                     )
                 }

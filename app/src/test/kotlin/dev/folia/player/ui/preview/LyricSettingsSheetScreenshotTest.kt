@@ -4,13 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -19,7 +16,8 @@ import dev.folia.domain.model.FoliaTheme as DomainFoliaTheme
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.domain.model.MonetVisuals
-import dev.folia.player.ui.feature.playerpanel.PanelLyricsTab
+import dev.folia.player.ui.feature.playerpanel.LyricSettingsCard
+import dev.folia.player.ui.feature.playerpanel.LyricSettingsTab
 import dev.folia.player.ui.theme.FoliaColors
 import dev.folia.player.ui.theme.LocalFoliaColors
 import org.junit.Rule
@@ -30,22 +28,28 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
-/** 歌词页签（莫奈参数入口）出图：只为肉眼检查排版是否有重叠、截断。 */
+/** 歌词与外观设置弹层（二级页签 + 三级分组）出图：四个页签各一张，肉眼看排版有没有截断 / 溢出。 */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w393dp-h852dp-xxhdpi")
-class PanelLyricsTabScreenshotTest {
+class LyricSettingsSheetScreenshotTest {
 
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun lyricsTabTop() = shot("lyrics-panel-top", scroll = 0)
+    fun styleTab() = shot("lyric-settings-style", LyricSettingsTab.STYLE, LyricVisualStyle.CLASSIC)
 
     @Test
-    fun lyricsTabBottom() = shot("lyrics-panel-bottom", scroll = 1_400)
+    fun backgroundTab() = shot("lyric-settings-background", LyricSettingsTab.BACKGROUND, LyricVisualStyle.MONET)
 
-    private fun shot(name: String, scroll: Int) {
+    @Test
+    fun typographyTab() = shot("lyric-settings-typography", LyricSettingsTab.TYPOGRAPHY, LyricVisualStyle.MONET)
+
+    @Test
+    fun motionTab() = shot("lyric-settings-motion", LyricSettingsTab.MOTION, LyricVisualStyle.CLASSIC)
+
+    private fun shot(name: String, tab: LyricSettingsTab, style: LyricVisualStyle) {
         val colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT)
         compose.mainClock.autoAdvance = false
         compose.setContent {
@@ -53,16 +57,18 @@ class PanelLyricsTabScreenshotTest {
                 MaterialTheme {
                     Box(
                         Modifier
-                            .fillMaxWidth()
+                            .fillMaxSize()
                             .background(colors.background)
-                            .padding(20.dp),
+                            .padding(12.dp),
                     ) {
-                        PanelLyricsTab(
+                        LyricSettingsCard(
+                            initialTab = tab,
                             visuals = MonetVisuals.DEFAULT,
-                            style = LyricVisualStyle.CLASSIC,
+                            style = style,
                             styleSettings = LyricStyleSettings.DEFAULT,
                             onSetting = { _, _ -> },
-                            modifier = Modifier.verticalScroll(rememberScrollState(scroll)),
+                            onDismiss = {},
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }
@@ -70,7 +76,6 @@ class PanelLyricsTabScreenshotTest {
         }
         compose.mainClock.advanceTimeBy(600)
         val view = compose.activity.window.decorView
-        // 面板是滚动容器里的一页，这里只截上半屏够看排版。
         val bmp = Bitmap.createBitmap(
             view.width.coerceAtLeast(1),
             view.height.coerceAtLeast(1),

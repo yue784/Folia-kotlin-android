@@ -11,7 +11,12 @@ import com.composables.icons.lucide.ChevronLeft
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.ChevronUp
 import com.composables.icons.lucide.BookmarkPlus
+import com.composables.icons.lucide.Blend
 import com.composables.icons.lucide.CircleHelp
+import com.composables.icons.lucide.Command
+import com.composables.icons.lucide.Crosshair
+import com.composables.icons.lucide.House
+import com.composables.icons.lucide.Route
 import com.composables.icons.lucide.Cloud
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.CornerDownLeft
@@ -60,10 +65,28 @@ import com.composables.icons.lucide.Star
 import com.composables.icons.lucide.Sun
 import com.composables.icons.lucide.Timer
 import com.composables.icons.lucide.User
+import com.composables.icons.lucide.Volume1
 import com.composables.icons.lucide.Volume2
 import com.composables.icons.lucide.VolumeX
 import com.composables.icons.lucide.X
 import com.composables.icons.lucide.Zap
+import com.composables.icons.lucide.AlignCenter
+import com.composables.icons.lucide.Boxes
+import com.composables.icons.lucide.Clock3
+import com.composables.icons.lucide.CloudFog
+import com.composables.icons.lucide.Feather
+import com.composables.icons.lucide.Focus
+import com.composables.icons.lucide.Gamepad2
+import com.composables.icons.lucide.Italic
+import com.composables.icons.lucide.LayoutTemplate
+import com.composables.icons.lucide.Lightbulb
+import com.composables.icons.lucide.MessageCircle
+import com.composables.icons.lucide.RotateCw
+import com.composables.icons.lucide.Rows3
+import com.composables.icons.lucide.ScrollText
+import com.composables.icons.lucide.Shapes
+import com.composables.icons.lucide.WandSparkles
+import com.composables.icons.lucide.Wind
 
 /**
  * 图标单一入口（风格对齐 sonnet）。
@@ -83,6 +106,16 @@ object FoliaIcons {
     val Shuffle: ImageVector get() = Lucide.Shuffle
     val Repeat: ImageVector get() = Lucide.Repeat
     val RepeatOne: ImageVector get() = Lucide.Repeat1
+    /** 面板歌曲操作行的「回到首页」。 */
+    val Home: ImageVector get() = Lucide.House
+    /** 面板歌曲操作行的「定位正在播放」（sonnet `Crosshair`）。 */
+    val Crosshair: ImageVector get() = Lucide.Crosshair
+    /** 胶囊快捷行 / 滑轨的「命令面板」。 */
+    val Command: ImageVector get() = Lucide.Command
+    /** 声音格「智能动感」。 */
+    val Blend: ImageVector get() = Lucide.Blend
+    /** 链路格。 */
+    val Route: ImageVector get() = Lucide.Route
 
     val Close: ImageVector get() = Lucide.X
     val ArrowBack: ImageVector get() = Lucide.ArrowLeft
@@ -134,7 +167,32 @@ object FoliaIcons {
     val Favorite: ImageVector get() = Lucide.Heart
     val FavoriteBorder: ImageVector get() = Lucide.Heart
     val VolumeUp: ImageVector get() = Lucide.Volume2
+    /** 低音量（sonnet `Volume1`，音量低于一半时的喇叭）。 */
+    val VolumeLow: ImageVector get() = Lucide.Volume1
     val VolumeOff: ImageVector get() = Lucide.VolumeX
+
+    // ---- 歌词样式字形 / 背景布局（控制页步进行右侧的 18dp 小字形，与 sonnet modeGlyphs 对应）----
+    /** 莫奈（曼陀林？不：莫奈 = 径向星芒）。 */
+    val StyleMonet: ImageVector get() = Lucide.Sparkles
+    val StyleClassic: ImageVector get() = Lucide.Wind
+    val StyleStill: ImageVector get() = Lucide.AlignCenter
+    val StyleTilt: ImageVector get() = Lucide.Italic
+    val StylePartita: ImageVector get() = Lucide.Rows3
+    val StyleCadenza: ImageVector get() = Lucide.Focus
+    val StyleCladdagh: ImageVector get() = Lucide.RotateCw
+    val StyleCappella: ImageVector get() = Lucide.MessageCircle
+    val StyleFume: ImageVector get() = Lucide.ScrollText
+    val StylePendolo: ImageVector get() = Lucide.Clock3
+    val StyleNebbia: ImageVector get() = Lucide.CloudFog
+    val StyleHanabi: ImageVector get() = Lucide.WandSparkles
+    val StyleLumiere: ImageVector get() = Lucide.Lightbulb
+    val StyleSonnet: ImageVector get() = Lucide.LayoutTemplate
+    val StyleTempera: ImageVector get() = Lucide.Shapes
+    val StyleDiorama: ImageVector get() = Lucide.Boxes
+    val StyleTune: ImageVector get() = Lucide.Gamepad2
+    /** 背景布局：整幅铺满（叠层）/ 半屏图（斜切分栏）。 */
+    val BackgroundFull: ImageVector get() = Lucide.Layers3
+    val BackgroundHalf: ImageVector get() = Lucide.Feather
     val Timer: ImageVector get() = Lucide.Timer
     val MyLocation: ImageVector get() = Lucide.LocateFixed
 

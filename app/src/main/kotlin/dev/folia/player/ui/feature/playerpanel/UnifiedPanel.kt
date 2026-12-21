@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,29 +22,48 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.playerpanel.PanelLayout
 import dev.folia.player.ui.theme.FoliaEase
 import dev.folia.player.ui.theme.FoliaMotion
-import dev.folia.player.ui.theme.FoliaRadius
+import dev.folia.player.ui.theme.FoliaSize
+import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.FoliaType
 
 /**
- * 右侧玻璃面板（契约 17 号 §2 / 20 号 §二）。
+ * 当前面板玻璃外壳（`.st-window`）在窗口坐标里的矩形（px）。
+ * 二级菜单的弹出层用它在面板内按上游 `placePopover` 定位（铺满面板、贴触发器下/上、避开边缘）。
+ */
+val LocalPanelSurfaceBounds = compositionLocalOf<Rect?> { null }
+
+/**
+ * 右侧玻璃面板（对齐 major `UnifiedPanel.tsx` + `shell/PanelShell.tsx`）：
  *
- * - 宽 / 高 / 手柄净空全部来自 [PanelLayout]（唯一真源）；
- * - 入场 `opacity 0→1 + scale .92→1`（300ms unfold），出场 220ms；
- * - 高度随内容测量后补间（[animateContentSize]，只动 height）；
- * - 变换原点贴右下（`calc(100% - 24px) …`）；
- * - 切页签内容淡入、滚动回顶。
+ * 自上而下三段：**歌曲头（SongHeader）→ 页签内容（滚动区）→ 底部页签条（TabDock）**。
+ * 页签条永远贴底；封面页签（`cover`）时歌曲头本身就是整页内容，没有分隔线与滚动内容区。
+ *
+ * - 宽 / 高 / 手柄净空全部来自 [PanelLayout] 与 [PanelMetrics]（唯一真源）；
+ * - 入场 `opacity 0→1 + scale .92→1`（300ms unfold），出场 220ms；变换原点贴右下；
+ * - 高度随内容测量后补间；页签内容区在矮屏时先收缩并滚动。
  */
 @Composable
 fun UnifiedPanel(
@@ -54,11 +74,17 @@ fun UnifiedPanel(
     selected: PanelTab,
     onSelect: (PanelTab) -> Unit,
     modifier: Modifier = Modifier,
-    header: @Composable () -> Unit,
+    header: @Composable (isBig: Boolean, coverRoom: Dp, surfaceWidth: Dp) -> Unit,
     content: @Composable ColumnScope.(PanelTab) -> Unit,
 ) {
     val colors = FoliaTheme.colors
     val skin = PanelSkins.of(colors.isDark)
+    var panelBounds by remember { mutableStateOf(Rect.Zero) }
+    val isCover = selected == PanelTab.COVER
+    val surfaceWidth = layout.surfaceWidth.dp
+    val coverRoom = PanelMetrics.coverRoom(maxHeight, layout)
+    val bodyRoom = PanelMetrics.bodyRoom(maxHeight)
+    val panelShape = RoundedCornerShape(PanelMetrics.Corner)
 
     AnimatedVisibility(
         visible = visible,
@@ -76,15 +102,12 @@ fun UnifiedPanel(
             ),
         modifier = modifier,
     ) {
-        // 面板是「浮在画面上的玻璃」：原版靠 backdrop-blur + 大扩散阴影把它托起来。
-        // Android 没有等价的背景模糊，就用同一档阴影补足层次，否则 92% 底色的面板会糊在背景里。
-        val panelShape = RoundedCornerShape(PanelMetrics.Corner)
         Column(
             modifier = Modifier
-                .width(layout.surfaceWidth.dp)
+                .width(surfaceWidth)
                 .heightIn(max = maxHeight)
                 .shadow(
-                    elevation = PANEL_ELEVATION,
+                    elevation = FoliaSize.panelElevation,
                     shape = panelShape,
                     clip = false,
                     ambientColor = Color.Black.copy(alpha = 0.30f),
@@ -92,41 +115,67 @@ fun UnifiedPanel(
                 )
                 .clip(panelShape)
                 .background(skin.glassFill)
-                .border(1.dp, skin.edge, panelShape)
+                .border(FoliaSize.panelLine, skin.edge, panelShape)
                 .animateContentSize()
+                .onGloballyPositioned { panelBounds = it.boundsInWindow() }
                 .padding(PanelMetrics.Padding),
         ) {
-            header()
-
-            Spacer(Modifier.height(PanelMetrics.DockGap))
-
-            PanelTabDock(
-                tabs = tabs,
-                selected = selected,
-                onSelect = onSelect,
-                rail = layout.useRail,
-            )
-
-            Spacer(Modifier.height(PanelMetrics.BodyGap))
-
-            PanelBodyDivider()
-
-            Spacer(Modifier.height(PanelMetrics.BodyUnder))
-
-            val scroll = rememberScrollState()
-            LaunchedEffect(selected) { scroll.scrollTo(0) }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = (maxHeight - 132.dp).coerceAtLeast(96.dp))
-                    .verticalScroll(scroll),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    content(selected)
+            CompositionLocalProvider(LocalPanelSurfaceBounds provides panelBounds.takeIf { it.width > 0f }) {
+            if (layout.useRail && !isCover) {
+                // 矮而宽（非分栏）：内容区在左、页签竖轨在右，竖轨贴底。
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        header(false, coverRoom, surfaceWidth)
+                        Spacer(Modifier.height(PanelMetrics.BodyGap))
+                        PanelBodyDivider()
+                        TabBody(selected = selected, maxHeight = bodyRoom, content = content)
+                    }
+                    Spacer(Modifier.width(PanelMetrics.Padding))
+                    PanelTabDock(
+                        tabs = tabs,
+                        selected = selected,
+                        onSelect = onSelect,
+                        rail = true,
+                    )
                 }
+            } else {
+                header(isCover, coverRoom, surfaceWidth)
+                if (!isCover) {
+                    Spacer(Modifier.height(PanelMetrics.BodyGap))
+                    PanelBodyDivider()
+                    TabBody(selected = selected, maxHeight = bodyRoom, content = content)
+                }
+                Spacer(Modifier.height(PanelMetrics.DockGap))
+                PanelTabDock(
+                    tabs = tabs,
+                    selected = selected,
+                    onSelect = onSelect,
+                    rail = false,
+                )
             }
+            }
+        }
+    }
+}
 
+/** 页签内容滚动区：换页签回到顶部；高度受 `bodyRoom` 限制，先滚内容再撑高面板。 */
+@Composable
+private fun TabBody(
+    selected: PanelTab,
+    maxHeight: Dp,
+    content: @Composable ColumnScope.(PanelTab) -> Unit,
+) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(selected) { scroll.scrollTo(0) }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = maxHeight)
+            .verticalScroll(scroll)
+            .padding(top = PanelMetrics.BodyUnder),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            content(selected)
         }
     }
 }
@@ -134,13 +183,10 @@ fun UnifiedPanel(
 /** 页签通用标题行（13sp 强调）。 */
 @Composable
 fun PanelSectionLabel(text: String, modifier: Modifier = Modifier) {
-    androidx.compose.material3.Text(
+    Text(
         text = text,
         color = FoliaTheme.colors.textSecondary,
-        fontSize = dev.folia.player.ui.theme.FoliaType.tag,
-        modifier = modifier.padding(vertical = 6.dp),
+        fontSize = FoliaType.tag,
+        modifier = modifier.padding(vertical = FoliaSpacing.xs),
     )
 }
-
-/** 面板投影档位：对应原版 `0 36px 90px rgba(0,0,0,.5)` 的视觉重量（Compose 无负扩散，取 28dp）。 */
-private val PANEL_ELEVATION = 28.dp

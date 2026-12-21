@@ -63,6 +63,97 @@ object PanelGeometry {
     /** 面板圆角（`rounded-[20px]`）。 */
     const val CORNER = 20f
 
+    // ---- 播放页整体骨架（major `playerBottomBarLayout.ts` / `PanelShell` / `SongHeader`）----
+
+    /** 宽屏底部基线（`PLAYER_BOTTOM_BAR_BASE_OFFSET_PX = 32`）。 */
+    const val BOTTOM_BAR_BASE_OFFSET = 32f
+    /** 宽屏字幕净空（胶囊之上留 80）。 */
+    const val SUBTITLE_CLEARANCE = 80f
+    /** 紧凑档进入线：窗口窄于 944 进紧凑档（迟滞，与退出线差 32）。 */
+    const val COMPACT_ENTER_BELOW = 944f
+    /** 紧凑档退出线：窗口宽到 976 回桌面档。 */
+    const val COMPACT_EXIT_AT = 976f
+    /** 紧凑档第一次判定的分界线（960）。 */
+    const val COMPACT_BREAKPOINT = 960f
+    /** 紧凑档胶囊底距（比桌面 32 低）。 */
+    const val COMPACT_CAPSULE_BASE_BOTTOM = 16f
+    /** 紧凑档字幕净空：胶囊高 56 + 16。 */
+    const val COMPACT_SUBTITLE_CLEARANCE = 72f
+    /** 桌面档胶囊最大宽（`32rem` = 512）。 */
+    const val DESKTOP_CAPSULE_MAX = 512f
+    /** 挂在紧凑胶囊上的挂件（面板按钮）直径。 */
+    const val COMPACT_COMPANION_SIZE = 40f
+    /** 紧凑档面板底边在胶囊顶边之上再留 10（`dock-companion--panel-surface.is-docked`）。 */
+    const val DOCK_SURFACE_ABOVE_CAPSULE = 10f
+    /** 紧凑档面板按钮贴胶囊右内边 8。 */
+    const val DOCK_HANDLE_INSET = 8f
+    /** 紧凑档面板按钮中心在胶囊收起高度（56）里的底距：胶囊中心 = 底距 + 28。 */
+    const val DOCK_HANDLE_BOTTOM = 20f
+
+    // ---- 面板顶部歌曲头（major `SongHeader.tsx`）----
+
+    /** 折叠态歌曲行高度，同时也是小封面边长。 */
+    const val FOLDED_HEIGHT = 48f
+    /** 大封面与下方文字之间。 */
+    const val COVER_GAP = 14f
+    /** 大封面最小边长（窗口再矮也不低于它）。 */
+    const val MIN_COVER = 96f
+    /** 大封面圆角。 */
+    const val COVER_RADIUS = 10f
+    /** 折叠态小封面圆角。 */
+    const val FOLDED_COVER_RADIUS = 8f
+    /**
+     * 大封面下方歌曲信息 + 操作行的预留高度估算（标题 26 + 歌手 20 + 专辑 18 + 间隔 14 + 操作 32）。
+     * 原版用 `useMeasuredSize` 实测；Compose 端用同构常量保证 `coverHeight = clamp(96, room - under, inner)`。
+     */
+    const val SONG_UNDER_HEIGHT = 110f
+
+    // ---- 面板外手柄（major `PanelHandle.tsx` / `panelSlideGesture.ts`）----
+
+    /** 手柄圆钮直径（`w-12 h-12`）。 */
+    const val HANDLE_SIZE = 48f
+    /** 左滑开命令面板触发距离。 */
+    const val HANDLE_SLIDE_TRIGGER = 36f
+    /** 左滑位移上限。 */
+    const val HANDLE_SLIDE_CLAMP = 44f
+    /** osu! 滑轨基础长 / 完全展开长。 */
+    const val HANDLE_TRACK_BASE = 48f
+    const val HANDLE_TRACK_FULL = 96f
+
+    /** 底部布局档位：桌面（宽屏）与紧凑档（手机 / 窄窗）。 */
+    enum class BottomLayout { COMPACT, DESKTOP }
+
+    /**
+     * 按窗口宽定底部布局（`resolveBottomLayout`）：
+     * - `prev == null` 以 960 一刀切；
+     * - `< 944` 进紧凑档，`>= 976` 回桌面档，中间沿用上一档（迟滞，避免 960 附近抖动）。
+     */
+    fun resolveBottomLayout(windowWidth: Float, previous: BottomLayout?): BottomLayout {
+        if (!windowWidth.isFinite() || windowWidth <= 0f) return previous ?: BottomLayout.DESKTOP
+        if (previous == null) {
+            return if (windowWidth < COMPACT_BREAKPOINT) BottomLayout.COMPACT else BottomLayout.DESKTOP
+        }
+        if (windowWidth < COMPACT_ENTER_BELOW) return BottomLayout.COMPACT
+        if (windowWidth >= COMPACT_EXIT_AT) return BottomLayout.DESKTOP
+        return previous
+    }
+
+    /** 某档胶囊离窗口底边的距离。 */
+    fun capsuleBaseBottom(layout: BottomLayout): Float = when (layout) {
+        BottomLayout.COMPACT -> COMPACT_CAPSULE_BASE_BOTTOM
+        BottomLayout.DESKTOP -> BOTTOM_BAR_BASE_OFFSET
+    }
+
+    /** 某档字幕层在胶囊之上的净空。 */
+    fun subtitleClearance(layout: BottomLayout): Float = when (layout) {
+        BottomLayout.COMPACT -> COMPACT_SUBTITLE_CLEARANCE
+        BottomLayout.DESKTOP -> SUBTITLE_CLEARANCE
+    }
+
+    /** 面板顶部大封面可用高度：`room - 下方信息预留 - 间距`，夹在 [MIN_COVER] 与内宽之间。 */
+    fun coverHeight(room: Float, innerWidth: Float): Float =
+        (room - SONG_UNDER_HEIGHT - COVER_GAP).coerceIn(MIN_COVER, innerWidth.coerceAtLeast(MIN_COVER))
+
     fun isShort(windowHeight: Float): Boolean = windowHeight < SHORT_MAX_HEIGHT
 
     fun isDock(windowWidth: Float): Boolean = windowWidth < DOCK_MAX_WIDTH
@@ -108,6 +199,14 @@ object PanelGeometry {
     /** 面板可用高度上限：窗口高 − 顶留白 − 底部净空（手柄或裸底距）。 */
     fun maxHeight(windowHeight: Float, layout: PanelLayout): Float =
         (windowHeight - layout.topMargin - (if (layout.hasHandle) layout.handleRoom else layout.bareGap))
+            .coerceAtLeast(120f)
+
+    /**
+     * 面板可用高度上限（含底部基线）：与 major `PanelShell` 的
+     * `100dvh - under - bottomBarBottom - topMargin` 同式。
+     */
+    fun maxHeight(windowHeight: Float, layout: PanelLayout, baseBottom: Float): Float =
+        (windowHeight - layout.topMargin - (if (layout.hasHandle) layout.handleRoom else layout.bareGap) - baseBottom)
             .coerceAtLeast(120f)
 
     /** 页签内容区起始偏移：间隙 + 发丝线 + 线下方。 */

@@ -76,11 +76,78 @@ object FoliaSize {
     /** 48dp 播放键（FloatingPlayerControls 展开态） */
     val playButton: Dp = 48.dp
 
+    /** 40dp 紧凑胶囊播放键 / 挂件位 */
+    val playButtonCompact: Dp = 40.dp
+
+    /** 胶囊收起态进度线（3dp） */
+    val capsuleProgressLine: Dp = 3.dp
+
+    /** 胶囊展开态进度圆点（12dp） */
+    val progressThumb: Dp = 12.dp
+
+    /** 槽位图标 20dp / 展开标题行 30dp / 进度行 22dp / 时间标签宽 34dp / 进度线圆角 2dp */
+    val slotIcon: Dp = 20.dp
+    val capsuleTitleRow: Dp = 30.dp
+    val capsuleProgressRow: Dp = 22.dp
+    val capsuleTimeWidth: Dp = 34.dp
+    val capsuleLineRadius: Dp = 2.dp
+
+    /** 面板内操作钮 32dp（SongActions / QuickTile） */
+    val panelAction: Dp = 32.dp
+
+    /** 面板页签行高（36dp）与分段内缩（2dp） */
+    val panelDock: Dp = 36.dp
+    val panelDockInset: Dp = 2.dp
+
+    /** 面板页签项圆角（8dp）与容器圆角（10dp） */
+    val panelDockRadius: Dp = 10.dp
+    val panelDockItemRadius: Dp = 8.dp
+    val panelTabPaddingH: Dp = 10.dp
+    val panelTabGap: Dp = 2.dp
+    val panelTabIcon: Dp = 16.dp
+    /** 页签图标与文字间距（Segments `gap-1.5` = 6dp）。 */
+    val panelTabIconGap: Dp = 6.dp
+    val railTabIcon: Dp = 18.dp
+    val panelTabShadow: Dp = 1.dp
+
+    /** 大封面页歌曲标题/歌手/专辑行高（26 / 20 / 18） */
+    val songTitle: Dp = 26.dp
+    val songArtist: Dp = 20.dp
+    val songAlbum: Dp = 18.dp
+
+    /** 音量百分比宽 38dp（tabler 对齐） */
+    val volumePercent: Dp = 38.dp
+
+    /** 快捷格最小高 64dp */
+    val quickTileMinHeight: Dp = 64.dp
+
+    /** 面板外手柄图标 20dp */
+    val handleIcon: Dp = 20.dp
+    val panelLine: Dp = 1.dp
+    val panelElevation: Dp = 28.dp
+    val panelRow: Dp = 40.dp
+    val quickTileIcon: Dp = 18.dp
+    val quickTileChevron: Dp = 14.dp
+    val panelGroupLineInset: Dp = 4.dp
+    val panelGroupLineGap: Dp = 8.dp
+    val panelNavIcon: Dp = 17.dp
+    val topChromeMargin: Dp = 6.dp
+    val scratchpadWidth: Dp = 24.dp
+    val scratchpadHeight: Dp = 48.dp
+    val scratchpadLine: Dp = 2.dp
+    val scratchpadStripWidth: Dp = 26.dp
+    /** 便签把手位置（0..1）的纵向映射行程（±一半）。 */
+    val scratchpadTravel: Dp = 240.dp
+
     /** 40dp 队列行（浮岛） */
     val queueRow: Dp = 40.dp
 
     /** 48dp 最小触控热区（Android 无障碍规范） */
     val touchTarget: Dp = 48.dp
+
+    /** 胶囊竖向拖拽微调范围（dp）：上移不超过 24、下移不超过 200。 */
+    val capsuleDragMin: Float = -24f
+    val capsuleDragMax: Float = 200f
 }
 
 object FoliaType {
@@ -127,6 +194,18 @@ object FoliaType {
 
     /** 13sp 面板页签 */
     val panelTab: TextUnit = 13.sp
+
+    /** 18sp/26sp 面板大封面页歌曲标题（SongCredits h2 text-lg） */
+    val songTitle: TextUnit = 18.sp
+    val songTitleLineHeight: TextUnit = 26.sp
+
+    /** 13sp/20sp 大封面页歌手行 */
+    val songArtist: TextUnit = 13.sp
+    val songArtistLineHeight: TextUnit = 20.sp
+
+    /** 13sp/16sp 紧凑胶囊歌名（text-[13px] leading-4） */
+    val capsuleTitle: TextUnit = 13.sp
+    val capsuleTitleLineHeight: TextUnit = 16.sp
 
     /** 15sp 页面主标题 */
     val title: TextUnit = 15.sp

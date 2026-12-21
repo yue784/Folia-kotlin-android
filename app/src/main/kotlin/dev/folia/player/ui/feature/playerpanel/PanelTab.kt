@@ -18,11 +18,13 @@ import dev.folia.player.ui.icons.FoliaIcons
  * **装配顺序与出现条件**也在这一层表达（[visible]）：sonnet 的 `local` / `navi` /
  * `onlineLyrics` / `aiDirector` 都是条件页签，不是常驻页签。kt 里：
  * - `LOCAL`：当前曲目来自本机媒体库时出现；
- * - `NAVI`：Navidrome 已登录时出现（对应 sonnet 的 `navi`）；
- * - `ONLINE_LYRICS` 承载莫奈的视觉参数。
+ * - `NAVI`：Navidrome 已登录时出现（对应 sonnet 的 `navi`）。
+*
+ * 歌词与外观的完整设置（样式 / 背景 / 排版 / 动感）不在页签里，改由控制页两个步进
+ * 选择层的「更多设置」打开 [LyricSettingsSheet]（二级页签 + 三级分组）。
  *
  * **调音不是页签**：sonnet 的调音台是 controls 页里弹出的 Sheet（`AudioEqualizerDialog`），
- * 所以这里没有 CONSOLE / EQUALIZER 两页；入口在控制页的「音频效果」格与面板标题栏。
+ * 所以这里没有 CONSOLE / EQUALIZER 两页；入口在控制页的「音频效果器」格与面板标题栏。
  */
 enum class PanelTab(
     val label: String,
@@ -36,7 +38,6 @@ enum class PanelTab(
     CONTROLS("控制", FoliaIcons.Tune),
     QUEUE("播放列表", FoliaIcons.QueueMusic),
     ACCOUNT("账户", FoliaIcons.VolumeUp, narrow = true),
-    ONLINE_LYRICS("歌词", FoliaIcons.Subtitles, narrow = true),
     ;
 
     companion object {
@@ -50,10 +51,11 @@ enum class PanelTab(
          */
         fun visible(navidromeSignedIn: Boolean, localTrack: Boolean): List<PanelTab> = buildList {
             add(COVER)
-            if (localTrack) add(LOCAL)
-            if (navidromeSignedIn) add(NAVI)
-            // 歌词页签承载莫奈的视觉参数（字体 / 字号 / 副字幕 / 背景 / 频谱条）。
-            add(ONLINE_LYRICS)
+            // sonnet `UnifiedPanel.tsx:264-270`：来源页签三选一插入在封面之后（本地 → 在线 → 歌词）。
+            when {
+                localTrack -> add(LOCAL)
+                navidromeSignedIn -> add(NAVI)
+            }
             add(CONTROLS)
             add(QUEUE)
             add(ACCOUNT)
