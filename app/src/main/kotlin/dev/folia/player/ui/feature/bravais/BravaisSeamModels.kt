@@ -84,6 +84,22 @@ data class BravaisAccountUi(
     val onClick: () -> Unit,
 )
 
+/**
+ * 管理隐藏视图（major `BravaisHomeManage`）：视图模式，不是导航。
+ *
+ * 缝里「管理隐藏」标题 +「只看隐藏」开关 +「完成」；进入后墙上显示全部卡片、眼睛按钮常驻、
+ * 已隐藏的卡置灰；「只看隐藏」只留隐藏的卡；「完成」回到浏览。窄缝 / 横条 / 宽信息条各排各的。
+ */
+class BravaisHomeManageUi(
+    /** 是否「只看隐藏」（major `visibilityMode === 'manage-hidden-only'`）。 */
+    val hiddenOnly: Boolean,
+    val title: String = "管理隐藏",
+    val hiddenOnlyLabel: String = "只看隐藏",
+    val doneLabel: String = "完成",
+    val onToggleHiddenOnly: () -> Unit,
+    val onDone: () -> Unit,
+)
+
 /** 首页缝的模型（major `BravaisHomeSeam`）。 */
 data class BravaisHomeSeamModel(
     /** 页头「书库」小字，同时是页签列的无障碍名。 */
@@ -100,7 +116,15 @@ data class BravaisHomeSeamModel(
     val pageTools: List<BravaisHomeTool> = emptyList(),
     /** 「⋯」菜单项（本页放不下的工具 + app 级入口）。 */
     val menu: List<BravaisMenuItem> = emptyList(),
+    /** 账户入口：在线组在窄缝 / 横条 / 宽信息条里都画。 */
     val account: BravaisAccountUi? = null,
+    /**
+     * 只在首页宽信息条（HOME_WIDE）里画的账户入口：Folia 等非在线组也给（major 的 `wideAccount`）；
+     * 窄缝与横条不画。有 [account] 时以 [account] 为准。
+     */
+    val wideAccount: BravaisAccountUi? = null,
+    /** 管理隐藏视图（浏览时为 null）。 */
+    val manage: BravaisHomeManageUi? = null,
     val filter: BravaisFilterUi? = null,
     /** 扫描进度（本地导入 / 重扫时）。 */
     val scan: String? = null,

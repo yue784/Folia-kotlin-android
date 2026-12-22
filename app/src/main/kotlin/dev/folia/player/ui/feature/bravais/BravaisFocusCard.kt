@@ -72,6 +72,9 @@ internal fun BravaisFocusCard(
     onOpenAlbum: () -> Unit,
     onCollect: () -> Unit,
     onSaveToPlaylist: () -> Unit,
+    liked: Boolean = false,
+    likeable: Boolean = false,
+    onLike: () -> Unit = {},
     /** 卡片贴近状态栏时，右上角那排额外下移的世界 dp（Stage 按屏幕安全区折算）。 */
     topSafeDp: Float = 0f,
 ) {
@@ -94,11 +97,22 @@ internal fun BravaisFocusCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (card.canCollect) {
+            // 快捷动作只给可播放的曲目卡（major BravaisTileQuickActions 的 track + !unavailable 门槛）；
+            // 能做什么由宿主的 canCollect / canSaveToPlaylist 决定，做不了就不画。
+            if (card.canCollect && !card.unavailable) {
                 FocusQuickButton(FoliaIcons.EditNote, "收藏到速记簿", isDark, onCollect)
             }
-            if (card.canSaveToPlaylist) {
+            if (card.canSaveToPlaylist && !card.unavailable) {
                 FocusQuickButton(FoliaIcons.Star, "收藏到歌单", isDark, onSaveToPlaylist)
+            }
+            if (likeable && !card.unavailable) {
+                FocusQuickButton(
+                    icon = FoliaIcons.Favorite,
+                    label = if (liked) "取消喜欢" else "喜欢",
+                    isDark = isDark,
+                    onClick = onLike,
+                    active = liked,
+                )
             }
             if (menu.isNotEmpty()) {
                 Box {
@@ -276,7 +290,9 @@ private fun FocusQuickButton(
     isDark: Boolean,
     onClick: () -> Unit,
     expanded: Boolean = false,
+    active: Boolean = false,
 ) {
+    val accent = FoliaTheme.colors.accent
     // 聚焦卡右上角：44dp 方格、圆角 12、深色玻璃 / 日光近白底（major `.bravais-chrome-button` 的
     // 图标变体）——用 kit 的 FoliaIconButton 承载，不另画裸控件。
     FoliaIconButton(
@@ -285,7 +301,7 @@ private fun FocusQuickButton(
         onClick = onClick,
         size = 44.dp,
         iconSize = 18.dp,
-        tint = if (isDark) Color.White else Color.Black,
+        tint = if (active) accent else if (isDark) Color.White else Color.Black,
         container = if (isDark) {
             Color.Black.copy(alpha = if (expanded) 0.55f else 0.38f)
         } else {

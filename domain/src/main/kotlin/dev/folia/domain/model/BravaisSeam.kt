@@ -56,6 +56,12 @@ enum class BravaisSeamVariant {
 
     /** 全局搜索框：整条缝变成搜索形态。 */
     SEARCH,
+
+    /** 表单态（改名 / 删除确认 / 加入歌单 / 每日风格）：集合层与歌手页的整条缝翻成表单，宽度同完整信息条。 */
+    FORM,
+
+    /** 海报（专辑 / 歌手）：完整等级下把整条缝换成凝彩海报，整层倾斜 −10°（major `poster`）。 */
+    POSTER,
 }
 
 /** suite 内的层（surface）。home / collection 是同一套主题的不同层，不是两套主题。 */
@@ -82,6 +88,11 @@ object BravaisSeamSpec {
     const val PANEL_MAX_WIDTH = 420f
     const val PANEL_VIEWPORT_MARGIN = 52f
     const val PANEL_MIN_WIDTH = 160f
+
+    /** 专辑 / 歌手海报的开口（major `resolvePosterWidth`）：视口的 46%，夹在 520–680 之间。 */
+    const val SEAM_POSTER_MIN_WIDTH = 520f
+    const val SEAM_POSTER_MAX_WIDTH = 680f
+    const val SEAM_POSTER_VIEWPORT_RATIO = 0.46f
 
     /** 整层（墙与缝）倾斜角（度，负 = 逆时针），绕缝右缘 + 视口半高。 */
     const val TILT_HOME_DEG = 0f
@@ -141,6 +152,17 @@ object BravaisSeamSpec {
     fun panelWidth(viewportWidthDp: Float): Float =
         max(PANEL_MIN_WIDTH, min(PANEL_MAX_WIDTH, viewportWidthDp - PANEL_VIEWPORT_MARGIN))
 
+    /** 专辑 / 歌手海报的开口（major `resolvePosterWidth`）：视口 46%，夹在 520–680。 */
+    fun posterWidth(viewportWidthDp: Float): Float =
+        max(SEAM_POSTER_MIN_WIDTH, min(SEAM_POSTER_MAX_WIDTH, viewportWidthDp * SEAM_POSTER_VIEWPORT_RATIO))
+
+    /**
+     * 海报在窄视口里的实际开口：major 固定最小 520，但手机（393dp）会被墙的容器裁掉两侧；
+     * 这里再夹到「视口 − 52」，与列表面板同一条边距，只为让手机也能看完整张海报。
+     */
+    fun posterOpenWidth(viewportWidthDp: Float): Float =
+        min(posterWidth(viewportWidthDp), max(PANEL_MIN_WIDTH, viewportWidthDp - PANEL_VIEWPORT_MARGIN))
+
     /** 宽视口下的首页宽信息条是否生效（`usesWideHomeSeam`）。 */
     fun usesWideHomeSeam(viewportWidthDp: Float, enabled: Boolean = true): Boolean =
         enabled && viewportWidthDp >= HOME_WIDE_MIN_VIEWPORT_PX
@@ -162,6 +184,8 @@ object BravaisSeamSpec {
     fun axisFor(variant: BravaisSeamVariant, horizontal: Boolean): BravaisSeamAxis? = when (variant) {
         BravaisSeamVariant.NONE -> null
         BravaisSeamVariant.HOME_WIDE, BravaisSeamVariant.PANEL -> BravaisSeamAxis.X
+        // 表单（改名 / 删除确认 / 加入歌单）、列表面板与海报一样总是竖开。
+        BravaisSeamVariant.FORM, BravaisSeamVariant.POSTER -> BravaisSeamAxis.X
         BravaisSeamVariant.HOME, BravaisSeamVariant.HOME_SPINE,
         BravaisSeamVariant.FULL, BravaisSeamVariant.SPINE, BravaisSeamVariant.SEARCH,
         -> if (horizontal) BravaisSeamAxis.Y else BravaisSeamAxis.X
@@ -181,13 +205,15 @@ object BravaisSeamSpec {
         panelOpen: Boolean = false,
         filterOpen: Boolean = false,
         searchOpen: Boolean = false,
+        /** 这一层能画海报（专辑 / 歌手，且不是过滤后的有限拼贴）：只在用户选的完整等级上生效。 */
+        poster: Boolean = false,
     ): BravaisSeamTarget {
         val axis: BravaisSeamAxis
         val variant: BravaisSeamVariant
         val width: Float
         when {
             surface != BravaisSurface.HOME && formOpen -> {
-                variant = BravaisSeamVariant.FULL
+                variant = BravaisSeamVariant.FORM
                 axis = BravaisSeamAxis.X
                 width = SEAM_FULL_WIDTH
             }
@@ -202,6 +228,13 @@ object BravaisSeamSpec {
                 variant = BravaisSeamVariant.SEARCH
                 axis = if (horizontal) BravaisSeamAxis.Y else BravaisSeamAxis.X
                 width = if (horizontal) SEAM_ROW_FULL_HEIGHT else SEAM_FULL_WIDTH
+            }
+
+            // 海报只在用户选的完整等级上；过滤的临时展开、面板、表单都回到普通缝（它们排在前面或改写了等级）。
+            surface != BravaisSurface.HOME && poster && level == BravaisSeamLevel.FULL && !filterOpen -> {
+                variant = BravaisSeamVariant.POSTER
+                axis = BravaisSeamAxis.X
+                width = posterOpenWidth(viewportWidthDp)
             }
 
             else -> {

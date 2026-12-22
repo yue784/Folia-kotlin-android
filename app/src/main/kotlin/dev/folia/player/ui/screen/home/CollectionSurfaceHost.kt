@@ -206,8 +206,9 @@ fun CollectionSurfaceHost(
     }
 
     layerStates.SaveableStateProvider(top.collectionKey) {
-        when (top.type) {
-        LocalCollections.TYPE_ARTIST -> ArtistCollectionScreen(
+        // Bravais 的歌手页也走 BravaisCollectionScreen（海报 -10° / 收纳 / 收藏）；网格主题仍用专门的歌手页。
+        when {
+        top.type == LocalCollections.TYPE_ARTIST && !isBravais -> ArtistCollectionScreen(
             descriptor = top,
             tracks = resolved,
             albums = LocalCollections.albumsOf(top.songIdsOfLocal(), tracks),
@@ -233,7 +234,7 @@ fun CollectionSurfaceHost(
             },
         )
 
-        else -> if (isBravais) {
+        isBravais -> {
             BravaisCollectionScreen(
                 card = orderedCard,
                 tracks = trackPool,
@@ -254,7 +255,8 @@ fun CollectionSurfaceHost(
                 onPopTo = { depth -> nav.popTo(depth) },
                 onExpandCrumbs = { crumbsExpanded = true },
             )
-        } else {
+        }
+        else -> {
             CollectionScreen(
                 card = orderedCard,
                 tracks = trackPool,

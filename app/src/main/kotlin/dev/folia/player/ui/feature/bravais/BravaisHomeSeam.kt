@@ -55,6 +55,9 @@ import dev.folia.domain.model.BravaisSeamTarget
 import dev.folia.domain.model.BravaisSeamVariant
 import dev.folia.domain.model.LibraryWallLookState
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaButton
+import dev.folia.player.ui.kit.FoliaButtonVariant
+import dev.folia.player.ui.kit.FoliaChip
 import dev.folia.player.ui.kit.FoliaMenu
 import dev.folia.player.ui.kit.FoliaMenuAnchor
 import dev.folia.player.ui.kit.FoliaMenuEntry
@@ -84,6 +87,8 @@ fun BravaisHomeSeam(
     contentKey: Any?,
     modifier: Modifier = Modifier,
     bottomInset: Dp = 88.dp,
+    /** 首页内批量面板：非空时缝切到 PANEL 形态，直接渲染批量列表。 */
+    batch: BravaisHomeBatchPanelUi? = null,
 ) {
     if (target.variant == BravaisSeamVariant.NONE) return
     BravaisSeamShell(
@@ -93,6 +98,10 @@ fun BravaisHomeSeam(
         modifier = modifier,
     ) {
         when {
+            target.variant == BravaisSeamVariant.PANEL && batch != null -> BravaisHomeBatchPanel(
+                panel = batch,
+                modifier = Modifier.fillMaxSize(),
+            )
             target.variant == BravaisSeamVariant.SEARCH -> HomeSearchSeam(model, actions, row = target.axis == BravaisSeamAxis.Y)
             target.variant == BravaisSeamVariant.HOME_WIDE -> HomeWideSeam(model, actions)
             target.axis == BravaisSeamAxis.Y -> HomeRowSeam(model, actions, compact = target.variant == BravaisSeamVariant.HOME_SPINE)
@@ -175,6 +184,74 @@ private fun HomeSeamTabs(
                 )
             }
         }
+    }
+}
+
+/**
+ * 管理隐藏条（major `.bravais-seam-manage`）：标题 +「只看隐藏」开关 +「完成」。
+ *
+ * 开关 / 完成按钮走 kit（[FoliaChip] / [FoliaButton]，不自绘）；竖缝里纵向叠放，横条 / 宽信息条里横排。
+ */
+@Composable
+private fun HomeManageBar(
+    manage: BravaisHomeManageUi,
+    horizontal: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FoliaTheme.colors
+    if (horizontal) {
+        Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = manage.title,
+                color = colors.accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+            )
+            FoliaChip(
+                label = manage.hiddenOnlyLabel,
+                selected = manage.hiddenOnly,
+                onClick = manage.onToggleHiddenOnly,
+            )
+            FoliaButton(
+                onClick = manage.onDone,
+                text = manage.doneLabel,
+                variant = FoliaButtonVariant.Quiet,
+            )
+        }
+        return
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.accent.copy(alpha = 0.10f))
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = manage.title,
+            color = colors.accent,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+        )
+        FoliaChip(
+            label = manage.hiddenOnlyLabel,
+            selected = manage.hiddenOnly,
+            onClick = manage.onToggleHiddenOnly,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        FoliaButton(
+            onClick = manage.onDone,
+            text = manage.doneLabel,
+            variant = FoliaButtonVariant.Quiet,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -606,6 +683,15 @@ private fun HomeColumnSeam(
                         )
                     }
                     HomeSeamSections(model, actions, compact)
+                    if (model.manage != null) {
+                        HomeManageBar(
+                            manage = model.manage,
+                            horizontal = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp),
+                        )
+                    }
                     if (!model.status.isNullOrBlank()) {
                         Text(
                             text = model.status,
@@ -765,15 +851,20 @@ private fun HomeRowSeam(
             }
             HomeSeamTabs(model, actions, compact || narrow, horizontal = true)
             if (!compact) {
-                HomeSeamSections(model, actions, compact || narrow, horizontal = true, iconsOnly = narrow)
+                if (model.sections.isNotEmpty()) {
+                    HomeSeamSections(model, actions, compact || narrow, horizontal = true, iconsOnly = narrow)
+                }
                 if (!narrow && model.shortcuts.isNotEmpty()) {
                     HomeSeamShortcuts(model.shortcuts, rule = model.sections.isNotEmpty(), horizontal = true) { it.onClick() }
                 }
+                if (model.manage != null) {
+                    HomeManageBar(manage = model.manage, horizontal = true)
+                }
             }
         }
-        if (showFilter && filter != null) {
+        if (showFilter) {
             Box(modifier = Modifier.width(if (narrow) 84.dp else 180.dp)) {
-                SeamFilterField(filter = filter, variant = SeamFilterVariant.Home)
+                filter?.let { SeamFilterField(filter = it, variant = SeamFilterVariant.Home) }
             }
         } else if (compact && filter != null && filter.query.isNotEmpty()) {
             SeamIconButton(
@@ -966,6 +1057,8 @@ private fun HomeWideSeam(
     val colors = FoliaTheme.colors
     val activeTab = model.tabs.firstOrNull { it.key == model.selectedTabKey }
     val activeSection = model.sections.firstOrNull { it.key == model.selectedSectionKey }
+    // 宽信息条里在线组用 account，其它组（Folia 等）用 wideAccount（major `account ?? wideAccount`）。
+    val wideAccount = model.account ?: model.wideAccount
     var menuOpen by remember { mutableStateOf(false) }
     val filter = model.filter
     val fixed = listOf(
@@ -1027,11 +1120,11 @@ private fun HomeWideSeam(
                     }
                 }
             }
-            if (model.account != null) {
+            if (wideAccount != null) {
                 SeamIconButton(
                     icon = FoliaIcons.Plug,
-                    contentDescription = model.account.label,
-                    onClick = model.account.onClick,
+                    contentDescription = wideAccount.label,
+                    onClick = wideAccount.onClick,
                     size = 32.dp,
                     iconSize = 15.dp,
                     tint = colors.primary.copy(alpha = 0.66f),
@@ -1130,6 +1223,15 @@ private fun HomeWideSeam(
                         }
                     }
                 }
+            }
+            if (model.manage != null) {
+                HomeManageBar(
+                    manage = model.manage,
+                    horizontal = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                )
             }
             if (model.shortcuts.isNotEmpty()) {
                 Text(

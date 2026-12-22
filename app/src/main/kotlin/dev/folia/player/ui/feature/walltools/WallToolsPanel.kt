@@ -1,6 +1,10 @@
 package dev.folia.player.ui.feature.walltools
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -10,7 +14,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -21,7 +24,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,9 +41,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.model.LibraryWallLook
@@ -73,8 +80,10 @@ import dev.folia.player.ui.theme.FoliaTheme
  * | 操作提示 | `32×32` 的 ? 按钮 + 可展开的列表（行 30、`12px`） | 同 |
  *
  * 点击行为对齐 major：快捷格与动作行默认在点击后收起面板（[onDismiss]），
- * `keepOpen` 的条目（洗牌、透光、队列）不收起；开关、滑条与「开灯 / 关灯」也不收起。
- * 唯一不画的是 major 的「生成主题」格（本端没有该入口）。
+ * `keepOpen` 的条目（洗牌、主题、透光、队列）不收起；开关、滑条与「开灯 / 关灯」也不收起。
+ * 快捷排按 major 固定顺序 洗牌 / 主题 / 队列 / 去处 / 播放器 / 设置（缺的格子留空，不把剩下的拉宽）；
+ * 主题格走 `ThemeViewModel.generateCurrentSongTheme`，正在生成时图标呼吸且不可再点（major `themeBusy`）。
+ * 高度受限（横屏 / 小窗口）时面板内部纵向滚动，不顶出视口。
  */
 @Composable
 fun WallToolsPanel(
@@ -106,42 +115,54 @@ fun WallToolsPanel(
     onDismiss: () -> Unit = {},
     /** 「墙面外观 → 透光」这一行是否出现（网格主题没有墙，只有按钮与音量）。 */
     showWallLook: Boolean = true,
+    /** 快捷排「主题」格：正在生成当前曲的封面取色主题（major `themeBusy`）。 */
+    themeBusy: Boolean = false,
+    /** 有正在播放的歌，可生成主题；false 时主题格禁用。 */
+    canGenerateTheme: Boolean = false,
+    onGenerateTheme: () -> Unit = {},
+    /** 面板最大高度（横屏 / 小窗口）：超出时面板内部滚动；null = 不限制。 */
+    maxHeight: Dp? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
     val dark = colors.isDark
     // 「操作提示」展开着没有：sonnet 是面板自己的 state，收起面板即复位。
     var helpOpen by remember { mutableStateOf(false) }
+    // 面板高度受限时自己滚动（帮助展开、横屏矮窗口都不把面板顶出视口）。
+    val scrollState = rememberScrollState()
 
-    BoxWithConstraints(modifier = modifier) {
-        val width = minOf(PanelWidth, maxWidth - PanelSideInset * 2)
-        Column(
-            modifier = Modifier
-                .width(width)
-                .shadow(
-                    elevation = 24.dp,
-                    shape = PanelShape,
-                    ambientColor = Color.Black.copy(alpha = 0.30f),
-                    spotColor = Color.Black.copy(alpha = 0.30f),
-                )
-                .clip(PanelShape)
-                .background(if (dark) PanelFillDark else PanelFillLight)
-                .border(1.dp, if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f), PanelShape)
-                .padding(PanelPadding),
-            verticalArrangement = Arrangement.spacedBy(RowGap),
-        ) {
-            QuickRow(
-                dark = dark,
-                queueOpen = queueOpen,
-                canShuffle = canShuffle,
-                hasCurrent = hasCurrent,
-                onShuffle = onShuffle,
-                onToggleQueue = onToggleQueue,
-                onOpenQueue = onOpenQueue,
-                onOpenPlayer = onOpenPlayer,
-                onOpenSettings = onOpenSettings,
-                onDismiss = onDismiss,
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (maxHeight != null) Modifier.heightIn(max = maxHeight) else Modifier)
+            .shadow(
+                elevation = 24.dp,
+                shape = PanelShape,
+                ambientColor = Color.Black.copy(alpha = 0.30f),
+                spotColor = Color.Black.copy(alpha = 0.30f),
             )
+            .clip(PanelShape)
+            .background(if (dark) PanelFillDark else PanelFillLight)
+            .border(1.dp, if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f), PanelShape)
+            .verticalScroll(scrollState)
+            .padding(PanelPadding),
+        verticalArrangement = Arrangement.spacedBy(RowGap),
+    ) {
+        QuickRow(
+            dark = dark,
+            queueOpen = queueOpen,
+            canShuffle = canShuffle,
+            hasCurrent = hasCurrent,
+            themeBusy = themeBusy,
+            canGenerateTheme = canGenerateTheme,
+            onShuffle = onShuffle,
+            onGenerateTheme = onGenerateTheme,
+            onToggleQueue = onToggleQueue,
+            onOpenQueue = onOpenQueue,
+            onOpenPlayer = onOpenPlayer,
+            onOpenSettings = onOpenSettings,
+            onDismiss = onDismiss,
+        )
 
             VolumeRow(
                 dark = dark,
@@ -184,16 +205,16 @@ fun WallToolsPanel(
                 onToggleHelp = { helpOpen = !helpOpen },
                 helpRows = helpRows,
             )
-        }
     }
 }
 
 /**
- * 顶部一排纯图标快捷格（`WallToolsQuickRow`）：**固定 6 列**，缺的格子留空而不是把剩下的拉宽。
+ * 顶部一排纯图标快捷格（major `WallToolsQuickRow`）：**固定 6 列**，缺的格子留空而不是把剩下的拉宽。
  *
- * sonnet 的固定顺序是 shuffle / theme / queue / destination / open-player / open-settings；
- * 本端没有「生成主题」入口，所以是 5 格 + 1 个空格。`keepOpen` 的（洗牌、队列）点了不收起面板；
- * 去 Lattice / 打开播放页 / 打开设置点了收起（major 的 `onDone`）。
+ * 固定顺序：shuffle / generate-theme / queue / destination / open-player / open-settings
+ * （major `WallToolsButton.tsx` 的 `common.shuffle, common.theme, common.queue, destination, open-player, settings`）。
+ * `keepOpen` 的（洗牌、主题、队列）点了不收起面板；去 Lattice / 打开播放页 / 打开设置点了收起（major 的 `onDone`）。
+ * 主题格：有当前曲才可点，正在生成时图标呼吸（major `is-busy`）、不可再点，提示里写「正在生成主题…」。
  */
 @Composable
 private fun QuickRow(
@@ -201,7 +222,10 @@ private fun QuickRow(
     queueOpen: Boolean,
     canShuffle: Boolean,
     hasCurrent: Boolean,
+    themeBusy: Boolean,
+    canGenerateTheme: Boolean,
     onShuffle: () -> Unit,
+    onGenerateTheme: () -> Unit,
     onToggleQueue: () -> Unit,
     onOpenQueue: (() -> Unit)?,
     onOpenPlayer: () -> Unit,
@@ -216,6 +240,18 @@ private fun QuickRow(
                 enabled = canShuffle,
                 keepOpen = true,
                 onClick = onShuffle,
+            ),
+        )
+        // 主题格（major 第二格 generate-theme）：为当前歌曲生成封面取色主题；
+        // 生成中不收起面板，让人看到「生成中」，生成完图标恢复。
+        add(
+            QuickAction(
+                FoliaIcons.AutoAwesome,
+                if (themeBusy) "正在为当前歌曲生成主题…" else "为当前歌曲生成主题",
+                enabled = canGenerateTheme && !themeBusy,
+                keepOpen = true,
+                busy = themeBusy,
+                onClick = onGenerateTheme,
             ),
         )
         // 队列格：开合上方的队列浮岛（aria-expanded 在 sonnet 里就是一个状态）。
@@ -258,6 +294,8 @@ private data class QuickAction(
     val enabled: Boolean = true,
     val active: Boolean = false,
     val keepOpen: Boolean = false,
+    /** 进行中（生成主题）：图标呼吸（major `is-busy`）。 */
+    val busy: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -278,6 +316,14 @@ private fun RowScope.QuickCell(
         dark -> Color.White.copy(alpha = 0.06f)
         else -> Color.Black.copy(alpha = 0.05f)
     }
+    // 进行中（生成主题）：图标轻轻呼吸（major `lattice-tools-busy` 1.4s ease-in-out，这里 700ms 往返）。
+    val busyTransition = rememberInfiniteTransition(label = "wallToolsBusy")
+    val busyPulse by busyTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "wallToolsBusyPulse",
+    )
     Box(
         modifier = Modifier.weight(1f).height(QuickCellHeight),
         contentAlignment = Alignment.Center,
@@ -289,10 +335,15 @@ private fun RowScope.QuickCell(
                 action.onClick()
                 if (!action.keepOpen) onDismiss()
             },
+            modifier = Modifier.graphicsLayer { alpha = if (action.busy) busyPulse else 1f },
             enabled = action.enabled,
             size = QuickCellHeight,
             iconSize = QuickIconSize,
-            tint = if (action.active) colors.accent else colors.primary,
+            tint = when {
+                action.busy -> colors.accent
+                action.active -> colors.accent
+                else -> colors.primary
+            },
             container = fill,
             corner = QuickCellCorner,
             minTouchTarget = false,
@@ -574,9 +625,6 @@ private fun HelpSection(
 // ---- 数值（全部来自 WallToolsButton.css / WallToolsQueueIsland.css） ----
 /** `--wall-tools-panel-width: min(296px, calc(100vw - 32px))`。 */
 internal val PanelWidth = 296.dp
-
-/** 面板与屏幕边缘的最小留白（`100vw - 32px` 的一半）。 */
-private val PanelSideInset = 16.dp
 
 private val PanelPadding = 10.dp
 private val RowGap = 2.dp

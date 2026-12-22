@@ -266,6 +266,18 @@ class HomeSurfaceScreenshotTest {
         )
     }
 
+    /** 手机横屏（852×393）：AUTO 切成竖缝，宽度 < 900 → 竖书脊 64dp；验证横屏下工具/定位/返回与竖缝不互相压住。 */
+    @Test
+    @Config(qualifiers = "w852dp-h393dp-xxhdpi")
+    fun bravaisHomePhoneLandscape() {
+        renderHome(
+            name = "bravais-home-phone-landscape",
+            look = LibraryWallLookState(look = LibraryWallLook.SOLID),
+            initialGroupKey = "local",
+            initialSectionKey = "albums",
+        )
+    }
+
     /** 手机竖屏 + 方向强制竖向 → 竖书脊（64dp）；本地专辑墙。 */
     @Test
     fun bravaisHomePhoneVertical() {

@@ -38,6 +38,8 @@ class OnlineCollectionViewModel @Inject constructor(
         val error: String? = null,
         val songs: List<OnlineSong> = emptyList(),
         val tracks: List<Track> = emptyList(),
+        /** 已经显示过内容时的「重新拉取」：保留旧曲目、不进入整屏 loading（Bravais 缝内重拉用）。 */
+        val refreshing: Boolean = false,
     )
 
     private val _state = MutableStateFlow(State())
@@ -62,20 +64,58 @@ class OnlineCollectionViewModel @Inject constructor(
         fetch(providerId, playlistId, "$providerId:$playlistId")
     }
 
+    /**
+     * 缝内的「重新拉取」（Bravais 元数据行）：已经显示过内容时保留旧曲目、不切到整屏 loading，
+     * 成功替换为新一批，失败保留旧内容并结束 refreshing；还没加载过 / 换了集合就退回 [load]。
+     */
+    fun refresh(providerId: String, playlistId: String) {
+        val key = "$providerId:$playlistId"
+        val current = _state.value
+        if (current.key != key || current.tracks.isEmpty()) {
+            fetch(providerId, playlistId, key)
+            return
+        }
+        if (current.refreshing) return
+        job?.cancel()
+        _state.value = current.copy(refreshing = true)
+        job = viewModelScope.launch {
+            val songs = runCatching { fetchSongs(providerId, playlistId) }.getOrNull()
+            if (songs == null) {
+                _state.value = _state.value.copy(refreshing = false)
+                return@launch
+            }
+            val tracks = songs.map { it.toTrack(providerId) }
+            songsById = songs.zip(tracks).associate { (song, track) -> track.id to song }
+            _state.value = State(
+                key = key,
+                loading = false,
+                refreshing = false,
+                songs = songs,
+                tracks = tracks,
+            )
+        }
+    }
+
     fun songOf(trackId: String): OnlineSong? = songsById[trackId]
+
+    /**
+     * 一张「在线集合」的曲目：每日推荐走 recommendations；专辑走 albumSongs（id 带 @album: 前缀，
+     * 由 LocalCollections.fromHomeCard 生成）；其余是平台歌单。
+     */
+    private suspend fun fetchSongs(providerId: String, playlistId: String): List<OnlineSong> = when {
+        playlistId == dev.folia.player.state.home.HomeCardType.DAILY_PLAYLIST_ID ->
+            online.dailySongs(providerId)
+        playlistId.startsWith(ALBUM_PREFIX) ->
+            online.albumSongs(providerId, playlistId.removePrefix(ALBUM_PREFIX), limit = 1000, offset = 0).items
+        else -> online.playlistSongs(providerId, playlistId, limit = 1000, offset = 0).items
+    }
 
     private fun fetch(providerId: String, playlistId: String, key: String) {
         job?.cancel()
         _state.value = State(key = key, loading = true)
         job = viewModelScope.launch {
             // 「每日推荐」不是平台歌单：同一个导航栈、同一套渲染，只是读取改走 recommendations。
-            val songs = runCatching {
-                if (playlistId == dev.folia.player.state.home.HomeCardType.DAILY_PLAYLIST_ID) {
-                    online.dailySongs(providerId)
-                } else {
-                    online.playlistSongs(providerId, playlistId, limit = 1000, offset = 0).items
-                }
-            }
+            val songs = runCatching { fetchSongs(providerId, playlistId) }
                 .onSuccess { items ->
                     val tracks = items.map { it.toTrack(providerId) }
                     songsById = items.zip(tracks).associate { (song, track) -> track.id to song }
@@ -119,6 +159,9 @@ class OnlineCollectionViewModel @Inject constructor(
     }
 
     companion object {
+        /** 在线专辑在集合栈里的 id 前缀（与歌单 id 区分；首页专辑卡投影时加）。 */
+        const val ALBUM_PREFIX = "@album:"
+
         fun trackId(providerId: String, songId: String): String = "online:$providerId:$songId"
     }
 }

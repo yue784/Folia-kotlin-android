@@ -417,6 +417,8 @@ internal fun SeamActionButton(
     icon: ImageVector? = null,
     primary: Boolean = false,
     enabled: Boolean = true,
+    /** 危险动作（删除确认的提交键）：文字/图标用错误色，主按钮底是 26% 的红（major `.is-danger.is-primary`）。 */
+    danger: Boolean = false,
     color: Color = FoliaTheme.colors.primary,
     height: Dp = 36.dp,
     fontSize: TextUnit = 12.sp,
@@ -424,12 +426,19 @@ internal fun SeamActionButton(
     shape: Shape = RoundedCornerShape(12.dp),
     horizontalPadding: Dp = if (height >= 44.dp) 16.dp else 12.dp,
 ) {
+    val resolvedColor = if (danger) FoliaTheme.colors.error else color
     val alpha = (if (enabled) 1f else 0.30f) * if (primary) 1f else 0.80f
     Row(
         modifier = modifier
             .height(height)
             .clip(shape)
-            .background(if (primary) color.copy(alpha = 0.16f) else Color.Transparent)
+            .background(
+                if (primary) {
+                    resolvedColor.copy(alpha = if (danger) 0.26f else 0.16f)
+                } else {
+                    Color.Transparent
+                },
+            )
             .foliaClickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
@@ -439,13 +448,13 @@ internal fun SeamActionButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = color.copy(alpha = alpha),
+                tint = resolvedColor.copy(alpha = alpha),
                 modifier = Modifier.size(iconSize),
             )
         }
         Text(
             text = text,
-            color = color.copy(alpha = alpha),
+            color = resolvedColor.copy(alpha = alpha),
             fontSize = fontSize,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -637,7 +646,7 @@ internal fun SeamFilterField(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = FoliaIcons.Tune,
+                imageVector = FoliaIcons.ListFilter,
                 contentDescription = null,
                 tint = soft,
                 modifier = Modifier.size(iconSize),

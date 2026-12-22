@@ -2,6 +2,7 @@ package dev.folia.domain.repository
 
 import dev.folia.domain.model.ExploreItemsPage
 import dev.folia.domain.model.ExplorePage
+import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlineAudioSource
 import dev.folia.domain.model.OnlineLyricsResult
 import dev.folia.domain.model.OnlinePage
@@ -83,6 +84,25 @@ interface OnlineLibraryProvider {
         limit: Int = 300,
         offset: Int = 0,
     ): OnlinePage<OnlineSong>
+
+    /**
+     * 账号收藏 / 自己的专辑（首页「专辑」页签的数据源）。
+     *
+     * 平台没有这个能力时不覆写：返回空页，`capabilities.albums` 也保持 false，首页不会给它一个
+     * 必然空的页签；实现了才打开能力位。
+     */
+    suspend fun favoriteAlbums(limit: Int = 100, offset: Int = 0): OnlinePage<OnlineAlbum> =
+        OnlinePage(items = emptyList(), total = 0, hasMore = false, nextOffset = offset)
+
+    /** 一张专辑的曲目；没有这个能力的平台不覆写（调用方按能力位拦截）。 */
+    suspend fun albumSongs(
+        albumId: String,
+        limit: Int = 300,
+        offset: Int = 0,
+    ): OnlinePage<OnlineSong> = throw OnlineProviderError(
+        code = OnlineErrorCode.UNSUPPORTED,
+        message = "该平台没有专辑曲目接口",
+    )
 }
 
 interface OnlineLyricsProvider {
@@ -282,6 +302,21 @@ interface OnlineMusicFacade {
     suspend fun playlistSongs(
         providerId: String,
         playlistId: String,
+        limit: Int = 300,
+        offset: Int = 0,
+    ): OnlinePage<OnlineSong>
+
+    /** 某平台账号收藏 / 自己的专辑（首页专辑页签）；不支持 / 未登录时返回空页。 */
+    suspend fun favoriteAlbums(
+        providerId: String,
+        limit: Int = 100,
+        offset: Int = 0,
+    ): OnlinePage<OnlineAlbum>
+
+    /** 某平台一张专辑的曲目。 */
+    suspend fun albumSongs(
+        providerId: String,
+        albumId: String,
         limit: Int = 300,
         offset: Int = 0,
     ): OnlinePage<OnlineSong>

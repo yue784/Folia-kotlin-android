@@ -556,6 +556,7 @@ private fun AppNav(
     val ponderViewModel: PonderViewModel = hiltViewModel()
     val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
     val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
+    val scratchpadTags by viewModel.scratchpadTags.collectAsStateWithLifecycle()
     // 在线播放的准备状态：搜索页显示「正在准备…」与失败原因（契约 01 §9）。
     val preparingOnline by viewModel.onlinePreparing.collectAsStateWithLifecycle()
     val onlineError by viewModel.onlineError.collectAsStateWithLifecycle()
@@ -1497,6 +1498,9 @@ private fun AppNav(
                     noteFlow = viewModel::noteFlow,
                     onSave = viewModel::saveNote,
                     onDismiss = { searchScratchpadTrack = null },
+                    tagState = scratchpadTags,
+                    onAddTag = viewModel::addTag,
+                    onRemoveTag = viewModel::removeTag,
                 )
             }
 

@@ -40,6 +40,11 @@ data class BravaisCardUi(
     /** 首页歌单类卡片可隐藏（管理隐藏视图）：磁贴右上角的眼睛按钮。 */
     val hideable: Boolean = false,
     val hidden: Boolean = false,
+    /**
+     * 管理隐藏 / 批量未选中时置灰 + 半透明（major 的 `.is-dimmed`，约 45%）。
+     * 磁贴视觉在 `BravaisStage` 的 `BravaisTileFace` 里读它；普通显示不需要传。
+     */
+    val dimmed: Boolean = false,
     /** 集合删除模式：右上角常驻 X。 */
     val removable: Boolean = false,
     /** 批量模式里被选中（带勾、不灰）。 */

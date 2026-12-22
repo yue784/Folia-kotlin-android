@@ -13,6 +13,7 @@ import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.domain.model.RealtimeFeatureSource
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.RepeatMode
+import dev.folia.domain.model.ScratchpadTagState
 import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.model.Track
 import dev.folia.player.integration.OnlineCoverStore
@@ -168,6 +169,11 @@ class PlayerViewModel @Inject constructor(
     /** 全部便签（曲目 id → 文本）：列表页打「有便签」标记、播放页判断有没有内容。 */
     val scratchpadNotes: StateFlow<Map<String, String>> = scratchpad.notes.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap(),
+    )
+
+    /** 全部标签（全局标签表 + 每个标签下的曲目）：速记簿标签编辑与首页 Folia「标签」页共用。 */
+    val scratchpadTags: StateFlow<ScratchpadTagState> = scratchpad.tags.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), ScratchpadTagState(),
     )
 
     /** 设置快照：本 VM 只读三处开关（自动跳过 / 启动自动播 / 扫描），不需要 UI 层参与。 */
@@ -548,6 +554,12 @@ class PlayerViewModel @Inject constructor(
     fun reorder(from: Int, to: Int) = queueController.reorder(from, to)
     fun shuffle() = queueController.shuffle()
 
+    /**
+     * 队列浮岛点行播放：直接切到**队列**第 [index] 首（`QueueController.playAt`）。
+     * 注意不是上面的 `playAt`（那个是曲库下标），也不走 `playQueue`（那会重装队列 / 退出私人 FM）。
+     */
+    fun playQueueAt(index: Int) = queueController.playAt(index)
+
     // ---- 收藏 / 歌单（G6/G7）----
 
     /**
@@ -562,6 +574,23 @@ class PlayerViewModel @Inject constructor(
     fun toggleFavorite(trackId: String) {
         val track = queue.value.firstOrNull { it.id == trackId }
             ?: snapshot.value.currentTrack?.takeIf { it.id == trackId }
+        applyFavorite(trackId, track)
+    }
+
+    /**
+     * 直接用一首已知 [track] 切换红心（集合 / 歌单 / 探索的聚焦卡，不需要先把它放进队列）。
+     * 规则与 [toggleFavorite] 的 id 版相同：在线且平台支持写喜欢走平台并失败回滚，其余写本地收藏表。
+     */
+    fun toggleFavorite(track: Track) {
+        applyFavorite(track.id, track)
+    }
+
+    /** 集合 / 歌单 / 探索看到在线曲目时按需拉一次该平台的已喜欢列表（每平台一次，失败不打扰）。 */
+    fun ensureLikesLoaded(track: Track) {
+        loadLikesIfNeeded(track)
+    }
+
+    private fun applyFavorite(trackId: String, track: Track?) {
         val ref = track?.uri?.let(OnlineTrackUri::parse)
         if (ref != null && likesSupported(ref.providerId)) {
             val liked = trackId !in favoriteIds.value
@@ -610,6 +639,12 @@ class PlayerViewModel @Inject constructor(
     fun noteFlow(trackId: String) = scratchpad.note(trackId)
 
     fun saveNote(trackId: String, text: String) = viewModelScope.launch { scratchpad.save(trackId, text) }
+
+    /** 给一首歌加标签（[tag] 可带 #；空闲/重复/超上限由仓库规则忽略）。 */
+    fun addTag(trackId: String, tag: String) = viewModelScope.launch { scratchpad.addTag(trackId, tag) }
+
+    /** 从一首歌移除标签。 */
+    fun removeTag(trackId: String, tag: String) = viewModelScope.launch { scratchpad.removeTag(trackId, tag) }
 
 
 

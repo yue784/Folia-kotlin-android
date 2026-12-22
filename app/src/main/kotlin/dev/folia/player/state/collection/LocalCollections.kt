@@ -30,6 +30,18 @@ object LocalCollections {
      */
     fun fromHomeCard(card: HomeCard): LibraryCollectionDescriptor {
         val providerId = card.providerId
+        if (card.type == HomeCardType.ONLINE_ALBUM && !providerId.isNullOrBlank()) {
+            val albumId = card.id.substringAfter(":album:", "").takeIf { it.isNotBlank() } ?: card.id
+            return LibraryCollectionDescriptor.Online(
+                id = OnlineCollectionViewModel.ALBUM_PREFIX + albumId,
+                name = card.name,
+                type = TYPE_ALBUM,
+                providerId = providerId,
+                coverUrl = card.coverUrl,
+                description = card.description,
+                trackCount = card.trackCount,
+            )
+        }
         val onlineType = card.type == HomeCardType.ONLINE_PLAYLIST || card.type == HomeCardType.ONLINE_DAILY
         if (onlineType && !providerId.isNullOrBlank()) {
             return LibraryCollectionDescriptor.Online(
@@ -169,6 +181,7 @@ object LocalCollections {
         HomeCardType.ALBUM -> TYPE_ALBUM
         HomeCardType.ARTIST -> TYPE_ARTIST
         HomeCardType.PLAYLIST, HomeCardType.ONLINE_PLAYLIST, HomeCardType.ONLINE_DAILY -> TYPE_PLAYLIST
+        HomeCardType.ONLINE_ALBUM -> TYPE_ALBUM
         // 私人 FM 不进集合栈：它是一段持续播放的队列，由 PlayerViewModel 起播后直接进电台形态。
         HomeCardType.PERSONAL_FM -> TYPE_PLAYLIST
     }

@@ -354,7 +354,7 @@ private fun HomeBody(
         }
 
         val cards: List<HomeCard> = when (activeTab) {
-            HomeTab.FOLIA -> ready.foliaCards + ready.onlineCards
+            HomeTab.FOLIA -> ready.foliaCards + ready.onlineCards + ready.onlineAlbums
             HomeTab.LOCAL -> when (sectionState.section) {
                 LocalSection.FOLDERS -> ready.folders
                 LocalSection.ALBUMS -> ready.albums

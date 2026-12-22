@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.data.FoliaPlaylistImporter
@@ -35,29 +36,37 @@ import dev.folia.domain.model.BravaisSeamLevel
 import dev.folia.domain.model.BravaisSeamSpec
 import dev.folia.domain.model.BravaisSurface
 import dev.folia.domain.model.LibraryWallLookRules
+import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
+import dev.folia.domain.model.toOnlineSong
+import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
 import dev.folia.player.ui.feature.bravais.BravaisCollectionSeam
 import dev.folia.player.ui.feature.bravais.BravaisCollectionSeamActions
 import dev.folia.player.ui.feature.bravais.BravaisCollectionSeamModel
+import dev.folia.player.ui.feature.bravais.BravaisDeleteModeUi
+import dev.folia.player.ui.feature.bravais.BravaisEnterDeleteUi
 import dev.folia.player.ui.feature.bravais.BravaisFilterUi
 import dev.folia.player.ui.feature.bravais.BravaisListPanelItem
 import dev.folia.player.ui.feature.bravais.BravaisListPanelModel
 import dev.folia.player.ui.feature.bravais.BravaisMenuItem
 import dev.folia.player.ui.feature.bravais.BravaisScopeLabels
+import dev.folia.player.ui.feature.bravais.BravaisSeamFormUi
+import dev.folia.player.ui.feature.bravais.BravaisSeamPlaylistOption
 import dev.folia.player.ui.feature.bravais.BravaisStage
+import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
+import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
 import dev.folia.player.ui.feature.playlist.AddTracksDialog
+import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
 import dev.folia.player.ui.feature.playlist.PlaylistExportDialog
-import dev.folia.player.ui.feature.playlist.PlaylistNameDialog
 import dev.folia.player.ui.feature.playlist.PlaylistTrackEditorDialog
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.playlist.QueueSnapshot
 import dev.folia.player.ui.feature.playlist.buildQueue
 import dev.folia.player.ui.icons.FoliaIcons
-import dev.folia.player.ui.kit.FoliaConfirmDialog
 import dev.folia.player.ui.kit.FoliaEmptyState
+import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
-import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.util.formatTime
 import kotlinx.coroutines.launch
@@ -66,9 +75,13 @@ import kotlinx.coroutines.launch
  * 歌单详情 · bravais 版本。
  *
  * 「墙面永远是墙面」：从墙面点进一张歌单，仍然是这面墙翻到 collection 层（整层倾斜 −4°），
- * 缝的形态（完整 / 书脊 / 横条 / 列表面板）与集合页共用 [BravaisCollectionSeam]。
- * 歌单专属动作（添加曲目 / 管理曲目 / 导出 / 重命名 / 删除歌单）收在缝的「⋯ 更多」菜单里；
- * 删除改走确认弹窗（[FoliaConfirmDialog]），不再用 [dev.folia.player.ui.feature.playlist.PlaylistManageDialog]。
+ * 缝的形态（完整 / 书脊 / 横条 / 列表面板 / 缝内表单）与集合页共用 [BravaisCollectionSeam]。
+ *
+ * 歌单专属动作（添加曲目 / 管理曲目 / 加入歌单 / 导出 / 重命名 / 删除歌单 / 移除歌曲）收在缝的「⋯ 更多」菜单里：
+ * - 重命名 / 删除歌单 / 加入歌单走 **缝内表单**（major `BravaisSeamFormView`），不弹全屏或对话框；
+ * - 移除歌曲是 **删除模式**（major `useBravaisDeleteMode`）：进入时打开列表面板，墙与列表上的 × 只记进草稿，
+ *   面板模式栏里撤销 / 重做，完成或退出时整批写进歌单（[PlaylistViewModel.removeEntries]）；
+ * - 聚焦卡右上角的「收藏到速记簿 / 收藏到歌单」复用应用现有 `ScratchpadSheet` / `PlaylistPickerDialog`。
  *
  * 与 grid 的 `PlaylistDetailScreen` 并列：两者共享 `playlistId / tracks / onPlay` 这组参数与
  * `buildQueue`（队列构建属于数据语义，不属于皮肤），谁也不 import 谁的界面实现。
@@ -94,21 +107,43 @@ fun BravaisPlaylistScreen(
     dynamicBackground: Boolean = true,
     reduceTransitionOverlay: Boolean =
         dev.folia.player.ui.theme.LocalReducedTransitionOverlay.current,
+    /** 「收藏到速记簿」：null = 屏幕内复用 ScratchpadSheet；上层可接管（主线程回调）。 */
+    onCollectTrack: ((Track) -> Unit)? = null,
+    /** 「收藏到歌单」：null = 屏幕内复用 PlaylistPickerDialog（按条目类型写入本地 / 在线引用）。 */
+    onSaveToPlaylist: ((Track) -> Unit)? = null,
     viewModel: PlaylistViewModel = hiltViewModel(),
+    playerViewModel: PlayerViewModel = hiltViewModel(),
     wallLookViewModel: LibraryWallLookViewModel = hiltViewModel(),
 ) {
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
     val detail by viewModel.detail.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val onlineSearch by viewModel.onlineSearch.collectAsStateWithLifecycle()
+    val playlists by viewModel.summaries.collectAsStateWithLifecycle()
+    val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
+    val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
+    val favoriteIds by playerViewModel.favoriteIds.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current.density
+    // 工具按钮上方的定位钮：Stage 写「当前曲在不在墙上」，HomePlayerBar 画按钮；同一份状态同时交给两边。
+    val wallLocate = rememberBravaisWallLocateState()
 
     var addOpen by rememberSaveable { mutableStateOf(false) }
     var exportOpen by rememberSaveable { mutableStateOf(false) }
-    var renameOpen by rememberSaveable { mutableStateOf(false) }
     var editTracksOpen by rememberSaveable { mutableStateOf(false) }
-    var deleteConfirm by rememberSaveable { mutableStateOf(false) }
+    // 缝内表单：null / "rename" / "delete" / "pick"（加入歌单；formCreating = 展开新建输入框）。
+    var form by rememberSaveable { mutableStateOf<String?>(null) }
+    var formCreating by rememberSaveable { mutableStateOf(false) }
+    // 删除模式（bravaisDeleteSession）：草稿里的条目 key 按移出先后；undone 是撤销掉还能重做的。
+    var deleteActive by rememberSaveable { mutableStateOf(false) }
+    var panelWasOpenBeforeDelete by remember { mutableStateOf(false) }
+    var removedKeys by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var undoneKeys by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    // 已经退出、写入还没回来的那一批：继续在墙与列表上藏着，写入回来才放开。
+    var committingKeys by remember { mutableStateOf(arrayListOf<String>()) }
+    // 收藏到速记簿 / 收藏到歌单（屏幕内兜底时用）。
+    var collectTrack by remember { mutableStateOf<Track?>(null) }
+    var saveTarget by remember { mutableStateOf<PlaylistAddTarget?>(null) }
     // -1 = 跟随视口默认（<900 书脊 / 宽屏完整信息条）；HIDDEN = 折叠到侧边。
     var levelOverride by rememberSaveable { mutableStateOf(-1) }
     var lastOpenLevel by rememberSaveable { mutableStateOf(BravaisSeamLevel.SPINE.ordinal) }
@@ -121,6 +156,12 @@ fun BravaisPlaylistScreen(
         filterQuery = ""
         filterEditing = false
         panelOpen = false
+        form = null
+        formCreating = false
+        deleteActive = false
+        removedKeys = arrayListOf()
+        undoneKeys = arrayListOf()
+        committingKeys = arrayListOf()
     }
     LaunchedEffect(message) {
         message?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
@@ -129,11 +170,21 @@ fun BravaisPlaylistScreen(
 
     val playlist = detail
     val tracksById = remember(tracks) { tracks.associateBy { it.id } }
+    // 定位正在播放：有过滤时先清掉过滤，Stage 会在 items 变化后重新找卡；找不到由 Stage 写状态行。
+    val locateAttempt = wallLocate.attempt
+    LaunchedEffect(locateAttempt) {
+        if (locateAttempt > 0) {
+            filterQuery = ""
+            filterEditing = false
+        }
+    }
+    // 在线歌单：按需拉一次已喜欢列表，聚焦卡的喜欢按钮才显示真实状态。
+    LaunchedEffect(tracksById) { tracksById.values.forEach(playerViewModel::ensureLikesLoaded) }
     val queue: QueueSnapshot = remember(playlist, tracksById) {
         playlist?.let { buildQueue(it.entries, tracksById) } ?: QueueSnapshot(emptyList(), emptyMap())
     }
     val allTracks = queue.tracks
-    // 条目 key → 在 queue.tracks 里的下标；取反后用于聚焦卡菜单的「从歌单移除」。
+    // 条目 key → 在 queue.tracks 里的下标；取反后用于聚焦卡菜单的「从歌单移除」与删除模式 / 收藏到歌单的条目定位。
     val indexToEntryKey = remember(queue) {
         queue.startIndex.entries.associate { it.value to it.key }
     }
@@ -156,8 +207,66 @@ fun BravaisPlaylistScreen(
             }
         }
     }
+
+    // 表单取消：选歌单里展开的新建输入框先收起，再撤销整个表单（major bravaisFormModel 的 cancel）。
+    val cancelForm: () -> Unit = {
+        if (form == "pick" && formCreating) {
+            formCreating = false
+        } else {
+            form = null
+            formCreating = false
+        }
+    }
+
+    // 退出删除模式：草稿成为一批写入；提交期间继续藏（成功时资源刷新后自然消失，失败时重新显示）。
+    // 离开这一层时渲染还会淡出一小会儿，这批同样藏在 committingKeys 里，不会在淡出途中闪回来。
+    val exitDeleteMode: () -> Unit = {
+        if (deleteActive) {
+            val batch = removedKeys.toList()
+            val targetId = playlist?.id
+            deleteActive = false
+            removedKeys = arrayListOf()
+            undoneKeys = arrayListOf()
+            if (!panelWasOpenBeforeDelete) panelOpen = false
+            if (targetId != null && batch.isNotEmpty()) {
+                committingKeys = ArrayList(batch)
+                viewModel.removeEntries(targetId, batch) {
+                    val settled = batch.toSet()
+                    committingKeys = ArrayList(committingKeys.filterNot { it in settled })
+                }
+            }
+        }
+    }
+
+    val enterDeleteMode: () -> Unit = {
+        if (!deleteActive && playlist != null) {
+            panelWasOpenBeforeDelete = panelOpen
+            panelOpen = true
+            filterEditing = false
+            if (levelOverride == BravaisSeamLevel.HIDDEN.ordinal) levelOverride = lastOpenLevel
+            removedKeys = arrayListOf()
+            undoneKeys = arrayListOf()
+            deleteActive = true
+        }
+    }
+
+    // 左上角返回（Stage 的圆形返回）：表单开着先撤销表单；删除模式里直接离开并写入草稿。
+    val stageBack: () -> Unit = {
+        when {
+            form != null -> cancelForm()
+            deleteActive -> {
+                exitDeleteMode()
+                dismiss()
+            }
+            else -> dismiss()
+        }
+    }
+
     BackHandler {
         when {
+            form != null -> cancelForm()
+            // 删除模式在面板之前退出（major Esc 阶梯的 delete-mode 一级）：先写入草稿、收起自己开的面板。
+            deleteActive -> exitDeleteMode()
             panelOpen -> panelOpen = false
             filterEditing -> filterEditing = false
             levelOverride == BravaisSeamLevel.HIDDEN.ordinal -> levelOverride = lastOpenLevel
@@ -215,13 +324,33 @@ fun BravaisPlaylistScreen(
                     viewportWidthDp = widthDp,
                     horizontal = horizontal,
                     homeWide = wallLook.homeWideSeam,
+                    formOpen = form != null,
                     panelOpen = panelOpen,
                     filterOpen = filterEditing,
                 )
+                val playlistNow = playlist
 
-                // 当前页过滤：只按标题 / 歌手收窄这面墙；播放仍按整列与原始下标走（队列 = buildQueue）。
+                // 删除模式的隐藏集合：草稿里的 + 提交中还没回来的（条目 key）。
+                val hiddenKeys = remember(removedKeys, committingKeys) {
+                    (removedKeys + committingKeys).toSet()
+                }
+                val entryKeyByTrackId = remember(allTracks, indexToEntryKey) {
+                    buildMap {
+                        allTracks.forEachIndexed { index, track ->
+                            indexToEntryKey[index]?.let { put(track.id, it) }
+                        }
+                    }
+                }
+                // 当前页过滤：只按标题 / 歌手收窄这面墙；播放仍按未过滤的可见整列走（队列 = buildQueue 的顺序）。
                 val query = filterQuery.trim()
-                val indexed = remember(allTracks) { allTracks.mapIndexed { index, track -> index to track } }
+                val visible = remember(allTracks, indexToEntryKey, hiddenKeys) {
+                    allTracks.mapIndexedNotNull { index, track ->
+                        val key = indexToEntryKey[index]
+                        if (key != null && key in hiddenKeys) null else index to track
+                    }
+                }
+                val playableTracks = remember(visible) { visible.map { it.second } }
+                val indexed = remember(visible) { visible.mapIndexed { position, pair -> position to pair.second } }
                 val filtered = remember(indexed, query) {
                     if (query.isEmpty()) {
                         indexed
@@ -232,28 +361,84 @@ fun BravaisPlaylistScreen(
                         }
                     }
                 }
-                val items = remember(filtered) { filtered.map { (index, track) -> track.toBravaisUi(index) } }
-                val totalMs = remember(allTracks) { allTracks.sumOf { it.durationMs } }
+                val items = remember(filtered, deleteActive, queueTrackIds) {
+                    filtered.map { (_, track) ->
+                        val card = track.toBravaisUi(queueTrackIds)
+                        if (deleteActive) card.copy(removable = true) else card
+                    }
+                }
+                val totalMs = remember(playableTracks) { playableTracks.sumOf { it.durationMs } }
                 val meta = if (query.isEmpty()) {
-                    "${allTracks.size} 首 · ${formatTime(totalMs)}"
+                    "${playableTracks.size} 首 · ${formatTime(totalMs)}"
                 } else {
-                    "${filtered.size} / ${allTracks.size} 首"
+                    "${filtered.size} / ${playableTracks.size} 首"
                 }
                 val playId: (String) -> Unit = { id ->
-                    val index = filtered.firstOrNull { it.second.id == id }?.first
-                    if (index != null) onPlay(allTracks, index)
+                    val index = playableTracks.indexOfFirst { it.id == id }
+                    if (index >= 0) onPlay(playableTracks, index)
                 }
-                val playlistNow = playlist
+
+                // 删除模式：按列表行 / 磁贴的 key（曲目 id）移进草稿；重复与已提交中的不再移一次。
+                val removeByTrackId: (String) -> Unit = { trackId ->
+                    if (deleteActive) {
+                        val entryKey = entryKeyByTrackId[trackId]
+                        if (entryKey != null && entryKey !in removedKeys && entryKey !in committingKeys) {
+                            removedKeys = ArrayList(removedKeys + entryKey)
+                            undoneKeys = arrayListOf()
+                        }
+                    }
+                }
+                val undoDelete: () -> Unit = {
+                    val last = removedKeys.lastOrNull()
+                    if (last != null) {
+                        removedKeys = ArrayList(removedKeys.dropLast(1))
+                        undoneKeys = ArrayList(undoneKeys + last)
+                    }
+                }
+                val redoDelete: () -> Unit = {
+                    val next = undoneKeys.lastOrNull()
+                    if (next != null) {
+                        undoneKeys = ArrayList(undoneKeys.dropLast(1))
+                        removedKeys = ArrayList(removedKeys + next)
+                    }
+                }
+                val deleteUi: BravaisDeleteModeUi? = if (deleteActive) {
+                    BravaisDeleteModeUi(
+                        title = "移除歌曲",
+                        status = if (removedKeys.isEmpty()) {
+                            "点歌曲右上角的 × 移出歌单，退出时一起写入"
+                        } else {
+                            "已移出 ${removedKeys.size} 首 · 退出时写入歌单"
+                        },
+                        doneLabel = "完成",
+                        undoLabel = "撤销",
+                        redoLabel = "重做",
+                        canUndo = removedKeys.isNotEmpty(),
+                        canRedo = undoneKeys.isNotEmpty(),
+                        onRemove = removeByTrackId,
+                        removeLabel = { title -> "从歌单移出「$title」" },
+                        onUndo = undoDelete,
+                        onRedo = redoDelete,
+                        onDone = { exitDeleteMode() },
+                    )
+                } else {
+                    null
+                }
+                val enterDeleteUi = BravaisEnterDeleteUi(
+                    label = "移除歌曲",
+                    enabled = playableTracks.isNotEmpty(),
+                    onEnter = enterDeleteMode,
+                )
 
                 val filter = BravaisFilterUi(
                     query = filterQuery,
                     onQueryChange = { filterQuery = it },
-                    matchLabel = if (query.isNotEmpty()) "${filtered.size} / ${allTracks.size}" else "",
+                    matchLabel = if (query.isNotEmpty()) "${filtered.size} / ${playableTracks.size}" else "",
                     editing = filterEditing,
                     onEditingChange = { filterEditing = it },
                     onClear = { filterQuery = "" },
                 )
-                // 菜单只放歌单动作 + 「过滤当前页」；「折叠到侧边」由缝自己追加在末尾（带分隔线）。
+                // 菜单：歌单动作 + 「过滤当前页」；「折叠到侧边」由缝自己追加在末尾（带分隔线）。
                 val menu = buildList {
                     add(
                         BravaisMenuItem(
@@ -279,20 +464,49 @@ fun BravaisPlaylistScreen(
                             onClick = { editTracksOpen = true },
                         ),
                     )
+                    // 「我喜欢的音乐」是收藏歌单：仓储的 rename 会忽略，不给一个点了没反应的入口。
+                    if (!playlistNow.isFavorite) {
+                        add(
+                            BravaisMenuItem(
+                                id = "rename",
+                                label = "重命名",
+                                icon = FoliaIcons.EditNote,
+                                onClick = {
+                                    formCreating = false
+                                    form = "rename"
+                                },
+                            ),
+                        )
+                    }
+                    add(
+                        BravaisMenuItem(
+                            id = "add-to-playlist",
+                            label = "加入歌单",
+                            icon = FoliaIcons.Star,
+                            disabled = playlistNow.entries.isEmpty(),
+                            onClick = {
+                                formCreating = false
+                                form = "pick"
+                            },
+                        ),
+                    )
+                    add(
+                        BravaisMenuItem(
+                            id = "delete-mode",
+                            label = if (deleteActive) "完成移除" else "移除歌曲",
+                            icon = FoliaIcons.ListX,
+                            disabled = !deleteActive && playableTracks.isEmpty(),
+                            onClick = {
+                                if (deleteActive) exitDeleteMode() else enterDeleteMode()
+                            },
+                        ),
+                    )
                     add(
                         BravaisMenuItem(
                             id = "export",
                             label = "导出",
                             icon = FoliaIcons.OpenInNew,
                             onClick = { exportOpen = true },
-                        ),
-                    )
-                    add(
-                        BravaisMenuItem(
-                            id = "rename",
-                            label = "重命名",
-                            icon = FoliaIcons.EditNote,
-                            onClick = { renameOpen = true },
                         ),
                     )
                     if (!playlistNow.isFavorite) {
@@ -302,7 +516,10 @@ fun BravaisPlaylistScreen(
                                 label = "删除歌单",
                                 danger = true,
                                 dividerBefore = true,
-                                onClick = { deleteConfirm = true },
+                                onClick = {
+                                    formCreating = false
+                                    form = "delete"
+                                },
                             ),
                         )
                     }
@@ -311,12 +528,13 @@ fun BravaisPlaylistScreen(
                     title = playlistNow.name,
                     meta = meta,
                     filter = filter,
+                    status = wallLocate.status,
                     menu = menu,
                     listLabel = "列表",
                     scopeLabels = BravaisScopeLabels(),
                 )
                 val seamActions = BravaisCollectionSeamActions(
-                    onBack = dismiss,
+                    onBack = stageBack,
                     onToggleLevel = {
                         filterEditing = false
                         val next = when (level) {
@@ -327,14 +545,15 @@ fun BravaisPlaylistScreen(
                         levelOverride = next.ordinal
                     },
                     onFold = {
+                        if (deleteActive) exitDeleteMode()
                         lastOpenLevel = if (level == BravaisSeamLevel.HIDDEN) lastOpenLevel else level.ordinal
                         levelOverride = BravaisSeamLevel.HIDDEN.ordinal
                         panelOpen = false
                         filterEditing = false
                     },
-                    onPlay = { if (allTracks.isNotEmpty()) onPlay(allTracks, 0) },
-                    onShuffle = { if (allTracks.isNotEmpty()) onPlay(allTracks.shuffled(), 0) },
-                    onEnqueue = { if (allTracks.isNotEmpty()) onEnqueue(allTracks) },
+                    onPlay = { if (playableTracks.isNotEmpty()) onPlay(playableTracks, 0) },
+                    onShuffle = { if (playableTracks.isNotEmpty()) onPlay(playableTracks.shuffled(), 0) },
+                    onEnqueue = { if (playableTracks.isNotEmpty()) onEnqueue(playableTracks) },
                     onOpenList = {
                         filterEditing = false
                         panelOpen = true
@@ -343,19 +562,111 @@ fun BravaisPlaylistScreen(
                 val panelModel = BravaisListPanelModel(
                     title = playlistNow.name,
                     meta = meta,
-                    items = filtered.map { (index, track) ->
+                    items = filtered.map { (_, track) ->
                         BravaisListPanelItem(
                             key = track.id,
-                            badge = (index + 1).toString().padStart(2, '0'),
+                            badge = (allTracks.indexOfFirst { it.id == track.id } + 1).coerceAtLeast(1)
+                                .toString().padStart(2, '0'),
                             title = track.title,
                             subtitle = track.displaySubtitle,
                             time = formatTime(track.durationMs),
                             current = track.id == currentTrackId,
                         )
                     },
-                    onClose = { panelOpen = false },
+                    // 删除模式里关闭面板 = 退出并写入草稿（major useBravaisDeleteMode 的面板关闭即退出）。
+                    onClose = {
+                        if (deleteActive) {
+                            panelOpen = false
+                            exitDeleteMode()
+                        } else {
+                            panelOpen = false
+                        }
+                    },
                     onPlay = { key -> playId(key) },
                 )
+
+                // 缝内表单的投影（major BravaisSeamFormView 的 rename / confirm-delete / pick-playlist）。
+                val formUi: BravaisSeamFormUi? = when (form) {
+                    "rename" -> BravaisSeamFormUi.Rename(
+                        title = "重命名歌单",
+                        cancelLabel = "取消",
+                        onCancel = cancelForm,
+                        initial = playlistNow.name,
+                        placeholder = "输入歌单名",
+                        submitLabel = "保存",
+                        onSubmit = { name ->
+                            viewModel.rename(playlistNow.id, name)
+                            form = null
+                            formCreating = false
+                        },
+                    )
+
+                    "delete" -> BravaisSeamFormUi.ConfirmDelete(
+                        title = "删除歌单",
+                        message = "删除「${playlistNow.name}」？删除后不能恢复。",
+                        cancelLabel = "取消",
+                        onCancel = cancelForm,
+                        submitLabel = "删除",
+                        onSubmit = {
+                            val targetId = playlistNow.id
+                            form = null
+                            formCreating = false
+                            viewModel.delete(targetId)
+                            dismiss()
+                        },
+                    )
+
+                    "pick" -> BravaisSeamFormUi.PickPlaylist(
+                        title = "加入歌单",
+                        cancelLabel = "取消",
+                        onCancel = cancelForm,
+                        // 当前歌单自己不在候选里（复制到自己只会全部重复）。
+                        playlists = playlists
+                            .filter { it.id != playlistNow.id }
+                            .map { BravaisSeamPlaylistOption(id = it.id, name = it.name, detail = "${it.entryCount} 首") },
+                        creating = formCreating,
+                        createLabel = "新建歌单…",
+                        placeholder = "输入歌单名",
+                        submitLabel = "创建",
+                        emptyLabel = "还没有歌单",
+                        onPick = { targetId ->
+                            val refs = playlistNow.entries.map { it.ref }
+                            form = null
+                            formCreating = false
+                            if (refs.isNotEmpty()) viewModel.addEntries(targetId, refs)
+                        },
+                        onStartCreate = { formCreating = true },
+                        onCreate = { name ->
+                            val refs = playlistNow.entries.map { it.ref }
+                            form = null
+                            formCreating = false
+                            viewModel.create(name) { newId ->
+                                if (refs.isNotEmpty()) viewModel.addEntries(newId, refs)
+                            }
+                        },
+                    )
+
+                    else -> null
+                }
+
+                // 收藏到歌单的条目类型：在线条目保持在线引用（不降级成本地 id）；本地条目走本地引用。
+                val saveTrackToPlaylist: (Track) -> Unit = { track ->
+                    if (onSaveToPlaylist != null) {
+                        onSaveToPlaylist.invoke(track)
+                    } else {
+                        val index = allTracks.indexOfFirst { it.id == track.id }
+                        val entryKey = if (index >= 0) indexToEntryKey[index] else null
+                        val ref = entryKey?.let { key -> playlistNow.entries.firstOrNull { it.ref.key == key }?.ref }
+                        saveTarget = when (ref) {
+                            is PlaylistEntryRef.Online -> PlaylistAddTarget.Online(ref.toOnlineSong())
+                            else -> PlaylistAddTarget.Local(track)
+                        }
+                    }
+                }
+                val collect: (Track) -> Unit = { track ->
+                    if (onCollectTrack != null) onCollectTrack.invoke(track) else collectTrack = track
+                }
+
                 // 内容身份：层（歌单 id）+ 形态；过滤词 / 条目数变化不翻。
                 val contentKey = "${target.variant.name}|${playlistNow.id}"
 
@@ -387,29 +698,48 @@ fun BravaisPlaylistScreen(
                         }
                     },
                     onEnqueueItem = { selected ->
-                        val index = filtered.firstOrNull { it.second.id == selected.id }?.first
-                        if (index != null) onEnqueue(listOf(allTracks[index]))
+                        playableTracks.firstOrNull { it.id == selected.id }?.let { onEnqueue(listOf(it)) }
                     },
+                    onCollectItem = { card ->
+                        playableTracks.firstOrNull { it.id == card.id }?.let(collect)
+                    },
+                    onSaveToPlaylistItem = { card ->
+                        playableTracks.firstOrNull { it.id == card.id }?.let(saveTrackToPlaylist)
+                    },
+                    likedCardIds = favoriteIds,
+                    canLikeItem = { card ->
+                        playableTracks.firstOrNull { it.id == card.id }?.let(playerViewModel::canLike) == true
+                    },
+                    onLikeItem = { card ->
+                        playableTracks.firstOrNull { it.id == card.id }?.let(playerViewModel::toggleFavorite)
+                    },
+                    // 删除模式：磁贴右上角的 × 也走同一份草稿（Stage 的 removable 语义：点磁贴不展开，双击照常播放）。
+                    onRemoveItem = { card -> removeByTrackId(card.id) },
                     onEnterPlayer = onOpenPlayer,
-                    onBack = dismiss,
+                    onBack = stageBack,
                     isPlaying = isPlaying,
                     togglesCurrent = onTogglePlayback != null,
-                    // 聚焦卡的「⋯」：从歌单移除（按条目 key 定位，移除后播放队列随之更新）。
+                    wallLocate = wallLocate,
+                    // 聚焦卡的「⋯」：从歌单移除（按条目 key 定位，移除后播放队列随之更新）；删除模式里不展开聚焦卡。
                     focusMenu = { card ->
-                        val index = indexed.firstOrNull { it.second.id == card.id }?.first
-                        val entryKey = index?.let { indexToEntryKey[it] }
-                        if (entryKey != null) {
-                            listOf(
-                                BravaisMenuItem(
-                                    id = "remove-from-playlist",
-                                    label = "从歌单移除",
-                                    icon = FoliaIcons.ListX,
-                                    danger = true,
-                                    onClick = { viewModel.removeEntry(playlistNow.id, entryKey) },
-                                ),
-                            )
-                        } else {
+                        if (deleteActive) {
                             emptyList()
+                        } else {
+                            val index = allTracks.indexOfFirst { it.id == card.id }
+                            val entryKey = if (index >= 0) indexToEntryKey[index] else null
+                            if (entryKey != null) {
+                                listOf(
+                                    BravaisMenuItem(
+                                        id = "remove-from-playlist",
+                                        label = "从歌单移除",
+                                        icon = FoliaIcons.ListX,
+                                        danger = true,
+                                        onClick = { viewModel.removeEntry(playlistNow.id, entryKey) },
+                                    ),
+                                )
+                            } else {
+                                emptyList()
+                            }
                         }
                     },
                     seam = {
@@ -420,6 +750,9 @@ fun BravaisPlaylistScreen(
                             panel = panelModel,
                             look = wallLook,
                             contentKey = contentKey,
+                            form = formUi,
+                            deleteMode = deleteUi,
+                            enterDelete = enterDeleteUi,
                         )
                     },
                 )
@@ -429,10 +762,13 @@ fun BravaisPlaylistScreen(
         if (allTracks.isNotEmpty()) {
             HomePlayerBar(
                 onOpenPlayer = onOpenPlayer,
+                // Bravais 墙：右下独立 48dp 工具钮 + 上方 40dp 定位钮（major 墙面布局）。
+                wallToolsMode = HomePlayerBarToolsMode.Standalone,
+                wallLocate = wallLocate,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
     }
@@ -468,18 +804,6 @@ fun BravaisPlaylistScreen(
         )
     }
 
-    if (renameOpen && playlist != null) {
-        PlaylistNameDialog(
-            title = "重命名歌单",
-            initial = playlist.name,
-            confirmText = "保存",
-            onConfirm = { name -> viewModel.rename(playlist.id, name) },
-            // 删除放在「更多」菜单里并走确认弹窗：改名弹窗里再放一个删除，容易误触。
-            onDelete = null,
-            onDismiss = { renameOpen = false },
-        )
-    }
-
     if (exportOpen && playlist != null) {
         PlaylistExportDialog(
             onFolia = {
@@ -494,26 +818,41 @@ fun BravaisPlaylistScreen(
         )
     }
 
-    FoliaConfirmDialog(
-        open = deleteConfirm && playlist != null,
-        title = "删除歌单",
-        description = playlist?.let { "删除「${it.name}」？删除后不能恢复。" },
-        confirmText = "删除",
-        danger = true,
-        onConfirm = {
-            val target = playlist
-            deleteConfirm = false
-            if (target != null) {
-                viewModel.delete(target.id)
-                dismiss()
-            }
-        },
-        onDismissRequest = { deleteConfirm = false },
-    )
+    // 「收藏到速记簿」：复用播放页同一个 Sheet 与存储，不另做一套输入框。
+    collectTrack?.let { track ->
+        ScratchpadSheet(
+            track = track,
+            tracks = tracks,
+            notes = scratchpadNotes,
+            noteFlow = playerViewModel::noteFlow,
+            onSave = playerViewModel::saveNote,
+            onDismiss = { collectTrack = null },
+            tagState = scratchpadTags,
+            onAddTag = playerViewModel::addTag,
+            onRemoveTag = playerViewModel::removeTag,
+        )
+    }
+
+    // 「收藏到歌单」：应用的歌单选择器（含新建歌单），写入走同一份 PlaylistViewModel。
+    saveTarget?.let { target ->
+        PlaylistPickerDialog(
+            title = target.title,
+            playlists = playlists,
+            onAdd = { playlistId ->
+                viewModel.add(playlistId, target)
+                saveTarget = null
+            },
+            onCreate = { name ->
+                viewModel.create(name) { id -> viewModel.add(id, target) }
+                saveTarget = null
+            },
+            onDismiss = { saveTarget = null },
+        )
+    }
 }
 
-/** 曲目 → 磁贴：角标是时长，标题是曲名，副标题是歌手。 */
-private fun Track.toBravaisUi(index: Int, queuedIds: Set<String> = emptySet()): BravaisCardUi = BravaisCardUi(
+/** 曲目 → 磁贴：角标是时长，标题是曲名，副标题是歌手；聚焦卡右上角给「收藏到速记簿 / 收藏到歌单」。 */
+private fun Track.toBravaisUi(queuedIds: Set<String> = emptySet()): BravaisCardUi = BravaisCardUi(
     id = id,
     name = title,
     subtitle = displaySubtitle,
@@ -527,4 +866,7 @@ private fun Track.toBravaisUi(index: Int, queuedIds: Set<String> = emptySet()): 
     album = album.ifBlank { null },
     durationText = formatTime(durationMs),
     queued = id in queuedIds,
+    // 歌单详情里的曲目都能收进速记簿、收藏到歌单（本地 / 在线条目写入时分别走本地与在线引用）。
+    canCollect = true,
+    canSaveToPlaylist = true,
 )

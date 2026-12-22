@@ -393,5 +393,6 @@ private fun sectionLabel(card: HomeCard): String = when (card.type) {
     HomeCardType.PLAYLIST -> "歌单"
     HomeCardType.ONLINE_PLAYLIST -> "在线歌单"
     HomeCardType.ONLINE_DAILY -> "每日推荐"
+    HomeCardType.ONLINE_ALBUM -> "专辑"
     HomeCardType.PERSONAL_FM -> "私人 FM"
 }

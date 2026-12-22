@@ -47,3 +47,163 @@ object ScratchpadText {
         return flat.substring(0, cut).trimEnd() + "…"
     }
 }
+
+// ---- 标签（song notes 的标签能力）----
+
+/**
+ * 一条便签标签：key 是规整后的小写（「Rock」与「rock」是同一个标签），
+ * name 是第一次打上时的写法（大小写照用户写的）。
+ */
+data class ScratchpadTag(
+    val key: String,
+    val name: String,
+)
+
+/**
+ * 全部便签标签的状态：
+ * - [order]：全局标签表，按标签第一次出现的先后（创建顺序）；
+ * - [tracksByTag]：标签 key → 曲目 id 列表，按打上该标签的先后（列表首位 = 最早打上标签的那首）。
+ *
+ * 一首歌可以挂在多个标签下；标签下没有曲目时就不该留在表里（由 [ScratchpadTags] 的纯函数维护）。
+ */
+data class ScratchpadTagState(
+    val order: List<ScratchpadTag> = emptyList(),
+    val tracksByTag: Map<String, List<String>> = emptyMap(),
+) {
+    /** 某一首的标签（按全局标签表顺序）。 */
+    fun tagsOf(trackId: String): List<ScratchpadTag> =
+        order.filter { tag -> tracksByTag[tag.key]?.contains(trackId) == true }
+}
+
+/** 一个标签下的分组：标签本身 + 曲目（按打上标签的先后；[trackIds] 至少一首）。 */
+data class ScratchpadTagGroup(
+    val tag: ScratchpadTag,
+    val trackIds: List<String>,
+)
+
+/**
+ * 标签规则（纯函数）：规范写法、去重、全局顺序、按标签筛选、取标签下最早的曲目。
+ *
+ * 与 major `songNotesModel.ts` 的语义一致，但按本端「一首歌一条便签」简化：
+ * 标签 key 小写归一；标签表按第一次打上的先后；标签下没有曲目就整条移除。
+ */
+object ScratchpadTags {
+    /** 一个标签最多几个字（按码点）。 */
+    const val MAX_TAG_LENGTH = 64
+
+    /** 一首歌最多挂几个标签。 */
+    const val MAX_TAGS_PER_TRACK = 32
+
+    /**
+     * 规整一个标签的写法：去掉开头连续的 `#` / `＃` 与空白，中间空白并成一个空格，去掉首尾空白，
+     * 按码点截到 [MAX_TAG_LENGTH]。规整完为空返回 null。
+     */
+    fun normalizeName(raw: String): String? {
+        val stripped = raw.trim().trimStart { it == '#' || it == '＃' || it.isWhitespace() }
+        val collapsed = stripped.replace(Regex("\\s+"), " ").trim()
+        if (collapsed.isEmpty()) return null
+        return takeCodePoints(collapsed, MAX_TAG_LENGTH)
+    }
+
+    /** 标签的 key：规整后的写法转小写（「Rock」与「rock」是同一个标签）。 */
+    fun keyOf(name: String): String = name.lowercase()
+
+    /** 规整一组输入标签：逐个规范化，按 key 去重（保留第一次出现的写法与顺序），最多 [MAX_TAGS_PER_TRACK] 个。 */
+    fun normalizeList(raw: List<String>): List<String> {
+        val out = ArrayList<String>()
+        val seen = HashSet<String>()
+        for (item in raw) {
+            val name = normalizeName(item) ?: continue
+            if (!seen.add(keyOf(name))) continue
+            out += name
+            if (out.size >= MAX_TAGS_PER_TRACK) break
+        }
+        return out
+    }
+
+    /**
+     * 给 [trackId] 加上标签 [rawName]；返回新状态（不变时返回原对象）。
+     *
+     * - 名称为空 / 曲目 id 为空 / 已在这首上 / 这首已有 [MAX_TAGS_PER_TRACK] 个标签：不变；
+     * - 标签 key 已在全局表里：只把曲目追加到该标签的曲目列表末尾（沿用已有写法）；
+     * - 新标签：追加到全局表末尾（创建顺序），曲目列表只有这一首。
+     */
+    fun addTag(state: ScratchpadTagState, trackId: String, rawName: String): ScratchpadTagState {
+        if (trackId.isBlank()) return state
+        val name = normalizeName(rawName) ?: return state
+        val key = keyOf(name)
+        val existing = state.tracksByTag[key].orEmpty()
+        if (trackId in existing) return state
+        if (state.tagsOf(trackId).size >= MAX_TAGS_PER_TRACK) return state
+        val known = state.order.any { it.key == key }
+        return state.copy(
+            order = if (known) state.order else state.order + ScratchpadTag(key, name),
+            tracksByTag = state.tracksByTag + (key to (existing + trackId)),
+        )
+    }
+
+    /**
+     * 从 [trackId] 移除标签 [rawTag]（写法或 key 都可以）；返回新状态。
+     *
+     * 其它标签、其它曲目都不受影响；标签下最后一首被移走时，标签从全局表与曲目表里一起删掉。
+     */
+    fun removeTag(state: ScratchpadTagState, trackId: String, rawTag: String): ScratchpadTagState {
+        val rawName = normalizeName(rawTag) ?: return state
+        val key = keyOf(rawName)
+        val existing = state.tracksByTag[key] ?: return state
+        if (trackId !in existing) return state
+        val remaining = existing.filter { it != trackId }
+        return if (remaining.isEmpty()) {
+            state.copy(
+                order = state.order.filter { it.key != key },
+                tracksByTag = state.tracksByTag - key,
+            )
+        } else {
+            state.copy(tracksByTag = state.tracksByTag + (key to remaining))
+        }
+    }
+
+    /** 标签下按打上标签先后排列的曲目 id（[available] 非空时只留当前还在的曲目）；没有这个标签时为空表。 */
+    fun tracksWithTag(
+        state: ScratchpadTagState,
+        rawTag: String,
+        available: Set<String>? = null,
+    ): List<String> {
+        val name = normalizeName(rawTag) ?: return emptyList()
+        val ids = state.tracksByTag[keyOf(name)] ?: return emptyList()
+        return ids.filter { available == null || it in available }.distinct()
+    }
+
+    /** 标签下最早打上标签的曲目 id（[available] 非空时跳过不在的曲目）；没有时 null。 */
+    fun earliestTrackOf(
+        state: ScratchpadTagState,
+        rawTag: String,
+        available: Set<String>? = null,
+    ): String? = tracksWithTag(state, rawTag, available).firstOrNull()
+
+    /**
+     * 按全局标签表顺序列出每个标签下的曲目（[available] 非空时只留还在的曲目）；
+     * 曲目为空的标签（例如曲目都不在本地了）不产出分组，也不会出现在首页/筛选里。
+     */
+    fun tagGroups(
+        state: ScratchpadTagState,
+        available: Set<String>? = null,
+    ): List<ScratchpadTagGroup> = state.order.mapNotNull { tag ->
+        val ids = state.tracksByTag[tag.key].orEmpty()
+            .filter { available == null || it in available }
+            .distinct()
+        if (ids.isEmpty()) null else ScratchpadTagGroup(tag, ids)
+    }
+
+    /** 按码点截断，不拆代理对。 */
+    private fun takeCodePoints(text: String, max: Int): String {
+        if (text.length <= max) return text
+        var end = 0
+        var count = 0
+        while (end < text.length && count < max) {
+            end += Character.charCount(text.codePointAt(end))
+            count++
+        }
+        return text.substring(0, end)
+    }
+}
