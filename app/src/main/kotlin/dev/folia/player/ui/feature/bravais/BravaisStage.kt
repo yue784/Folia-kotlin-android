@@ -53,11 +53,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.RectangleShape
@@ -213,9 +217,26 @@ fun BravaisStage(
     /** 磁贴右上角眼睛 / X 的回调（字段缺省时不会画出来）。 */
     onToggleHiddenItem: (BravaisCardUi) -> Unit = {},
     onRemoveItem: (BravaisCardUi) -> Unit = {},
+    /** 已喜欢的卡片 id（本地 track id / 在线 `online:<provider>:<mediaId>`）；聚焦卡的喜欢按钮点亮。 */
+    likedCardIds: Set<String> = emptySet(),
+    /** 这张卡能不能写喜欢（本地恒可；在线看平台 likes 能力；首页集合卡不可）。 */
+    canLikeItem: (BravaisCardUi) -> Boolean = { false },
+    /** 聚焦卡上按喜欢 / 取消喜欢。 */
+    onLikeItem: (BravaisCardUi) -> Unit = {},
     /** 左上角隐藏式返回（major `WallBackButton`）：非首页层 / 首页有正在播时可回到播放页；null = 不画。 */
     onBack: (() -> Unit)? = null,
     backContentDescription: String = "返回",
+    /**
+     * 空墙说明（major `BravaisWallHint`）：[items] 为空时在「缝两侧较宽（或较高）的一边」画一段淡色大字。
+     * null = 不画（空歌单 / 过滤无匹配这类没有说明的空墙）。淡出途中保留上一条文字。
+     */
+    wallHint: BravaisWallHint? = null,
+    /**
+     * 「定位正在播放」的共享状态（major `GridLocateButton` + `useBravaisLocate`）：
+     * Stage 写「当前曲在不在墙上」并执行展开 + 镜头居中，HomePlayerBar 画工具按钮上方的 40dp 定位按钮。
+     * null = 这一层不提供定位（Lattice 等不需要的调用方保持原样）。
+     */
+    wallLocate: BravaisWallLocateState? = null,
 ) {
     val colors = FoliaTheme.colors
     val isDark = colors.isDark
@@ -504,6 +525,79 @@ fun BravaisStage(
             expandedSlotKey = target.key
         }
 
+        // 定位正在播放（major `useBravaisLocate` + 工具按钮上方的 `GridLocateButton`）：
+        // 「当前曲在不在这一面墙上」由 Stage 按 items × currentCardId 算，写回共享状态供 HomePlayerBar 画按钮
+        // （首页 currentCardId 为空 = 当前页没有这首 → 不画；集合 / 歌单 / 探索 currentTrackId 非空 → 画，但在墙上
+        // 找不到时是禁用态）。按下时把那张卡展开成聚焦卡，并把镜头居中到展开后的 6×6 矩形——复用自动展开与
+        // 相机补间（从「此刻画面上的位置」起步，不往回跳）；当前墙没有这首时什么也不动。
+        val locateState = wallLocate
+        val locateHere = currentCardId != null && items.any { it.id == currentCardId }
+        SideEffect {
+            if (locateState != null) {
+                locateState.isHere = locateHere
+                locateState.visible = currentCardId != null
+            }
+        }
+        val locateRequest = locateState?.attempt ?: 0
+        var handledLocateAttempt by remember { mutableStateOf(0) }
+        // 换歌时清掉上一首的「这里没有 / 尚未读完」提示；同一首再按定位会重新走一次 attempt。
+        LaunchedEffect(currentCardId) {
+            locateState?.reportStatus(null)
+        }
+        LaunchedEffect(locateState, locateRequest, items, currentCardId) {
+            if (locateState == null || locateRequest == 0 || locateRequest <= handledLocateAttempt) {
+                return@LaunchedEffect
+            }
+            val id = currentCardId
+            if (id == null) {
+                locateState.reportStatus(null)
+                return@LaunchedEffect
+            }
+            val itemIndex = items.indexOfFirst { it.id == id }
+            if (itemIndex < 0) {
+                // 页面可能正在清过滤 / 列表还没到齐：先如实说「这里没有」，items 变了会再试一次。
+                locateState.reportStatus(BRAVAIS_LOCATE_NOT_HERE)
+                return@LaunchedEffect
+            }
+            val onScreen = (plan.left + plan.right).firstOrNull { it.card?.id == id }?.slot
+            val target = onScreen ?: BravaisWall.nearestSlotFor(
+                itemIndex = itemIndex,
+                itemCount = items.size,
+                reservedPerBlock = reserved,
+                nearX = centerX,
+                nearY = centerY,
+                style = layoutStyle,
+            ) ?: return@LaunchedEffect
+            val slotIndex = BravaisWall.blockSlots(target.column, target.row, layoutStyle)
+                .indexOfFirst { it.key == target.key }
+            val grown = BravaisReflow.expandedRect(target.column, target.row, slotIndex, layoutStyle)
+            val focusX = if (grown != null) {
+                target.column * BravaisMetrics.blockWidth +
+                    grown.x * BravaisMetrics.PITCH +
+                    (grown.cols * BravaisMetrics.PITCH - BravaisMetrics.GAP) / 2f
+            } else {
+                target.centerX
+            }
+            val focusY = if (grown != null) {
+                target.row * BravaisMetrics.blockHeight +
+                    grown.y * BravaisMetrics.PITCH +
+                    (grown.rows * BravaisMetrics.PITCH - BravaisMetrics.GAP) / 2f
+            } else {
+                target.centerY
+            }
+            val targetX = if (anchorX != null) {
+                // 开着缝的墙（集合页）相机由缝锚点决定，锚点也要跟着挪。
+                BravaisFrameGeometry.nearestSeamBoundaryX(focusX).also { anchorX = it }
+            } else {
+                focusX
+            }
+            handledLocateAttempt = locateRequest
+            locateState.reportStatus(null)
+            expandedSlotKey = target.key
+            panFrom = center
+            panTarget = BravaisWorldPoint(targetX, focusY)
+        }
+
         // 契约 18 号 §4.1：换页签 / suite / 透光档 / 窗数 / 搜索进出 → 整墙翻牌波次。
         // 只由这几项驱动；滚动换内容不翻牌（否则每次滑动整墙都在闪）。
         val flipKey = FlipKey(surface, look.look, look.windowsPerBlock)
@@ -601,6 +695,9 @@ fun BravaisStage(
             menu = focusMenu,
             onToggleHidden = onToggleHiddenItem,
             onRemove = onRemoveItem,
+            likedCardIds = likedCardIds,
+            canLike = canLikeItem,
+            onLike = onLikeItem,
         )
         val currentFocusHost = rememberUpdatedState(focusHost)
         val currentCard = rememberUpdatedState(currentCardId)
@@ -886,6 +983,56 @@ fun BravaisStage(
             )
         }
 
+        // 空墙说明（major `BravaisWallHint`）：items 为空时在「缝两侧较宽（或较高）的一边」画一段淡色大字。
+        // 画在两半墙之上、缝之下（与返回按钮同一段层序，不接指针）；淡出途中留着上一条文字（major `lastWallHintRef`）。
+        var lastHint by remember { mutableStateOf<BravaisWallHint?>(null) }
+        SideEffect { if (wallHint != null) lastHint = wallHint }
+        val hintShown = items.isEmpty() && wallHint != null
+        val hint = wallHint ?: lastHint
+        if (hint != null) {
+            // 横向区间（major `wallHintSpan`）：竖缝看两侧哪边宽；横缝看上下哪边高；缝不在屏上时是整个视口。
+            var hintLeft = 0f
+            var hintTop = 0f
+            var hintWidth = widthDp
+            var hintHeight = heightDp
+            if (frame.seamVisible && frame.axis == BravaisSeamAxis.X) {
+                val seamLeft = frame.seamLeft.coerceIn(0f, widthDp)
+                val seamRight = (frame.seamLeft + frame.seamWidth).coerceIn(0f, widthDp)
+                val leftRoom = seamLeft
+                val rightRoom = widthDp - seamRight
+                if (rightRoom >= leftRoom) {
+                    hintLeft = seamRight
+                    hintWidth = rightRoom
+                } else {
+                    hintLeft = 0f
+                    hintWidth = leftRoom
+                }
+            } else if (frame.seamVisible && frame.axis == BravaisSeamAxis.Y) {
+                val seamTop = frame.seamTop.coerceIn(0f, heightDp)
+                val seamBottom = (frame.seamTop + frame.seamHeight).coerceIn(0f, heightDp)
+                val topRoom = seamTop
+                val bottomRoom = heightDp - seamBottom
+                if (bottomRoom >= topRoom) {
+                    hintTop = seamBottom
+                    hintHeight = bottomRoom
+                } else {
+                    hintTop = 0f
+                    hintHeight = topRoom
+                }
+            }
+            BravaisWallHintOverlay(
+                hint = hint,
+                shown = hintShown,
+                leftDp = hintLeft,
+                topDp = hintTop,
+                widthDp = hintWidth,
+                heightDp = hintHeight,
+                viewportWidthDp = widthDp,
+                horizontalSeam = frame.seamVisible && frame.axis == BravaisSeamAxis.Y,
+                reducedMotion = reducedMotion,
+            )
+        }
+
         // 左上角返回（major `WallBackButton`）：40dp 圆形玻璃钮，贴状态栏下 14dp / 左 16dp；
         // 画在墙与手势层之上、缝之下（竖缝正好开在左上角时让缝自己的返回在上面）。
         if (onBack != null) {
@@ -1036,6 +1183,9 @@ internal class BravaisFocusHost(
     val menu: (BravaisCardUi) -> List<BravaisMenuItem>,
     val onToggleHidden: (BravaisCardUi) -> Unit,
     val onRemove: (BravaisCardUi) -> Unit,
+    val likedCardIds: Set<String> = emptySet(),
+    val canLike: (BravaisCardUi) -> Boolean = { false },
+    val onLike: (BravaisCardUi) -> Unit = {},
 )
 
 /** 一张磁贴的落位：世界 slot（place 用）+ 屏幕矩形（命中用，dp）。 */
@@ -1365,6 +1515,25 @@ private fun WallLayer(
     }
 }
 
+/**
+ * 置灰 + 半透明（管理隐藏 / 批量未选中的磁贴，major 约 45% 的压暗）：
+ * 整张磁贴先去饱和（ColorMatrix saturation 0，经 saveLayer 套一次），再整体 0.45 透明度。
+ */
+private fun Modifier.bravaisDimmed(): Modifier = this
+    .alpha(0.45f)
+    .drawWithContent {
+        drawContext.canvas.saveLayer(
+            Rect(0f, 0f, size.width, size.height),
+            Paint().apply {
+                colorFilter = ColorFilter.colorMatrix(
+                    ColorMatrix().apply { setToSaturation(0f) },
+                )
+            },
+        )
+        drawContent()
+        drawContext.canvas.restore()
+    }
+
 /** 磁贴的三种面：内容 / 空画框 / 窗。 */
 @Composable
 private fun BravaisTileFace(
@@ -1416,10 +1585,13 @@ private fun BravaisTileFace(
     }
     // 非翻牌期间内容直接跟随：滚动换卡不翻牌，只换画面。
     SideEffect { if (!flipping) shownCard = tile.card }
+    // 管理隐藏 / 批量未选中（major `.is-hidden`）：整张磁贴去色 + 半透明；熄灯 / 当前描边等其它层照旧。
+    val dimmed = shownCard?.dimmed == true
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .then(if (dimmed) Modifier.bravaisDimmed() else Modifier)
             .graphicsLayer {
                 if (reducedMotion) {
                     alpha = fade.value
@@ -1701,6 +1873,9 @@ private fun BravaisTileFace(
                                 onOpenAlbum = { focusHost.onOpenAlbum(card) },
                                 onCollect = { focusHost.onCollect(card) },
                                 onSaveToPlaylist = { focusHost.onSaveToPlaylist(card) },
+                                liked = card.id in focusHost.likedCardIds,
+                                likeable = focusHost.canLike(card),
+                                onLike = { focusHost.onLike(card) },
                                 topSafeDp = ((statusBarTopDp - tile.rect.top + 8f).coerceIn(0f, 40f)) /
                                     worldScale.coerceAtLeast(0.1f),
                             )

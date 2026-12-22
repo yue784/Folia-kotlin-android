@@ -1,8 +1,10 @@
 package dev.folia.player.state.home
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.folia.domain.model.FoliaPlaylistSummary
 import dev.folia.domain.model.Track
 import dev.folia.player.integration.CoverLoader
@@ -51,10 +53,22 @@ class HomeViewModel @Inject constructor(
      * 首页要不要立刻重拉——不重拉就得重启才看得到自己刚装的东西。
      */
     private val lxSources: dev.folia.data.online.lx.LxSourceManager,
+    /** 首页目录的隐藏项用 SharedPreferences 落盘（见 [HomeHiddenStore]）。 */
+    @ApplicationContext context: Context,
 ) : ViewModel() {
 
     val tracks: StateFlow<List<Track>> = catalog.tracks
     val scanning: StateFlow<Boolean> = catalog.scanning
+
+    private val hiddenStore = HomeHiddenStore(context)
+
+    /** 首页目录的隐藏项（作用域 → 卡片 id 集合）；浏览 / 管理隐藏 / 只看隐藏都读这一份。 */
+    val hiddenByScope: StateFlow<Map<String, Set<String>>> = hiddenStore.hiddenByScope
+
+    /** 切换一张卡在当前作用域的隐藏状态；调用方先用 [HomeHiddenRules.scopeOf] 取作用域。 */
+    fun toggleHidden(scope: String, id: String) {
+        hiddenStore.toggle(scope, id)
+    }
 
     private val playlists: StateFlow<List<FoliaPlaylistSummary>> = playlistRepository.summaries.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList(),
@@ -71,13 +85,23 @@ class HomeViewModel @Inject constructor(
     /** 推荐页签的卡：各平台的私人 FM / 每日推荐 / 推荐歌单。 */
     private val radioCards = MutableStateFlow<List<HomeCard>>(emptyList())
 
+    /** 在线收藏专辑：有专辑能力的平台（当前 Navidrome）返回真实数据；其它平台为空，不出「专辑」页。 */
+    private val onlineAlbums = MutableStateFlow<List<HomeCard>>(emptyList())
+
     val content: StateFlow<HomeContent> =
-        combine(catalog.tracks, playlists, onlineCards, radioCards) { tracks, local, remote, radio ->
+        combine(catalog.tracks, playlists, onlineCards, radioCards, onlineAlbums) { tracks, local, remote, radio, albums ->
+            // 平台显示名取自平台注册表（真实名称）；Bravais 首页的在线组名按它显示，未知 id 由界面回退。
+            val labels = online.providers().associate { it.id to it.displayName }
             when (val base = buildHomeContent(tracks, local)) {
                 // 在线歌单单独一路：Bravais 的「在线」组用 onlineCards；grid 的 Folia 页签并排显示 foliaCards + onlineCards。
-                is HomeContent.Ready -> base.copy(onlineCards = remote, radio = radio)
+                is HomeContent.Ready -> base.copy(
+                    onlineCards = remote,
+                    radio = radio,
+                    onlineAlbums = albums,
+                    providerLabels = labels,
+                )
                 // 本地曲库是空的时候，只要在线歌单读到了东西，墙上就该有内容。
-                else -> if (remote.isEmpty() && radio.isEmpty()) {
+                else -> if (remote.isEmpty() && radio.isEmpty() && albums.isEmpty()) {
                     base
                 } else {
                     HomeContent.Ready(
@@ -87,6 +111,8 @@ class HomeViewModel @Inject constructor(
                         artists = emptyList(),
                         radio = radio,
                         onlineCards = remote,
+                        onlineAlbums = albums,
+                        providerLabels = labels,
                     )
                 }
             }
@@ -214,10 +240,15 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             // isReadyForUse：没导入音源时洛雪不进墙（它那时只剩内置兜底，不算一个来源）。
             val providers = online.providers().filter { it.library != null && it.isReadyForUse }
-            val cards = providers.map { provider ->
+            val loaded = providers.map { provider ->
                 async {
-                    val loaded = runCatching { online.playlists(provider.id) }.getOrElse { emptyList() }
-                    loaded.map { playlist ->
+                    val playlists = runCatching { online.playlists(provider.id) }.getOrElse { emptyList() }
+                    val albums = if (provider.capabilities.albums) {
+                        runCatching { online.favoriteAlbums(provider.id) }.getOrNull()?.items.orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                    val playlistCards = playlists.map { playlist ->
                         HomeCard(
                             id = "online:${provider.id}:${playlist.id}",
                             name = playlist.name,
@@ -233,9 +264,28 @@ class HomeViewModel @Inject constructor(
                             coverUrl = playlist.coverUrl,
                         )
                     }
+                    val albumCards = albums.mapNotNull { album ->
+                        val albumId = album.id?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        HomeCard(
+                            // 集合栈认 `@album:` 前缀改走专辑曲目；这里只保留平台前缀，fromHomeCard 再转换。
+                            id = "online:${provider.id}:album:$albumId",
+                            name = album.name,
+                            type = HomeCardType.ONLINE_ALBUM,
+                            trackIds = emptyList(),
+                            trackCount = album.trackCount,
+                            description = listOfNotNull(
+                                album.artist?.takeIf { it.isNotBlank() },
+                                provider.displayName,
+                            ).joinToString(" · "),
+                            providerId = provider.id,
+                            coverUrl = album.coverUrl,
+                        )
+                    }
+                    playlistCards to albumCards
                 }
-            }.awaitAll().flatten()
-            onlineCards.value = cards
+            }.awaitAll()
+            onlineCards.value = loaded.flatMap { it.first }
+            onlineAlbums.value = loaded.flatMap { it.second }
         }
     }
 

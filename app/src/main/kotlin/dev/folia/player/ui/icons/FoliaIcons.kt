@@ -107,6 +107,10 @@ import com.composables.icons.lucide.DiscAlbum
 import com.composables.icons.lucide.ArrowUp
 import com.composables.icons.lucide.CircleX
 import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Undo2
+import com.composables.icons.lucide.Redo2
+import com.composables.icons.lucide.ArrowUpNarrowWide
+import com.composables.icons.lucide.ArrowDownWideNarrow
 
 /**
  * 图标单一入口（风格对齐 sonnet）。
@@ -255,4 +259,11 @@ object FoliaIcons {
     val CircleX: ImageVector get() = Lucide.CircleX
     val CircleCheck: ImageVector get() = Lucide.CircleCheck
     val ListMusicIcon: ImageVector get() = Lucide.ListMusic
+
+    /** 删除模式的撤销 / 重做（major `Undo2` / `Redo2`）。 */
+    val Undo: ImageVector get() = Lucide.Undo2
+    val Redo: ImageVector get() = Lucide.Redo2
+    /** 本地文件夹排序的方向（major `ArrowUpNarrowWide` / `ArrowDownWideNarrow`）。 */
+    val ArrowUpNarrowWide: ImageVector get() = Lucide.ArrowUpNarrowWide
+    val ArrowDownWideNarrow: ImageVector get() = Lucide.ArrowDownWideNarrow
 }

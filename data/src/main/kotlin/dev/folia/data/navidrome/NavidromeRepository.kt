@@ -5,16 +5,18 @@ import dev.folia.domain.lyrics.LyricFormatDetection
 import dev.folia.domain.lyrics.LyricParsers
 import dev.folia.domain.lyrics.NavidromeStructuredLyrics
 import dev.folia.domain.lyrics.toTimedLines
+import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlineArtist
+import dev.folia.domain.model.OnlinePlaylist
 import dev.folia.domain.model.OnlineLyricsResult
 import dev.folia.domain.model.OnlineAudioSource
 import dev.folia.domain.model.OnlineErrorCode
 import dev.folia.domain.model.OnlinePage
 import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
-import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.PlaybackSourceRef
 import dev.folia.domain.model.ProviderCapabilities
+import dev.folia.domain.repository.OnlineLibraryProvider
 import dev.folia.domain.repository.OnlineLyricsProvider
 import dev.folia.domain.repository.OnlineMusicProvider
 import dev.folia.domain.repository.OnlinePlaybackProvider
@@ -114,6 +116,70 @@ class NavidromeRepository(
         return OnlineLyricsResult(lyrics = parsed.toTimedLines(), parsed = parsed)
     }
 
+    /**
+     * 账号收藏 / 自己的专辑（首页「专辑」页签）：Subsonic `getAlbumList2` 按字母序取一页。
+     * 没配置或请求失败返回空页（首页一个页签不该把别的来源带空）。
+     */
+    suspend fun favoriteAlbums(limit: Int, offset: Int): OnlinePage<OnlineAlbum> {
+        val config = config() ?: return OnlinePage(emptyList(), 0, false, offset)
+        return runCatching {
+            val albums = client.albumList(config, "alphabeticalByName", limit, offset)
+            OnlinePage(
+                items = albums.map { album ->
+                    OnlineAlbum(
+                        id = album.id,
+                        name = album.name,
+                        coverUrl = album.coverArt?.let { client.coverArtUrl(config, it, 512) },
+                        artist = album.artist,
+                        trackCount = album.trackCount,
+                    )
+                },
+                total = null,
+                hasMore = albums.size >= limit,
+                nextOffset = offset + albums.size,
+            )
+        }.getOrElse { OnlinePage(emptyList(), 0, false, offset) }
+    }
+
+    /** 一张专辑的全部曲目（Subsonic `getAlbum`）。 */
+    suspend fun albumSongs(albumId: String): List<OnlineSong> {
+        val config = config() ?: throw OnlineProviderError(
+            code = OnlineErrorCode.UNAVAILABLE,
+            message = "Navidrome 还没配置服务器",
+            providerId = NavidromeClient.PROVIDER_ID,
+        )
+        val (_, songs) = client.album(config, albumId)
+        return songs.map { it.toOnlineSong(config) }
+    }
+
+    /** 账号可见的歌单（Subsonic `getPlaylists`）；没配置 / 失败返回空表。 */
+    suspend fun playlists(): List<OnlinePlaylist> {
+        val config = config() ?: return emptyList()
+        return runCatching {
+            client.playlists(config).map { playlist ->
+                OnlinePlaylist(
+                    id = playlist.id,
+                    providerId = NavidromeClient.PROVIDER_ID,
+                    name = playlist.name,
+                    coverUrl = playlist.coverArt?.let { client.coverArtUrl(config, it, 512) },
+                    trackCount = playlist.trackCount,
+                    creator = playlist.owner,
+                )
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    /** 一份歌单的全部曲目（Subsonic `getPlaylist`）。 */
+    suspend fun playlistSongs(playlistId: String): List<OnlineSong> {
+        val config = config() ?: throw OnlineProviderError(
+            code = OnlineErrorCode.UNAVAILABLE,
+            message = "Navidrome 还没配置服务器",
+            providerId = NavidromeClient.PROVIDER_ID,
+        )
+        val (_, songs) = client.playlist(config, playlistId)
+        return songs.map { it.toOnlineSong(config) }
+    }
+
     fun audioSource(song: OnlineSong): OnlineAudioSource? {
         val config = config() ?: return null
         val mediaId = song.sourceRef.mediaId
@@ -168,7 +234,35 @@ class NavidromeProvider(private val repository: NavidromeRepository) : OnlineMus
         search = true,
         playback = true,
         lyrics = true,
+        userLibrary = true,
+        playlists = true,
+        albums = true,
     )
+
+    /**
+     * 账号歌单与收藏专辑（Subsonic `getPlaylists` / `getAlbumList2`）。
+     * 没有配置服务器时返回空表，首页不会出现空白的 Navidrome 组。
+     */
+    override val library: OnlineLibraryProvider = object : OnlineLibraryProvider {
+        override suspend fun playlists(): List<OnlinePlaylist> = repository.playlists()
+
+        override suspend fun playlistSongs(playlistId: String, limit: Int, offset: Int): OnlinePage<OnlineSong> {
+            val all = repository.playlistSongs(playlistId)
+            val from = offset.coerceAtLeast(0)
+            val items = all.drop(from).take(limit.coerceAtLeast(1))
+            return OnlinePage(items, all.size, from + items.size < all.size, from + items.size)
+        }
+
+        override suspend fun favoriteAlbums(limit: Int, offset: Int): OnlinePage<OnlineAlbum> =
+            repository.favoriteAlbums(limit, offset)
+
+        override suspend fun albumSongs(albumId: String, limit: Int, offset: Int): OnlinePage<OnlineSong> {
+            val all = repository.albumSongs(albumId)
+            val from = offset.coerceAtLeast(0)
+            val items = all.drop(from).take(limit.coerceAtLeast(1))
+            return OnlinePage(items, all.size, from + items.size < all.size, from + items.size)
+        }
+    }
 
     /** 没配置服务器就不出现在搜索来源里（设置页仍能配置它）。 */
     override val isReadyForUse: Boolean get() = repository.usable

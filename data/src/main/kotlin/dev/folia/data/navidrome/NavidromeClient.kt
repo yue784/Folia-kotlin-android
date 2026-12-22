@@ -67,6 +67,24 @@ data class NavidromeSearchResult(
     val songs: List<NavidromeSong> = emptyList(),
 )
 
+/** Subsonic `getAlbumList2` / `getAlbum` / `getStarred2` 的专辑行。 */
+data class NavidromeAlbum(
+    val id: String,
+    val name: String,
+    val artist: String,
+    val coverArt: String?,
+    val trackCount: Int,
+)
+
+/** Subsonic `getPlaylists` / `getPlaylist` 的歌单行。 */
+data class NavidromePlaylist(
+    val id: String,
+    val name: String,
+    val coverArt: String?,
+    val trackCount: Int,
+    val owner: String?,
+)
+
 /**
  * Subsonic API 客户端（只做这一版真正用到的三件事：ping、search3、流地址）。
  *
@@ -158,6 +176,105 @@ class NavidromeClient {
         }
         val songs = root.optJSONObject("searchResult3")?.optJSONArray("song") ?: JSONArray()
         return NavidromeSearchResult(songs = parseSongs(songs))
+    }
+
+    /** `getAlbumList2`：按 newest / recent / frequent / random / alphabeticalByName 取专辑一页。 */
+    suspend fun albumList(
+        config: NavidromeConfig,
+        type: String = "alphabeticalByName",
+        size: Int = 100,
+        offset: Int = 0,
+    ): List<NavidromeAlbum> {
+        val response = request(
+            config,
+            "getAlbumList2",
+            mapOf("type" to type, "size" to size.coerceIn(1, 500).toString(), "offset" to offset.coerceAtLeast(0).toString()),
+        )
+        val root = okRoot(response, "专辑列表")
+        return parseAlbums(root.optJSONObject("albumList2")?.optJSONArray("album") ?: JSONArray())
+    }
+
+    /** `getAlbum`：一张专辑的元数据与全部曲目。 */
+    suspend fun album(config: NavidromeConfig, albumId: String): Pair<NavidromeAlbum?, List<NavidromeSong>> {
+        val response = request(config, "getAlbum", mapOf("id" to albumId))
+        val root = okRoot(response, "专辑")
+        val node = root.optJSONObject("album") ?: return null to emptyList()
+        val album = parseAlbums(JSONArray().put(node)).firstOrNull()
+        return album to parseSongs(node.optJSONArray("song") ?: JSONArray())
+    }
+
+    /** `getPlaylists`：账号可见的歌单。 */
+    suspend fun playlists(config: NavidromeConfig): List<NavidromePlaylist> {
+        val response = request(config, "getPlaylists")
+        val root = okRoot(response, "歌单列表")
+        val array = root.optJSONObject("playlists")?.optJSONArray("playlist") ?: JSONArray()
+        return parsePlaylists(array)
+    }
+
+    /** `getPlaylist`：一份歌单的元数据与曲目。 */
+    suspend fun playlist(config: NavidromeConfig, playlistId: String): Pair<NavidromePlaylist?, List<NavidromeSong>> {
+        val response = request(config, "getPlaylist", mapOf("id" to playlistId))
+        val root = okRoot(response, "歌单")
+        val node = root.optJSONObject("playlist") ?: return null to emptyList()
+        val playlist = parsePlaylists(JSONArray().put(node)).firstOrNull()
+        val entries = node.optJSONArray("entry") ?: JSONArray()
+        return playlist to parseSongs(entries)
+    }
+
+    private fun okRoot(response: RawResponse, action: String): JSONObject {
+        val body = response.json ?: throw OnlineProviderError(
+            code = if (response.status == 401) OnlineErrorCode.AUTH_REQUIRED else OnlineErrorCode.NETWORK,
+            message = "Navidrome $action 失败：HTTP ${response.status}",
+            providerId = PROVIDER_ID,
+            httpStatus = response.status,
+        )
+        val root = body.optJSONObject("subsonic-response")
+        if (root == null || root.optString("status") != "ok") {
+            val errorNode = root?.optJSONObject("error")
+            val code = errorNode?.optInt("code", -1) ?: -1
+            throw OnlineProviderError(
+                code = if (code == 40 || response.status == 401) OnlineErrorCode.AUTH_REQUIRED else OnlineErrorCode.UNAVAILABLE,
+                message = errorNode?.optString("message")?.takeIf { it.isNotBlank() }
+                    ?: "Navidrome $action 被拒绝（HTTP ${response.status}）",
+                providerId = PROVIDER_ID,
+                httpStatus = response.status,
+            )
+        }
+        return root
+    }
+
+    private fun parseAlbums(array: JSONArray): List<NavidromeAlbum> = buildList {
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val id = item.optString("id")
+            if (id.isBlank()) continue
+            add(
+                NavidromeAlbum(
+                    id = id,
+                    name = item.optString("name").ifBlank { "未知专辑" },
+                    artist = item.optString("artist").ifBlank { item.optString("displayArtist") },
+                    coverArt = item.optString("coverArt").takeIf { it.isNotBlank() },
+                    trackCount = item.optInt("songCount", 0),
+                ),
+            )
+        }
+    }
+
+    private fun parsePlaylists(array: JSONArray): List<NavidromePlaylist> = buildList {
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val id = item.optString("id")
+            if (id.isBlank()) continue
+            add(
+                NavidromePlaylist(
+                    id = id,
+                    name = item.optString("name").ifBlank { "未命名歌单" },
+                    coverArt = item.optString("coverArt").takeIf { it.isNotBlank() },
+                    trackCount = item.optInt("songCount", 0),
+                    owner = item.optString("owner").takeIf { it.isNotBlank() },
+                ),
+            )
+        }
     }
 
     /**

@@ -82,7 +82,43 @@ BravaisStage
   `FoliaSheet`（`FoliaSheet` / `FoliaThemedDialog` / `FoliaConfirmDialog` / `FoliaTextInputDialog` / `FoliaSheetButton`）。
 - 迁移：`PlaylistNameDialog`/`PlaylistCreateDialog`、`PlaylistExportDialog`、`RecommendationPreferencesDialog` 改走新弹窗。
 
-### 2.6 墙面工具与安全区
+### 2.6 弹窗组件迁移（歌单相关 4 个）
+- 组件库新增 `ui/kit/FoliaListRow.kt`：`FoliaListGroup`（弹窗列表卡片：圆角 12、`card` 底、1px `line` 描边）、
+  `FoliaListRow`（56 高、前置/标题/副标题/尾部槽、弱化禁用、点击走 `foliaTap`）、`FoliaCheckbox`
+  （18dp/圆角 5、accent 勾，major `OrderCheck` 风格；可只显示也可作 `Role.Checkbox`）。均为新增 API，不改旧签名。
+- `FoliaSheet`：打开时在遮罩根布局套 `WindowInsets.safeDrawing`（状态栏 / 导航手势区 / 刘海 / 软键盘），
+  面板宽高按安全区后的可用尺寸计算；遮罩仍铺满窗口。API 不变，现有 `PlaylistNameDialog` / `PlaylistExportDialog` /
+  `RecommendationPreferencesDialog` 自动获得安全区与 IME 避让（它们原先没有自己再套 inset）。
+- `AddTracksDialog`：整屏自绘 `Dialog` → `FoliaSheet size=M fill`（标题/副标题、右上 X、底部取消+添加 N 首）；
+  本地/在线换 `FoliaSegmented`，音源换 `FoliaChipRow`，搜索换 `FoliaTextField` + `FoliaButton`，列表换
+  `FoliaListGroup` + `FoliaListRow` + `FoliaCheckbox`，空/加载/错误换 `FoliaEmptyState` / `FoliaLoadingState`。
+- `PlaylistTrackEditorDialog`：整屏 `Dialog` → `FoliaSheet size=L fill`（对齐 major `FoliaPlaylistOrderDialog`），
+  行内序号+32dp 封面+标题/歌手+上移/下移/移除 32dp 图标钮，底部「完成」；空态 `FoliaEmptyState`。
+- `PlaylistImportDialog`：导入方式选择 → `FoliaThemedDialog size=S`（说明 + 卡片列表行 + 取消）；
+  在线导入 → `FoliaSheet size=M fill`（平台 `FoliaChipRow`、歌单 `FoliaListRow`、《导入》`FoliaButton`、空/加载/错误态）。
+- `PlaylistPickerDialog`：`AlertDialog` + 手写输入框/列表 → `FoliaThemedDialog size=M`，歌单 >6 时出现搜索框（对齐
+  major `PlaylistSelectionDialog`），歌单卡片列表（我喜欢的音乐红心、其余封面/列表图标 + 首数 + 加号），
+  底部整宽「新建歌单」；新建就地换单行输入 + 取消/创建（没有歌单时直接进新建）。回调签名不变。
+- 调用方（`MainActivity`、`PlaylistDetailScreen`、`BravaisPlaylistScreen`、`PlaylistActionsHost`）未改动。
+
+### 2.7 命令面板 CommandPalette
+- 只改 `ui/screen/command/CommandPalette.kt`，`CommandEntry` / 命令目录 / `CommandSearch` / 各 command surface / 调用方均未动。
+- 壳：保留“顶部居中浮层”形态（major palette 不是带标题的居中 Sheet，没有硬套 `FoliaSheet`）；遮罩改为
+  major 同款（深 `.52` / 浅 `rgba(24,18,12,.36)`）、圆角 16、`window` 底、`line2` 描边、24dp 投影；
+  浮层根套 `WindowInsets.safeDrawing`。宽屏仍 900 宽双栏（右侧 320 预览），窄屏 92%；竖屏 top 72dp，
+  `maxHeight < 480dp`（横屏/小屏）top 16dp，总高不超过安全区高度减 8；点遮罩 / Esc / 系统返回关闭。
+- 搜索：`BasicTextField` → kit `FoliaTextField`（40 高、Search 前置图标、自动聚焦并弹键盘、IME Go 执行）；
+  有输入时多加 kit `FoliaIconButton` 清空；结果数保留。
+- 列表：手写行壳 → `FoliaListGroup` + `FoliaListRow`（标题/说明、选中行 primary 8% 圆角高亮、尾部 kit
+  `FoliaTextButton`「预览」+ Return 图标；点行即执行）；section 分组标题保留；空结果用 `FoliaEmptyState`。
+- 键盘：搜索行 `onPreviewKeyEvent` 处理 ↑↓ 循环选中、Enter 执行当前选中；面板层 Esc 关闭；方向键只在焦点位于搜索行时
+  拦截（焦点进预览面板的滑杆等控件后方向键仍归 surface）；选中项随 `LazyListState.animateScrollToItem` 滚回视野；
+  IME Go 后若命令不关面板会补聚焦。点「预览」只切换选中，不执行；Enter 从“执行第一条”改为“执行当前选中”
+  （默认选中第一条带 surface 的命令，与旧预览高亮一致）。底部提示显示当前作用域（分组名）、结果数与键位。
+- 与 major 的差距：Kotlin 没有 `--flag` 语法补全（`AppCommand` 无 syntax 字段），作用域提示用分组名代替；
+  major 的 capsule 生长动画 / 全部命令列表 / 搜索历史不在本轮范围。
+
+### 2.8 墙面工具与安全区
 - `WallToolsPanel`：去掉自绘 ToggleSwitch/LightsToggle/VolumeTrack/QuickCell，改用 kit 控件（FoliaToggle Compact、
   FoliaSlider Compact、FoliaSegmented Pill、FoliaIconButton、FoliaButton）；动作行默认收起，keepOpen（洗牌/透光/队列）保留；
   `WallToolsDock` 的队列浮岛开合状态提升到 `HomePlayerBar`（rememberSaveable）。
@@ -104,18 +140,37 @@ BravaisStage
 - **Robolectric 截图测试未能在本机执行**：本机为 Linux aarch64，Robolectric NATIVE 不支持；
   `HomeSurfaceScreenshotTest` 已改为新 API 并新增 4 个场景（手机默认 AUTO 横条书脊 / 手机竖书脊 / 1600×1200 宽信息条 /
   900×1200 关宽版 120 窄缝），需在 x86_64 CI 或桌面出图核对。本机同时无可用手机安装通道，未做真机截图。
+- 2026-12-23 弹窗迁移轮：AddTracks / TrackEditor / Import / Picker 四个弹窗与 CommandPalette 改完后
+  `:app:compileDebugKotlin` 以最终构建为准；运行态（小屏横竖屏、软键盘避让、CommandPalette 浮层高度）未做真机验证。
 
-## 5. 与 major 仍存的差距（后续轮次）
-1. Chrome：返回已补；仍缺工具按钮上方定位按钮、墙右下独立 48dp 工具按钮 + 左滑命令面板、首页「回到播放页」的返回。
-2. 首页：Folia「标签」页、真实在线平台名作组名、宽版 wideAccount、管理隐藏、目录树面板 / 批量模式、在线 albums、Navidrome；
-   墙内直接打字过滤、空墙 `BravaisWallHint` 大字。
-3. 集合：表单态（缝内改名 / 删除确认 / 选歌单 / 每日风格）、删除模式（多选移出 + 撤销/重做）、收藏星标、补页、日期步进、
-   重新拉取、排序、专辑/歌手海报（-10°）。
-4. 队列浮岛：搜索、存本地歌单、拖拽排序、只读模式、键盘与 aria-live；工具面板 `above` 等。
-5. 仍未迁移的弹窗：`AddTracksDialog`、`PlaylistTrackEditorDialog`、`PlaylistImportDialog`、`PlaylistPickerDialog`、
-   `LoginWindow`、命令面板（仍是旧实现）。
-   本轮之后已接：聚焦卡暂停/继续与「已在队列」由 `PlayerViewModel` 驱动；Folia「我喜欢的音乐」直达；宽信息条账户入口；
-   集合 / 歌单 / 探索左上角 40dp 返回按钮（`BravaisStage.onBack`）。
-6. 收藏/加入歌单快捷按钮（`canCollect` / `canSaveToPlaylist`）数据未接（聚焦卡「已在队列」已接队列数据）。
-7. 视觉合成未验证（截图）；部分间距（如窄横条资源挤占）用了简化缩减策略，非 major 的完整逐级测量阶梯。
-8. 首页 Folia 的「我喜欢的音乐」直达入口、隐藏集合、目录树批量选择、墙内直接打字过滤、空墙大字提示仍未做。
+## 5. 与 major 的差距（2026-12-23 补全后）
+
+> PR66 原始未完成清单已逐项落地，细节分别见 19（Chrome/工具/队列）、20（集合/歌单/探索）、21（首页标签/批量/在线专辑/登录/横竖屏）。
+> 本节只保留**结构性差异**（本端没有对应数据/接口，不伪造）与已明确的技术限制；不再保留“还没做”的旧条目。
+
+### 已补
+- Chrome：定位按钮（当前墙内展开 + 居中，不在墙上报「这里没有」）、墙右下独立 48dp 工具钮 + 左滑命令面板、
+  首页返回播放页、空墙 `BravaisWallHint` 大字；队列浮岛搜索 / 存歌单 / 长按拖拽排序 / 行操作 / 键盘 / 清空两步确认。
+- 首页：真实在线平台名分组（歌单 / 推荐 / 专辑按真实数据出二级页）、Folia「标签」页真实标签卡（速记簿标签数据）、
+  wideAccount、隐藏管理（SharedPreferences 持久化、管理隐藏 / 只看隐藏 / 置灰）、墙内直接键入过滤、空墙大字、
+  首页内批量面板（平铺多选 + 播放 / 入队 / 建歌单）。
+- 集合 / 歌单 / 探索：缝内表单（改名 / 删除确认 / 加入歌单）、删除模式（草稿 + 撤销 / 重做 + 提交）、
+  真实喜欢星标（平台 likes + 本地收藏，失败回滚）、收藏到速记簿 / 歌单、重新拉取（保留旧曲目不整屏 loading）、
+  补页 / 排序 / 本地文件夹排序、专辑 / 歌手海报（POSTER + −10°）。
+- 弹窗：`AddTracksDialog`、`PlaylistTrackEditorDialog`、`PlaylistImportDialog`（含在线导入）、`PlaylistPickerDialog`、
+  `CommandPalette`、`LoginWindow` 迁到 kit / FoliaSheet；`LoginWindow` 平台列 / 平台排改列表行 / Chip。
+- 收藏 / 加入歌单：集合 / 歌单 / 探索的聚焦卡接真实 `canCollect / canSaveToPlaylist / canLike`；首页集合卡不伪造。
+
+### 结构性差异 / 技术限制
+1. 首页目录树：本端本地曲库是 MediaStore 直读，没有导入根 / 忽略目录 / 重扫根；批量用平铺多选，全屏目录继续复用
+   `DirectoryScreen`（见 21 §2）。不伪造目录树。
+2. 在线专辑：只对真实实现 `favoriteAlbums / albumSongs` 的平台开启（本端 Navidrome）；QQ / 酷狗 / 网易云这版 provider
+   没有可直连的收藏专辑接口，`capabilities.albums` 保持 false，首页不出空「专辑」页（见 21 §3）。
+3. 每日推荐日期步进 / 每日风格：平台接口在本端没有日期 / 风格参数，不做假日期 UI（见 21 §9）。
+4. 队列只读态：本端没有 major 的 `activePlaybackContext === 'stage'` 等价状态；`queueReadOnly/readOnly` 保留能力但
+   `HomePlayerBar` 不传假值。工具面板是 `Popup(focusable)`，打开时右下工具钮等同点外部关闭，面板开着时不能左滑开
+   命令面板（19 §4）。
+5. 出图 / 真机：本机 aarch64 的 Robolectric native 不可用；x86_64 JRE + qemu-user 直接跑 JUnit 也被 qemu 以
+   "Too many errors, abort" 终止。`HomeSurfaceScreenshotTest` 场景已补编译但未生成 PNG；横竖屏 / 挖孔 / 软键盘 /
+   系统返回需真机或在 x86_64 机器上跑截图测试核对。
+6. 专辑 / 歌手海报、登录二维码、`LoginDoneMark` 等视觉由 Compose 复刻，存在像素级差异；二维码仍按图片绘制（不是控件）。

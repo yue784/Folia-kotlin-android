@@ -1,52 +1,49 @@
 package dev.folia.player.ui.feature.playlist
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
 import dev.folia.domain.model.onlineEntryOf
 import dev.folia.player.integration.RemoteCoverLoader
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaButton
+import dev.folia.player.ui.kit.FoliaButtonVariant
+import dev.folia.player.ui.kit.FoliaCheckbox
+import dev.folia.player.ui.kit.FoliaChipRow
 import dev.folia.player.ui.kit.FoliaCover
-import dev.folia.player.ui.kit.FoliaIconButton
-import dev.folia.player.ui.kit.FoliaTextButton
+import dev.folia.player.ui.kit.FoliaEmptyState
+import dev.folia.player.ui.kit.FoliaListGroup
+import dev.folia.player.ui.kit.FoliaListRow
+import dev.folia.player.ui.kit.FoliaLoadingState
+import dev.folia.player.ui.kit.FoliaSegmented
+import dev.folia.player.ui.kit.FoliaSheet
+import dev.folia.player.ui.kit.FoliaSheetButton
+import dev.folia.player.ui.kit.FoliaSheetButtonVariant
+import dev.folia.player.ui.kit.FoliaSheetSize
 import dev.folia.player.ui.kit.FoliaTextField
-import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
@@ -61,6 +58,9 @@ import dev.folia.player.ui.theme.FoliaType
  * 两个来源共用一份选择集：本地曲目与在线曲目可以混选，确认时一次性提交
  * （[PlaylistEntryRef] 已经是跨来源的稳定身份，界面不必分两次写）。
  * 已在歌单里的曲目仍然列出但不可选——直接过滤掉会让人以为「曲库里没有这首歌」。
+ *
+ * 窗口按 major 的 `ThemedDialog size="m" fill`（600 宽、列表自己滚、底部固定「取消 / 添加」）；
+ * 来源切换用 [FoliaSegmented]，音源用 [FoliaChipRow]，列表行与勾选用 [FoliaListRow] / [FoliaCheckbox]。
  */
 @Composable
 fun AddTracksDialog(
@@ -73,7 +73,6 @@ fun AddTracksDialog(
     onConfirm: (List<PlaylistEntryRef>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val colors = FoliaTheme.colors
     var tab by rememberSaveable { mutableStateOf(TAB_LOCAL) }
     var localQuery by rememberSaveable { mutableStateOf("") }
     var onlineQuery by rememberSaveable { mutableStateOf("") }
@@ -97,101 +96,63 @@ fun AddTracksDialog(
         if (index >= 0) selected.removeAt(index) else selected.add(ref)
     }
 
-    Dialog(
+    FoliaSheet(
+        open = true,
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        title = "添加曲目",
+        subtitle = if (tab == TAB_LOCAL) "从本地曲库里挑，可多选" else "搜索在线歌曲，可多选",
+        size = FoliaSheetSize.M,
+        fill = true,
+        closeLabel = "取消",
+        footer = {
+            FoliaSheetButton(text = "取消", onClick = onDismiss)
+            FoliaSheetButton(
+                text = if (selected.isEmpty()) "添加" else "添加 ${selected.size} 首",
+                onClick = { onConfirm(selected.toList()) },
+                variant = FoliaSheetButtonVariant.Primary,
+                enabled = selected.isNotEmpty(),
+            )
+        },
     ) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(colors.background)
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-        ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = FoliaSpacing.sm, vertical = FoliaSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FoliaIconButton(FoliaIcons.Close, "取消", onDismiss)
-                Column(Modifier.weight(1f).padding(horizontal = FoliaSpacing.sm)) {
-                    Text(
-                        text = "添加曲目",
-                        color = colors.primary,
-                        fontSize = FoliaType.headline,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = if (tab == TAB_LOCAL) "从本地曲库里挑，可多选" else "搜索在线歌曲，可多选",
-                        color = colors.textTertiary,
-                        fontSize = FoliaType.hint,
-                    )
-                }
-                FoliaTextButton(
-                    text = if (selected.isEmpty()) "添加" else "添加 ${selected.size} 首",
-                    enabled = selected.isNotEmpty(),
-                    color = colors.onAccent,
-                    container = colors.accent,
-                    onClick = { onConfirm(selected.toList()) },
-                )
-            }
+        // 来源切换：本地 / 在线。两个来源各自保留自己的关键词，来回切不丢输入。
+        FoliaSegmented(
+            options = listOf(TAB_LOCAL, TAB_ONLINE),
+            selected = tab,
+            onSelect = { tab = it },
+            label = { if (it == TAB_LOCAL) "本地" else "在线" },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = FoliaSpacing.sm),
+        )
 
-            // 来源切换：本地 / 在线。两个来源各自保留自己的关键词，来回切不丢输入。
-            Row(
-                Modifier.padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.xs),
-                horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
-            ) {
-                SourceTab(text = "本地", active = tab == TAB_LOCAL) { tab = TAB_LOCAL }
-                SourceTab(text = "在线", active = tab == TAB_ONLINE) {
-                    tab = TAB_ONLINE
-                }
-            }
+        when (tab) {
+            TAB_LOCAL -> LocalSource(
+                query = localQuery,
+                onQueryChange = { localQuery = it },
+                tracks = tracks,
+                rows = localRows,
+                selected = selected,
+                existingKeys = existingKeys,
+                loadCover = loadCover,
+                onToggleLocal = { trackId -> toggle(PlaylistEntryRef.Local(trackId)) },
+            )
 
-            when (tab) {
-                TAB_LOCAL -> LocalSource(
-                    query = localQuery,
-                    onQueryChange = { localQuery = it },
-                    tracks = tracks,
-                    rows = localRows,
-                    selected = selected,
-                    existingKeys = existingKeys,
-                    loadCover = loadCover,
-                    onToggleLocal = { trackId -> toggle(PlaylistEntryRef.Local(trackId)) },
-                )
-
-                else -> OnlineSource(
-                    state = onlineState,
-                    query = onlineQuery,
-                    onQueryChange = { onlineQuery = it },
-                    selected = selected,
-                    existingKeys = existingKeys,
-                    onSelectProvider = onSelectOnlineProvider,
-                    onSearch = { onSearchOnline(onlineState.providerId, onlineQuery) },
-                    onToggleOnline = { song -> toggle(onlineEntryOf(song)) },
-                )
-            }
+            else -> OnlineSource(
+                state = onlineState,
+                query = onlineQuery,
+                onQueryChange = { onlineQuery = it },
+                selected = selected,
+                existingKeys = existingKeys,
+                onSelectProvider = onSelectOnlineProvider,
+                onSearch = { onSearchOnline(onlineState.providerId, onlineQuery) },
+                onToggleOnline = { song -> toggle(onlineEntryOf(song)) },
+            )
         }
     }
 }
 
 private const val TAB_LOCAL = 0
 private const val TAB_ONLINE = 1
-
-@Composable
-private fun SourceTab(text: String, active: Boolean, onClick: () -> Unit) {
-    val colors = FoliaTheme.colors
-    Text(
-        text = text,
-        color = if (active) colors.onAccent else colors.textSecondary,
-        fontSize = FoliaType.row,
-        modifier = Modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(if (active) colors.accent else colors.fill)
-            .foliaClickable(onClick = onClick)
-            .padding(horizontal = FoliaSpacing.md, vertical = 6.dp),
-    )
-}
 
 @Composable
 private fun LocalSource(
@@ -204,41 +165,40 @@ private fun LocalSource(
     loadCover: suspend (Long, Int) -> Bitmap?,
     onToggleLocal: (String) -> Unit,
 ) {
-    val colors = FoliaTheme.colors
     FoliaTextField(
         value = query,
         onValueChange = onQueryChange,
         placeholder = "搜索标题 / 歌手 / 专辑",
-        modifier = Modifier.padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.xs),
+        leadingIcon = FoliaIcons.Search,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = FoliaSpacing.sm),
     )
 
     if (rows.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text = if (tracks.isEmpty()) "本地曲库是空的" else "没有匹配的曲目",
-                color = colors.textTertiary,
-                fontSize = FoliaType.row,
-            )
-        }
+        FoliaEmptyState(
+            message = if (tracks.isEmpty()) "本地曲库是空的" else "没有匹配的曲目",
+        )
         return
     }
 
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(rows, key = { it.id }) { track ->
-            val ref = PlaylistEntryRef.Local(track.id)
-            PickRow(
-                coverKey = track.albumId,
-                loadCover = {
-                    track.albumId.takeIf { it >= 0 }?.let { loadCover(it, 120) }
-                },
-                title = track.title,
-                subtitle = track.displaySubtitle,
-                already = ref.key in existingKeys,
-                picked = selected.any { it.key == ref.key },
-                onToggle = { onToggleLocal(track.id) },
-            )
+    FoliaListGroup(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(rows, key = { it.id }) { track ->
+                val ref = PlaylistEntryRef.Local(track.id)
+                PickRow(
+                    coverKey = track.albumId,
+                    loadCover = {
+                        track.albumId.takeIf { it >= 0 }?.let { loadCover(it, 120) }
+                    },
+                    title = track.title,
+                    subtitle = track.displaySubtitle,
+                    already = ref.key in existingKeys,
+                    picked = selected.any { it.key == ref.key },
+                    onToggle = { onToggleLocal(track.id) },
+                )
+            }
         }
-        item { Spacer(Modifier.height(FoliaSpacing.xxl)) }
     }
 }
 
@@ -253,88 +213,77 @@ private fun OnlineSource(
     onSearch: () -> Unit,
     onToggleOnline: (OnlineSong) -> Unit,
 ) {
-    val colors = FoliaTheme.colors
-
     if (state.providers.isEmpty()) {
-        Box(Modifier.fillMaxSize().padding(FoliaSpacing.xl), contentAlignment = Alignment.Center) {
-            Text(
-                text = "没有可用的在线音源。先去设置里登录网易云 / QQ 音乐等平台，再回来加歌。",
-                color = colors.textTertiary,
-                fontSize = FoliaType.row,
-            )
-        }
+        FoliaEmptyState(
+            message = "没有可用的在线音源。先去设置里登录网易云 / QQ 音乐等平台，再回来加歌。",
+        )
         return
     }
 
     // 音源选择：换了音源就用同一关键词再搜一次，不用用户再点一下。
     if (state.providers.size > 1) {
-        LazyRow(
-            Modifier.fillMaxWidth().padding(vertical = FoliaSpacing.xs),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = FoliaSpacing.md),
-            horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
-        ) {
-            items(state.providers, key = { it.id }) { provider ->
-                SourceTab(
-                    text = provider.name,
-                    active = provider.id == state.providerId,
-                    onClick = { onSelectProvider(provider.id) },
-                )
-            }
-        }
+        FoliaChipRow(
+            options = state.providers.map { it.id },
+            selected = state.providerId,
+            onSelect = onSelectProvider,
+            label = { id -> state.providers.firstOrNull { it.id == id }?.name ?: id },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = FoliaSpacing.sm),
+        )
     }
 
     Row(
-        Modifier.padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.xs),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = FoliaSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FoliaTextField(
             value = query,
             onValueChange = onQueryChange,
             placeholder = "搜索在线歌曲",
+            leadingIcon = FoliaIcons.Search,
+            onDone = onSearch,
             modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(FoliaSpacing.xs))
-        FoliaTextButton(
+        Spacer(Modifier.width(FoliaSpacing.sm))
+        FoliaButton(
             text = "搜索",
+            variant = FoliaButtonVariant.Primary,
             enabled = query.isNotBlank() && !state.loading,
-            color = colors.onAccent,
-            container = colors.accent,
             onClick = onSearch,
         )
     }
 
     when {
-        state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("搜索中…", color = colors.textTertiary, fontSize = FoliaType.row)
-        }
+        state.loading -> FoliaLoadingState(label = "搜索中…")
 
-        state.error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(state.error, color = colors.textSecondary, fontSize = FoliaType.row)
-        }
+        state.error != null -> FoliaEmptyState(message = state.error)
 
-        !state.searched -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("输入关键词，搜索这个平台上的歌", color = colors.textTertiary, fontSize = FoliaType.row)
-        }
+        !state.searched -> FoliaEmptyState(message = "输入关键词，搜索这个平台上的歌")
 
-        state.results.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("没有搜到", color = colors.textTertiary, fontSize = FoliaType.row)
-        }
+        state.results.isEmpty() -> FoliaEmptyState(message = "没有搜到")
 
-        else -> LazyColumn(Modifier.fillMaxSize()) {
-            items(state.results, key = { "${it.sourceRef.providerId}:${it.sourceRef.mediaId}" }) { song ->
-                val ref = onlineEntryOf(song)
-                val coverUrl = song.album?.coverUrl?.takeIf { it.isNotBlank() }
-                PickRow(
-                    coverKey = coverUrl ?: song.id,
-                    loadCover = { coverUrl?.let { RemoteCoverLoader.load(it, 120) } },
-                    title = song.name,
-                    subtitle = song.artistText.ifBlank { "未知歌手" },
-                    already = ref.key in existingKeys,
-                    picked = selected.any { it.key == ref.key },
-                    onToggle = { onToggleOnline(song) },
-                )
+        else -> FoliaListGroup(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(
+                    state.results,
+                    key = { "${it.sourceRef.providerId}:${it.sourceRef.mediaId}" },
+                ) { song ->
+                    val ref = onlineEntryOf(song)
+                    val coverUrl = song.album?.coverUrl?.takeIf { it.isNotBlank() }
+                    PickRow(
+                        coverKey = coverUrl ?: song.id,
+                        loadCover = { coverUrl?.let { RemoteCoverLoader.load(it, 120) } },
+                        title = song.name,
+                        subtitle = song.artistText.ifBlank { "未知歌手" },
+                        already = ref.key in existingKeys,
+                        picked = selected.any { it.key == ref.key },
+                        onToggle = { onToggleOnline(song) },
+                    )
+                }
             }
-            item { Spacer(Modifier.height(FoliaSpacing.xxl)) }
         }
     }
 }
@@ -344,6 +293,7 @@ private fun OnlineSource(
  *
  * 封面用 [coverKey] 做缓存键：本地是专辑 id，在线是远端地址——
  * 两者都是「同一张图」的稳定标识，FoliaCover 只认 key 变化决定要不要重新取。
+ * 已在歌单的行不响应点击、不画勾选圈，只在尾部写明「已在歌单」。
  */
 @Composable
 private fun PickRow(
@@ -356,52 +306,26 @@ private fun PickRow(
     onToggle: () -> Unit,
 ) {
     val colors = FoliaTheme.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .foliaClickable(enabled = !already, onClick = onToggle)
-            .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FoliaCover(
-            key = coverKey,
-            load = loadCover,
-            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(FoliaRadius.md)),
-        )
-        Spacer(Modifier.width(FoliaSpacing.sm))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = if (already) colors.textTertiary else colors.primary,
-                fontSize = FoliaType.row,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    FoliaListRow(
+        title = title,
+        subtitle = subtitle,
+        titleColor = if (already) colors.textTertiary else null,
+        leading = {
+            FoliaCover(
+                key = coverKey,
+                load = loadCover,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(FoliaRadius.md)),
             )
-            Text(
-                text = subtitle,
-                color = colors.textTertiary,
-                fontSize = FoliaType.tag,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        when {
-            already -> Text("已在歌单", color = colors.textTertiary, fontSize = FoliaType.tag)
-            picked -> Box(
-                Modifier
-                    .size(20.dp)
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(colors.accent),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("✓", color = colors.onAccent, fontSize = FoliaType.tag)
+        },
+        trailing = {
+            if (already) {
+                Text("已在歌单", color = colors.textTertiary, fontSize = FoliaType.tag)
+            } else {
+                FoliaCheckbox(checked = picked, onCheckedChange = { onToggle() })
             }
-            else -> Box(
-                Modifier
-                    .size(20.dp)
-                    .clip(RoundedCornerShape(percent = 50))
-                    .border(1.dp, colors.line, RoundedCornerShape(percent = 50)),
-            )
-        }
-    }
+        },
+        onClick = if (already) null else onToggle,
+    )
 }

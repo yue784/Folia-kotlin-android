@@ -1,6 +1,7 @@
 package dev.folia.player.ui.screen.home
 
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -35,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -56,12 +58,15 @@ import dev.folia.domain.model.ExploreItem
 import dev.folia.domain.model.LibraryWallLookRules
 import dev.folia.domain.model.LibraryWallLookState
 import dev.folia.domain.model.OnlineSong
+import dev.folia.domain.model.Track
 import dev.folia.domain.playback.QueueOrder
+import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
 import dev.folia.player.ui.feature.bravais.BravaisScopeLabels
 import dev.folia.player.ui.feature.bravais.BravaisSeamShell
 import dev.folia.player.ui.feature.bravais.BravaisSeamTab
 import dev.folia.player.ui.feature.bravais.BravaisStage
+import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
 import dev.folia.player.ui.feature.bravais.SeamActionButton
 import dev.folia.player.ui.feature.bravais.SeamBackButton
 import dev.folia.player.ui.feature.bravais.SeamIconButton
@@ -69,9 +74,13 @@ import dev.folia.player.ui.feature.bravais.SeamPlayScope
 import dev.folia.player.ui.feature.bravais.VerticalText
 import dev.folia.player.ui.feature.explore.ExploreViewModel
 import dev.folia.player.ui.feature.explore.RecommendationPreferencesDialog
+import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
+import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
+import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaEmptyState
 import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.util.formatTime
@@ -108,22 +117,48 @@ fun BravaisExploreScreen(
     dynamicBackground: Boolean = true,
     reduceTransitionOverlay: Boolean =
         dev.folia.player.ui.theme.LocalReducedTransitionOverlay.current,
+    /** 「收藏到速记簿」：null = 屏幕内复用 ScratchpadSheet；上层可接管（主线程回调）。 */
+    onCollectSong: ((OnlineSong) -> Unit)? = null,
+    /** 「收藏到歌单」：null = 屏幕内复用 PlaylistPickerDialog（写在线引用）。 */
+    onSaveToPlaylistSong: ((OnlineSong) -> Unit)? = null,
     viewModel: ExploreViewModel = hiltViewModel(),
+    playerViewModel: PlayerViewModel = hiltViewModel(),
+    playlistViewModel: PlaylistViewModel = hiltViewModel(),
     wallLookViewModel: LibraryWallLookViewModel = hiltViewModel(),
 ) {
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
+    val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
+    val favoriteIds by playerViewModel.favoriteIds.collectAsStateWithLifecycle()
+    val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
+    val playlistMessage by playlistViewModel.message.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val density = LocalDensity.current.density
+    // 工具按钮上方的定位钮：Stage 写「当前曲在不在墙上」，HomePlayerBar 画按钮；同一份状态同时交给两边。
+    val wallLocate = rememberBravaisWallLocateState()
+    // 收藏到歌单 / 新建歌单的结果提示走同一个 PlaylistViewModel 的一次性 message。
+    LaunchedEffect(playlistMessage) {
+        playlistMessage?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+        if (playlistMessage != null) playlistViewModel.clearMessage()
+    }
 
     var sectionId by rememberSaveable { mutableStateOf<String?>(null) }
     var levelOverride by rememberSaveable { mutableStateOf(-1) }
+    // 收藏到速记簿 / 收藏到歌单（屏幕内兜底时用）。
+    var collectTrack by remember { mutableStateOf<Track?>(null) }
+    var saveTarget by remember { mutableStateOf<PlaylistAddTarget?>(null) }
 
     // 分区换了一批（换音源 / 换一批）后，尽量停在同名分区上；它没了就回第一个。
+    // 选中分区时顺手补一页（分区末尾挂着游标才有效）：墙上的卡越多越好逛。
     val sections = state.sections
     val selected = sections.firstOrNull { it.id == sectionId } ?: sections.firstOrNull()
     LaunchedEffect(selected?.id) {
-        if (selected != null && selected.id != sectionId) sectionId = selected.id
+        if (selected != null) {
+            if (selected.id != sectionId) sectionId = selected.id
+            viewModel.loadMore(selected.id)
+        }
     }
 
     val scope = rememberCoroutineScope()
@@ -151,6 +186,12 @@ fun BravaisExploreScreen(
         selected?.items?.map { it.toBravaisCard(queueTrackIds) }.orEmpty()
     }
     val items = cards.map { it.first }
+    // 探索的在线歌曲：按需拉一次已喜欢列表，聚焦卡喜欢按钮显示真实状态。
+    LaunchedEffect(cards) {
+        selected?.items?.forEach { item ->
+            if (item is ExploreItem.Song) playerViewModel.ensureLikesLoaded(item.song.toScratchpadTrack())
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -228,8 +269,7 @@ fun BravaisExploreScreen(
                     onBack = dismiss,
                     onSelectTab = { key ->
                         sectionId = key
-                        // 分区末尾还挂着游标时顺手续一页：墙上的卡越多越好逛。
-                        viewModel.loadMore(key)
+                        // 补页交给 LaunchedEffect(selected?.id)：切换分区 / 首次进入都会顺手取下一页。
                     },
                     onPlay = {
                         if (songs.isNotEmpty()) {
@@ -242,6 +282,8 @@ fun BravaisExploreScreen(
                         }
                     },
                     onRefresh = viewModel::reload,
+                    // 换一批进行中：按钮置灰，避免连点叠多次请求（major 的探索工具 / 换一批同一语义）。
+                    refreshEnabled = !state.refreshing,
                     onPreferences = viewModel::openPreferences,
                     onToggleLevel = {
                         levelOverride = when (level) {
@@ -279,10 +321,37 @@ fun BravaisExploreScreen(
                         val item = cards.firstOrNull { it.first.id == card.id }?.second
                         if (item is ExploreItem.Song) onEnqueueSongs(listOf(item.song))
                     },
+                    // 歌曲磁贴 / 聚焦卡右上角：收进速记簿、收藏到歌单（集合卡没有这两个动作，canCollect 保持 false）。
+                    onCollectItem = { card ->
+                        val song = (cards.firstOrNull { it.first.id == card.id }?.second as? ExploreItem.Song)?.song
+                        if (song != null) {
+                            if (onCollectSong != null) onCollectSong.invoke(song) else collectTrack = song.toScratchpadTrack()
+                        }
+                    },
+                    onSaveToPlaylistItem = { card ->
+                        val song = (cards.firstOrNull { it.first.id == card.id }?.second as? ExploreItem.Song)?.song
+                        if (song != null) {
+                            if (onSaveToPlaylistSong != null) {
+                                onSaveToPlaylistSong.invoke(song)
+                            } else {
+                                saveTarget = PlaylistAddTarget.Online(song)
+                            }
+                        }
+                    },
+                    likedCardIds = favoriteIds,
+                    canLikeItem = { card ->
+                        val song = (cards.firstOrNull { it.first.id == card.id }?.second as? ExploreItem.Song)?.song
+                        song != null && playerViewModel.canLike(song.toScratchpadTrack())
+                    },
+                    onLikeItem = { card ->
+                        val song = (cards.firstOrNull { it.first.id == card.id }?.second as? ExploreItem.Song)?.song
+                        if (song != null) playerViewModel.toggleFavorite(song.toScratchpadTrack())
+                    },
                     onEnterPlayer = onOpenPlayer,
                     onBack = dismiss,
                     isPlaying = isPlaying,
                     togglesCurrent = onTogglePlayback != null,
+                    wallLocate = wallLocate,
                     seam = {
                         ExploreSeam(
                             target = target,
@@ -299,6 +368,9 @@ fun BravaisExploreScreen(
         if (state.sections.isNotEmpty()) {
             HomePlayerBar(
                 onOpenPlayer = onOpenPlayer,
+                // Bravais 墙：右下独立 48dp 工具钮 + 上方 40dp 定位钮（major 墙面布局）。
+                wallToolsMode = HomePlayerBarToolsMode.Standalone,
+                wallLocate = wallLocate,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
@@ -313,6 +385,41 @@ fun BravaisExploreScreen(
             onSave = viewModel::savePreferences,
             onReset = viewModel::resetPreferences,
             onDismiss = viewModel::closePreferences,
+        )
+    }
+
+    // 「收藏到速记簿」：复用播放页同一个 Sheet 与存储（在线曲目按 `online:平台:媒体 id` 存，和播放中的曲子对得上）。
+    collectTrack?.let { track ->
+        val exploreTracks = remember(selected?.items) {
+            selected?.items?.mapNotNull { (it as? ExploreItem.Song)?.song?.toScratchpadTrack() }.orEmpty()
+        }
+        ScratchpadSheet(
+            track = track,
+            tracks = exploreTracks,
+            notes = scratchpadNotes,
+            noteFlow = playerViewModel::noteFlow,
+            onSave = playerViewModel::saveNote,
+            onDismiss = { collectTrack = null },
+            tagState = scratchpadTags,
+            onAddTag = playerViewModel::addTag,
+            onRemoveTag = playerViewModel::removeTag,
+        )
+    }
+
+    // 「收藏到歌单」：应用的歌单选择器（含新建歌单）；探索里的歌是在线曲目，写在线引用。
+    saveTarget?.let { target ->
+        PlaylistPickerDialog(
+            title = target.title,
+            playlists = playlists,
+            onAdd = { playlistId ->
+                playlistViewModel.add(playlistId, target)
+                saveTarget = null
+            },
+            onCreate = { name ->
+                playlistViewModel.create(name) { id -> playlistViewModel.add(id, target) }
+                saveTarget = null
+            },
+            onDismiss = { saveTarget = null },
         )
     }
 }
@@ -335,6 +442,10 @@ private fun ExploreItem.toCard(queuedIds: Set<String> = emptySet()): BravaisCard
         album = song.album?.name?.takeIf { it.isNotBlank() },
         durationText = formatTime(song.durationMs),
         queued = "online:${song.sourceRef.providerId}:${song.sourceRef.mediaId}" in queuedIds,
+        // 探索里的歌曲卡都能收进速记簿 / 收藏到歌单（major explore-collect / explore-save-to-playlist）；
+        // 集合卡不在这个范围（canCollect / canSaveToPlaylist 保持默认 false）。
+        canCollect = true,
+        canSaveToPlaylist = true,
     )
 
     is ExploreItem.Collection -> BravaisCardUi(
@@ -348,6 +459,22 @@ private fun ExploreItem.toCard(queuedIds: Set<String> = emptySet()): BravaisCard
         trackCount = playlist.trackCount,
     )
 }
+
+/**
+ * 在线歌 → 速记簿用的显示曲目：id 与播放队列里的 `online:平台:媒体 id` 同一规则，
+ * 这样在探索页给某首歌写下的速记，播放到这首时播放页 / 速记簿能对上同一条。
+ * 只用于速记簿的曲目列表与存储键，不用于播放（不等同于播放队列里的 Track）。
+ */
+private fun OnlineSong.toScratchpadTrack(): Track = Track(
+    id = "online:${sourceRef.providerId}:${sourceRef.mediaId}",
+    uri = "",
+    title = name,
+    artist = artistText.ifBlank { "未知歌手" },
+    album = album?.name.orEmpty(),
+    durationMs = durationMs,
+    albumId = -1L,
+    coverUrl = album?.coverUrl?.takeIf { it.isNotBlank() },
+)
 
 // ---------------------------------------------------------------------------
 // 轻量探索缝（Bravais 墙面用）
@@ -367,6 +494,8 @@ private class ExploreSeamActions(
     val onPlay: () -> Unit = {},
     val onShuffle: () -> Unit = {},
     val onRefresh: () -> Unit = {},
+    /** 换一批是否可点（刷新中置灰）。 */
+    val refreshEnabled: Boolean = true,
     val onPreferences: () -> Unit = {},
     val onToggleLevel: () -> Unit = {},
 )
@@ -539,7 +668,12 @@ private fun ExploreFullColumn(model: ExploreSeamModel, actions: ExploreSeamActio
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SeamActionButton(text = "换一批", icon = FoliaIcons.Refresh, onClick = actions.onRefresh)
+                SeamActionButton(
+                    text = "换一批",
+                    icon = FoliaIcons.Refresh,
+                    onClick = actions.onRefresh,
+                    enabled = actions.refreshEnabled,
+                )
                 SeamActionButton(text = "推荐偏好", icon = FoliaIcons.Settings, onClick = actions.onPreferences)
             }
             Spacer(Modifier.height(if (short) 52.dp else 88.dp))
@@ -585,6 +719,7 @@ private fun ExploreSpineColumn(model: ExploreSeamModel, actions: ExploreSeamActi
                 icon = FoliaIcons.Refresh,
                 contentDescription = "换一批",
                 onClick = actions.onRefresh,
+                enabled = actions.refreshEnabled,
                 size = 30.dp,
                 iconSize = 15.dp,
                 tint = primary.copy(alpha = 0.66f),
@@ -704,6 +839,7 @@ private fun ExploreFullRow(model: ExploreSeamModel, actions: ExploreSeamActions)
                             icon = FoliaIcons.Refresh,
                             contentDescription = "换一批",
                             onClick = actions.onRefresh,
+                            enabled = actions.refreshEnabled,
                             size = 36.dp,
                             iconSize = 16.dp,
                         )
@@ -725,7 +861,12 @@ private fun ExploreFullRow(model: ExploreSeamModel, actions: ExploreSeamActions)
                             onPlay = actions.onPlay,
                             onShuffle = actions.onShuffle,
                         )
-                        SeamActionButton(text = "换一批", icon = FoliaIcons.Refresh, onClick = actions.onRefresh)
+                        SeamActionButton(
+                            text = "换一批",
+                            icon = FoliaIcons.Refresh,
+                            onClick = actions.onRefresh,
+                            enabled = actions.refreshEnabled,
+                        )
                         SeamActionButton(text = "推荐偏好", icon = FoliaIcons.Settings, onClick = actions.onPreferences)
                     }
                 }
@@ -765,6 +906,7 @@ private fun ExploreSpineRow(model: ExploreSeamModel, actions: ExploreSeamActions
                 icon = FoliaIcons.Refresh,
                 contentDescription = "换一批",
                 onClick = actions.onRefresh,
+                enabled = actions.refreshEnabled,
                 size = 30.dp,
                 iconSize = 15.dp,
                 tint = primary.copy(alpha = 0.66f),

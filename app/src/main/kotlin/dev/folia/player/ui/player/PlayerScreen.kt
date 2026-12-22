@@ -180,6 +180,7 @@ fun PlayerScreen(
     val volume by viewModel.volume.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
+    val scratchpadTags by viewModel.scratchpadTags.collectAsStateWithLifecycle()
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
     val sleepDeadline by viewModel.sleepDeadline.collectAsStateWithLifecycle()
     val hanabiBeats by viewModel.hanabiBeats.collectAsStateWithLifecycle()
@@ -814,6 +815,9 @@ fun PlayerScreen(
                     noteFlow = viewModel::noteFlow,
                     onSave = viewModel::saveNote,
                     onDismiss = { scratchpadOpen = false },
+                    tagState = scratchpadTags,
+                    onAddTag = viewModel::addTag,
+                    onRemoveTag = viewModel::removeTag,
                 )
             }
 

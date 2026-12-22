@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -44,8 +45,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.account.LoginMethodKind
 import dev.folia.domain.account.LoginPhase
@@ -57,11 +56,14 @@ import dev.folia.domain.account.loginScene
 import dev.folia.domain.account.orderRows
 import dev.folia.domain.account.rowLeadsTo
 import dev.folia.domain.account.rowStatus
-import dev.folia.player.ui.kit.FoliaIconButton
+import dev.folia.player.ui.kit.FoliaChip
+import dev.folia.player.ui.kit.FoliaListGroup
+import dev.folia.player.ui.kit.FoliaListRow
 import dev.folia.player.ui.kit.FoliaTextField
+import dev.folia.player.ui.kit.FoliaSheetSize
 import dev.folia.player.ui.kit.FoliaTextButton
+import dev.folia.player.ui.kit.FoliaThemedDialog
 import dev.folia.player.ui.kit.foliaClickable
-import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
@@ -106,74 +108,53 @@ fun LoginWindow(accountViewModel: AccountViewModel) {
         }
     }
 
-    Dialog(
+    // 登录窗口用 kit 的侧栏弹窗（major Side 772 宽）：标题取当前场景，右上关闭、点遮罩 / 返回关闭；
+    // 安全区、软键盘、横竖屏高度全部由 FoliaSheet 统一处理，不在登录页另写一套窗口壳。
+    FoliaThemedDialog(
+        open = true,
         onDismissRequest = { accountViewModel.closeLogin() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        title = sceneTitle(scene, active),
+        size = FoliaSheetSize.Side,
+        fill = true,
+        autoFocus = false,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.background.copy(alpha = 0.72f))
-                .foliaTap { accountViewModel.closeLogin() },
-            contentAlignment = Alignment.Center,
-        ) {
-            BoxWithConstraints(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 28.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                // 窗口版面照 sonnet 的 `window/LoginWindow`：宽版面 772 宽、左栏固定 212；
-                // 窗口比它窄时（手机全都是）左栏整列不画，平台改成顶上横着滚的一排小胶囊，
-                // 正文拿整张卡片的宽度。之前给手机的左栏留了 232dp，二维码被挤成一条缝，
-                // 平台名反倒占了小半个窗 —— 比例就是这么反过来的。
-                val wide = maxWidth >= 800.dp
-                val cardWidth = if (wide) minOf(maxWidth, 772.dp) else maxWidth
-                val shape = RoundedCornerShape(20.dp)
-                val card = Modifier
-                    .width(cardWidth)
-                    .heightIn(max = minOf(maxHeight, if (wide) 560.dp else 620.dp))
-                    .clip(shape)
-                    .background(colors.card)
-                    .border(1.dp, colors.line, shape)
-                    // 点卡片本身不该关窗：把点击消费掉。
-                    .foliaTap { }
-
-                if (wide) {
-                    Row(card) {
-                        PlatformColumn(
-                            rows = rows,
-                            activeProviderId = state.activeProviderId,
-                            chosenId = state.login.providerId,
-                            onChoose = { accountViewModel.openLogin(it) },
-                            modifier = Modifier
-                                .width(212.dp)
-                                .fillMaxHeight()
-                                .background(colors.side),
-                        )
-                        LoginPane(
-                            accountViewModel = accountViewModel,
-                            state = state,
-                            draft = draft,
-                            scene = scene,
-                            active = active,
-                            compact = false,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 20.dp),
-                        )
-                    }
-                } else {
-                    LoginPane(
-                        accountViewModel = accountViewModel,
-                        state = state,
-                        draft = draft,
-                        scene = scene,
-                        active = active,
-                        compact = true,
-                        modifier = card.padding(horizontal = 16.dp, vertical = 14.dp),
-                    )
-                }
+        val wide = LocalConfiguration.current.screenWidthDp >= 800
+        if (wide) {
+            Row(modifier = Modifier.fillMaxWidth().heightIn(min = 420.dp)) {
+                PlatformColumn(
+                    rows = rows,
+                    activeProviderId = state.activeProviderId,
+                    chosenId = state.login.providerId,
+                    onChoose = { accountViewModel.openLogin(it) },
+                    modifier = Modifier
+                        .width(212.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.side),
+                )
+                LoginPane(
+                    accountViewModel = accountViewModel,
+                    state = state,
+                    draft = draft,
+                    scene = scene,
+                    active = active,
+                    compact = false,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(start = 20.dp, end = 4.dp, top = 4.dp, bottom = 8.dp),
+                )
             }
+        } else {
+            LoginPane(
+                accountViewModel = accountViewModel,
+                state = state,
+                draft = draft,
+                scene = scene,
+                active = active,
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -198,26 +179,7 @@ private fun LoginPane(
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = sceneTitle(scene, active),
-                color = colors.primary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            FoliaIconButton(
-                icon = FoliaIcons.Close,
-                contentDescription = "关闭登录窗口",
-                onClick = { accountViewModel.closeLogin() },
-                tint = colors.textTertiary,
-            )
-        }
-
         if (compact) {
-            Spacer(Modifier.height(8.dp))
             PlatformStrip(
                 rows = orderRows(state.rows, state.activeProviderId),
                 chosenId = state.login.providerId,
@@ -335,7 +297,6 @@ private fun PlatformStrip(
     chosenId: String?,
     onChoose: (String) -> Unit,
 ) {
-    val colors = FoliaTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -345,43 +306,13 @@ private fun PlatformStrip(
     ) {
         rows.forEach { row ->
             val status = rowStatus(row)
-            val chosen = row.providerId == chosenId
             val clickable = rowLeadsTo(status) != null
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(if (chosen) colors.fill2 else colors.fill)
-                    .foliaTap(enabled = clickable) { onChoose(row.providerId) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(colors.raise),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = row.displayName.take(1).uppercase(),
-                        color = colors.primary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Text(
-                    text = row.displayName,
-                    color = when {
-                        chosen -> colors.primary
-                        clickable -> colors.textSecondary
-                        else -> colors.textTertiary
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
+            FoliaChip(
+                label = row.displayName,
+                selected = row.providerId == chosenId,
+                onClick = { onChoose(row.providerId) },
+                enabled = clickable,
+            )
         }
     }
 }
@@ -482,64 +413,50 @@ private fun PlatformColumn(
     compact: Boolean = false,
 ) {
     val colors = FoliaTheme.colors
-    Column(modifier = modifier.padding(vertical = 16.dp)) {
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Text(
             text = "平台",
             color = colors.textTertiary,
             fontSize = FoliaType.tag,
-            modifier = Modifier.padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
-        rows.forEach { row ->
-            val status = rowStatus(row)
-            val chosen = row.providerId == chosenId
-            val clickable = rowLeadsTo(status) != null
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = 2.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (chosen) colors.fill else colors.side)
-                    .foliaTap(enabled = clickable) { onChoose(row.providerId) }
-                    .padding(
-                        horizontal = if (compact) 6.dp else 8.dp,
-                        vertical = if (compact) 8.dp else 10.dp,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(if (compact) 24.dp else 28.dp)
-                        .clip(CircleShape)
-                        .background(colors.raise),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = row.displayName.take(1).uppercase(),
-                        color = colors.primary,
-                        fontSize = if (compact) 12.sp else 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = row.displayName,
-                        color = if (clickable) colors.primary else colors.textTertiary,
-                        fontSize = FoliaType.row,
-                        fontWeight = if (row.providerId == activeProviderId) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = rowStatusLabel(status, row),
-                        color = if (status == RowStatus.RAN_OUT) colors.warn else colors.textTertiary,
-                        fontSize = FoliaType.tag,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                val vipType = row.user?.vipType ?: 0
-                if (vipType > 0) VipBadge(row.user?.vipLabel ?: "VIP")
+        FoliaListGroup {
+            rows.forEach { row ->
+                val status = rowStatus(row)
+                val chosen = row.providerId == chosenId
+                val clickable = rowLeadsTo(status) != null
+                FoliaListRow(
+                    title = row.displayName,
+                    subtitle = rowStatusLabel(status, row),
+                    titleColor = if (chosen) colors.accent else null,
+                    titleWeight = if (chosen || row.providerId == activeProviderId) FontWeight.SemiBold else FontWeight.Normal,
+                    leading = {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(colors.raise),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = row.displayName.take(1).uppercase(),
+                                color = colors.primary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    },
+                    trailing = {
+                        val vipType = row.user?.vipType ?: 0
+                        if (vipType > 0) VipBadge(row.user?.vipLabel ?: "VIP")
+                    },
+                    onClick = if (clickable) ({ onChoose(row.providerId) }) else null,
+                )
             }
         }
     }

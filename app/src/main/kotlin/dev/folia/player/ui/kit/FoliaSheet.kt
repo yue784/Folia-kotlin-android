@@ -10,13 +10,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -77,6 +80,8 @@ enum class FoliaSheetButtonVariant { Fill, Primary, Danger }
  *
  * 遮罩：浅 `rgba(24,18,12,.36)` / 深 `rgba(0,0,0,.52)`；面板居中、圆角 16、底 `window`、
  * 1px `line2` 描边、投影 `0 36px 90px rgba(0,0,0,.26/.6)`、最大高 `min(720, 屏高-32)`、屏宽-32；
+ * 可用区域先扣掉 `WindowInsets.safeDrawing`（状态栏 / 导航手势区 / 刘海 / 软键盘），手机横竖屏、
+ * 小屏与输入法弹起时面板都不被遮挡也不会溢出；
  * 标题 16/32 semibold、关闭钮 32×32 圆角 8、正文左右 24、底部按钮 32/圆角 8/px12。
  * 关闭方式：右上角 X、点遮罩、系统返回；[closeDisabled] 时三条都拦下（X 仍可点但只是变暗）。
  * 打开时焦点进面板（[autoFocus]）；[FoliaTextInputDialog] 可用 `autoFocus=false` 自己把焦点交给输入框。
@@ -124,6 +129,9 @@ fun FoliaSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .background(scrim)
+                // 安全区 + 软键盘：面板只排在状态栏 / 手势区 / 刘海 / 输入法之上，横竖屏和小屏都不被盖住。
+                // 遮罩仍铺满整个窗口（background 在 padding 之前）；面板宽高按安全区后的可用尺寸计算。
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 // 点遮罩关闭；面板内部自己消费点击（见下），所以点面板不会关。
                 .foliaTap { if (!closeDisabled) onDismissRequest() },
         ) {

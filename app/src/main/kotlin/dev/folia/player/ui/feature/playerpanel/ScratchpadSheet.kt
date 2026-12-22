@@ -36,11 +36,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.folia.domain.model.ScratchpadTagState
+import dev.folia.domain.model.ScratchpadTags
 import dev.folia.domain.model.Track
 import dev.folia.player.ui.screen.command.LocalScratchpadSurface
 import dev.folia.player.ui.screen.command.ScratchpadAction
+import dev.folia.player.ui.kit.FoliaButton
 import dev.folia.player.ui.kit.FoliaChip
 import dev.folia.player.ui.kit.FoliaIconButton
+import dev.folia.player.ui.kit.FoliaTextField
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaRadius
@@ -68,6 +72,14 @@ fun ScratchpadSheet(
     noteFlow: (String) -> Flow<String>,
     onSave: (String, String) -> Unit,
     onDismiss: () -> Unit,
+    /** 全部便签标签（全局表 + 标签下曲目）；默认空 = 旧调用方不显示标签编辑，保持兼容。 */
+    tagState: ScratchpadTagState = ScratchpadTagState(),
+    /** 给当前曲目加标签；由调用方接到仓库（失败/重复由规则忽略）。 */
+    onAddTag: (String, String) -> Unit = { _, _ -> },
+    /** 从当前曲目移除标签。 */
+    onRemoveTag: (String, String) -> Unit = { _, _ -> },
+    /** 打开时选中的标签（首页 Folia「标签」页点卡进入）。 */
+    initialTag: String? = null,
 ) {
     val colors = FoliaTheme.colors
     // 有便签的曲子（按队列/曲库顺序），当前曲目排最前。
@@ -79,8 +91,37 @@ fun ScratchpadSheet(
             listed.forEach { if (it.id != current?.id) add(it) }
         }
     }
+    // 标签视图：首页点标签卡（initialTag）或速记簿里点标签 chip，进入「这个标签下有哪些歌」。
+    val allTracks = remember(tracks, track) {
+        (listOfNotNull(track) + tracks).distinctBy { it.id }
+    }
+    val allTrackIds = remember(allTracks) { allTracks.map { it.id }.toSet() }
+    val tagGroups = remember(tagState, allTrackIds) {
+        ScratchpadTags.tagGroups(tagState, allTrackIds)
+    }
+    val initialTagKey = remember(initialTag) {
+        initialTag?.let(ScratchpadTags::normalizeName)?.let(ScratchpadTags::keyOf)
+    }
+    var activeTagKey by rememberSaveable { mutableStateOf(initialTagKey) }
+    LaunchedEffect(initialTagKey) {
+        if (initialTagKey != null) activeTagKey = initialTagKey
+    }
+    val activeTagGroup = tagGroups.firstOrNull { it.tag.key == activeTagKey }
+    val tagTracks = remember(activeTagGroup, allTracks) {
+        activeTagGroup?.trackIds?.mapNotNull { id -> allTracks.firstOrNull { it.id == id } }.orEmpty()
+    }
     var selectedId by rememberSaveable(track?.id) { mutableStateOf(track?.id) }
-    val selected = noted.firstOrNull { it.id == selectedId } ?: noted.firstOrNull()
+    LaunchedEffect(activeTagKey, activeTagGroup) {
+        if (activeTagKey != null) {
+            val ids = activeTagGroup?.trackIds.orEmpty()
+            if (selectedId !in ids) selectedId = ids.firstOrNull() ?: selectedId
+        }
+    }
+    val selected = if (activeTagKey != null) {
+        tagTracks.firstOrNull { it.id == selectedId } ?: tagTracks.firstOrNull() ?: noted.firstOrNull()
+    } else {
+        noted.firstOrNull { it.id == selectedId } ?: noted.firstOrNull()
+    }
 
     // 命令面板的「清空当前速记」：存储置空 + 这个 tick 让输入框一起重置。
     var resetTick by remember { mutableIntStateOf(0) }
@@ -181,17 +222,120 @@ fun ScratchpadSheet(
                 }
 
                 Spacer(Modifier.size(FoliaSpacing.sm))
+                // 标签筛选：全部 / 每个标签（按全局创建顺序）；点标签切到该标签下的曲目。
+                if (tagGroups.isNotEmpty() || activeTagKey != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+                    ) {
+                        FoliaChip(
+                            label = "全部",
+                            selected = activeTagKey == null,
+                            onClick = { activeTagKey = null },
+                        )
+                        tagGroups.forEach { group ->
+                            FoliaChip(
+                                label = "#${group.tag.name}",
+                                selected = activeTagKey == group.tag.key,
+                                onClick = {
+                                    activeTagKey = group.tag.key
+                                    selectedId = group.trackIds.firstOrNull() ?: selectedId
+                                },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.size(FoliaSpacing.xs))
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
                 ) {
-                    noted.take(24).forEach { item ->
+                    val chips = if (activeTagKey != null) tagTracks else noted
+                    if (chips.isEmpty() && activeTagKey != null) {
+                        Text(
+                            text = "这个标签下还没有可显示的曲目",
+                            color = colors.textTertiary,
+                            fontSize = FoliaType.tag,
+                        )
+                    }
+                    chips.take(24).forEach { item ->
                         FoliaChip(
                             label = item.title,
                             selected = item.id == selected?.id,
                             onClick = { selectedId = item.id },
+                        )
+                    }
+                }
+
+                // 标签编辑：当前曲的标签（点按移除）+ 输入新标签（kit 输入框/按钮）。
+                if (selected != null) {
+                    val selectedTags = tagState.tagsOf(selected.id)
+                    var tagInput by rememberSaveable(selected.id) { mutableStateOf("") }
+                    Spacer(Modifier.size(FoliaSpacing.sm))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+                    ) {
+                        Text(
+                            text = "标签",
+                            color = colors.textSecondary,
+                            fontSize = FoliaType.tag,
+                        )
+                        if (selectedTags.isEmpty()) {
+                            Text(
+                                text = "还没有标签",
+                                color = colors.textTertiary,
+                                fontSize = FoliaType.tag,
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+                            ) {
+                                selectedTags.forEach { tag ->
+                                    FoliaChip(
+                                        label = "#${tag.name} ×",
+                                        selected = true,
+                                        onClick = { onRemoveTag(selected.id, tag.key) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = FoliaSpacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+                    ) {
+                        FoliaTextField(
+                            value = tagInput,
+                            onValueChange = { tagInput = it.take(ScratchpadTags.MAX_TAG_LENGTH + 8) },
+                            placeholder = "加标签（回车确认）",
+                            modifier = Modifier.weight(1f),
+                            onDone = {
+                                ScratchpadTags.normalizeName(tagInput)?.let { name ->
+                                    onAddTag(selected.id, name)
+                                    tagInput = ""
+                                }
+                            },
+                            contentDescription = "新标签",
+                        )
+                        FoliaButton(
+                            text = "添加",
+                            onClick = {
+                                ScratchpadTags.normalizeName(tagInput)?.let { name ->
+                                    onAddTag(selected.id, name)
+                                    tagInput = ""
+                                }
+                            },
+                            enabled = ScratchpadTags.normalizeName(tagInput) != null,
                         )
                     }
                 }
