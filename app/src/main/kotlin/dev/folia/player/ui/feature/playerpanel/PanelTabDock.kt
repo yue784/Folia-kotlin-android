@@ -20,25 +20,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.dp
-import dev.folia.domain.playerpanel.PanelGeometry
+import androidx.compose.ui.text.style.TextOverflow
 import dev.folia.player.ui.kit.foliaClickable
-import dev.folia.player.ui.theme.FoliaRadius
+import dev.folia.player.ui.theme.FoliaSize
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 
 /**
- * 页签行（契约 20 号 §2.3）。
+ * 页签行（对齐 major `shell/TabDock.tsx` + `Segments size="l" fill`）：
  *
- * 三条规则：
- * 1. 行高 36dp、名字 13sp、图标 16dp（竖轨 18dp）；
- * 2. **测量**决定名字是否全显示：放不下只显示当前页签的名字，其余仅图标（1px 容差）；
- * 3. 矮而宽走竖轨：只图标，名字进无障碍描述。
+ * 1. 容器 36dp 高、圆角 10、`fill` 玻璃底、内缩 2dp；每格等分整行；
+ * 2. 名字放得下时只显示名字（不带图标），名字放不下时未选中只显图标、
+ *    当前页签按内容宽显示「图标 + 名字」（不参与等分，避免名字被截断）；
+ * 3. 选中格铺 `raise` 抬升底 + 1px 阴影，字用主文字色；未选中用次要文字色；
+ * 4. 矮而宽走竖轨（[rail]）：只图标，名字进无障碍描述。
  */
 @Composable
 fun PanelTabDock(
@@ -74,51 +76,77 @@ fun PanelTabDock(
         val measurer = rememberTextMeasurer()
         val style = TextStyle(fontSize = FoliaType.panelTab, fontWeight = FontWeight.Medium)
 
-        val iconPx = with(density) { 16.dp.toPx() }
-        val gapPx = with(density) { 6.dp.toPx() }
-        val padPx = with(density) { 12.dp.toPx() }
-        val availablePx = with(density) { maxWidth.toPx() }
+        val padPx = with(density) { FoliaSize.panelTabPaddingH.toPx() }
+        val insetPx = with(density) { FoliaSize.panelDockInset.toPx() } * 2
+        val availablePx = with(density) { maxWidth.toPx() } - insetPx
 
-        // 1px 容差：浮点测量抖动不应触发降级。
-        val neededPx = tabs.sumOf { tab ->
-            (measurer.measure(tab.label, style).size.width + iconPx + gapPx + padPx).toDouble()
+        // 和 major 一样只量名字（每项左右 px 2.5），1px 容差避免浮点测量抖动。
+        val namesPx = tabs.sumOf { tab ->
+            (measurer.measure(tab.label, style).size.width + padPx * 2).toDouble()
         }
-        val namesFit = neededPx <= availablePx.toDouble() + 1.0
+        val namesFit = namesPx <= availablePx.toDouble() + 1.0
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(FoliaSize.panelDockRadius))
+                .background(colors.fill)
+                .padding(FoliaSize.panelDockInset),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             tabs.forEach { tab ->
                 val active = tab == selected
-                val showName = namesFit || active
+                val iconOnly = !namesFit && !active
+                val itemShape = RoundedCornerShape(FoliaSize.panelDockItemRadius)
+                val fill = if (namesFit || iconOnly) Modifier.weight(1f) else Modifier
                 Row(
-                    modifier = Modifier
-                        .weight(if (showName) 1f else 0.55f)
-                        .clip(RoundedCornerShape(FoliaRadius.md))
-                        .foliaClickable { onSelect(tab) }
-                        .background(
-                            if (active) colors.fill else androidx.compose.ui.graphics.Color.Transparent,
+                    modifier = fill
+                        .height(PanelMetrics.DockHeight - FoliaSize.panelDockInset * 2)
+                        .then(
+                            if (active) {
+                                Modifier
+                                    .shadow(FoliaSize.panelTabShadow, itemShape, clip = false)
+                                    .background(colors.raise, itemShape)
+                            } else {
+                                Modifier
+                            },
                         )
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .clip(itemShape)
+                        .foliaClickable { onSelect(tab) }
+                        .then(
+                            if (iconOnly) {
+                                Modifier
+                            } else {
+                                Modifier.padding(horizontal = FoliaSize.panelTabPaddingH)
+                            },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = if (active) colors.accent else colors.textSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    if (showName) {
-                        Spacer(Modifier.width(6.dp))
+                    if (iconOnly) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(FoliaSize.panelTabIcon),
+                        )
+                    } else {
+                        if (!namesFit) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(FoliaSize.panelTabIcon),
+                            )
+                            Spacer(Modifier.width(FoliaSize.panelTabIconGap))
+                        }
                         Text(
                             text = tab.label,
-                            color = if (active) colors.accent else colors.textSecondary,
+                            color = if (active) colors.primary else colors.textSecondary,
                             fontSize = FoliaType.panelTab,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -132,17 +160,17 @@ private fun RailCell(tab: PanelTab, active: Boolean, onClick: () -> Unit) {
     val colors = FoliaTheme.colors
     Box(
         modifier = Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(FoliaRadius.md))
+            .size(FoliaSize.panelDock)
+            .clip(RoundedCornerShape(FoliaSize.panelDockItemRadius))
             .foliaClickable(onClick = onClick)
-            .background(if (active) colors.fill else androidx.compose.ui.graphics.Color.Transparent),
+            .background(if (active) colors.raise else Color.Transparent),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = tab.icon,
             contentDescription = tab.label,
-            tint = if (active) colors.accent else colors.textSecondary,
-            modifier = Modifier.size(18.dp),
+            tint = if (active) colors.primary else colors.textSecondary,
+            modifier = Modifier.size(FoliaSize.railTabIcon),
         )
     }
 }
@@ -153,7 +181,7 @@ fun PanelBodyDivider(modifier: Modifier = Modifier) {
     Spacer(
         modifier = modifier
             .fillMaxWidth()
-            .height(PanelGeometry.BODY_LINE.dp)
+            .height(PanelMetrics.BodyLine)
             .background(FoliaTheme.colors.line),
     )
 }

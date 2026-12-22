@@ -102,46 +102,206 @@ import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import dev.folia.player.ui.kit.FoliaIconButton
+import dev.folia.player.ui.kit.FoliaPictureChoice
+import dev.folia.player.ui.kit.FoliaSettingsGroup
+import dev.folia.player.ui.kit.FoliaSettingsTabs
+import dev.folia.player.ui.kit.foliaTap
+import dev.folia.player.ui.theme.FoliaRadius
+
+/** 歌词与外观设置弹层的二级页签（入口：控制页两个步进选择层底部的「更多设置」）。 */
+enum class LyricSettingsTab(val label: String) {
+    STYLE("歌词样式"),
+    BACKGROUND("背景"),
+    TYPOGRAPHY("排版"),
+    MOTION("动感"),
+}
+
+/** 共享底部字幕档位（上游 `subtitleOverlayLayout`）；off 是本端补的关闭档。 */
+private val SUBTITLE_PRESETS = listOf(
+    "off" to "关闭",
+    "translation" to "翻译",
+    "romanization" to "罗马音",
+    "current+translation" to "原词+译",
+    "current+romanization+translation" to "原词+音+译",
+)
+
 /**
- * 歌词页签：**莫奈歌词动效 + 排版参数 + 智能动感 + 背景**。
+ * 歌词与外观设置弹层（对齐 major `VisPlayground` 的二级页签 + 三级分组）：
  *
- * 面板写通用设置表（[dev.folia.domain.repository.SettingsRepository]），播放页用
- * `MonetVisuals.fromSettings` 读同一份键，改完即时生效、退出重进也保留。
+ * - 二级：顶部 [FoliaSettingsTabs] 四个页签（歌词样式 / 背景 / 排版 / 动感）；
+ * - 三级：每个页签内的 [FoliaSettingsGroup] 分组卡片（样式选择与样式参数、背景类型与背景参数、
+ *   字体与字幕 / 封面肖像 / 音频可视化、智能动感与动感效果）。
+ *
+ * 控制页「歌词样式」「背景」两行步进选择层的「更多设置」都落到这里，并按入口指定初始页签；
+ * 不再占用面板的歌词页签。写的是通用设置表，改动即时生效、退出重进保留。
  */
 @Composable
-fun PanelLyricsTab(
+fun LyricSettingsSheet(
+    initialTab: LyricSettingsTab = LyricSettingsTab.STYLE,
     visuals: MonetVisuals,
     style: LyricVisualStyle,
     styleSettings: LyricStyleSettings,
     onSetting: (String, String) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.52f))
+                .foliaTap(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            LyricSettingsCard(
+                initialTab = initialTab,
+                visuals = visuals,
+                style = style,
+                styleSettings = styleSettings,
+                onSetting = onSetting,
+                onDismiss = onDismiss,
+                modifier = modifier
+                    .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.lg)
+                    .fillMaxWidth(0.96f)
+                    .widthIn(max = 560.dp)
+                    .fillMaxHeight(0.88f),
+                smartBeat = smartBeat,
+            )
+        }
+    }
+}
+
+/** 弹层卡片本体（与 Dialog 解耦，便于预览与截图测试）。 */
+@Composable
+internal fun LyricSettingsCard(
+    initialTab: LyricSettingsTab = LyricSettingsTab.STYLE,
+    visuals: MonetVisuals,
+    style: LyricVisualStyle,
+    styleSettings: LyricStyleSettings,
+    onSetting: (String, String) -> Unit,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
 ) {
     val colors = FoliaTheme.colors
-    // 共享底部字幕档位（上游 `subtitleOverlayLayout`）。只给用共享字幕的样式；
-    // off 是本端补的关闭档（LyricStage 拦截后不渲染字幕层）。
-    val subtitlePresets = listOf(
-        "off" to "关闭",
-        "translation" to "翻译",
-        "romanization" to "罗马音",
-        "current+translation" to "原词+译",
-        "current+romanization+translation" to "原词+音+译",
-    )
-    Column(modifier = modifier.fillMaxWidth()) {
-        // ---- 歌词样式 ----
-        PanelSectionLabel("歌词样式")
-        // 样式一多一行就放不下（13 个挤爆溢出），改成 4 列九宫格。
-        LyricStyleGrid(
-            selected = style,
-            onSelect = { visual -> onSetting(LyricStyleKeys.STYLE, visual.key) },
-        )
-        Text(
-            text = style.hint,
-            color = colors.textSecondary,
-            fontSize = FoliaType.tag,
-            modifier = Modifier.padding(top = 2.dp),
+    var tabName by rememberSaveable(initialTab) { mutableStateOf(initialTab.name) }
+    val activeTab = LyricSettingsTab.entries.firstOrNull { it.name == tabName } ?: LyricSettingsTab.STYLE
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(FoliaRadius.window))
+            .background(colors.window)
+            .border(1.dp, colors.line2, RoundedCornerShape(FoliaRadius.window))
+            .foliaTap(onClick = {})
+            .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.md),
+    ) {
+        // ---- 标题栏 ----
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "歌词与外观",
+                    color = colors.primary,
+                    fontSize = FoliaType.headline,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "改动立即生效，退出重进也保留",
+                    color = colors.textTertiary,
+                    fontSize = FoliaType.tag,
+                )
+            }
+            FoliaTextButton(
+                text = "恢复默认",
+                onClick = { resetLyricAppearanceSettings(onSetting) },
+                color = colors.textSecondary,
+            )
+            FoliaIconButton(
+                icon = FoliaIcons.Close,
+                contentDescription = "关闭歌词与外观设置",
+                onClick = onDismiss,
+                size = 28.dp,
+                iconSize = 16.dp,
+                tint = colors.textSecondary,
+            )
+        }
+        Spacer(Modifier.height(FoliaSpacing.sm))
+
+        // ---- 二级页签 ----
+        FoliaSettingsTabs(
+            tabs = LyricSettingsTab.entries.map { it.name to it.label },
+            activeId = activeTab.name,
+            onSelect = { tabName = it },
         )
 
+        // ---- 三级分组卡片 ----
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = FoliaSpacing.md),
+        ) {
+            when (activeTab) {
+                LyricSettingsTab.STYLE -> StyleSettingsPage(style, styleSettings, visuals, onSetting)
+                LyricSettingsTab.BACKGROUND -> BackgroundSettingsPage(visuals, onSetting)
+                LyricSettingsTab.TYPOGRAPHY -> TypographySettingsPage(style, styleSettings, visuals, onSetting)
+                LyricSettingsTab.MOTION -> MotionSettingsPage(style, smartBeat, onSetting)
+            }
+        }
+    }
+}
+
+/** 样式页签：图片网格选样式 + 当前样式专属参数。 */
+@Composable
+private fun StyleSettingsPage(
+    style: LyricVisualStyle,
+    styleSettings: LyricStyleSettings,
+    visuals: MonetVisuals,
+    onSetting: (String, String) -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    FoliaSettingsGroup(title = "歌词样式", first = true) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
+        ) {
+            FoliaPictureChoice(
+                options = LyricVisualStyle.entries,
+                selected = style,
+                onSelect = { visual -> onSetting(LyricStyleKeys.STYLE, visual.key) },
+                label = { visual -> visual.label },
+                columns = 3,
+                preview = { visual -> LyricStylePicture(visual) },
+            )
+            Text(
+                text = style.hint,
+                color = colors.textSecondary,
+                fontSize = FoliaType.tag,
+                modifier = Modifier.padding(top = FoliaSpacing.sm),
+            )
+        }
+    }
+    FoliaSettingsGroup(title = "${style.label} · 参数") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+        ) {
         when (style) {
             LyricVisualStyle.CLASSIC -> {
                 Spacer(Modifier.height(FoliaSpacing.sm))
@@ -1115,190 +1275,23 @@ fun PanelLyricsTab(
 
             else -> Unit
         }
-
-        // ---- 共用排版 ----
-        PanelSectionLabel("歌词字体")
-        FoliaSegmented(
-            options = MonetLyricFontStyle.entries,
-            selected = visuals.lyricFontStyle,
-            onSelect = { style -> onSetting(MonetKeys.LYRIC_FONT_STYLE, style.key) },
-            label = { style ->
-                when (style) {
-                    MonetLyricFontStyle.SERIF -> "四季春"
-                    MonetLyricFontStyle.SANS -> "黑体"
-                    MonetLyricFontStyle.MONO -> "等宽"
-                }
-            },
-        )
-
-        Spacer(Modifier.height(FoliaSpacing.md))
-        SliderRow(
-            label = "字号",
-            valueText = "${(visuals.fontScale * 100).toInt()}%",
-            value = visuals.fontScale,
-            range = if (style == LyricVisualStyle.MONET) 0.7f..1.5f else 0.7f..1.9f,
-            onCommit = { onSetting(MonetKeys.LYRIC_FONT_SCALE, it.toString()) },
-        )
-
-        if (style == LyricVisualStyle.MONET) {
-            Spacer(Modifier.height(FoliaSpacing.sm))
-            ToggleRow(
-                label = "左右镜像",
-                checked = visuals.mirrorLayout,
-                onCheckedChange = { onSetting(MonetKeys.MIRROR_LAYOUT, it.toString()) },
-            )
-            ToggleRow(
-                label = "关键词着色",
-                checked = visuals.keywordColoringEnabled,
-                onCheckedChange = { onSetting(MonetKeys.KEYWORD_COLORING, it.toString()) },
-            )
-            Spacer(Modifier.height(FoliaSpacing.sm))
-            Text(text = "描述胶囊", color = colors.primary, fontSize = FoliaType.row)
-            Spacer(Modifier.height(4.dp))
-            FoliaSegmented(
-                options = MonetChromeVisibility.entries,
-                selected = visuals.descriptionVisibility,
-                onSelect = { onSetting(MonetKeys.DESCRIPTION_VISIBILITY, it.key) },
-                label = { visibility ->
-                    when (visibility) {
-                        MonetChromeVisibility.AUTO -> "自动"
-                        MonetChromeVisibility.ALWAYS -> "常显"
-                        MonetChromeVisibility.HIDDEN -> "隐藏"
-                    }
-                },
-            )
-            if (visuals.descriptionVisibility != MonetChromeVisibility.HIDDEN) {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                FoliaTextField(
-                    value = visuals.customDescription,
-                    onValueChange = { value ->
-                        onSetting(MonetKeys.CUSTOM_DESCRIPTION, value.take(MonetVisuals.CUSTOM_DESCRIPTION_MAX_LENGTH))
-                    },
-                    placeholder = "留空则显示主题名",
-                )
-            }
         }
+    }
+}
 
-        Spacer(Modifier.height(FoliaSpacing.sm))
-        ToggleRow(
-            label = "显示罗马音",
-            checked = visuals.showRomanization,
-            onCheckedChange = { onSetting(MonetKeys.SHOW_ROMANIZATION, it.toString()) },
-        )
-        ToggleRow(
-            label = "显示翻译",
-            checked = visuals.showTranslation,
-            onCheckedChange = { onSetting(MonetKeys.SHOW_TRANSLATION, it.toString()) },
-        )
-
-        // 共享底部字幕的行档位：原词 / 翻译 / 罗马音组合。莫奈、静止与时计不走这里
-        //（时计把翻译排在弧线自己那一行）。
-        if (style == LyricVisualStyle.CLASSIC ||
-            style == LyricVisualStyle.TILT ||
-            style == LyricVisualStyle.PARTITA ||
-            style == LyricVisualStyle.CADENZA ||
-            style == LyricVisualStyle.CLADDAGH ||
-            style == LyricVisualStyle.CAPPELLA ||
-            style == LyricVisualStyle.FUME ||
-            style == LyricVisualStyle.LUMIERE ||
-            style == LyricVisualStyle.SONNET ||
-            style == LyricVisualStyle.TEMPERA ||
-            style == LyricVisualStyle.DIORAMA ||
-            style == LyricVisualStyle.TUNE
+/** 背景页签：背景类型 + 背景参数（含自定义背景图）。 */
+@Composable
+private fun BackgroundSettingsPage(
+    visuals: MonetVisuals,
+    onSetting: (String, String) -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    FoliaSettingsGroup(title = "背景类型", first = true) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
         ) {
-            Spacer(Modifier.height(FoliaSpacing.sm))
-            Text(
-                text = "字幕内容",
-                color = colors.primary,
-                fontSize = FoliaType.row,
-            )
-            Spacer(Modifier.height(4.dp))
-            FoliaSegmented(
-                options = subtitlePresets.map { it.first },
-                selected = styleSettings.subtitleOverlayLayout,
-                onSelect = { key -> onSetting(LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT, key) },
-                label = { key -> subtitlePresets.firstOrNull { it.first == key }?.second ?: key },
-            )
-        }
-
-        // ---- 肖像（上游 PORTRAIT_GROUP）----
-        if (style == LyricVisualStyle.MONET) {
-            Spacer(Modifier.height(FoliaSpacing.md))
-            PanelSectionLabel("封面肖像")
-            ToggleRow(
-                label = "显示肖像",
-                checked = visuals.portraitSource != dev.folia.domain.model.MonetPortraitSource.NONE,
-                onCheckedChange = { shown ->
-                    onSetting(MonetKeys.PORTRAIT_SOURCE, if (shown) "cover" else "none")
-                },
-            )
-            if (visuals.portraitSource != dev.folia.domain.model.MonetPortraitSource.NONE) {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(text = "肖像框形", color = colors.primary, fontSize = FoliaType.row)
-                Spacer(Modifier.height(4.dp))
-                FoliaSegmented(
-                    options = MonetPortraitStyle.entries,
-                    selected = visuals.portraitStyle,
-                    onSelect = { portraitStyle -> onSetting(MonetKeys.PORTRAIT_STYLE, portraitStyle.key) },
-                    label = { portraitStyle ->
-                        when (portraitStyle) {
-                            MonetPortraitStyle.SQUARE -> "方形"
-                            MonetPortraitStyle.RECTANGULAR -> "竖版"
-                        }
-                    },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(text = "拖动挂条", color = colors.primary, fontSize = FoliaType.row)
-                Spacer(Modifier.height(4.dp))
-                FoliaSegmented(
-                    options = MonetChromeVisibility.entries,
-                    selected = visuals.portraitHangerVisibility,
-                    onSelect = { onSetting(MonetKeys.PORTRAIT_HANGER_VISIBILITY, it.key) },
-                    label = { visibility ->
-                        when (visibility) {
-                            MonetChromeVisibility.AUTO -> "自动"
-                            MonetChromeVisibility.ALWAYS -> "常显"
-                            MonetChromeVisibility.HIDDEN -> "隐藏"
-                        }
-                    },
-                )
-            }
-        }
-
-        // ---- 智能动感 ----
-        Spacer(Modifier.height(FoliaSpacing.md))
-        PanelSectionLabel("智能动感")
-        FoliaSegmented(
-            options = SmartBeatMode.entries,
-            selected = smartBeat.mode,
-            onSelect = { mode -> onSetting(SmartBeatKeys.MODE, mode.key) },
-            label = { mode ->
-                when (mode) {
-                    SmartBeatMode.OFF -> "关闭"
-                    SmartBeatMode.CACHED -> "只用已分析"
-                    SmartBeatMode.ON -> "开启"
-                }
-            },
-        )
-        Text(
-            text = when (smartBeat.mode) {
-                SmartBeatMode.OFF -> "所有画面保持原来的频谱响应，不读取节拍 / 鼓点分析。"
-                SmartBeatMode.CACHED -> "动感效果照常生效，但只用本机已有的分析结果，不新触发分析。"
-                SmartBeatMode.ON -> "动感效果跟着音乐驱动画面，缺少分析时由本机分析排程补上。"
-            },
-            color = colors.textSecondary,
-            fontSize = FoliaType.tag,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-        SmartBeatEffectsSection(
-            smartBeat = smartBeat,
-            style = style,
-            onSetting = onSetting,
-        )
-
-        // ---- 背景 ----
-        Spacer(Modifier.height(FoliaSpacing.md))
-        PanelSectionLabel("背景类型")
         FoliaSegmented(
             options = listOf(MonetBackgroundLayout.HALF_PANE_GRADIENT, MonetBackgroundLayout.FULL_OVERLAY),
             selected = visuals.backgroundLayout,
@@ -1315,7 +1308,15 @@ fun PanelLyricsTab(
                 }
             },
         )
-
+        }
+    }
+    FoliaSettingsGroup(title = "背景参数") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+        ) {
         Spacer(Modifier.height(FoliaSpacing.sm))
         ToggleRow(
             label = "缓慢漂移",
@@ -1421,10 +1422,186 @@ fun PanelLyricsTab(
                 )
             }
         }
+        }
+    }
+}
 
-        // ---- 音频可视化 ----
+/** 排版页签：字体 / 字号 / 字幕 / 显示开关 / 肖像 / 底部频谱条。 */
+@Composable
+private fun TypographySettingsPage(
+    style: LyricVisualStyle,
+    styleSettings: LyricStyleSettings,
+    visuals: MonetVisuals,
+    onSetting: (String, String) -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    FoliaSettingsGroup(title = "字体与字幕", first = true) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+        ) {
+        FoliaSegmented(
+            options = MonetLyricFontStyle.entries,
+            selected = visuals.lyricFontStyle,
+            onSelect = { style -> onSetting(MonetKeys.LYRIC_FONT_STYLE, style.key) },
+            label = { style ->
+                when (style) {
+                    MonetLyricFontStyle.SERIF -> "四季春"
+                    MonetLyricFontStyle.SANS -> "黑体"
+                    MonetLyricFontStyle.MONO -> "等宽"
+                }
+            },
+        )
+
         Spacer(Modifier.height(FoliaSpacing.md))
-        PanelSectionLabel("音频可视化")
+        SliderRow(
+            label = "字号",
+            valueText = "${(visuals.fontScale * 100).toInt()}%",
+            value = visuals.fontScale,
+            range = if (style == LyricVisualStyle.MONET) 0.7f..1.5f else 0.7f..1.9f,
+            onCommit = { onSetting(MonetKeys.LYRIC_FONT_SCALE, it.toString()) },
+        )
+
+        if (style == LyricVisualStyle.MONET) {
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            ToggleRow(
+                label = "左右镜像",
+                checked = visuals.mirrorLayout,
+                onCheckedChange = { onSetting(MonetKeys.MIRROR_LAYOUT, it.toString()) },
+            )
+            ToggleRow(
+                label = "关键词着色",
+                checked = visuals.keywordColoringEnabled,
+                onCheckedChange = { onSetting(MonetKeys.KEYWORD_COLORING, it.toString()) },
+            )
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            Text(text = "描述胶囊", color = colors.primary, fontSize = FoliaType.row)
+            Spacer(Modifier.height(4.dp))
+            FoliaSegmented(
+                options = MonetChromeVisibility.entries,
+                selected = visuals.descriptionVisibility,
+                onSelect = { onSetting(MonetKeys.DESCRIPTION_VISIBILITY, it.key) },
+                label = { visibility ->
+                    when (visibility) {
+                        MonetChromeVisibility.AUTO -> "自动"
+                        MonetChromeVisibility.ALWAYS -> "常显"
+                        MonetChromeVisibility.HIDDEN -> "隐藏"
+                    }
+                },
+            )
+            if (visuals.descriptionVisibility != MonetChromeVisibility.HIDDEN) {
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                FoliaTextField(
+                    value = visuals.customDescription,
+                    onValueChange = { value ->
+                        onSetting(MonetKeys.CUSTOM_DESCRIPTION, value.take(MonetVisuals.CUSTOM_DESCRIPTION_MAX_LENGTH))
+                    },
+                    placeholder = "留空则显示主题名",
+                )
+            }
+        }
+
+        Spacer(Modifier.height(FoliaSpacing.sm))
+        ToggleRow(
+            label = "显示罗马音",
+            checked = visuals.showRomanization,
+            onCheckedChange = { onSetting(MonetKeys.SHOW_ROMANIZATION, it.toString()) },
+        )
+        ToggleRow(
+            label = "显示翻译",
+            checked = visuals.showTranslation,
+            onCheckedChange = { onSetting(MonetKeys.SHOW_TRANSLATION, it.toString()) },
+        )
+
+        // 共享底部字幕的行档位：原词 / 翻译 / 罗马音组合。莫奈、静止与时计不走这里
+        //（时计把翻译排在弧线自己那一行）。
+        if (style == LyricVisualStyle.CLASSIC ||
+            style == LyricVisualStyle.TILT ||
+            style == LyricVisualStyle.PARTITA ||
+            style == LyricVisualStyle.CADENZA ||
+            style == LyricVisualStyle.CLADDAGH ||
+            style == LyricVisualStyle.CAPPELLA ||
+            style == LyricVisualStyle.FUME ||
+            style == LyricVisualStyle.LUMIERE ||
+            style == LyricVisualStyle.SONNET ||
+            style == LyricVisualStyle.TEMPERA ||
+            style == LyricVisualStyle.DIORAMA ||
+            style == LyricVisualStyle.TUNE
+        ) {
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            Text(
+                text = "字幕内容",
+                color = colors.primary,
+                fontSize = FoliaType.row,
+            )
+            Spacer(Modifier.height(4.dp))
+            FoliaSegmented(
+                options = SUBTITLE_PRESETS.map { it.first },
+                selected = styleSettings.subtitleOverlayLayout,
+                onSelect = { key -> onSetting(LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT, key) },
+                label = { key -> SUBTITLE_PRESETS.firstOrNull { it.first == key }?.second ?: key },
+            )
+        }
+        }
+    }
+    if (style == LyricVisualStyle.MONET) {
+        FoliaSettingsGroup(title = "封面肖像") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+            ) {
+            ToggleRow(
+                label = "显示肖像",
+                checked = visuals.portraitSource != dev.folia.domain.model.MonetPortraitSource.NONE,
+                onCheckedChange = { shown ->
+                    onSetting(MonetKeys.PORTRAIT_SOURCE, if (shown) "cover" else "none")
+                },
+            )
+            if (visuals.portraitSource != dev.folia.domain.model.MonetPortraitSource.NONE) {
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                Text(text = "肖像框形", color = colors.primary, fontSize = FoliaType.row)
+                Spacer(Modifier.height(4.dp))
+                FoliaSegmented(
+                    options = MonetPortraitStyle.entries,
+                    selected = visuals.portraitStyle,
+                    onSelect = { portraitStyle -> onSetting(MonetKeys.PORTRAIT_STYLE, portraitStyle.key) },
+                    label = { portraitStyle ->
+                        when (portraitStyle) {
+                            MonetPortraitStyle.SQUARE -> "方形"
+                            MonetPortraitStyle.RECTANGULAR -> "竖版"
+                        }
+                    },
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                Text(text = "拖动挂条", color = colors.primary, fontSize = FoliaType.row)
+                Spacer(Modifier.height(4.dp))
+                FoliaSegmented(
+                    options = MonetChromeVisibility.entries,
+                    selected = visuals.portraitHangerVisibility,
+                    onSelect = { onSetting(MonetKeys.PORTRAIT_HANGER_VISIBILITY, it.key) },
+                    label = { visibility ->
+                        when (visibility) {
+                            MonetChromeVisibility.AUTO -> "自动"
+                            MonetChromeVisibility.ALWAYS -> "常显"
+                            MonetChromeVisibility.HIDDEN -> "隐藏"
+                        }
+                    },
+                )
+            }
+            }
+        }
+    }
+    FoliaSettingsGroup(title = "音频可视化") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+        ) {
         ToggleRow(
             label = "底部频谱条",
             checked = visuals.showAudioVisualization,
@@ -1444,12 +1621,67 @@ fun PanelLyricsTab(
                 },
             )
         }
+        }
+    }
+}
 
-        Spacer(Modifier.height(FoliaSpacing.md))
-        Row(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm)) {
-            FoliaTextButton(
-                text = "恢复默认",
-                onClick = {
+/** 动感页签：智能动感模式 + 当前样式的逐效果设置。 */
+@Composable
+private fun MotionSettingsPage(
+    style: LyricVisualStyle,
+    smartBeat: SmartBeatSettings,
+    onSetting: (String, String) -> Unit,
+) {
+    val colors = FoliaTheme.colors
+    FoliaSettingsGroup(title = "智能动感", first = true) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+        ) {
+        FoliaSegmented(
+            options = SmartBeatMode.entries,
+            selected = smartBeat.mode,
+            onSelect = { mode -> onSetting(SmartBeatKeys.MODE, mode.key) },
+            label = { mode ->
+                when (mode) {
+                    SmartBeatMode.OFF -> "关闭"
+                    SmartBeatMode.CACHED -> "只用已分析"
+                    SmartBeatMode.ON -> "开启"
+                }
+            },
+        )
+        Text(
+            text = when (smartBeat.mode) {
+                SmartBeatMode.OFF -> "所有画面保持原来的频谱响应，不读取节拍 / 鼓点分析。"
+                SmartBeatMode.CACHED -> "动感效果照常生效，但只用本机已有的分析结果，不新触发分析。"
+                SmartBeatMode.ON -> "动感效果跟着音乐驱动画面，缺少分析时由本机分析排程补上。"
+            },
+            color = colors.textSecondary,
+            fontSize = FoliaType.tag,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+        }
+    }
+    FoliaSettingsGroup(title = "动感效果") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+        ) {
+            SmartBeatEffectsSection(
+                smartBeat = smartBeat,
+                style = style,
+                onSetting = onSetting,
+            )
+        }
+    }
+}
+
+/** 「恢复默认」：歌词样式、排版、背景、智能动感整组写回默认键值。 */
+private fun resetLyricAppearanceSettings(onSetting: (String, String) -> Unit) {
                     onSetting(LyricStyleKeys.STYLE, LyricVisualStyle.MONET.key)
                     onSetting(LyricStyleKeys.CLASSIC_WORD_ROTATION, "true")
                     onSetting(LyricStyleKeys.CLASSIC_WORD_SPACING, "0.7")
@@ -1595,11 +1827,6 @@ fun PanelLyricsTab(
                     onSetting(LyricStyleKeys.CAPPELLA_AVATAR_SOURCE, CappellaAvatarSource.COVER.key)
                     onSetting(LyricStyleKeys.CAPPELLA_CUSTOM_AVATAR_PACK, "")
                     onSetting(LyricStyleKeys.CAPPELLA_CUSTOM_EMOJI_PACK, "")
-                },
-                color = colors.textSecondary,
-            )
-        }
-    }
 }
 
 /**
@@ -1910,8 +2137,6 @@ private fun SmartBeatEffectsSection(
         onSetting(SmartBeatKeys.EFFECTS, SmartBeatSettings.encodeEffects(next))
     }
 
-    Spacer(Modifier.height(FoliaSpacing.sm))
-    PanelSectionLabel("动感效果")
     if (!enabled) {
         Text(
             text = "智能动感已关闭；打开上面的模式后，下面的效果才会生效。",
@@ -2238,52 +2463,3 @@ private fun rememberTunePortrait(character: TuneCharacter): ImageBitmap = rememb
     scaled.asImageBitmap()
 }
 
-/**
- * 歌词样式九宫格（4 列）。视觉沿用 `FoliaSegmented`：选中 `raise` 底 + 主色字，
- * 未选 `fill` 底 + 次要字；补空位让每行等宽。
- */
-@Composable
-private fun LyricStyleGrid(
-    selected: LyricVisualStyle,
-    onSelect: (LyricVisualStyle) -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    val columns = 4
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        LyricVisualStyle.entries.chunked(columns).forEach { rowItems ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                rowItems.forEach { visual ->
-                    val active = visual == selected
-                    val background by animateColorAsState(
-                        targetValue = if (active) colors.raise else colors.fill,
-                        animationSpec = tween(FoliaMotion.fastMs),
-                        label = "styleGridBackground",
-                    )
-                    val foreground by animateColorAsState(
-                        targetValue = if (active) colors.primary else colors.textSecondary,
-                        animationSpec = tween(FoliaMotion.fastMs),
-                        label = "styleGridForeground",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(FoliaControl.segmentItemRadius))
-                            .background(background)
-                            .foliaClickable { onSelect(visual) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = visual.label,
-                            color = foreground,
-                            fontSize = FoliaType.row,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                repeat(columns - rowItems.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-    }
-}

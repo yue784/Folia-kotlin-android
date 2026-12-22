@@ -7,13 +7,51 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.domain.model.WordColor
+import dev.folia.player.ui.theme.FoliaColors
 
 /**
- * 命中词色表时返回主题词色，否则 null（调用方回落到样式自己的基色/强调色）。
+ * 歌词渲染层共用的主题着色工具。
  *
- * 歌词基色直接用主题原色（primary），关键词用主题 `wordColors` 覆盖；这里与下面的
- * [wordColoredLine] 统一提供 [WordColoring] 匹配入口，所有歌词样式共享同一份词色表。
+ * 主题的 `primaryColor` 是界面正文色，暗色主题里通常接近白色；歌词如果直接拿它当基色，
+ * 切主题时观感永远是「白字 + 一条会变色的扫光」。这里把歌词基色向 `accentColor` 混一档，
+ * 让整句字色也带主题色相；同时提供统一的 [WordColoring] 匹配入口，所有歌词样式都能
+ * 共享「一行多色 + 重点词强调色」的词色表。
  */
+internal fun blendLyricColor(from: Color, to: Color, amount: Float): Color {
+    val t = amount.coerceIn(0f, 1f)
+    return Color(
+        red = from.red + (to.red - from.red) * t,
+        green = from.green + (to.green - from.green) * t,
+        blue = from.blue + (to.blue - from.blue) * t,
+        alpha = from.alpha + (to.alpha - from.alpha) * t,
+    )
+}
+
+/** 歌词配色权重：主流歌词基色向强调色偏 62%，保证整句歌词也明确跟随主题色相。 */
+private const val LYRIC_TINT_AMOUNT = 0.62f
+
+/**
+ * 歌词专用色调：基字色向强调色偏一大档，保证「换主题 = 整句歌词换色」，
+ * 而不是暗色主题里永远近白、只有扫光（accent）在变。所有由 primary 派生的
+ * 淡色层级（textSecondary/textTertiary/line/fill/track 等）同步重算，避免遗漏
+ * 使用这些 token 的歌词辅助文字又退回旧的白/灰。
+ */
+internal fun FoliaColors.forLyrics(): FoliaColors {
+    val base = blendLyricColor(primary, accent, LYRIC_TINT_AMOUNT)
+    return copy(
+        primary = base,
+        onSurface = base,
+        textSecondary = base.copy(alpha = 0.62f),
+        textTertiary = base.copy(alpha = 0.42f),
+        line = base.copy(alpha = 0.08f),
+        line2 = base.copy(alpha = 0.16f),
+        fill = base.copy(alpha = 0.07f),
+        fill2 = base.copy(alpha = 0.12f),
+        track = base.copy(alpha = 0.17f),
+    )
+}
+
+/** 命中词色表时返回主题词色，否则 null（调用方回落到样式自己的基色/强调色）。 */
 internal fun resolveLyricWordColor(
     text: String,
     wordColors: List<WordColor>,

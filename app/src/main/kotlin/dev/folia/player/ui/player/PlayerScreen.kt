@@ -1,20 +1,22 @@
 package dev.folia.player.ui.player
 
-import kotlin.math.roundToInt
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,20 +24,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,71 +47,92 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.folia.domain.model.LyricStyleSettings
+import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
+import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleKeys
+import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.domain.model.MonetBackgroundLayout
-import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
+import dev.folia.domain.model.MonetKeys
 import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.ThemeMode
 import dev.folia.domain.model.ThemeSource
-import dev.folia.domain.model.forMode
 import dev.folia.domain.model.Track
+import dev.folia.domain.model.forMode
 import dev.folia.domain.playerpanel.CapsuleForm
 import dev.folia.domain.playerpanel.CapsuleGeometry
 import dev.folia.domain.playerpanel.PanelGeometry
-import dev.folia.player.ui.PlayerViewModel
-import dev.folia.player.ui.feature.capsule.PlayerCapsule
 import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.ui.PlayerViewModel
+import dev.folia.player.ui.account.AccountViewModel
+import dev.folia.player.ui.feature.capsule.PlayerCapsule
+import dev.folia.player.ui.feature.playerpanel.AudioConsoleSheet
 import dev.folia.player.ui.feature.playerpanel.PanelAccountTab
 import dev.folia.player.ui.feature.playerpanel.PanelControlsTab
 import dev.folia.player.ui.feature.playerpanel.PanelCoverTab
+import dev.folia.player.ui.feature.playerpanel.PanelHandle
 import dev.folia.player.ui.feature.playerpanel.PanelLocalTab
-import dev.folia.player.ui.feature.playerpanel.PanelLyricsTab
+import dev.folia.player.ui.feature.playerpanel.LyricSettingsSheet
+import dev.folia.player.ui.feature.playerpanel.LyricSettingsTab
 import dev.folia.player.ui.feature.playerpanel.PanelMetrics
 import dev.folia.player.ui.feature.playerpanel.PanelNaviTab
 import dev.folia.player.ui.feature.playerpanel.PanelQueueTab
-import dev.folia.player.ui.account.AccountViewModel
-import dev.folia.player.ui.feature.playerpanel.AudioConsoleSheet
+import dev.folia.player.ui.feature.playerpanel.PanelSongHeader
 import dev.folia.player.ui.feature.playerpanel.PanelTab
-import dev.folia.player.ui.screen.command.LocalPanelSurface
-import dev.folia.player.ui.screen.command.PanelAction
 import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
 import dev.folia.player.ui.feature.playerpanel.UnifiedPanel
+import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.insets.safePadding
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.kit.sampleCoverFor
-import dev.folia.player.ui.settings.SettingsViewModel
-import dev.folia.player.ui.settings.ThemeViewModel
-import dev.folia.player.ui.theme.FoliaRadius
-import dev.folia.player.ui.theme.FoliaSpacing
-import dev.folia.player.ui.theme.FoliaTheme
-import dev.folia.player.ui.player.monet.MonetBackdrop
-import dev.folia.player.ui.player.monet.rememberCustomBackground
 import dev.folia.player.ui.player.lyric.LyricStage
 import dev.folia.player.ui.player.lyric.NextSong
+import dev.folia.player.ui.player.monet.MonetBackdrop
+import dev.folia.player.tone.ToneViewModel
 import dev.folia.player.ui.player.monet.MonetLyricsViewModel
+import dev.folia.player.ui.player.monet.rememberCustomBackground
 import dev.folia.player.ui.player.monet.rememberMonetCover
-import dev.folia.domain.model.PlaybackStatus
+import dev.folia.player.ui.screen.command.LocalPanelSurface
+import dev.folia.player.ui.screen.command.PanelAction
+import dev.folia.player.ui.settings.SettingsViewModel
+import dev.folia.player.ui.settings.ThemeViewModel
+import dev.folia.player.ui.themepark.ThemeQuickEditorSheet
+import dev.folia.player.ui.theme.FoliaRadius
+import dev.folia.player.ui.theme.FoliaSize
+import dev.folia.player.ui.theme.FoliaSpacing
+import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.resolveTheme
 import kotlinx.coroutines.delay
-import dev.folia.player.ui.icons.FoliaIcons
+import kotlin.math.roundToInt
 
 /**
- * 全屏播放页（契约 17 号 §0 骨架）：`Box { 视觉层; Chrome; 面板; 胶囊 }`。
+ * 全屏播放页（契约 17 号 §0 骨架，几何与层级对齐 major 播放页）：
  *
- * 视觉层（歌词 / 背景）按约定后置，这里是纯色占位；Chrome 与面板、胶囊互不依赖，
- * 三者都只经 [PlayerViewModel] 单向取数。
+ * ```
+ * Box {
+ *   视觉层（背景 + 歌词，横屏时只占左主区）
+ *   顶部 Chrome（返回）
+ *   右侧面板 UnifiedPanel（SongHeader / 滚动页签内容 / 底部 TabDock）
+ *   面板外圆钮 PanelHandle（关闭/打开面板，左滑开命令面板）
+ *   底部三形态 PlayerCapsule（竖屏贴底居中；紧凑档挂件贴胶囊右端）
+ *   调音台 / 速记簿 Sheet、便签把手、槽位更换浮层
+ * }
+ * ```
+ *
+ * **横竖屏适配**（08 号 §8）：
+ * - 竖屏（单列）：面板贴右下长在胶囊 / 手柄上方；窗口 < 960 进紧凑档（手柄缩进胶囊右端、面板贴胶囊右缘）；
+ * - 横屏（左右分栏）：左为视觉/歌词区（主区），右为固定宽面板；胶囊与手柄在主区底部居中 / 右下。
  */
 @Composable
 fun PlayerScreen(
@@ -137,11 +153,9 @@ fun PlayerScreen(
     themeViewModel: ThemeViewModel = hiltViewModel(),
     /** HUD 投影：横屏 + 最亮 + 镜像的唯一状态源（Activity 作用域，与 MainActivity 共用）。 */
     hudViewModel: HudProjectionViewModel = hiltViewModel(),
+    /** 音频效果链总开关（控制页「音频效果」快捷格亮起状态）。 */
+    toneViewModel: ToneViewModel = hiltViewModel(),
 ) {
-    // 播放快照里的 positionMs 每 50ms 变一次（交叉淡化时 16ms）。整页直接读取整个快照会让
-    // PlayerScreen（含歌词层、面板、控件）每秒重组 20–60 次，帧预算被整棵子树吃掉。
-    // 这里把快照只读成「结构字段」：进度清零后的副本在结构不变时与原值相等，derivedStateOf
-    // 不会通知重组；进度另外以 State 交给进度条/歌词层，只在各自作用域读取。
     val snapshotState = viewModel.snapshot.collectAsStateWithLifecycle()
     val snapshot by remember {
         derivedStateOf {
@@ -153,12 +167,9 @@ fun PlayerScreen(
             }
         }
     }
-    // 进度条 / 胶囊需要连续位置：只创建 State 对象，不在播放页组合阶段读值。
     val playerPositionState = remember {
         derivedStateOf { snapshotState.value.positionMs }
     }
-    // 歌词层的快照兜底位置：有统一音频时钟时播放中位置由它驱动，不需要 20Hz 重组歌词层；
-    // 只在暂停（含暂停中拖动进度）时跟随快照位置，避免播放中每次快照都触发歌词层重组。
     val lyricFallbackPosition by remember {
         derivedStateOf {
             val live = snapshotState.value
@@ -175,10 +186,7 @@ fun PlayerScreen(
     val temperaDrumHits by viewModel.temperaDrumHits.collectAsStateWithLifecycle()
     val scanning by viewModel.scanning.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
-    // 智能动感：实时频谱。默认开；关闭后连采样都不做（音频线程零额外开销）。
-    // 不在这里 collect：50 fps 的帧会把整页一起重组，交给 LiveBeatVisualizer 自己订阅。
     val beatVisualizerOn = settings["beat_visualizer"] != "false"
-    // 只在播放页可见时采样：离开页面立刻停，后台不再跑 FFT。
     DisposableEffect(beatVisualizerOn) {
         viewModel.setBeatVisualizerActive(beatVisualizerOn)
         onDispose { viewModel.setBeatVisualizerActive(false) }
@@ -190,10 +198,14 @@ fun PlayerScreen(
     val customTheme by themeViewModel.customTheme.collectAsStateWithLifecycle()
     val hudActive by hudViewModel.active.collectAsStateWithLifecycle()
     val hudRemaining by hudViewModel.remaining.collectAsStateWithLifecycle()
-    // 调音台是 Sheet（契约 06 §4），不是页签；速记簿同理（附决策 3）。
+
     var consoleOpen by rememberSaveable { mutableStateOf(false) }
+    var themeEditorOpen by rememberSaveable { mutableStateOf(false) }
+    // 歌词与外观设置弹层当前落点（null = 关闭；由两个步进选择层的「更多设置」打开）。
+    var lyricSettingsTab by rememberSaveable { mutableStateOf<String?>(null) }
     var scratchpadOpen by rememberSaveable { mutableStateOf(false) }
-    // 命令面板打开调音台：请求为真时开一次，然后立刻消费。
+    val toneState by toneViewModel.state.collectAsStateWithLifecycle()
+    val audioEffectsOn = !toneState.passthrough
     LaunchedEffect(openConsole) {
         if (openConsole) {
             consoleOpen = true
@@ -205,7 +217,6 @@ fun PlayerScreen(
     var tabName by rememberSaveable { mutableStateOf(PanelTab.COVER.name) }
     var formName by rememberSaveable { mutableStateOf(CapsuleForm.REST.name) }
     var bottomOffset by rememberSaveable { mutableStateOf(0f) }
-    // 控制槽定制（契约 20 号 §4.1）：长按槽位打开原地更换浮层。
     var pickerSide by remember { mutableStateOf<PlayerControlSlotSide?>(null) }
     val primaryAction = PlayerControlSlotAction.resolve(
         settings[PlayerControlSlotAction.KEY_PRIMARY],
@@ -219,11 +230,9 @@ fun PlayerScreen(
     val hidePanelButton = settings["hide_player_right_panel_button"] == "true"
     val alwaysShowSwitch = settings["always_show_track_switch_buttons"] == "true"
     val showPanelClose = settings["show_open_panel_close_button"] != "false"
-    // 便签把手（设置 `scratchpad_show_handle` / `_style` / `_position`）：贴在播放页左缘，点开便签页签。
     val showScratchpadHandle = settings["scratchpad_show_handle"] != "false"
     val scratchpadStyle = settings["scratchpad_handle_style"] ?: "strip"
     val scratchpadPosition = (settings["scratchpad_handle_position"]?.toFloatOrNull() ?: 0.5f).coerceIn(0f, 1f)
-    // `auto_hide_player_chrome`：播放中 3s 后收起顶部 Chrome，点空白再唤出。
     val autoHideChrome = settings["auto_hide_player_chrome"] == "true"
     val alwaysShowBack = settings["always_show_player_back_button"] == "true"
     var chromeVisible by remember { mutableStateOf(true) }
@@ -237,7 +246,6 @@ fun PlayerScreen(
         }
     }
 
-    // 换槽位：选到另一个槽位正在用的动作时，两个槽位互换（与 sonnet 一致）。
     fun assignSlot(side: PlayerControlSlotSide, action: PlayerControlSlotAction) {
         val current = if (side == PlayerControlSlotSide.PRIMARY) primaryAction else secondaryAction
         if (action == current) return
@@ -254,7 +262,6 @@ fun PlayerScreen(
         }
     }
 
-    /** 动作 → 胶囊槽位的按钮描述（可用性按当前播放状态判定）。 */
     fun slotUi(action: PlayerControlSlotAction): ControlSlotUi {
         fun openTab(tab: PanelTab) {
             tabName = tab.name
@@ -272,8 +279,6 @@ fun PlayerScreen(
             PlayerControlSlotAction.VOLUME -> Triple(true, false, { openTab(PanelTab.CONTROLS) })
             PlayerControlSlotAction.QUEUE -> Triple(true, false, { openTab(PanelTab.QUEUE) })
             PlayerControlSlotAction.SONG_WALL -> Triple(true, false, onOpenWall)
-            // 喜爱：本地曲目写本地收藏，能写收藏的平台（飞牛）写回 NAS；
-            // 其余在线平台没有写接口，这里压暗——点了亮一下、重启就灭才是更糟的体验。
             PlayerControlSlotAction.LIKE -> Triple(
                 viewModel.canLike(snapshot.currentTrack),
                 snapshot.currentTrack?.id?.let { favoriteIds.contains(it) } == true,
@@ -282,11 +287,8 @@ fun PlayerScreen(
                     if (id != null) viewModel.toggleFavorite(id)
                 },
             )
-            // 睡眠定时：打开「控制」页签的睡眠行（15 / 30 / 60 分与关闭），不在胶囊里直接起表。
             PlayerControlSlotAction.SLEEP_TIMER -> Triple(true, false, { openTab(PanelTab.CONTROLS) })
-            // 定位当前曲：打开「播放列表」页签，队列里会高亮当前曲。
             PlayerControlSlotAction.LOCATE -> Triple(true, false, { openTab(PanelTab.QUEUE) })
-            // 歌词时间轴：歌词层按范围后置，仍无底层能力——保持压暗，等歌词层落地再接。
             PlayerControlSlotAction.LYRICS_TIMELINE -> Triple(false, false, {})
         }
         val liked = action == PlayerControlSlotAction.LIKE &&
@@ -301,17 +303,11 @@ fun PlayerScreen(
     }
 
     val track = snapshot.currentTrack
-    // 莫奈歌词轨：复用既有本地/在线歌词数据源，加载带逐字时间轴的 ParsedLyrics。
     val monetLyricsViewModel: MonetLyricsViewModel = hiltViewModel()
     val monetLyricsState by monetLyricsViewModel.state.collectAsStateWithLifecycle()
-    // 歌词与 seed 必须取自同一首：切歌解析期间保留上一首的 Ready，避免 stage 拿到
-    // 旧歌词 + 新 songKey 重编译，或直接拿到 null 让整段画面消失。
     val monetLyricsReady = monetLyricsState as? MonetLyricsViewModel.State.Ready
     LaunchedEffect(track?.id) { monetLyricsViewModel.load(track) }
-    // 实时频谱只拿 State 对象、不在组合阶段读值：背景 / 封面卡 / 歌词各自在绘制或图层阶段读，
-    // 这样 50fps 的频谱不会把整个播放页重组一遍。
     val realtimeFrames = viewModel.realtimeFrame.collectAsState()
-    // 条件页签（契约 06 §2.1）：本地曲目给「文件夹」，Navidrome 已登录给「在线」。
     val isLocalTrack = track != null && !track.uri.startsWith("http")
     val tabs = remember(accountState.navidrome.signedIn, isLocalTrack) {
         PanelTab.visible(
@@ -319,11 +315,8 @@ fun PlayerScreen(
             localTrack = isLocalTrack,
         )
     }
-    // 页签可能因为条件变化消失（例如登出后 navi 不在列表里）：回落到第一页而不是留空。
     val selectedTab = tabs.firstOrNull { it.name == tabName } ?: tabs.first()
 
-    // 面板作用域：命令面板据此给出「打开 / 收起面板、切到某一页、开调音台、开速记簿」。
-    // 页签命令只按当前可见的 [tabs] 发布——登出后不会留下「切到在线页」这种死条目。
     val panelScope = LocalPanelSurface.current
     val panelToken = remember { Any() }
     DisposableEffect(panelScope, panelToken) {
@@ -360,41 +353,56 @@ fun PlayerScreen(
 
     val form = runCatching { CapsuleForm.valueOf(formName) }.getOrDefault(CapsuleForm.REST)
 
+    // ---- 屏幕几何（横竖屏 / 紧凑档 / 分栏）----
     val configuration = LocalConfiguration.current
     val widthDp = configuration.screenWidthDp.toFloat()
     val heightDp = configuration.screenHeightDp.toFloat()
-    val docked = PanelGeometry.isDock(widthDp)
-    val isLandscape = widthDp > heightDp
-    val layout = remember(widthDp, heightDp, docked) {
-        PanelGeometry.resolve(widthDp, heightDp, hasHandle = true, docked = docked)
-    }
-    val maxPanelHeight = PanelGeometry.maxHeight(heightDp, layout).dp
 
-    // 生效主题：与 FoliaThemeRoot 同一数据源——主题乐园保存的自定义/歌曲主题按明暗选
-    // light/dark 派生，没有才回落内置主题。词色、图标、字体、动效强度、主题名都从这里取，
-    // 保证「换主题 = 全换」，而不是只换 FoliaColors 那几个基础色。
+    // 底部档位带迟滞（944 进 / 976 出），避免 960 附近来回跳。
+    var lastBottomTier by remember { mutableStateOf<PanelGeometry.BottomLayout?>(null) }
+    val bottomTier = PanelGeometry.resolveBottomLayout(widthDp, lastBottomTier)
+    SideEffect { lastBottomTier = bottomTier }
+    val compactTier = bottomTier == PanelGeometry.BottomLayout.COMPACT
+    val baseBottomDp = PanelGeometry.capsuleBaseBottom(bottomTier)
+
+    // 面板永远是覆盖式弹层（对齐 major `PanelShell`）：视觉层 / 歌词 / 胶囊都按整窗宽适配，
+    // 只有面板自身的宽度与落点随窗口档位变化。
+    val layout = remember(widthDp, heightDp, compactTier, selectedTab) {
+        PanelGeometry.resolve(
+            windowWidth = widthDp,
+            windowHeight = heightDp,
+            hasHandle = true,
+            docked = compactTier,
+            narrowTab = selectedTab.narrow,
+        )
+    }
+    val maxPanelHeight: Dp = PanelMetrics.maxHeight(heightDp, layout, baseBottomDp)
+
+    // 生效主题
     val baseTheme = resolveTheme(themeMode)
     val activeTheme = overrideDualTheme?.forMode(isDark = baseTheme.isDark, id = activeSource.name.lowercase())
         ?: baseTheme
     val isDaylight = !activeTheme.isDark
-    // 主题来源直接读仓库的真实生效态；缺少对应主题时由 UI 的 optionEnabled 置灰，不画假控件。
     val themeSource = activeSource
     val transparentBackground = settings["transparent_player_background"] == "true"
-    // 莫奈视觉参数：歌词页签写、这里读，键与解析规则集中在 MonetVisuals.fromSettings。
     val monetVisuals = remember(settings) { MonetVisuals.fromSettings(settings) }
-    // 智能动感：全局模式 + 逐效果设置（旧版全局开关在新键缺席时自动折叠）。
     val smartBeat = remember(settings) { SmartBeatSettings.fromSettings(settings) }
-    // 歌词样式：莫奈 / 流光 / 静止 / 倾诉。样式自己的调参在 LyricStyleSettings。
     val lyricStyle = remember(settings) { LyricVisualStyle.fromKey(settings[LyricStyleKeys.STYLE]) }
+    // 动画强度偏好（sonnet 把 theme_animation_intensity 存为全局偏好，覆盖任意主题自带的档位）。
+    val animationIntensity = remember(settings["theme_animation_intensity"], activeTheme.animationIntensity) {
+        when (settings["theme_animation_intensity"]) {
+            "calm" -> AnimationIntensity.CALM
+            "normal" -> AnimationIntensity.NORMAL
+            "chaotic" -> AnimationIntensity.CHAOTIC
+            else -> activeTheme.animationIntensity
+        }
+    }
 
-    // 雾笺与花火的版面要几十到几百毫秒：下一首的歌词先解析好，程序 / 版面再提前烤好，
-    // 混合过渡切过去时就不用先空一屏等排版。绘光的程序编译便宜，但歌词同样要提前到。
     val nextTrack = remember(queue, track) {
         val i = if (track == null) -1 else queue.indexOfFirst { it.id == track.id }
         if (i >= 0 && i + 1 < queue.size) queue[i + 1] else null
     }
     val prefetchedLyrics by monetLyricsViewModel.prefetched.collectAsStateWithLifecycle()
-    // 所有样式都预取下一首：解析成本远低于切歌时现取，且不会占主线程。
     LaunchedEffect(nextTrack?.id) {
         nextTrack?.let { monetLyricsViewModel.prefetch(it) }
     }
@@ -409,20 +417,16 @@ fun PlayerScreen(
     }
     val lyricStyleSettings = remember(settings) { LyricStyleSettings.fromSettings(settings) }
 
-    // 控制页静音：静音前记住原音量，取消静音时还原（sonnet `toggleMute` 同语义）。
     var preMuteVolume by rememberSaveable { mutableStateOf(0.6f) }
     val muted = volume <= 0.001f
-
     val reducedMotion = settings["reduce_motion_ui_micro_motion"].asBool() ||
         settings["reduce_motion_follow_system"].asBool()
 
-    // 胶囊纵向偏移：读到持久化值后恢复一次（之后由用户拖拽驱动）。
     LaunchedEffect(settings["player_bottom_bar_offset"]) {
         val saved = settings["player_bottom_bar_offset"]?.toFloatOrNull()
         if (saved != null && bottomOffset == 0f) bottomOffset = saved
     }
 
-    // 「播放页背景透明」要连窗口底色一起让开：只把 Surface 设透明，下面仍是 windowBackground 的深色。
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val windowBackground = FoliaTheme.colors.background
@@ -434,32 +438,37 @@ fun PlayerScreen(
             window?.setBackgroundDrawable(ColorDrawable(windowBackground.toArgb()))
         }
         onDispose {
-            // 离开播放页必须还原，否则首页 / 设置页会透出桌面。
             window?.setBackgroundDrawable(ColorDrawable(windowBackground.toArgb()))
         }
     }
 
-    // 透明背景：Surface 让开 + 窗口底色让开（下方 DisposableEffect），透出桌面/壁纸。
     val surfaceColor = if (transparentBackground) Color.Transparent else FoliaTheme.colors.background
+    val capsuleExpandedHeight = CapsuleGeometry.expandedHeight(
+        CapsuleGeometry.HEADER_ROW,
+        CapsuleGeometry.PROGRESS_ROW,
+    )
+    val capsuleHeightDp = CapsuleGeometry.contentHeight(form, capsuleExpandedHeight)
+    // 胶囊外层上限 544（含左右内边距：紧凑 12 / 桌面 16），在整窗底部居中。
+    val capsuleSidePad = CapsuleGeometry.capsuleSidePad(compactTier)
+    val capsuleMaxWidthDp = minOf(CapsuleGeometry.CAPSULE_OUTER_MAX, widthDp)
+    // 面板圆钮此刻是否挂在胶囊右端（紧凑档，且圆钮要显示）：胶囊要为它留 40dp 槽位。
+    val handleDocked = compactTier
+    val showPanelHandle = !hidePanelButton && (!panelOpen || showPanelClose)
+    val reserveCompanion = handleDocked && showPanelHandle
+
     Surface(modifier = Modifier.fillMaxSize(), color = surfaceColor) {
-        // HUD 投影：整屏左右镜像（画面经挡风玻璃反射回来才是正的，sonnet 同语义）。
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { scaleX = if (hudActive) -1f else 1f },
         ) {
-            // z-0 视觉层（契约 17 号 §0）：莫奈背景 + 律动条，都在 Chrome 与面板之下。
+            // ---- z-0 视觉层：背景与歌词始终铺满整屏（面板只是盖在上面的浮层）----
             val monetCover = rememberMonetCover(track, viewModel::loadCover)
             Box(modifier = Modifier.fillMaxSize()) {
-                // 莫奈背景：透明背景开关打开时让开窗口，交给桌面壁纸。
-                // 「静止」与「调谐」在上游不挂背景渲染器（`background: false`），这里同样不画。
                 if (!transparentBackground && lyricStyle != LyricVisualStyle.STILL &&
                     lyricStyle != LyricVisualStyle.TUNE
                 ) {
-                    // 自定义背景图（设置里挑的相册图）；未设置时为 null，回落到封面。
                     val customBackground = rememberCustomBackground(monetVisuals.customBackgroundUri)
-                    // 商籁在上游叠在共享背景上（默认为整幅封面取色背景），不是莫奈默认的
-                    // 「左半图右渐变」。这里只给商籁切换背景布局，其余样式保持用户设置。
                     val stageVisuals = if (lyricStyle == LyricVisualStyle.SONNET ||
                         lyricStyle == LyricVisualStyle.TEMPERA
                     ) {
@@ -475,93 +484,202 @@ fun PlayerScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                // 歌词层：按设置分发到莫奈 / 流光 / 静止 / 倾诉，叠加在背景之上、控件之下。
-                LyricStage(
-                    lyrics = monetLyricsReady?.lyrics,
-                    positionMs = lyricFallbackPosition,
-                    playing = snapshot.status == PlaybackStatus.PLAYING,
-                    audioClock = viewModel.lyricClock,
-                    style = lyricStyle,
-                    visuals = monetVisuals,
-                    styleSettings = lyricStyleSettings,
-                    intensity = activeTheme.animationIntensity,
-                    title = track?.title.orEmpty(),
-                    artist = track?.artist.orEmpty(),
-                    album = track?.album.orEmpty(),
-                    colors = FoliaTheme.colors,
-                    wordColors = activeTheme.wordColors,
-                    onSeek = { viewModel.seekTo(it) },
-                    songKey = monetLyricsReady?.trackId ?: track?.id.orEmpty(),
-                    nextSong = nextSong,
-                    beatsMs = hanabiBeats.beatsMs,
-                    downbeatsMs = hanabiBeats.downbeatsMs,
-                    durationMs = track?.durationMs ?: 0L,
-                    realtime = realtimeFrames,
-                    coverUrl = track?.coverUrl,
-                    albumId = track?.albumId ?: -1L,
-                    loadCover = viewModel::loadCover,
-                    drumHits = temperaDrumHits,
-                    fontWeight = activeTheme.fontWeight,
-                    lyricsIcons = activeTheme.lyricsIcons,
-                    transparentBackground = transparentBackground,
-                    themeName = activeTheme.name,
-                    themeDescription = activeTheme.description,
-                    fontStyle = activeTheme.fontStyle,
-                    coverImage = monetCover,
-                    onPortraitOffsetChange = { value ->
-                        settingsViewModel.set(
-                            dev.folia.domain.model.MonetKeys.PORTRAIT_OFFSET_X,
-                            value.roundToInt().toString(),
-                        )
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    smartBeat = smartBeat,
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LyricStage(
+                        lyrics = monetLyricsReady?.lyrics,
+                        positionMs = lyricFallbackPosition,
+                        playing = snapshot.status == PlaybackStatus.PLAYING,
+                        audioClock = viewModel.lyricClock,
+                        style = lyricStyle,
+                        visuals = monetVisuals,
+                        styleSettings = lyricStyleSettings,
+                        intensity = animationIntensity,
+                        title = track?.title.orEmpty(),
+                        artist = track?.artist.orEmpty(),
+                        album = track?.album.orEmpty(),
+                        colors = FoliaTheme.colors,
+                        wordColors = activeTheme.wordColors,
+                        onSeek = { viewModel.seekTo(it) },
+                        songKey = monetLyricsReady?.trackId ?: track?.id.orEmpty(),
+                        nextSong = nextSong,
+                        beatsMs = hanabiBeats.beatsMs,
+                        downbeatsMs = hanabiBeats.downbeatsMs,
+                        durationMs = track?.durationMs ?: 0L,
+                        realtime = realtimeFrames,
+                        coverUrl = track?.coverUrl,
+                        albumId = track?.albumId ?: -1L,
+                        loadCover = viewModel::loadCover,
+                        drumHits = temperaDrumHits,
+                        fontWeight = activeTheme.fontWeight,
+                        lyricsIcons = activeTheme.lyricsIcons,
+                        transparentBackground = transparentBackground,
+                        themeName = activeTheme.name,
+                        themeDescription = activeTheme.description,
+                        fontStyle = activeTheme.fontStyle,
+                        coverImage = monetCover,
+                        onPortraitOffsetChange = { value ->
+                            settingsViewModel.set(
+                                dev.folia.domain.model.MonetKeys.PORTRAIT_OFFSET_X,
+                                value.roundToInt().toString(),
+                            )
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        smartBeat = smartBeat,
+                    )
+                }
             }
 
-            // 点空白关闭面板（在 Chrome 之下、面板之上）
+            // 点面板外的空白关闭面板（覆盖态：横竖屏一致）
             if (panelOpen) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .foliaTap {
-                            panelOpen = false
-                        },
+                        .foliaTap { panelOpen = false },
                 )
             }
-
-            // 自动隐藏时，点画面空白处唤出 / 收起 Chrome（胶囊与面板各自消费自己的点击）。
             if (autoHideChrome && !panelOpen) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .pointerInput(autoHideChrome) {
-                            detectTapGestures {
-                                chromeVisible = !chromeVisible
-                            }
+                            detectTapGestures { chromeVisible = !chromeVisible }
                         },
                 )
             }
-            if (chromeVisible || !autoHideChrome) {
-                PlayerChrome(onBack = onBack, onOpenCommands = onOpenCommands)
-            } else if (alwaysShowBack) {
-                // 控件已自动隐藏，但用户要求返回键常驻：只留左上角一枚。
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .safePadding(top = true)
-                        .padding(top = 6.dp)
-                        .padding(horizontal = FoliaSpacing.sm, vertical = FoliaSpacing.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FoliaIconButton(
-                        icon = FoliaIcons.ArrowBack,
-                        contentDescription = "返回",
-                        onClick = onBack,
-                    )
+
+            // ---- 顶部 Chrome（仅返回键；与 major 一致，命令在面板手柄 / 胶囊快捷行）----
+            if (chromeVisible || !autoHideChrome || alwaysShowBack) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    PlayerChrome(onBack = onBack)
                 }
             }
 
+            // ---- 右侧面板（覆盖式弹层：贴右下，长在胶囊 / 手柄上方，不挤压歌词与胶囊）----
+            // ---- 右侧面板（竖屏贴右下；横屏固定右侧分栏）----
+            val panelHeader: @Composable (Boolean, Dp, Dp) -> Unit = { isBig, coverRoom, surfaceWidth ->
+                PanelSongHeader(
+                    track = track,
+                    isBig = isBig,
+                    coverRoom = coverRoom,
+                    surfaceWidth = surfaceWidth,
+                    loadCover = viewModel::loadCover,
+                    liked = track?.id?.let { favoriteIds.contains(it) } == true,
+                    onToggleLike = { track?.id?.let(viewModel::toggleFavorite) },
+                    onShowCover = { tabName = PanelTab.COVER.name },
+                    onNavigateHome = onBack,
+                    onLocate = {
+                        tabName = PanelTab.QUEUE.name
+                        panelOpen = true
+                    },
+                    onOpenSettings = onOpenSettings,
+                )
+            }
+            val panelContent: @Composable ColumnScope.(PanelTab) -> Unit = { tab ->
+                when (tab) {
+                    PanelTab.COVER -> Unit // 封面页签由 SongHeader 大形态承载整页。
+                    PanelTab.CONTROLS -> PanelControlsTab(
+                        volume = volume,
+                        onVolume = viewModel::setVolume,
+                        muted = muted,
+                        onToggleMute = {
+                            if (muted) {
+                                viewModel.setVolume(preMuteVolume.coerceAtLeast(0.05f))
+                            } else {
+                                preMuteVolume = volume
+                                viewModel.setVolume(0f)
+                            }
+                        },
+                        repeatMode = snapshot.repeatMode,
+                        onRepeatMode = viewModel::setRepeatMode,
+                        onOpenConsole = { consoleOpen = true },
+                        sleepDeadline = sleepDeadline,
+                        onStartSleep = viewModel::startSleepTimer,
+                        onCancelSleep = viewModel::cancelSleepTimer,
+                        themeSource = themeSource,
+                        hasCustomTheme = customTheme != null,
+                        onSelectThemeSource = { source -> themeViewModel.selectSource(source) },
+                        onOpenThemeEditor = { themeEditorOpen = true },
+                        themeName = activeTheme.name,
+                        isDaylight = isDaylight,
+                        onSelectDaylight = { daylight ->
+                            themeViewModel.setMode(if (daylight) ThemeMode.LIGHT else ThemeMode.DARK)
+                        },
+                        hudActive = hudActive,
+                        hudRemaining = hudRemaining,
+                        onToggleHud = hudViewModel::toggle,
+                        transparentBackground = transparentBackground,
+                        onToggleTransparentBackground = { on ->
+                            settingsViewModel.set("transparent_player_background", on.toString())
+                        },
+                        lyricStyle = lyricStyle,
+                        onSelectLyricStyle = { style ->
+                            settingsViewModel.set(LyricStyleKeys.STYLE, style.key)
+                        },
+                        lyricStyleSettings = lyricStyleSettings,
+                        monetVisuals = monetVisuals,
+                        onSetting = settingsViewModel::set,
+                        animationIntensity = animationIntensity,
+                        onCycleAnimationIntensity = {
+                            val next = when (animationIntensity) {
+                                AnimationIntensity.CALM -> AnimationIntensity.NORMAL
+                                AnimationIntensity.NORMAL -> AnimationIntensity.CHAOTIC
+                                AnimationIntensity.CHAOTIC -> AnimationIntensity.CALM
+                            }
+                            settingsViewModel.set("theme_animation_intensity", next.name.lowercase())
+                        },
+                        onSelectBackgroundLayout = { layout ->
+                            settingsViewModel.set(
+                                MonetKeys.BACKGROUND_LAYOUT,
+                                if (layout == MonetBackgroundLayout.FULL_OVERLAY) "full" else "half",
+                            )
+                        },
+                        onOpenLyricStyleSettings = { lyricSettingsTab = LyricSettingsTab.STYLE.name },
+                        onOpenBackgroundSettings = { lyricSettingsTab = LyricSettingsTab.BACKGROUND.name },
+                        automixEnabled = settings["automix_enabled"] == "true",
+                        onToggleAutomix = { on ->
+                            settingsViewModel.set("automix_enabled", on.toString())
+                        },
+                        audioEffectsOn = audioEffectsOn,
+                    )
+
+                    PanelTab.QUEUE -> PanelQueueTab(
+                        queue = queue,
+                        currentIndex = snapshot.queueIndex,
+                        noteIds = scratchpadNotes.keys,
+                        loadCover = viewModel::loadCover,
+                        onPlayAt = { index -> viewModel.playQueue(queue, index) },
+                        onMoveToNext = viewModel::moveToNext,
+                        onMoveToEnd = viewModel::moveToEnd,
+                        onRemoveAt = viewModel::removeAt,
+                        onShuffle = viewModel::shuffle,
+                        onClear = viewModel::clearQueue,
+                        onOpenWall = onOpenWall,
+                        onOpenScratchpad = { scratchpadOpen = true },
+                    )
+
+                    PanelTab.ACCOUNT -> PanelAccountTab(snapshot = snapshot)
+
+                    PanelTab.LOCAL -> PanelLocalTab(
+                        track = track,
+                        trackCount = tracks.size,
+                        scanning = scanning,
+                        onRefresh = viewModel::refreshLibrary,
+                    )
+
+                    PanelTab.NAVI -> PanelNaviTab(onSearchOnline = onOpenSearch)
+                }
+            }
+
+            val panelBottom = if (compactTier) {
+                baseBottomDp + capsuleHeightDp + PanelGeometry.DOCK_SURFACE_ABOVE_CAPSULE
+            } else {
+                baseBottomDp + if (layout.short) PanelGeometry.SHORT_HAND_ROOM else PanelGeometry.HAND_ROOM
+            }
+            val panelEnd = if (compactTier) {
+                CapsuleGeometry.dockCapsuleRight(widthDp)
+            } else {
+                CapsuleGeometry.dockEdgePad(widthDp)
+            }
             UnifiedPanel(
                 visible = panelOpen,
                 layout = layout,
@@ -572,130 +690,119 @@ fun PlayerScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .safePadding(right = true, bottom = true)
-                    .padding(
-                        end = FoliaSpacing.lg,
-                        bottom = PanelMetrics.bottomInset(layout) + FoliaSpacing.sm,
-                    ),
-                header = {
-                    PanelSongHeader(
-                        track = track,
-                        loadCover = viewModel::loadCover,
-                        onOpenConsole = { consoleOpen = true },
-                        showClose = showPanelClose,
-                        onClose = { panelOpen = false },
-                        liked = track?.id?.let { favoriteIds.contains(it) } == true,
-                        onToggleLike = { track?.id?.let(viewModel::toggleFavorite) },
-                    )
-                },
-                content = { tab ->
-                    when (tab) {
-                        PanelTab.COVER -> PanelCoverTab(
-                            track = track,
-                            loadCover = viewModel::loadCover,
-                        )
-
-                        PanelTab.CONTROLS -> PanelControlsTab(
-                            volume = volume,
-                            onVolume = viewModel::setVolume,
-                            muted = muted,
-                            onToggleMute = {
-                                if (volume <= 0.001f) {
-                                    viewModel.setVolume(preMuteVolume.coerceAtLeast(0.05f))
-                                } else {
-                                    preMuteVolume = volume
-                                    viewModel.setVolume(0f)
-                                }
-                            },
-                            repeatMode = snapshot.repeatMode,
-                            onRepeatMode = viewModel::setRepeatMode,
-                            onShuffle = viewModel::shuffle,
-                            onOpenAppearance = onOpenSettings,
-                            onOpenConsole = { consoleOpen = true },
-                            sleepDeadline = sleepDeadline,
-                            onStartSleep = viewModel::startSleepTimer,
-                            onCancelSleep = viewModel::cancelSleepTimer,
-                            themeSource = themeSource,
-                            hasCustomTheme = customTheme != null,
-                            onSelectThemeSource = { source -> themeViewModel.selectSource(source) },
-                            onOpenThemeEditor = onOpenSettings,
-                            themeName = activeTheme.name,
-                            isDaylight = isDaylight,
-                            onSelectDaylight = { daylight ->
-                                themeViewModel.setMode(if (daylight) ThemeMode.LIGHT else ThemeMode.DARK)
-                            },
-                            hudActive = hudActive,
-                            hudRemaining = hudRemaining,
-                            onToggleHud = hudViewModel::toggle,
-                            transparentBackground = transparentBackground,
-                            onToggleTransparentBackground = { on ->
-                                settingsViewModel.set("transparent_player_background", on.toString())
-                            },
-                        )
-
-                        PanelTab.QUEUE -> PanelQueueTab(
-                            queue = queue,
-                            currentIndex = snapshot.queueIndex,
-                            noteIds = scratchpadNotes.keys,
-                            loadCover = viewModel::loadCover,
-                            onPlayAt = { index -> viewModel.playQueue(queue, index) },
-                            onMoveToNext = viewModel::moveToNext,
-                            onMoveToEnd = viewModel::moveToEnd,
-                            onRemoveAt = viewModel::removeAt,
-                            onShuffle = viewModel::shuffle,
-                            onClear = viewModel::clearQueue,
-                            onOpenWall = onOpenWall,
-                            onOpenScratchpad = { scratchpadOpen = true },
-                        )
-
-                        PanelTab.ACCOUNT -> PanelAccountTab(snapshot = snapshot)
-
-                        PanelTab.LOCAL -> PanelLocalTab(
-                            track = track,
-                            trackCount = tracks.size,
-                            scanning = scanning,
-                            onRefresh = viewModel::refreshLibrary,
-                        )
-
-                        PanelTab.NAVI -> PanelNaviTab(onSearchOnline = onOpenSearch)
-
-                        // 歌词页签承载莫奈视觉参数。
-                        PanelTab.ONLINE_LYRICS -> PanelLyricsTab(
-                            visuals = monetVisuals,
-                            style = lyricStyle,
-                            styleSettings = lyricStyleSettings,
-                            onSetting = { key, value -> settingsViewModel.set(key, value) },
-                            smartBeat = smartBeat,
-                        )
-
-                    }
-                },
+                    .padding(end = panelEnd.dp, bottom = panelBottom.dp),
+                header = panelHeader,
+                content = panelContent,
             )
 
-            // 面板外圆形开关（契约 06 §5 / 附决策 4）：贴右缘、在胶囊上方。
-            // 点一下开关面板，长按进命令面板——两个动作都不用先打开面板。
-            if (!hidePanelButton) {
-                PlayerPanelToggle(
-                    open = panelOpen,
-                    onToggle = { panelOpen = !panelOpen },
-                    onLongPress = onOpenCommands,
+            // ---- 底部整窗：胶囊居中 + 面板外圆钮（紧凑档挂胶囊右端）----
+            Box(modifier = Modifier.fillMaxSize()) {
+                PlayerCapsule(
+                    form = form,
+                    track = track,
+                    snapshot = snapshot,
+                    positionState = playerPositionState,
+                    loadCover = viewModel::loadCover,
+                    onTapForm = {
+                        formName = if (form == CapsuleForm.REST) {
+                            CapsuleForm.EXPANDED.name
+                        } else {
+                            CapsuleForm.REST.name
+                        }
+                    },
+                    onPlayPause = viewModel::togglePlayback,
+                    onNext = viewModel::next,
+                    onPrevious = viewModel::previous,
+                    onSeek = viewModel::seekTo,
+                    onCycleRepeat = viewModel::cycleRepeatMode,
+                    onShuffle = viewModel::shuffle,
+                    onOpenPanel = { panelOpen = true },
+                    onOpenCommands = onOpenCommands,
+                    reducedMotion = reducedMotion,
+                    initialOffsetDp = bottomOffset,
+                    onOffsetSettled = { value ->
+                        bottomOffset = value
+                        settingsViewModel.set("player_bottom_bar_offset", value.toString())
+                    },
+                    primarySlot = slotUi(primaryAction),
+                    secondarySlot = slotUi(secondaryAction),
+                    onSlotLongPress = { pickerSide = it },
+                    hideProgress = hideProgress,
+                    hidePanelButton = true,
+                    reserveCompanion = reserveCompanion,
+                    alwaysShowSwitchButtons = alwaysShowSwitch,
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .safePadding(right = true, bottom = true)
+                        .align(Alignment.BottomCenter)
+                        .safePadding(bottom = true)
+                        .widthIn(max = capsuleMaxWidthDp.dp)
+                        .fillMaxWidth()
                         .padding(
-                            end = FoliaSpacing.lg,
-                            // 贴在胶囊上沿：胶囊展开 / 快控时也跟得上（与槽位浮层同一算法）。
-                            bottom = CapsuleGeometry.contentHeight(
-                                form,
-                                CapsuleGeometry.expandedHeight(30f, 22f),
-                            ).dp + 12.dp + bottomOffset.dp,
+                            start = capsuleSidePad.dp,
+                            end = capsuleSidePad.dp,
+                            bottom = baseBottomDp.dp,
                         ),
                 )
+
+                if (showPanelHandle) {
+                    val docked = handleDocked
+                    val handleModifier = when {
+                        docked -> Modifier
+                            .align(Alignment.BottomEnd)
+                            .safePadding(right = true, bottom = true)
+                            .padding(
+                                end = (
+                                    CapsuleGeometry.dockCapsuleRight(widthDp) +
+                                        PanelGeometry.DOCK_HANDLE_INSET -
+                                        (PanelGeometry.HANDLE_SIZE - PanelGeometry.COMPACT_COMPANION_SIZE) / 2f
+                                    ).dp,
+                                bottom = (
+                                    baseBottomDp + CapsuleGeometry.REST_HEIGHT / 2f -
+                                        PanelGeometry.HANDLE_SIZE / 2f
+                                    ).dp,
+                            )
+                        else -> Modifier
+                            .align(Alignment.BottomEnd)
+                            .safePadding(right = true, bottom = true)
+                            .padding(
+                                end = CapsuleGeometry.dockEdgePad(widthDp).dp,
+                                bottom = baseBottomDp.dp,
+                            )
+                    }
+                    PanelHandle(
+                        isOpen = panelOpen,
+                        onToggle = { panelOpen = !panelOpen },
+                        onOpenCommandPalette = onOpenCommands,
+                        docked = docked,
+                        modifier = handleModifier,
+                    )
+                }
             }
 
             if (consoleOpen) {
                 AudioConsoleSheet(
                     snapshot = snapshot,
                     onDismiss = { consoleOpen = false },
+                )
+            }
+
+            if (themeEditorOpen) {
+                ThemeQuickEditorSheet(
+                    viewModel = themeViewModel,
+                    isDaylight = isDaylight,
+                    onDismiss = { themeEditorOpen = false },
+                )
+            }
+
+            lyricSettingsTab?.let { tab ->
+                val initial = LyricSettingsTab.entries.firstOrNull { it.name == tab } ?: LyricSettingsTab.STYLE
+                LyricSettingsSheet(
+                    initialTab = initial,
+                    visuals = monetVisuals,
+                    style = lyricStyle,
+                    styleSettings = lyricStyleSettings,
+                    onSetting = settingsViewModel::set,
+                    onDismiss = { lyricSettingsTab = null },
+                    smartBeat = smartBeat,
                 )
             }
 
@@ -719,75 +826,13 @@ fun PlayerScreen(
                 )
             }
 
-            PlayerCapsule(
-                form = form,
-                track = track,
-                snapshot = snapshot,
-                positionState = playerPositionState,
-                loadCover = viewModel::loadCover,
-                onTapForm = {
-                    formName = if (form == CapsuleForm.REST) {
-                        CapsuleForm.EXPANDED.name
-                    } else {
-                        CapsuleForm.REST.name
-                    }
-                },
-                onPlayPause = viewModel::togglePlayback,
-                onNext = viewModel::next,
-                onPrevious = viewModel::previous,
-                onSeek = viewModel::seekTo,
-                onCycleRepeat = viewModel::cycleRepeatMode,
-                onShuffle = viewModel::shuffle,
-                onOpenPanel = { panelOpen = true },
-                // 快捷行最右：命令面板（sonnet `open-command-palette`）。与右上角那颗是同一个动作，
-                // 但一颗在顶栏、一颗在指尖，不是重复入口——顶栏会随控件自动隐藏。
-                onOpenCommands = onOpenCommands,
-                reducedMotion = reducedMotion,
-                initialOffsetDp = bottomOffset,
-                onOffsetSettled = { value ->
-                    bottomOffset = value
-                    settingsViewModel.set("player_bottom_bar_offset", value.toString())
-                },
-                primarySlot = slotUi(primaryAction),
-                secondarySlot = slotUi(secondaryAction),
-                onSlotLongPress = { pickerSide = it },
-                hideProgress = hideProgress,
-                // 右侧面板开关已经独立成面板外的圆钮（契约 06 §5），胶囊里不再画第二颗。
-                hidePanelButton = true,
-                alwaysShowSwitchButtons = alwaysShowSwitch,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .safePadding(bottom = true)
-                    .widthIn(
-                        max = if (docked) {
-                            CapsuleGeometry.dockCapsuleWidth(widthDp).dp
-                        } else {
-                            560.dp
-                        },
-                    )
-                    .fillMaxWidth()
-                    .padding(
-                        horizontal = if (docked) {
-                            CapsuleGeometry.dockEdgePad(widthDp).dp
-                        } else {
-                            FoliaSpacing.lg
-                        },
-                        vertical = FoliaSpacing.sm,
-                    ),
-            )
-
-            // 槽位更换浮层：停在胶囊上方，高度按当前形态算，再叠上用户拖出来的偏移。
             pickerSide?.let { side ->
-                val capsuleHeight = CapsuleGeometry.contentHeight(
-                    form,
-                    CapsuleGeometry.expandedHeight(30f, 22f),
-                )
                 PlayerControlSlotPicker(
                     side = side,
                     current = if (side == PlayerControlSlotSide.PRIMARY) primaryAction else secondaryAction,
                     other = if (side == PlayerControlSlotSide.PRIMARY) secondaryAction else primaryAction,
                     repeatMode = snapshot.repeatMode,
-                    bottomPadding = capsuleHeight.dp + 20.dp + bottomOffset.dp,
+                    bottomPadding = (capsuleHeightDp + baseBottomDp + FoliaSpacing.sm.value + bottomOffset).dp,
                     onSelect = { action ->
                         assignSlot(side, action)
                         pickerSide = null
@@ -803,15 +848,14 @@ fun PlayerScreen(
     }
 }
 
-/** 顶部 Chrome（返回 / 命令面板），独立于视觉层（契约 17 号 §0 硬规则 3）。调音入口在面板头部。 */
+/** 顶部 Chrome（返回）。与 major 一致不铺标题与命令入口；命令在面板手柄 / 胶囊快捷行。 */
 @Composable
-private fun PlayerChrome(onBack: () -> Unit, onOpenCommands: () -> Unit) {
+private fun PlayerChrome(onBack: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            // 契约 22 号 §3.3：播放页左上返回键 margin-top = top + 6px。
             .safePadding(top = true)
-            .padding(top = 6.dp)
+            .padding(top = FoliaSize.topChromeMargin)
             .padding(horizontal = FoliaSpacing.sm, vertical = FoliaSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -820,155 +864,14 @@ private fun PlayerChrome(onBack: () -> Unit, onOpenCommands: () -> Unit) {
             contentDescription = "返回",
             onClick = onBack,
         )
-        Text(
-            text = "正在播放",
-            color = FoliaTheme.colors.primary,
-            fontSize = FoliaType.headline,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = FoliaSpacing.sm),
-        )
-        FoliaIconButton(
-            icon = FoliaIcons.Bolt,
-            contentDescription = "命令面板",
-            onClick = onOpenCommands,
-        )
     }
 }
-
-/** 面板顶部歌曲行（`FOLDED_PX` 行高 40dp）。 */
-@Composable
-private fun PanelSongHeader(
-    track: Track?,
-    loadCover: suspend (Long, Int) -> Bitmap?,
-    onOpenConsole: () -> Unit,
-    showClose: Boolean,
-    onClose: () -> Unit,
-    /** 当前曲是否已收藏（sonnet `SongActions` 的心形键）。 */
-    liked: Boolean = false,
-    onToggleLike: () -> Unit = {},
-) {
-    val colors = FoliaTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FoliaCover(
-            key = if (!track?.coverUrl.isNullOrBlank()) track?.coverUrl else track?.albumId,
-            load = {
-                val current = track
-                val coverUrl = current?.coverUrl
-                when {
-                    current == null -> null
-                    // 在线歌的 albumId 是合成值，MediaStore 查不到：优先走远端封面。
-                    !coverUrl.isNullOrBlank() -> RemoteCoverLoader.load(coverUrl, 80)
-                    else -> loadCover(current.albumId, 80)
-                }
-            },
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(FoliaRadius.md)),
-            contentDescription = track?.title,
-            placeholder = sampleCoverFor(track?.albumId),
-        )
-        Spacer(Modifier.width(FoliaSpacing.sm))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track?.title ?: "未在播放",
-                color = colors.primary,
-                fontSize = FoliaType.row,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = track?.displaySubtitle ?: "—",
-                color = colors.textSecondary,
-                fontSize = FoliaType.hint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        // 收藏（sonnet `SongActions` 的心形键）：PlayerViewModel 有真实收藏存储，不再是假按钮。
-        FoliaIconButton(
-            icon = if (liked) FoliaIcons.Favorite else FoliaIcons.FavoriteBorder,
-            contentDescription = if (liked) "取消收藏" else "收藏",
-            onClick = onToggleLike,
-            size = 28.dp,
-            iconSize = 16.dp,
-            tint = if (liked) colors.accent else colors.textSecondary,
-        )
-        // 调音的唯一常驻入口放在面板头部：播放页右上角那枚已按需求撤掉，
-        // 但调音不是"面板里的一个页签"，它是整页，所以入口要独立于页签存在。
-        FoliaIconButton(
-            icon = FoliaIcons.Tune,
-            contentDescription = "调音",
-            onClick = onOpenConsole,
-            size = 28.dp,
-            iconSize = 16.dp,
-            tint = colors.textSecondary,
-        )
-        if (showClose) {
-            FoliaIconButton(
-                icon = FoliaIcons.Close,
-                contentDescription = "关闭面板",
-                onClick = onClose,
-                size = 28.dp,
-                iconSize = 16.dp,
-                tint = colors.textSecondary,
-            )
-        }
-    }
-}
-
-private fun String?.asBool(): Boolean = this == "true"
-
-/**
- * 面板外圆形开关（契约 06 §5 / 附决策 4）。
- *
- * sonnet 的 `PanelHandle` 是贴在右缘、与控制条同基线的圆钮：点击开合面板，
- * 另一个入口进命令面板。kt 原来只有面板内底部的一条横把手，收起后没有任何东西
- * 指向"面板还在那里"，所以收到面板外。
- */
-@Composable
-private fun PlayerPanelToggle(
-    open: Boolean,
-    onToggle: () -> Unit,
-    onLongPress: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = FoliaTheme.colors
-    Box(
-        modifier = modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(if (open) colors.accent else colors.window.copy(alpha = 0.86f))
-            .border(1.dp, if (open) colors.accent else colors.line2, CircleShape)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { onToggle() },
-                    onLongPress = { onLongPress() },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = FoliaIcons.Tune,
-            contentDescription = if (open) "收起面板" else "打开面板（长按命令）",
-            tint = if (open) colors.onAccent else colors.textSecondary,
-            modifier = Modifier.size(18.dp),
-        )
-    }
-}
-
 
 /**
  * 便签把手：贴在播放页左缘的一小截「纸边」。
  *
  * 三档样式（设置 `scratchpad_handle_style`）：strip 短条 / line 竖线 / dot 圆点 / shapes 菱形。
- * 纵向位置由 `scratchpad_handle_position`（0..1）映射到画面中部 ±120dp——贴边的把手不该跑到
- * 系统栏或胶囊底下去。
+ * 纵向位置由 `scratchpad_handle_position`（0..1）映射到画面中部 ±120dp。
  */
 @Composable
 private fun ScratchpadHandle(
@@ -978,36 +881,36 @@ private fun ScratchpadHandle(
     modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
-    val offsetY = ((position - 0.5f) * 240f).dp
+    val offsetY = FoliaSize.scratchpadTravel * (position - 0.5f)
     Box(
         modifier
             .offset(y = offsetY)
-            .size(width = 24.dp, height = 48.dp)
+            .size(width = FoliaSize.scratchpadWidth, height = FoliaSize.scratchpadHeight)
             .foliaClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         when (style) {
             "line" -> Box(
                 Modifier
-                    .size(width = 2.dp, height = 40.dp)
-                    .clip(RoundedCornerShape(1.dp))
+                    .size(width = FoliaSize.scratchpadLine, height = FoliaSize.touchTarget - FoliaSpacing.sm)
+                    .clip(RoundedCornerShape(FoliaSize.panelLine))
                     .background(colors.primary.copy(alpha = 0.34f)),
             )
             "dot" -> Box(
                 Modifier
-                    .size(8.dp)
+                    .size(FoliaSpacing.sm)
                     .clip(CircleShape)
                     .background(colors.accent.copy(alpha = 0.72f)),
             )
             "shapes" -> Box(
                 Modifier
-                    .size(9.dp)
+                    .size(FoliaSpacing.sm + FoliaSize.panelLine)
                     .graphicsLayer { rotationZ = 45f }
-                    .background(colors.accent.copy(alpha = 0.72f), RoundedCornerShape(2.dp)),
+                    .background(colors.accent.copy(alpha = 0.72f), RoundedCornerShape(FoliaSize.capsuleLineRadius)),
             )
             else -> Box(
                 Modifier
-                    .size(width = 26.dp, height = 4.dp)
+                    .size(width = FoliaSize.scratchpadStripWidth, height = FoliaSpacing.xs)
                     .clip(RoundedCornerShape(percent = 50))
                     .background(colors.primary.copy(alpha = 0.34f)),
             )
@@ -1015,7 +918,8 @@ private fun ScratchpadHandle(
     }
 }
 
-/** 从任意 Context 往上找到宿主 Activity（窗口底色 / 亮度 / 方向都要它）。 */
+private fun String?.asBool(): Boolean = this == "true"
+
 private fun Context.findActivity(): Activity? {
     var ctx: Context = this
     while (ctx is ContextWrapper) {
@@ -1025,7 +929,7 @@ private fun Context.findActivity(): Activity? {
     return null
 }
 
-/** 页签 → 面板动作（歌词页不进命令面板，返回 null）。 */
+/** 页签 → 面板动作。 */
 private fun panelActionOf(tab: PanelTab): PanelAction? = when (tab) {
     PanelTab.COVER -> PanelAction.TAB_COVER
     PanelTab.LOCAL -> PanelAction.TAB_LOCAL
@@ -1033,5 +937,4 @@ private fun panelActionOf(tab: PanelTab): PanelAction? = when (tab) {
     PanelTab.CONTROLS -> PanelAction.TAB_CONTROLS
     PanelTab.QUEUE -> PanelAction.TAB_QUEUE
     PanelTab.ACCOUNT -> PanelAction.TAB_ACCOUNT
-    PanelTab.ONLINE_LYRICS -> null
 }
