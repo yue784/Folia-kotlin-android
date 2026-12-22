@@ -1,17 +1,13 @@
 package dev.folia.player.ui.feature.walltools
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,22 +37,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.model.LibraryWallLook
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaIconButton
+import dev.folia.player.ui.kit.FoliaSegmented
+import dev.folia.player.ui.kit.FoliaSegmentedVariant
+import dev.folia.player.ui.kit.FoliaSlider
+import dev.folia.player.ui.kit.FoliaSliderVariant
+import dev.folia.player.ui.kit.FoliaToggle
+import dev.folia.player.ui.kit.FoliaToggleSize
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaTheme
 
 /**
- * 墙面右下角的工具面板（对应 sonnet `WallToolsButton` + `WallToolsRows`）。
+ * 墙面右下角的工具面板（对应 major `WallToolsButton` + `WallToolsRows`）。
  *
- * 结构与数值全部照 `components/wall/WallToolsButton.css` 抄：
+ * 结构与数值照 `components/wall/WallToolsButton.css`：
  *
  * | 元素 | CSS | 这里 |
  * |---|---|---|
@@ -64,16 +64,17 @@ import dev.folia.player.ui.theme.FoliaTheme
  * | 面板内边距 / 行距 | `10px` / `2px` | 同 |
  * | 面板圆角 | `24px` | 同 |
  * | 面板底 | 暗 `rgb(0 0 0 / 40%)`、日光 `rgb(255 255 255 / 62%)` | 同 |
- * | 快捷格 | 6 列、`40px` 高、`12px` 圆角、`bg-white/6%`、图标 18 | 同 |
+ * | 快捷格 | 6 列、`40px` 高、`12px` 圆角、`bg-white/6%`、图标 18 | [FoliaIconButton]（`corner = 12`、`iconSize = 18`） |
  * | 条目行 | `min-height 38px`、`gap 11px`、`padding 0 12px`、`13px` | 同 |
- * | 音量行 | `38px`、`gap 8px`、轨道 4/拇指 14/数值 38 | 同 |
+ * | 音量行 | `38px`、`gap 8px`、轨道 4/拇指 14/数值 38 | [FoliaSlider]（`Compact`、无右侧值）+ 自带 38 宽数值 |
  * | 小标题 | `10px/700`、`letter-spacing .06em`、上发丝线 | 同 |
- * | 开关 | `30×18`、旋钮 `12`、偏 `12px` | 同 |
- * | 底部开关 | 两段「开灯 / 关灯」、段宽 44、`10.5px/650` | 同 |
+ * | 开关 | `30×18`、旋钮 `12`、偏 `12px` | [FoliaToggle]（`Compact`） |
+ * | 底部开关 | 两段「开灯 / 关灯」、段宽 44、`10.5px/650` | [FoliaSegmented]（`Pill`） |
  * | 操作提示 | `32×32` 的 ? 按钮 + 可展开的列表（行 30、`12px`） | 同 |
  *
- * 唯一不画的是 sonnet 的「生成主题」格（本端没有该入口）。
- * sonnet 自己也按「缺的跳过」处理（`useWallToolsCommonActions` 返回 null 就不占格）。
+ * 点击行为对齐 major：快捷格与动作行默认在点击后收起面板（[onDismiss]），
+ * `keepOpen` 的条目（洗牌、透光、队列）不收起；开关、滑条与「开灯 / 关灯」也不收起。
+ * 唯一不画的是 major 的「生成主题」格（本端没有该入口）。
  */
 @Composable
 fun WallToolsPanel(
@@ -101,6 +102,8 @@ fun WallToolsPanel(
     onToggleLights: () -> Unit,
     /** 帮助列表的行：左边一句说明，右边一个标签（sonnet 里右边是键位 kbd）。 */
     helpRows: List<WallToolsHelpRow>,
+    /** 快捷格 / 动作行点击后收起面板（major `onDone`）；`keepOpen` 的条目不会调它。 */
+    onDismiss: () -> Unit = {},
     /** 「墙面外观 → 透光」这一行是否出现（网格主题没有墙，只有按钮与音量）。 */
     showWallLook: Boolean = true,
     modifier: Modifier = Modifier,
@@ -137,6 +140,7 @@ fun WallToolsPanel(
                 onOpenQueue = onOpenQueue,
                 onOpenPlayer = onOpenPlayer,
                 onOpenSettings = onOpenSettings,
+                onDismiss = onDismiss,
             )
 
             VolumeRow(
@@ -154,21 +158,21 @@ fun WallToolsPanel(
                 // 「墙面外观」的透光档位：点一下循环 实色 → 部分透明 → 全透明。
                 // sonnet 是 `keepOpen: true`（切完面板不收起，让人看到新值）。
                 ActionRow(
-                    dark = dark,
                     icon = FoliaIcons.Blinds,
                     label = "透光",
                     value = look.label,
+                    keepOpen = true,
                     onClick = onCycleLook,
+                    onDismiss = onDismiss,
                 )
             }
 
             // 叠色开关两边都有（颜色与强度的细调仍在设置页与命令面板）。
             ToggleRow(
-                dark = dark,
                 icon = FoliaIcons.Layers3,
                 label = "海报聚焦叠色",
                 checked = posterTint,
-                onToggle = onTogglePosterTint,
+                onToggle = { next -> if (next != posterTint) onTogglePosterTint() },
             )
 
             // 面板底部：开灯 / 关灯 + 操作提示（`.lattice-tools-help-section`）。
@@ -188,7 +192,8 @@ fun WallToolsPanel(
  * 顶部一排纯图标快捷格（`WallToolsQuickRow`）：**固定 6 列**，缺的格子留空而不是把剩下的拉宽。
  *
  * sonnet 的固定顺序是 shuffle / theme / queue / destination / open-player / open-settings；
- * 本端没有「生成主题」入口，所以是 5 格 + 1 个空格。
+ * 本端没有「生成主题」入口，所以是 5 格 + 1 个空格。`keepOpen` 的（洗牌、队列）点了不收起面板；
+ * 去 Lattice / 打开播放页 / 打开设置点了收起（major 的 `onDone`）。
  */
 @Composable
 private fun QuickRow(
@@ -201,15 +206,25 @@ private fun QuickRow(
     onOpenQueue: (() -> Unit)?,
     onOpenPlayer: () -> Unit,
     onOpenSettings: (() -> Unit)?,
+    onDismiss: () -> Unit,
 ) {
     val actions = buildList {
-        add(QuickAction(FoliaIcons.Shuffle, "打乱播放队列", enabled = canShuffle, onClick = onShuffle))
+        add(
+            QuickAction(
+                FoliaIcons.Shuffle,
+                "打乱播放队列",
+                enabled = canShuffle,
+                keepOpen = true,
+                onClick = onShuffle,
+            ),
+        )
         // 队列格：开合上方的队列浮岛（aria-expanded 在 sonnet 里就是一个状态）。
         add(
             QuickAction(
                 FoliaIcons.QueueMusic,
                 if (queueOpen) "收起播放队列" else "展开播放队列",
                 active = queueOpen,
+                keepOpen = true,
                 onClick = onToggleQueue,
             ),
         )
@@ -228,14 +243,7 @@ private fun QuickRow(
         horizontalArrangement = Arrangement.spacedBy(QuickGap),
     ) {
         actions.forEach { action ->
-            QuickCell(
-                icon = action.icon,
-                label = action.label,
-                dark = dark,
-                enabled = action.enabled,
-                active = action.active,
-                onClick = action.onClick,
-            )
+            QuickCell(action = action, dark = dark, onDismiss = onDismiss)
         }
         // 补齐到 6 列：格子宽度一致，缺的留空。
         repeat((QuickColumns - actions.size).coerceAtLeast(0)) {
@@ -249,47 +257,50 @@ private data class QuickAction(
     val label: String,
     val enabled: Boolean = true,
     val active: Boolean = false,
+    val keepOpen: Boolean = false,
     val onClick: () -> Unit,
 )
 
+/**
+ * 快捷格：外层按 6 列等分占位（高 40），内部是 kit 的圆角 12 / 图标 18 图标钮。
+ * kit 的图标钮是正方形，所以格子的可视底是 40×40、在列里居中（列中心与 major 的 1fr 格一致，
+ * 底板比整列窄约 1.3dp/侧）；高、圆角、图标尺寸与 major 一致。
+ */
 @Composable
 private fun RowScope.QuickCell(
-    icon: ImageVector,
-    label: String,
+    action: QuickAction,
     dark: Boolean,
-    enabled: Boolean,
-    active: Boolean = false,
-    onClick: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val colors = FoliaTheme.colors
     val fill = when {
-        active -> colors.accent.copy(alpha = 0.18f)
+        action.active -> colors.accent.copy(alpha = 0.18f)
         dark -> Color.White.copy(alpha = 0.06f)
         else -> Color.Black.copy(alpha = 0.05f)
     }
     Box(
-        modifier = Modifier
-            .weight(1f)
-            .height(QuickCellHeight)
-            .clip(QuickCellShape)
-            .background(fill)
-            .foliaTap(enabled = enabled, onClick = onClick),
+        modifier = Modifier.weight(1f).height(QuickCellHeight),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = when {
-                !enabled -> colors.primary.copy(alpha = 0.35f)
-                active -> colors.accent
-                else -> colors.primary
+        FoliaIconButton(
+            icon = action.icon,
+            contentDescription = action.label,
+            onClick = {
+                action.onClick()
+                if (!action.keepOpen) onDismiss()
             },
-            modifier = Modifier.size(18.dp),
+            enabled = action.enabled,
+            size = QuickCellHeight,
+            iconSize = QuickIconSize,
+            tint = if (action.active) colors.accent else colors.primary,
+            container = fill,
+            corner = QuickCellCorner,
+            minTouchTarget = false,
         )
     }
 }
 
-/** 音量一行：左侧图标（点一下静音）、轨道、右侧百分比。 */
+/** 音量一行：左侧图标（点一下静音）、kit 紧凑滑条、右侧百分比。 */
 @Composable
 private fun VolumeRow(
     dark: Boolean,
@@ -301,6 +312,9 @@ private fun VolumeRow(
 ) {
     val colors = FoliaTheme.colors
     val shown = if (muted) 0f else volume
+    // 滑条拖动中的值留在本地，松手才提交（`onValueChangeFinished` 没有值，这里拿最新值）。
+    var pending by remember { mutableFloatStateOf(shown) }
+    LaunchedEffect(shown) { pending = shown }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -311,28 +325,27 @@ private fun VolumeRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .foliaTap(onClick = onToggleMute),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (muted || shown <= 0f) FoliaIcons.VolumeOff else FoliaIcons.VolumeUp,
-                contentDescription = if (muted) "取消静音" else "静音",
-                tint = if (muted) colors.accent else colors.primary,
-                modifier = Modifier.size(17.dp),
-            )
-        }
-        VolumeTrack(
+        FoliaIconButton(
+            icon = if (muted || shown <= 0f) FoliaIcons.VolumeOff else FoliaIcons.VolumeUp,
+            contentDescription = if (muted) "取消静音" else "静音",
+            onClick = onToggleMute,
+            size = 30.dp,
+            iconSize = 17.dp,
+            tint = if (muted) colors.accent else colors.primary,
+            corner = 9.dp,
+            minTouchTarget = false,
+        )
+        FoliaSlider(
             value = shown,
-            accent = colors.accent,
-            track = colors.primary.copy(alpha = 0.18f),
-            knob = colors.primary,
-            onPreview = onPreview,
-            onCommit = onCommit,
+            onValueChange = { next ->
+                pending = next
+                onPreview(next)
+            },
             modifier = Modifier.weight(1f),
+            valueRange = 0f..1f,
+            onValueChangeFinished = { onCommit(pending) },
+            showValue = false,
+            variant = FoliaSliderVariant.Compact,
         )
         Text(
             text = if (muted) "静音" else "${(shown * 100).toInt()}%",
@@ -344,84 +357,6 @@ private fun VolumeRow(
         )
     }
 }
-
-/** 轨道 4dp 圆角、拇指 14dp（`::-webkit-slider-thumb`）。 */
-@Composable
-private fun VolumeTrack(
-    value: Float,
-    accent: Color,
-    track: Color,
-    knob: Color,
-    onPreview: (Float) -> Unit,
-    onCommit: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var dragging by remember { mutableStateOf(false) }
-    var local by remember { mutableFloatStateOf(value) }
-    LaunchedEffect(value) { if (!dragging) local = value }
-    val shown = local.coerceIn(0f, 1f)
-    BoxWithConstraints(
-        modifier = modifier
-            .height(22.dp)
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    dragging = true
-                    local = (down.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    onPreview(local)
-                    down.consume()
-                    var pointer = down
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == pointer.id } ?: break
-                        if (!change.pressed) break
-                        local = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onPreview(local)
-                        change.consume()
-                        pointer = change
-                    }
-                    dragging = false
-                    onCommit(local)
-                }
-            },
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        val trackWidth = maxWidth
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(RoundedCornerShape(percent = 50))
-                .background(track),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(shown)
-                    .height(4.dp)
-                    .background(accent),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .offsetCompensated(shown, trackWidth)
-                .size(14.dp)
-                .shadow(2.dp, RoundedCornerShape(percent = 50), clip = false)
-                .clip(RoundedCornerShape(percent = 50))
-                .background(knob),
-        )
-    }
-}
-
-/** 把 0..1 映射成「在 trackWidth 上偏移」，并让拇指正好骑在填充末端。 */
-private fun Modifier.offsetCompensated(fraction: Float, trackWidth: Dp): Modifier =
-    this.then(
-        Modifier.layout { measurable, constraints ->
-            val placeable = measurable.measure(constraints)
-            val trackPx = trackWidth.roundToPx()
-            val x = ((trackPx - placeable.width) * fraction.coerceIn(0f, 1f)).toInt()
-            layout(placeable.width, placeable.height) { placeable.placeRelative(x, 0) }
-        },
-    )
 
 /** 分组小标题：上发丝线 + 小号字（`.lattice-tools-heading`）。 */
 @Composable
@@ -450,14 +385,18 @@ private fun GroupHeading(text: String, dark: Boolean) {
     }
 }
 
-/** 动作行：图标 + 文案 + 右侧当前值（`.lattice-tools-action` + `.lattice-tools-value`）。 */
+/**
+ * 动作行：图标 + 文案 + 右侧当前值（`.lattice-tools-action` + `.lattice-tools-value`）。
+ * 默认点了收起面板（major `onDone`）；`keepOpen`（透光这类循环切换）点了留在面板里。
+ */
 @Composable
 private fun ActionRow(
-    dark: Boolean,
     icon: ImageVector,
     label: String,
     value: String?,
+    keepOpen: Boolean = false,
     onClick: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val colors = FoliaTheme.colors
     Row(
@@ -465,7 +404,12 @@ private fun ActionRow(
             .fillMaxWidth()
             .heightIn(min = RowHeight)
             .clip(RowShape)
-            .foliaTap(onClick = onClick)
+            .foliaTap(
+                onClick = {
+                    onClick()
+                    if (!keepOpen) onDismiss()
+                },
+            )
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
@@ -484,14 +428,13 @@ private fun ActionRow(
     }
 }
 
-/** 开关行：图标 + 文案 + 右侧 30×18 开关。 */
+/** 开关行：图标 + 文案 + 右侧 kit 的 Compact 开关（30×18）。开关行点了不收起面板。 */
 @Composable
 private fun ToggleRow(
-    dark: Boolean,
     icon: ImageVector,
     label: String,
     checked: Boolean,
-    onToggle: () -> Unit,
+    onToggle: (Boolean) -> Unit,
 ) {
     val colors = FoliaTheme.colors
     Row(
@@ -499,7 +442,7 @@ private fun ToggleRow(
             .fillMaxWidth()
             .heightIn(min = RowHeight)
             .clip(RowShape)
-            .foliaTap(onClick = onToggle)
+            .foliaTap(onClick = { onToggle(!checked) })
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
@@ -507,40 +450,11 @@ private fun ToggleRow(
         Icon(icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(17.dp))
         Text(text = label, color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.weight(1f))
-        ToggleSwitch(checked = checked, accent = colors.accent, onAccent = colors.onAccent, dark = dark)
-    }
-}
-
-/** `.lattice-tools-toggle`：30×18、边框 currentColor、开启时强调色底 + 旋钮右移 12。 */
-@Composable
-private fun ToggleSwitch(checked: Boolean, accent: Color, onAccent: Color, dark: Boolean) {
-    val knobShift by animateFloatAsState(
-        targetValue = if (checked) 12f else 0f,
-        animationSpec = tween(160),
-        label = "wallToolsToggle",
-    )
-    val fg = FoliaTheme.colors.primary
-    Box(
-        modifier = Modifier
-            .width(30.dp)
-            .height(18.dp)
-            .clip(RoundedCornerShape(percent = 50))
-            .background(if (checked) accent else Color.Transparent)
-            // 描边一直是 currentColor：关着时整颗 42% 透明，开着时满色（`.is-on { opacity: 1 }`）。
-            .border(
-                1.dp,
-                fg.copy(alpha = if (checked) 1f else 0.42f),
-                RoundedCornerShape(percent = 50),
-            )
-            .padding(2.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(start = knobShift.dp)
-                .size(12.dp)
-                .clip(RoundedCornerShape(percent = 50))
-                .background(if (checked) onAccent else fg.copy(alpha = 0.42f)),
+        FoliaToggle(
+            checked = checked,
+            onCheckedChange = onToggle,
+            size = FoliaToggleSize.Compact,
+            contentDescription = label,
         )
     }
 }
@@ -554,8 +468,8 @@ private fun ToggleSwitch(checked: Boolean, accent: Color, onAccent: Color, dark:
 data class WallToolsHelpRow(val label: String, val key: String? = null)
 
 /**
- * 面板底部那一块（`.lattice-tools-help-section`）：左边「开灯 / 关灯」两段开关，右边一颗「?」，
- * 点开在下面长出一列操作提示（`.lattice-tools-help`）。
+ * 面板底部那一块（`.lattice-tools-help-section`）：左边「开灯 / 关灯」两段胶囊（kit 的 Pill 分段），
+ * 右边一颗「?」，点开在下面长出一列操作提示（`.lattice-tools-help`）。
  */
 @Composable
 private fun HelpSection(
@@ -580,22 +494,25 @@ private fun HelpSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LightsToggle(lightsOn = lightsOn, onToggle = onToggleLights, dark = dark)
+            // 两段胶囊：选中项自己吃掉点击（kit 的 selectable 已处理），只有切档时才回写偏好。
+            FoliaSegmented(
+                options = LightsOptions,
+                selected = lightsOn,
+                onSelect = { onToggleLights() },
+                label = { if (it) "开灯" else "关灯" },
+                variant = FoliaSegmentedVariant.Pill,
+            )
             // `.lattice-tools-help-trigger`：32×32，靠右。
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(percent = 50))
-                    .foliaTap(onClick = onToggleHelp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = FoliaIcons.Help,
-                    contentDescription = if (helpOpen) "收起操作提示" else "操作提示",
-                    tint = colors.primary.copy(alpha = if (helpOpen) 1f else 0.72f),
-                    modifier = Modifier.size(17.dp),
-                )
-            }
+            FoliaIconButton(
+                icon = FoliaIcons.Help,
+                contentDescription = if (helpOpen) "收起操作提示" else "操作提示",
+                onClick = onToggleHelp,
+                size = 32.dp,
+                iconSize = 17.dp,
+                tint = colors.primary.copy(alpha = if (helpOpen) 1f else 0.72f),
+                circular = true,
+                minTouchTarget = false,
+            )
         }
         AnimatedVisibility(
             visible = helpOpen,
@@ -654,69 +571,6 @@ private fun HelpSection(
     }
 }
 
-/**
- * 「开灯 / 关灯」两段开关（`.lattice-tools-lights-toggle`）：
- * inline-grid 两列、gap 2、padding 3、描边 currentColor 18%、`bg-white/6%`（日光 `bg-black/5%`）、胶囊圆角；
- * 每一段 `min-width: 44px`、`padding: 4px 9px`、10.5px/650，选中段用强调色底 + `--text-on-accent` 字。
- */
-@Composable
-private fun LightsToggle(lightsOn: Boolean, onToggle: () -> Unit, dark: Boolean) {
-    val colors = FoliaTheme.colors
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(if (dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f))
-            .border(1.dp, colors.primary.copy(alpha = 0.18f), RoundedCornerShape(percent = 50))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        LightsSegment(
-            text = "开灯",
-            active = lightsOn,
-            accent = colors.accent,
-            onAccent = colors.onAccent,
-            dim = colors.primary.copy(alpha = 0.58f),
-            onClick = { if (!lightsOn) onToggle() },
-        )
-        LightsSegment(
-            text = "关灯",
-            active = !lightsOn,
-            accent = colors.accent,
-            onAccent = colors.onAccent,
-            dim = colors.primary.copy(alpha = 0.58f),
-            onClick = { if (lightsOn) onToggle() },
-        )
-    }
-}
-
-@Composable
-private fun LightsSegment(
-    text: String,
-    active: Boolean,
-    accent: Color,
-    onAccent: Color,
-    dim: Color,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .widthIn(min = LightsSegmentMinWidth)
-            .clip(RoundedCornerShape(percent = 50))
-            .background(if (active) accent else Color.Transparent)
-            .foliaTap(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = if (active) onAccent else dim,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
 // ---- 数值（全部来自 WallToolsButton.css / WallToolsQueueIsland.css） ----
 /** `--wall-tools-panel-width: min(296px, calc(100vw - 32px))`。 */
 internal val PanelWidth = 296.dp
@@ -728,7 +582,6 @@ private val PanelPadding = 10.dp
 private val RowGap = 2.dp
 private val PanelShape = RoundedCornerShape(24.dp)
 private val RowShape = RoundedCornerShape(12.dp)
-private val QuickCellShape = RoundedCornerShape(12.dp)
 
 internal val PanelFillDark = Color.Black.copy(alpha = 0.40f)
 internal val PanelFillLight = Color.White.copy(alpha = 0.62f)
@@ -738,11 +591,13 @@ private val RowHeight = 38.dp
 
 private val HelpRowHeight = 30.dp
 
-/** `.lattice-tools-lights-toggle span { min-width: 44px }`。 */
-private val LightsSegmentMinWidth = 44.dp
-
 private val QuickGap = 4.dp
 private val QuickCellHeight = 40.dp
+private val QuickCellCorner = 12.dp
+private val QuickIconSize = 18.dp
 
 /** 快捷排固定 6 列（`grid-template-columns: repeat(6, minmax(0, 1fr))`）。 */
 private const val QuickColumns = 6
+
+/** 「开灯 / 关灯」两段：值为是否开灯。 */
+private val LightsOptions = listOf(true, false)

@@ -49,7 +49,13 @@ data class LibraryWallLookState(
     /** 缝始终透明：开着时 [seamStyle] 不生效但保留原值。 */
     val seamClear: Boolean = true,
     val seamStyle: LibraryWallSeamStyle = LibraryWallSeamStyle.PAPER,
-    val seamDirection: LibraryWallSeamDirection = LibraryWallSeamDirection.AUTO_REVERSE,
+    val seamDirection: LibraryWallSeamDirection = LibraryWallSeamDirection.AUTO,
+    /** 首页只用有限墙（不循环重复）；对应 major `homeFinite`，默认关。 */
+    val homeFinite: Boolean = false,
+    /** 宽视口（≥1100dp）下首页竖缝换成「书背 + 目录页」的宽信息条；对应 major `homeWideSeam`，默认开。 */
+    val homeWideSeam: Boolean = true,
+    /** 集合页竖信息条张开时整层倾不倾斜；对应 major `collectionTilt`，默认开。 */
+    val collectionTilt: Boolean = true,
     val backdropLyrics: Boolean = false,
     val backdropBlur: Boolean = false,
 ) {

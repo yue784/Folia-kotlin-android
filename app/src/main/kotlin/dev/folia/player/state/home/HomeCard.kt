@@ -80,5 +80,7 @@ sealed interface HomeContent {
         val artists: List<HomeCard>,
         /** 「推荐」页签：各平台的私人 FM / 每日推荐 / 推荐歌单。 */
         val radio: List<HomeCard> = emptyList(),
+        /** 在线歌单卡（网易云 / 酷狗 / QQ）：Bravais 的「在线」组用；grid 首页的 Folia 页签仍把两者并排显示。 */
+        val onlineCards: List<HomeCard> = emptyList(),
     ) : HomeContent
 }

@@ -74,12 +74,20 @@ class HomeViewModel @Inject constructor(
     val content: StateFlow<HomeContent> =
         combine(catalog.tracks, playlists, onlineCards, radioCards) { tracks, local, remote, radio ->
             when (val base = buildHomeContent(tracks, local)) {
-                is HomeContent.Ready -> base.copy(foliaCards = remote + base.foliaCards, radio = radio)
+                // 在线歌单单独一路：Bravais 的「在线」组用 onlineCards；grid 的 Folia 页签并排显示 foliaCards + onlineCards。
+                is HomeContent.Ready -> base.copy(onlineCards = remote, radio = radio)
                 // 本地曲库是空的时候，只要在线歌单读到了东西，墙上就该有内容。
                 else -> if (remote.isEmpty() && radio.isEmpty()) {
                     base
                 } else {
-                    HomeContent.Ready(remote, emptyList(), emptyList(), emptyList(), radio)
+                    HomeContent.Ready(
+                        foliaCards = emptyList(),
+                        folders = emptyList(),
+                        albums = emptyList(),
+                        artists = emptyList(),
+                        radio = radio,
+                        onlineCards = remote,
+                    )
                 }
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeContent.Loading)

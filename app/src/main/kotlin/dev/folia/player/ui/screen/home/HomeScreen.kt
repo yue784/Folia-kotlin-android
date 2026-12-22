@@ -140,6 +140,7 @@ fun HomeScreen(
             onOpenCommands = onOpenCommands,
             onOpenQueue = onOpenQueue,
             onOpenExplore = onOpenExplore,
+            onOpenDirectory = onOpenDirectory,
             onOpenPlaylist = onOpenPlaylist,
             nowPlayingAlbumId = nowPlayingAlbumId,
             reducedMotion = reducedMotion,
@@ -353,7 +354,7 @@ private fun HomeBody(
         }
 
         val cards: List<HomeCard> = when (activeTab) {
-            HomeTab.FOLIA -> ready.foliaCards
+            HomeTab.FOLIA -> ready.foliaCards + ready.onlineCards
             HomeTab.LOCAL -> when (sectionState.section) {
                 LocalSection.FOLDERS -> ready.folders
                 LocalSection.ALBUMS -> ready.albums

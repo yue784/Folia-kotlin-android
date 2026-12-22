@@ -70,6 +70,12 @@ fun CollectionSurfaceHost(
     onEnqueue: ((List<Track>) -> Unit)? = null,
     onExit: () -> Unit,
     currentTrackId: String? = null,
+    /** 正在播放（聚焦卡把播放键画成暂停 / 继续）。 */
+    isPlaying: Boolean = false,
+    /** 播放队列里的曲目 id（聚焦卡显示「✓ 已在队列」）。 */
+    queueTrackIds: Set<String> = emptySet(),
+    /** 当前曲暂停 / 继续；null = 不切换（播放键仍是立即播放）。 */
+    onTogglePlayback: (() -> Unit)? = null,
     /** 网格主题的账户键（登录 / 头像）；墙面主题由竖栏承担，传 null。 */
     onOpenAccount: (() -> Unit)? = null,
     accountAvatarUrl: String? = null,
@@ -234,8 +240,12 @@ fun CollectionSurfaceHost(
                 loadCover = loadCover,
                 onBack = back,
                 onPlay = playAt,
+                onEnqueue = { list -> enqueueAt?.invoke(list) },
                 onOpenPlayer = onOpenPlayer,
                 currentTrackId = currentTrackId,
+                isPlaying = isPlaying,
+                queueTrackIds = queueTrackIds,
+                onTogglePlayback = onTogglePlayback,
                 reducedMotion = reducedMotion,
                 dynamicBackground = dynamicBackground,
                 reduceTransitionOverlay = reduceTransitionOverlay,

@@ -28,6 +28,15 @@ interface LibraryWallLookRepository {
 
     suspend fun setSeamDirection(direction: LibraryWallSeamDirection)
 
+    /** 首页有限墙（不循环重复）。 */
+    suspend fun setHomeFinite(enabled: Boolean)
+
+    /** 首页宽信息条（书背 + 目录页）。 */
+    suspend fun setHomeWideSeam(enabled: Boolean)
+
+    /** 集合页信息条倾斜。 */
+    suspend fun setCollectionTilt(enabled: Boolean)
+
     suspend fun setBackdropLyrics(enabled: Boolean)
 
     suspend fun setBackdropBlur(enabled: Boolean)

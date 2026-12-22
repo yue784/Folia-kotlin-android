@@ -20,7 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,7 +92,10 @@ fun HomePlayerBar(
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
 
-    var toolsOpen by remember { mutableStateOf(false) }
+    // 面板与队列浮岛的开合都提到这里：Dock 只在面板打开时进组合，状态放它里面会在关闭时丢掉。
+    // 队列开合对应 major 的 `wallToolsQueueIslandOpen` 偏好——关掉面板再打开，浮岛仍随面板一起出现。
+    var toolsOpen by rememberSaveable { mutableStateOf(false) }
+    var queueOpen by rememberSaveable { mutableStateOf(false) }
     val posterTint = settings[POSTER_TINT_KEY] != "false"
     // 墙面灯光（`lattice_lights_on`，默认开）：与 MainActivity 放进 LocalWallLights 的是同一个键。
     val lightsOn = settings[WALL_LIGHTS_KEY] != "false"
@@ -129,6 +132,8 @@ fun HomePlayerBar(
     if (toolsOpen) {
         WallToolsDock(
             open = toolsOpen,
+            queueOpen = queueOpen,
+            onQueueOpenChange = { queueOpen = it },
             look = wallLook.look,
             showWallLook = showWallLook,
             posterTint = posterTint,

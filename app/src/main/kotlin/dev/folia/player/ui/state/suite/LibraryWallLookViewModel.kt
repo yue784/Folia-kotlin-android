@@ -45,6 +45,12 @@ class LibraryWallLookViewModel @Inject constructor(
     fun setSeamDirection(direction: LibraryWallSeamDirection) =
         viewModelScope.launch { repository.setSeamDirection(direction) }
 
+    fun setHomeFinite(enabled: Boolean) = viewModelScope.launch { repository.setHomeFinite(enabled) }
+
+    fun setHomeWideSeam(enabled: Boolean) = viewModelScope.launch { repository.setHomeWideSeam(enabled) }
+
+    fun setCollectionTilt(enabled: Boolean) = viewModelScope.launch { repository.setCollectionTilt(enabled) }
+
     fun setBackdropLyrics(enabled: Boolean) = viewModelScope.launch { repository.setBackdropLyrics(enabled) }
 
     fun setBackdropBlur(enabled: Boolean) = viewModelScope.launch { repository.setBackdropBlur(enabled) }

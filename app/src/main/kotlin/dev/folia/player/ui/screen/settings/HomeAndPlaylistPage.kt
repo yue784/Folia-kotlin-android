@@ -89,6 +89,9 @@ fun HomeAndPlaylistPage(
                 onLookChange = wallLookViewModel::setLook,
                 onWindowsChange = wallLookViewModel::setWindowsPerBlock,
                 onStackEdgesChange = wallLookViewModel::setCollectionStackEdges,
+                onHomeFiniteChange = wallLookViewModel::setHomeFinite,
+                onHomeWideSeamChange = wallLookViewModel::setHomeWideSeam,
+                onCollectionTiltChange = wallLookViewModel::setCollectionTilt,
                 onSeamClearChange = wallLookViewModel::setSeamClear,
                 onSeamStyleChange = wallLookViewModel::setSeamStyle,
                 onSeamDirectionChange = wallLookViewModel::setSeamDirection,
@@ -111,6 +114,9 @@ private fun BravaisWallGroup(
     onLookChange: (LibraryWallLook) -> Unit,
     onWindowsChange: (Int) -> Unit,
     onStackEdgesChange: (Boolean) -> Unit,
+    onHomeFiniteChange: (Boolean) -> Unit,
+    onHomeWideSeamChange: (Boolean) -> Unit,
+    onCollectionTiltChange: (Boolean) -> Unit,
     onSeamClearChange: (Boolean) -> Unit,
     onSeamStyleChange: (LibraryWallSeamStyle) -> Unit,
     onSeamDirectionChange: (LibraryWallSeamDirection) -> Unit,
@@ -153,11 +159,23 @@ private fun BravaisWallGroup(
             }
         }
 
+        FoliaSettingRow(title = "首页有限墙", subtitle = "首页墙不循环重复，只排当前内容（对应 major homeFinite）") {
+            FoliaToggle(checked = state.homeFinite, onCheckedChange = onHomeFiniteChange)
+        }
+
+        FoliaSettingRow(title = "首页宽信息条", subtitle = "视口宽于 1100dp 时，首页竖缝换成「书背 + 目录页」两栏") {
+            FoliaToggle(checked = state.homeWideSeam, onCheckedChange = onHomeWideSeamChange)
+        }
+
         FoliaSettingRow(title = "集合层叠页边", subtitle = "集合页在墙面边缘压出一道页边") {
             FoliaToggle(checked = state.collectionStackEdges, onCheckedChange = onStackEdgesChange)
         }
 
-        FoliaSettingBlock(title = "信息条方向", subtitle = "自动：竖屏横开，横屏竖开") {
+        FoliaSettingRow(title = "集合页倾斜", subtitle = "竖信息条张开时整层绕缝右缘转 −4°") {
+            FoliaToggle(checked = state.collectionTilt, onCheckedChange = onCollectionTiltChange)
+        }
+
+        FoliaSettingBlock(title = "信息条方向", subtitle = "自动：竖屏横开、横屏竖开；反向则相反") {
             FoliaSegmented(
                 options = LibraryWallSeamDirection.entries,
                 selected = state.seamDirection,

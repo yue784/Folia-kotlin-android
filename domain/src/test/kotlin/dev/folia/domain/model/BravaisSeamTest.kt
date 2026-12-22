@@ -77,4 +77,88 @@ class BravaisSeamTest {
         assertFalse(BravaisSurfaceRoute.bravaisDeclares(BravaisSurface.ACCOUNT))
         assertTrue(BravaisSurfaceRoute.bravaisDeclares(BravaisSurface.COLLECTION))
     }
+
+    @Test
+    fun `手机竖屏默认横条书脊`() {
+        val target = BravaisSeamSpec.resolveTarget(
+            surface = BravaisSurface.HOME,
+            level = BravaisSeamLevel.SPINE,
+            viewportWidthDp = 393f,
+            horizontal = true,
+        )
+        assertEquals(BravaisSeamVariant.HOME_SPINE, target.variant)
+        assertEquals(BravaisSeamAxis.Y, target.axis)
+        assertEquals(52f, target.width, 0.01f)
+    }
+
+    @Test
+    fun `宽视口首页竖缝用宽信息条`() {
+        val wide = BravaisSeamSpec.resolveTarget(
+            surface = BravaisSurface.HOME,
+            level = BravaisSeamLevel.FULL,
+            viewportWidthDp = 1280f,
+            horizontal = false,
+            homeWide = true,
+        )
+        assertEquals(BravaisSeamVariant.HOME_WIDE, wide.variant)
+        assertEquals(BravaisSeamAxis.X, wide.axis)
+        assertEquals(272f, wide.width, 0.01f)
+        val narrow = BravaisSeamSpec.resolveTarget(
+            surface = BravaisSurface.HOME,
+            level = BravaisSeamLevel.FULL,
+            viewportWidthDp = 1280f,
+            horizontal = false,
+            homeWide = false,
+        )
+        assertEquals(BravaisSeamVariant.HOME, narrow.variant)
+        assertEquals(120f, narrow.width, 0.01f)
+    }
+
+    @Test
+    fun `面板宽度随视口夹在 160 到 420 之间`() {
+        assertEquals(341f, BravaisSeamSpec.panelWidth(393f), 0.01f)
+        assertEquals(420f, BravaisSeamSpec.panelWidth(1280f), 0.01f)
+        assertEquals(160f, BravaisSeamSpec.panelWidth(180f), 0.01f)
+        val target = BravaisSeamSpec.resolveTarget(
+            surface = BravaisSurface.COLLECTION,
+            level = BravaisSeamLevel.SPINE,
+            viewportWidthDp = 393f,
+            horizontal = true,
+            panelOpen = true,
+        )
+        assertEquals(BravaisSeamVariant.PANEL, target.variant)
+        assertEquals(BravaisSeamAxis.X, target.axis)
+        assertEquals(341f, target.width, 0.01f)
+    }
+
+    @Test
+    fun `过滤编辑把书脊临时展开成完整信息条`() {
+        val vertical = BravaisSeamSpec.resolveTarget(
+            surface = BravaisSurface.COLLECTION,
+            level = BravaisSeamLevel.SPINE,
+            viewportWidthDp = 393f,
+            horizontal = false,
+            filterOpen = true,
+        )
+        assertEquals(BravaisSeamVariant.FULL, vertical.variant)
+        assertEquals(300f, vertical.width, 0.01f)
+        val row = BravaisSeamSpec.resolveTarget(
+            surface = BravaisSurface.HOME,
+            level = BravaisSeamLevel.SPINE,
+            viewportWidthDp = 393f,
+            horizontal = true,
+            filterOpen = true,
+        )
+        assertEquals(BravaisSeamVariant.HOME, row.variant)
+        assertEquals(BravaisSeamAxis.Y, row.axis)
+        assertEquals(72f, row.width, 0.01f)
+    }
+
+    @Test
+    fun `展开状态只读生效等级`() {
+        assertEquals(BravaisSeamLevel.FULL, BravaisSeamSpec.effectiveLevel(BravaisSeamLevel.SPINE, filterOpen = true))
+        assertEquals(BravaisSeamLevel.SPINE, BravaisSeamSpec.effectiveLevel(BravaisSeamLevel.SPINE, filterOpen = false))
+        // 折叠时不因过滤 / 面板弹开（先恢复等级）。
+        assertEquals(BravaisSeamLevel.HIDDEN, BravaisSeamSpec.effectiveLevel(BravaisSeamLevel.HIDDEN, panelOpen = true))
+    }
 }

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,10 +35,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -52,8 +51,10 @@ import dev.folia.domain.model.Track
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Trash2
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaButton
+import dev.folia.player.ui.kit.FoliaButtonVariant
+import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.foliaTap
-import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.player.ui.theme.FoliaTheme
 
 /**
@@ -64,10 +65,20 @@ import dev.folia.player.ui.theme.FoliaTheme
  *
  * 用 [Popup] 承载：面板要盖在墙上，不受底栏的父布局裁剪；`focusable` 让系统返回键先关面板。
  * 点击遮罩关闭与 sonnet 的「点外部关闭」一致。
+ *
+ * 面板与队列浮岛的开合状态不在这里：Dock 只在面板打开时进组合，状态放这里会在关闭时丢掉。
+ * 队列开合提到调用方（`HomePlayerBar` 用 `rememberSaveable`），
+ * 面板关掉再打开时若偏好还开着，浮岛随面板一起出现。点击动作后是否收起面板由 [WallToolsPanel] 按 `keepOpen` 决定。
  */
 @Composable
 fun WallToolsDock(
     open: Boolean,
+    /**
+     * 队列浮岛开合（major 的 `wallToolsQueueIslandOpen` 偏好）：提升到调用方持有（`rememberSaveable`），
+     * 面板关掉再开不丢；面板打开时若为 true，浮岛随面板一起出现。
+     */
+    queueOpen: Boolean = false,
+    onQueueOpenChange: (Boolean) -> Unit = {},
     look: LibraryWallLook,
     posterTint: Boolean,
     volume: Float,
@@ -106,8 +117,6 @@ fun WallToolsDock(
     onToggleMute: () -> Unit,
 ) {
     if (!open) return
-
-    var queueOpen by remember { mutableStateOf(false) }
 
     Popup(
         alignment = Alignment.BottomEnd,
@@ -165,23 +174,11 @@ fun WallToolsDock(
                         canShuffle = canShuffle,
                         hasCurrent = hasCurrent,
                         onShuffle = onShuffle,
-                        onToggleQueue = { queueOpen = !queueOpen },
-                        onOpenQueue = onOpenQueue?.let { go ->
-                            {
-                                onDismiss()
-                                go()
-                            }
-                        },
-                        onOpenPlayer = {
-                            onDismiss()
-                            onOpenPlayer()
-                        },
-                        onOpenSettings = onOpenSettings?.let { go ->
-                            {
-                                onDismiss()
-                                go()
-                            }
-                        },
+                        onToggleQueue = { onQueueOpenChange(!queueOpen) },
+                        // 收起面板由面板自己按 keepOpen 决定：洗牌 / 透光 / 队列留下，其余动作点了收起。
+                        onOpenQueue = onOpenQueue,
+                        onOpenPlayer = onOpenPlayer,
+                        onOpenSettings = onOpenSettings,
                         onCycleLook = onCycleLook,
                         onTogglePosterTint = onTogglePosterTint,
                         onVolumePreview = onVolumePreview,
@@ -190,6 +187,7 @@ fun WallToolsDock(
                         lightsOn = lightsOn,
                         onToggleLights = onToggleLights,
                         helpRows = helpRows,
+                        onDismiss = onDismiss,
                     )
                 }
             }
@@ -270,7 +268,6 @@ fun WallToolsQueueIsland(
                 if (queue.isNotEmpty()) {
                     HeaderAction(
                         text = if (clearPending) "确认清空" else null,
-                        dark = dark,
                         confirming = clearPending,
                         onClick = {
                             if (clearPending) {
@@ -320,37 +317,16 @@ fun WallToolsQueueIsland(
 @Composable
 private fun HeaderAction(
     text: String?,
-    dark: Boolean,
     confirming: Boolean,
     onClick: () -> Unit,
 ) {
-    val colors = FoliaTheme.colors
-    Row(
-        modifier = Modifier
-            .height(28.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (confirming) colors.accent else Color.Transparent)
-            .foliaTap(onClick = onClick)
-            .padding(horizontal = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(
-            imageVector = Lucide.Trash2,
-            contentDescription = if (confirming) "确认清空" else "清空队列",
-            tint = if (confirming) colors.onAccent else colors.primary.copy(alpha = 0.72f),
-            modifier = Modifier.size(15.dp),
-        )
-        if (text != null) {
-            Text(
-                text = text,
-                color = colors.onAccent,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-        }
-    }
+    FoliaButton(
+        onClick = onClick,
+        text = text,
+        icon = Lucide.Trash2,
+        variant = if (confirming) FoliaButtonVariant.Primary else FoliaButtonVariant.Quiet,
+        contentDescription = if (confirming) "确认清空" else "清空队列",
+    )
 }
 
 /** 一行（40dp）：把手、当前曲竖条、歌名 / 歌手；右侧两个动作。 */
@@ -422,28 +398,23 @@ private fun QueueRow(
                 )
             }
         }
-        RowAction(FoliaIcons.PlayArrow, "下一首播放", dark, onMoveToNext)
-        RowAction(FoliaIcons.Close, "从队列移除", dark, onRemove)
+        RowAction(FoliaIcons.PlayArrow, "下一首播放", onMoveToNext)
+        RowAction(FoliaIcons.Close, "从队列移除", onRemove)
     }
 }
 
 @Composable
-private fun RowAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, dark: Boolean, onClick: () -> Unit) {
-    val colors = FoliaTheme.colors
-    Box(
-        modifier = Modifier
-            .size(26.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .foliaTap(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = colors.primary.copy(alpha = 0.7f),
-            modifier = Modifier.size(14.dp),
-        )
-    }
+private fun RowAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    FoliaIconButton(
+        icon = icon,
+        contentDescription = label,
+        onClick = onClick,
+        size = 26.dp,
+        iconSize = 14.dp,
+        corner = 7.dp,
+        tint = FoliaTheme.colors.primary.copy(alpha = 0.7f),
+        minTouchTarget = false,
+    )
 }
 
 /**
@@ -462,20 +433,17 @@ fun WallToolsButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
-    Box(
-        modifier = modifier
-            .size(ButtonVisualSize)
-            .clip(CircleShape)
-            .foliaTap(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = if (open) FoliaIcons.Close else FoliaIcons.Settings2,
-            contentDescription = if (open) "收起面板" else "打开面板",
-            tint = colors.primary.copy(alpha = 0.92f),
-            modifier = Modifier.size(ButtonIconSize),
-        )
-    }
+    FoliaIconButton(
+        icon = if (open) FoliaIcons.Close else FoliaIcons.Settings2,
+        contentDescription = if (open) "收起面板" else "打开面板",
+        onClick = onClick,
+        modifier = modifier,
+        size = ButtonVisualSize,
+        iconSize = ButtonIconSize,
+        tint = colors.primary.copy(alpha = 0.92f),
+        circular = true,
+        minTouchTarget = false,
+    )
 }
 
 // ---- 数值（WallToolsQueueIsland.css / WallToolsButton.css） ----

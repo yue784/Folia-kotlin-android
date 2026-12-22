@@ -40,12 +40,9 @@ object BravaisMetrics {
     const val ORIENTATION_COUNT = 16
 
     /**
-     * 相机基准档。**两套数**，别合成一套：
-     * - [BravaisScalePolicy.BRAVAIS]：首页 / 集合页（`bravaisConstants.getBravaisScale`），0.44 / 0.54 / 0.65；
-     * - [BravaisScalePolicy.LATTICE]：队列拼贴（`PosterWall.getScale`），0.52 / 0.64 / 0.76。
-     *
-     * 两处注释都写着「与对面同一组数」，实际值差 15%（2026-10-12 只把 bravais 那套整档调小了）。
-     * 这里按各自**实际行为**分开，不按注释统一——统一任何一边都是改动视觉，不是修 bug。
+     * 相机基准档（对齐 major `bravaisConstants.getBravaisScale` / `PosterWall.getScale`）：
+     * - [BravaisScalePolicy.BRAVAIS]：首页 / 集合页 0.52 / 0.64 / 0.76（major 0.8.4 与 Lattice 同档）；
+     * - [BravaisScalePolicy.LATTICE]：队列拼贴 0.52 / 0.64 / 0.76，短边 < 480 压回 0.52。
      */
     fun scaleFor(
         viewportWidthDp: Float,
@@ -53,9 +50,9 @@ object BravaisMetrics {
         policy: BravaisScalePolicy = BravaisScalePolicy.BRAVAIS,
     ): Float = when (policy) {
         BravaisScalePolicy.BRAVAIS -> when {
-            viewportWidthDp < 640f -> 0.44f
-            viewportWidthDp < 1100f -> 0.54f
-            else -> 0.65f
+            viewportWidthDp < 640f -> 0.52f
+            viewportWidthDp < 1100f -> 0.64f
+            else -> 0.76f
         }
         // 只看宽度会把手机横屏（宽 700~900）判进桌面档：磁贴大 23%，可见范围反而小一截。
         // 短边压回竖屏档（PosterWall.tsx 的 `Math.min(width, height) < 480`）。

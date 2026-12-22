@@ -47,6 +47,15 @@ enum class BravaisSeamVariant {
 
     /** 没有（折叠）。 */
     NONE,
+
+    /** 首页宽信息条（书背 + 目录页）：视口 ≥ 1100dp 且开启「首页宽信息条」时替换首页窄缝。 */
+    HOME_WIDE,
+
+    /** 列表面板（集合层 / 首页目录树）：缝加宽到 min(420, 视口 − 52)，始终竖开。 */
+    PANEL,
+
+    /** 全局搜索框：整条缝变成搜索形态。 */
+    SEARCH,
 }
 
 /** suite 内的层（surface）。home / collection 是同一套主题的不同层，不是两套主题。 */
@@ -56,6 +65,7 @@ enum class BravaisSurface { HOME, COLLECTION, ARTIST, ACCOUNT }
 object BravaisSeamSpec {
     const val SEAM_FULL_WIDTH = 300f
     const val SEAM_HOME_WIDTH = 120f
+    const val SEAM_HOME_WIDE_WIDTH = 272f
     const val SEAM_SPINE_WIDTH = 64f
 
     const val SEAM_ROW_FULL_HEIGHT = 212f
@@ -64,6 +74,14 @@ object BravaisSeamSpec {
 
     /** 视口窄于它时默认收成书脊（宽度本身不缩放，见 sonnet bravaisSeamLevel）。 */
     const val NARROW_VIEWPORT_PX = 900f
+
+    /** 视口宽于它（且开着首页宽信息条）时首页竖缝用 272dp 的书背 + 目录页。 */
+    const val HOME_WIDE_MIN_VIEWPORT_PX = 1100f
+
+    /** 列表面板的开口：min(420, 视口 − 52)，极窄视口至少 160。 */
+    const val PANEL_MAX_WIDTH = 420f
+    const val PANEL_VIEWPORT_MARGIN = 52f
+    const val PANEL_MIN_WIDTH = 160f
 
     /** 整层（墙与缝）倾斜角（度，负 = 逆时针），绕缝右缘 + 视口半高。 */
     const val TILT_HOME_DEG = 0f
@@ -119,6 +137,90 @@ object BravaisSeamSpec {
     /** 书脊的竖排标题字号。 */
     fun spineTitleSize(title: String): Int = verticalTitleSize(title, 30, 18)
 
+    /** 列表 / 首页目录树面板的宽度（`resolvePanelWidth`）。 */
+    fun panelWidth(viewportWidthDp: Float): Float =
+        max(PANEL_MIN_WIDTH, min(PANEL_MAX_WIDTH, viewportWidthDp - PANEL_VIEWPORT_MARGIN))
+
+    /** 宽视口下的首页宽信息条是否生效（`usesWideHomeSeam`）。 */
+    fun usesWideHomeSeam(viewportWidthDp: Float, enabled: Boolean = true): Boolean =
+        enabled && viewportWidthDp >= HOME_WIDE_MIN_VIEWPORT_PX
+
+    /** 横排标题字号：`rowTitleSize`，按字数收（完整 40/20，书脊 20/15）。 */
+    fun rowTitleSize(title: String, base: Int, minSize: Int): Int =
+        max(minSize, min(base, (640f / max(1, title.length)).roundToInt()))
+
+    /** 过滤 / 面板 / 表单要求完整信息条时，生效等级临时抬到 FULL。 */
+    fun effectiveLevel(
+        level: BravaisSeamLevel,
+        formOpen: Boolean = false,
+        panelOpen: Boolean = false,
+        filterOpen: Boolean = false,
+    ): BravaisSeamLevel =
+        if (formOpen || filterOpen || (panelOpen && level != BravaisSeamLevel.HIDDEN)) BravaisSeamLevel.FULL else level
+
+    /** 这一套内容在给定方向偏好下走横条还是竖缝（`resolveSeamAxis`）：面板 / 宽信息条总是竖的。 */
+    fun axisFor(variant: BravaisSeamVariant, horizontal: Boolean): BravaisSeamAxis? = when (variant) {
+        BravaisSeamVariant.NONE -> null
+        BravaisSeamVariant.HOME_WIDE, BravaisSeamVariant.PANEL -> BravaisSeamAxis.X
+        BravaisSeamVariant.HOME, BravaisSeamVariant.HOME_SPINE,
+        BravaisSeamVariant.FULL, BravaisSeamVariant.SPINE, BravaisSeamVariant.SEARCH,
+        -> if (horizontal) BravaisSeamAxis.Y else BravaisSeamAxis.X
+    }
+
+    /**
+     * 此刻的缝目标（对应 major `resolveSeamTarget`）：
+     * 面板 / 搜索 / 过滤临时展开优先；首页在宽视口且开启时用 home-wide；其余按等级与方向取开口。
+     */
+    fun resolveTarget(
+        surface: BravaisSurface,
+        level: BravaisSeamLevel,
+        viewportWidthDp: Float,
+        horizontal: Boolean = false,
+        homeWide: Boolean = true,
+        formOpen: Boolean = false,
+        panelOpen: Boolean = false,
+        filterOpen: Boolean = false,
+        searchOpen: Boolean = false,
+    ): BravaisSeamTarget {
+        val axis: BravaisSeamAxis
+        val variant: BravaisSeamVariant
+        val width: Float
+        when {
+            surface != BravaisSurface.HOME && formOpen -> {
+                variant = BravaisSeamVariant.FULL
+                axis = BravaisSeamAxis.X
+                width = SEAM_FULL_WIDTH
+            }
+
+            panelOpen && level != BravaisSeamLevel.HIDDEN -> {
+                variant = BravaisSeamVariant.PANEL
+                axis = BravaisSeamAxis.X
+                width = panelWidth(viewportWidthDp)
+            }
+
+            surface == BravaisSurface.HOME && searchOpen && level != BravaisSeamLevel.HIDDEN -> {
+                variant = BravaisSeamVariant.SEARCH
+                axis = if (horizontal) BravaisSeamAxis.Y else BravaisSeamAxis.X
+                width = if (horizontal) SEAM_ROW_FULL_HEIGHT else SEAM_FULL_WIDTH
+            }
+
+            else -> {
+                val effective = effectiveLevel(level, formOpen, panelOpen, filterOpen)
+                val base = variant(surface, effective)
+                if (base == BravaisSeamVariant.HOME && !horizontal && usesWideHomeSeam(viewportWidthDp, homeWide)) {
+                    variant = BravaisSeamVariant.HOME_WIDE
+                    axis = BravaisSeamAxis.X
+                    width = SEAM_HOME_WIDE_WIDTH
+                } else {
+                    variant = base
+                    axis = axisFor(base, horizontal) ?: if (horizontal) BravaisSeamAxis.Y else BravaisSeamAxis.X
+                    width = openWidth(surface, effective, viewportWidthDp, axis)
+                }
+            }
+        }
+        return BravaisSeamTarget(width = width, variant = variant, axis = axis)
+    }
+
     /** 整层倾斜角：首页不倾斜，集合 −4°，歌手 / 专辑海报 −10°。 */
     fun tiltDeg(surface: BravaisSurface): Float = when (surface) {
         BravaisSurface.HOME -> TILT_HOME_DEG
@@ -129,6 +231,13 @@ object BravaisSeamSpec {
         BravaisSurface.ACCOUNT -> TILT_HOME_DEG
     }
 }
+
+/** 一帧的缝目标：开口宽 / 高、内容形态与方向。 */
+data class BravaisSeamTarget(
+    val width: Float,
+    val variant: BravaisSeamVariant,
+    val axis: BravaisSeamAxis,
+)
 
 /**
  * surface 路由：点歌单 = 当前 suite 内 home → collection，不切 suite。

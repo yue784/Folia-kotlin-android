@@ -27,7 +27,11 @@ import androidx.compose.ui.window.Dialog
 import dev.folia.domain.model.PreferenceValue
 import dev.folia.domain.model.RecommendationPreference
 import dev.folia.domain.model.RecommendationPreferencesEditor
+import dev.folia.player.ui.kit.FoliaSheetButton
+import dev.folia.player.ui.kit.FoliaSheetButtonVariant
+import dev.folia.player.ui.kit.FoliaSheetSize
 import dev.folia.player.ui.kit.FoliaTextButton
+import dev.folia.player.ui.kit.FoliaThemedDialog
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
@@ -63,76 +67,59 @@ fun RecommendationPreferencesDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(colors.surface, RoundedCornerShape(FoliaRadius.window))
-                .padding(FoliaSpacing.lg),
-        ) {
-            Text(
-                text = if (state.fromPlatform) "推荐偏好 · 平台" else "推荐偏好 · 本机",
-                color = colors.primary,
-                fontSize = FoliaType.rowEmphasis,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(FoliaSpacing.xs))
-            Text(
-                text = state.note ?: "调整探索页的推荐口味。",
-                color = colors.textTertiary,
-                fontSize = FoliaType.hint,
-                lineHeight = FoliaType.hintLineHeight,
-            )
-            Spacer(Modifier.height(FoliaSpacing.md))
-
-            if (state.loading) {
-                Text("正在读取偏好…", color = colors.textTertiary, fontSize = FoliaType.row)
-            } else {
-                Column(
-                    Modifier
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(FoliaSpacing.md),
-                ) {
-                    state.items.forEach { item ->
-                        when (item) {
-                            is RecommendationPreference.Choice -> ChoiceRow(
-                                item = item,
-                                value = (draft[item.key] as? PreferenceValue.Text)?.value ?: item.value,
-                                onSelect = { draft[item.key] = PreferenceValue.Text(it) },
-                            )
-
-                            is RecommendationPreference.Ratio -> RatioRow(
-                                item = item,
-                                value = (draft[item.key] as? PreferenceValue.Number)?.value ?: item.value,
-                                onChange = { draft[item.key] = PreferenceValue.Number(it) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (state.message != null) {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(state.message, color = colors.accent, fontSize = FoliaType.hint)
-            }
-
-            Spacer(Modifier.height(FoliaSpacing.md))
+    FoliaThemedDialog(
+        open = true,
+        onDismissRequest = onDismiss,
+        title = if (state.fromPlatform) "推荐偏好 · 平台" else "推荐偏好 · 本机",
+        description = state.note ?: "调整探索页的推荐口味。",
+        size = FoliaSheetSize.M,
+        footer = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 FoliaTextButton(text = "恢复默认", onClick = onReset, enabled = !state.saving)
                 Spacer(Modifier.weight(1f))
-                FoliaTextButton(text = "取消", onClick = onDismiss)
-                FoliaTextButton(
+                FoliaSheetButton(text = "取消", onClick = onDismiss, variant = FoliaSheetButtonVariant.Fill)
+                FoliaSheetButton(
                     text = if (state.saving) "保存中…" else "保存",
                     enabled = !state.saving && !state.loading,
+                    variant = FoliaSheetButtonVariant.Primary,
                     onClick = {
                         val changes = RecommendationPreferencesEditor.changes(state.items, draft)
                         onSave(changes)
                     },
-                    color = colors.onAccent,
-                    container = colors.accent,
                 )
             }
+        },
+    ) {
+        if (state.loading) {
+            Text("正在读取偏好…", color = colors.textTertiary, fontSize = FoliaType.row)
+        } else {
+            Column(
+                Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(FoliaSpacing.md),
+            ) {
+                state.items.forEach { item ->
+                    when (item) {
+                        is RecommendationPreference.Choice -> ChoiceRow(
+                            item = item,
+                            value = (draft[item.key] as? PreferenceValue.Text)?.value ?: item.value,
+                            onSelect = { draft[item.key] = PreferenceValue.Text(it) },
+                        )
+
+                        is RecommendationPreference.Ratio -> RatioRow(
+                            item = item,
+                            value = (draft[item.key] as? PreferenceValue.Number)?.value ?: item.value,
+                            onChange = { draft[item.key] = PreferenceValue.Number(it) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.message != null) {
+            Spacer(Modifier.height(FoliaSpacing.sm))
+            Text(state.message, color = colors.accent, fontSize = FoliaType.hint)
         }
     }
 }

@@ -187,9 +187,9 @@ class BravaisWallTest {
 
     @Test
     fun `缩放档位按视口宽度断点`() {
-        assertEquals(0.44f, BravaisMetrics.scaleFor(390f))
-        assertEquals(0.54f, BravaisMetrics.scaleFor(900f))
-        assertEquals(0.65f, BravaisMetrics.scaleFor(1200f))
+        assertEquals(0.52f, BravaisMetrics.scaleFor(390f))
+        assertEquals(0.64f, BravaisMetrics.scaleFor(900f))
+        assertEquals(0.76f, BravaisMetrics.scaleFor(1200f))
     }
 
     @Test
@@ -201,7 +201,7 @@ class BravaisWallTest {
         // 手机横屏：宽落进桌面档，短边 < 480 要压回 0.52，否则磁贴大 23%、可见范围小一截。
         assertEquals(0.52f, BravaisMetrics.scaleFor(844f, 390f, BravaisScalePolicy.LATTICE))
         // 集合页不看短边。
-        assertEquals(0.54f, BravaisMetrics.scaleFor(844f, 390f, BravaisScalePolicy.BRAVAIS))
+        assertEquals(0.64f, BravaisMetrics.scaleFor(844f, 390f, BravaisScalePolicy.BRAVAIS))
     }
 
     @Test
