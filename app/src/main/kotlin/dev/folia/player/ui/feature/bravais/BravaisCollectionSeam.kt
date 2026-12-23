@@ -33,7 +33,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
@@ -1166,7 +1168,15 @@ private fun PanelRow(
             .fillMaxWidth()
             .height(44.dp)
             .clip(RoundedCornerShape(10.dp))
-            .foliaTap { panel.onPlay(item.key) }
+            .pointerInput(panel.onLocate, panel.onPlay, item.key) {
+                detectTapGestures(
+                    onTap = {
+                        val locate = panel.onLocate
+                        if (locate != null) locate(item.key) else panel.onPlay(item.key)
+                    },
+                    onDoubleTap = { panel.onPlay(item.key) },
+                )
+            }
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

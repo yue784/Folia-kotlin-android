@@ -132,6 +132,8 @@ fun BravaisHomeSurface(
     initialSectionKey: String? = null,
     /** 当前播放曲目所属专辑：用来给对应磁贴勾「正在播放」描边。 */
     nowPlayingAlbumId: Long? = null,
+    /** 当前播放曲目 id：专辑卡匹配不到时，按曲目 id 定位「最近播放」等曲目卡（PR #67 B9）。 */
+    nowPlayingTrackId: String? = null,
     /** 扫描进度文案（本地导入 / 重扫时）。 */
     scan: String? = null,
     reducedMotion: Boolean = dev.folia.player.ui.theme.LocalReducedMotion.current,
@@ -295,11 +297,11 @@ fun BravaisHomeSurface(
             baseTarget
         }
 
-        val currentCardId = if (nowPlayingAlbumId != null) {
-            filteredCards.firstOrNull { it.coverAlbumId >= 0 && it.coverAlbumId == nowPlayingAlbumId }?.id
-        } else {
-            null
-        }
+        val currentCardId =
+            (if (nowPlayingAlbumId != null) {
+                filteredCards.firstOrNull { it.coverAlbumId >= 0 && it.coverAlbumId == nowPlayingAlbumId }?.id
+            } else null)
+                ?: (if (nowPlayingTrackId != null) filteredCards.firstOrNull { it.id == nowPlayingTrackId }?.id else null)
 
         // 内容身份：同组内换二级页不换身份（不翻缝）；换组、换形态才翻（major `resolveSeamContentIdentity`）。
         val contentKey = "${target.variant.name}|${target.axis.name}|${group?.key.orEmpty()}"

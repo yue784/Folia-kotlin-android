@@ -168,6 +168,8 @@ fun BravaisStage(
      * null（默认，首页 / 集合页）不自动展开；用户点卡仍可自由展开 / 收起。
      */
     autoExpandCardId: String? = null,
+    /** 同一张卡重复点「定位」时递增，驱动镜头再次居中（PR #67 B10）。 */
+    autoExpandNonce: Int = 0,
     /**
      * 切歌时是否把镜头带到正在播的那张卡（sonnet `autoFocusOnSongChange`，默认开）。
      * 关掉后不主动聚焦、也不替用户展开——与 sonnet `useLatticePlaybackFocus` 一致：
@@ -460,14 +462,16 @@ fun BravaisStage(
         // 旧实现只在「屏幕上现有的磁贴」里找这一项，当前曲在视口外就找不到 slot 然后静默放弃，
         // 表现出来正是「镜头停在打开时的位置、卡也没展开」。
         var lastAutoExpand by remember(surface) { mutableStateOf<String?>(null) }
+        var lastAutoExpandNonce by remember(surface) { mutableIntStateOf(0) }
         // 不把 followPlayingSong 放进 key：sonnet 的语义是「关掉时也记下这首已经处理过」，
         // 重新打开开关不会立刻把镜头抢回来，下一次切歌才是下一次跟随的机会。
-        LaunchedEffect(autoExpandCardId, items.size) {
+        LaunchedEffect(autoExpandCardId, autoExpandNonce, items.size) {
             val id = autoExpandCardId
-            if (id == null || id == lastAutoExpand) return@LaunchedEffect
+            if (id == null || (id == lastAutoExpand && autoExpandNonce == lastAutoExpandNonce)) return@LaunchedEffect
             // 进墙第一次 = 之前一首都没处理过；要在更新 lastAutoExpand **之前**算。
             val isEntry = lastAutoExpand == null
             lastAutoExpand = id
+            lastAutoExpandNonce = autoExpandNonce
             if (!followPlayingSong) return@LaunchedEffect
             val itemIndex = items.indexOfFirst { it.id == id }
             if (itemIndex < 0) return@LaunchedEffect

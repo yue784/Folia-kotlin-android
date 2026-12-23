@@ -195,6 +195,47 @@ class PlaylistViewModel @Inject constructor(
         }
     }
 
+    /** 删除模式提交后的一次撤销 / 失败重试批次（PR #67 B16）。 */
+    data class RemovalCommit(
+        val playlistId: String,
+        val entries: List<Pair<Int, PlaylistEntryRef>>,
+        val failed: Boolean = false,
+    )
+
+    private val _removalCommit = MutableStateFlow<RemovalCommit?>(null)
+    val removalCommit: StateFlow<RemovalCommit?> = _removalCommit.asStateFlow()
+
+    fun dismissRemovalCommit() {
+        _removalCommit.value = null
+    }
+
+    /** 按原位置把刚移出的条目插回（从后往前挪，保证结果顺序不变）。 */
+    fun undoLastRemoval() {
+        val commit = _removalCommit.value ?: return
+        if (commit.failed) return
+        _removalCommit.value = null
+        viewModelScope.launch {
+            val ordered = commit.entries.sortedBy { it.first }
+            val startSize = repository.playlist(commit.playlistId)?.entryCount ?: 0
+            val added = repository.addEntries(commit.playlistId, ordered.map { it.second })
+            if (added.added > 0) {
+                var current = startSize
+                ordered.forEach { (index, _) ->
+                    val target = index.coerceAtMost(current)
+                    if (target < current) repository.moveEntry(commit.playlistId, current - 1, target)
+                    current -= 1
+                }
+            }
+            refreshIfOpen(commit.playlistId)
+        }
+    }
+
+    /** 失败批次原样重试。 */
+    fun retryLastRemoval(onDone: () -> Unit = {}) {
+        val commit = _removalCommit.value?.takeIf { it.failed } ?: return@retryLastRemoval
+        removeEntries(commit.playlistId, commit.entries.map { it.second.key }, onDone = onDone)
+    }
+
     /**
      * 批量移出（bravais 删除模式退出时的一次提交）：按条目 key 逐个从歌单移除，全部落库后刷新详情并弹一次汇总提示。
      * [onDone] 在写入与刷新之后回调，供界面放开「提交中仍然隐藏」的那批条目（失败时会重新显示）。
@@ -204,11 +245,20 @@ class PlaylistViewModel @Inject constructor(
             onDone()
             return
         }
+        val keySet = entryKeys.toSet()
+        val snapshot = _detail.value?.takeIf { it.id == playlistId }?.entries
+            ?.mapIndexedNotNull { index, entry ->
+                entry.takeIf { it.ref.key in keySet }?.let { index to it.ref }
+            }.orEmpty()
         viewModelScope.launch {
             try {
                 entryKeys.forEach { repository.removeEntry(playlistId, it) }
                 _message.value = "已移出 ${entryKeys.size} 首"
+                _removalCommit.value = RemovalCommit(playlistId, snapshot)
                 refreshIfOpen(playlistId)
+            } catch (t: Throwable) {
+                _message.value = "移出失败，可重试"
+                _removalCommit.value = RemovalCommit(playlistId, snapshot, failed = true)
             } finally {
                 onDone()
             }

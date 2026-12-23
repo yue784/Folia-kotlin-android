@@ -55,7 +55,7 @@ import dev.folia.player.ui.feature.bravais.BravaisSeamFormUi
 import dev.folia.player.ui.feature.bravais.BravaisSeamPlaylistOption
 import dev.folia.player.ui.feature.bravais.BravaisStage
 import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
-import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
+import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
 import dev.folia.player.ui.feature.playlist.AddTracksDialog
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
 import dev.folia.player.ui.feature.playlist.PlaylistExportDialog
@@ -118,15 +118,24 @@ fun BravaisPlaylistScreen(
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
     val detail by viewModel.detail.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
+    val removalCommit by viewModel.removalCommit.collectAsStateWithLifecycle()
+    LaunchedEffect(removalCommit) {
+        val pending = removalCommit
+        if (pending != null && !pending.failed) {
+            kotlinx.coroutines.delay(5000)
+            viewModel.dismissRemovalCommit()
+        }
+    }
     val onlineSearch by viewModel.onlineSearch.collectAsStateWithLifecycle()
     val playlists by viewModel.summaries.collectAsStateWithLifecycle()
-    val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
-    val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
     val favoriteIds by playerViewModel.favoriteIds.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current.density
     // 工具按钮上方的定位钮：Stage 写「当前曲在不在墙上」，HomePlayerBar 画按钮；同一份状态同时交给两边。
     val wallLocate = rememberBravaisWallLocateState()
+    // B10：列表面板单击定位（清过滤 + 展开墙卡 + 居中），双击播放。
+    var locateCardId by remember { mutableStateOf<String?>(null) }
+    var locateNonce by remember { mutableStateOf(0) }
 
     var addOpen by rememberSaveable { mutableStateOf(false) }
     var exportOpen by rememberSaveable { mutableStateOf(false) }
@@ -142,8 +151,7 @@ fun BravaisPlaylistScreen(
     // 已经退出、写入还没回来的那一批：继续在墙与列表上藏着，写入回来才放开。
     var committingKeys by remember { mutableStateOf(arrayListOf<String>()) }
     // 收藏到速记簿 / 收藏到歌单（屏幕内兜底时用）。
-    var collectTrack by remember { mutableStateOf<Track?>(null) }
-    var saveTarget by remember { mutableStateOf<PlaylistAddTarget?>(null) }
+    val scratchpadHost = LocalScratchpadHost.current
     // -1 = 跟随视口默认（<900 书脊 / 宽屏完整信息条）；HIDDEN = 折叠到侧边。
     var levelOverride by rememberSaveable { mutableStateOf(-1) }
     var lastOpenLevel by rememberSaveable { mutableStateOf(BravaisSeamLevel.SPINE.ordinal) }
@@ -657,14 +665,14 @@ fun BravaisPlaylistScreen(
                         val index = allTracks.indexOfFirst { it.id == track.id }
                         val entryKey = if (index >= 0) indexToEntryKey[index] else null
                         val ref = entryKey?.let { key -> playlistNow.entries.firstOrNull { it.ref.key == key }?.ref }
-                        saveTarget = when (ref) {
+                        scratchpadHost?.playlistAddTarget = when (ref) {
                             is PlaylistEntryRef.Online -> PlaylistAddTarget.Online(ref.toOnlineSong())
                             else -> PlaylistAddTarget.Local(track)
                         }
                     }
                 }
                 val collect: (Track) -> Unit = { track ->
-                    if (onCollectTrack != null) onCollectTrack.invoke(track) else collectTrack = track
+                    if (onCollectTrack != null) onCollectTrack.invoke(track) else scratchpadHost?.collect(listOf(track))
                 }
 
                 // 内容身份：层（歌单 id）+ 形态；过滤词 / 条目数变化不翻。
@@ -682,6 +690,8 @@ fun BravaisPlaylistScreen(
                         .graphicsLayer { alpha = fade.value },
                     seamLabel = playlistNow.name,
                     currentCardId = currentTrackId,
+                    autoExpandCardId = locateCardId,
+                    autoExpandNonce = locateNonce,
                     reducedMotion = reducedMotion,
                     dynamicBackground = dynamicBackground,
                     seamTarget = target,
@@ -759,6 +769,33 @@ fun BravaisPlaylistScreen(
             }
         }
 
+        removalCommit?.let { commit ->
+            androidx.compose.material3.Snackbar(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 88.dp),
+                action = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            if (commit.failed) viewModel.retryLastRemoval() else viewModel.undoLastRemoval()
+                        },
+                    ) {
+                        androidx.compose.material3.Text(if (commit.failed) "重试" else "撤销")
+                    }
+                },
+                dismissAction = {
+                    androidx.compose.material3.TextButton(onClick = { viewModel.dismissRemovalCommit() }) {
+                        androidx.compose.material3.Text("关闭")
+                    }
+                },
+            ) {
+                androidx.compose.material3.Text(
+                    if (commit.failed) "移出失败，可重试" else "已移出 ${commit.entries.size} 首",
+                )
+            }
+        }
+
         if (allTracks.isNotEmpty()) {
             HomePlayerBar(
                 onOpenPlayer = onOpenPlayer,
@@ -818,37 +855,7 @@ fun BravaisPlaylistScreen(
         )
     }
 
-    // 「收藏到速记簿」：复用播放页同一个 Sheet 与存储，不另做一套输入框。
-    collectTrack?.let { track ->
-        ScratchpadSheet(
-            track = track,
-            tracks = tracks,
-            notes = scratchpadNotes,
-            noteFlow = playerViewModel::noteFlow,
-            onSave = playerViewModel::saveNote,
-            onDismiss = { collectTrack = null },
-            tagState = scratchpadTags,
-            onAddTag = playerViewModel::addTag,
-            onRemoveTag = playerViewModel::removeTag,
-        )
-    }
 
-    // 「收藏到歌单」：应用的歌单选择器（含新建歌单），写入走同一份 PlaylistViewModel。
-    saveTarget?.let { target ->
-        PlaylistPickerDialog(
-            title = target.title,
-            playlists = playlists,
-            onAdd = { playlistId ->
-                viewModel.add(playlistId, target)
-                saveTarget = null
-            },
-            onCreate = { name ->
-                viewModel.create(name) { id -> viewModel.add(id, target) }
-                saveTarget = null
-            },
-            onDismiss = { saveTarget = null },
-        )
-    }
 }
 
 /** 曲目 → 磁贴：角标是时长，标题是曲名，副标题是歌手；聚焦卡右上角给「收藏到速记簿 / 收藏到歌单」。 */

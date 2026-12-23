@@ -3,6 +3,7 @@ package dev.folia.player.ui.screen.home
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
@@ -34,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -117,7 +120,7 @@ fun HomePlayerBar(
      * 队列只读（外部舞台正在播放时只能点歌、不能编辑）：隐藏保存 / 清空 / 行动作 / 拖拽，浮岛头部挂锁。
      * 本端目前没有 major 的 `activePlaybackContext === 'stage'` 等价状态，保留给宿主接线；默认 false。
      */
-    queueReadOnly: Boolean = false,
+    queueReadOnly: Boolean = dev.folia.player.ui.LocalQueueReadOnly.current,
 ) {
     val chrome = LocalAppChrome.current
     val playerViewModel: PlayerViewModel = hiltViewModel()
@@ -176,6 +179,16 @@ fun HomePlayerBar(
         }
     }
 
+    // 同层 overlay 宿主（PR #67 B7）：工具面板 / 队列浮岛不再挂在 focusable Popup 里，
+    // 而是跟底部条同一个 Box 里分层：遮罩在条下面、面板在条上面，工具钮始终可点（点它即开 / 收）。
+    Box(Modifier.fillMaxSize()) {
+    if (toolsOpen) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) { detectTapGestures { toolsOpen = false } },
+        )
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -295,6 +308,7 @@ fun HomePlayerBar(
             },
             themeBusy = themeGeneration.generating,
             canGenerateTheme = hasCurrent,
+            themeError = themeGeneration.error,
             onGenerateTheme = { themeViewModel.generateCurrentSongTheme() },
             canSaveQueue = canSaveQueue,
             onSaveQueueAsPlaylist = if (canSaveQueue) saveQueueAsPlaylist else null,
@@ -304,6 +318,7 @@ fun HomePlayerBar(
             // 与独立形态工具的右缘对齐：默认 16 + 右侧挖孔安全区（Popup 是独立窗口，拿不到宿主 insets）。
             endInset = 16.dp + cutoutRightDp,
         )
+    }
     }
 }
 

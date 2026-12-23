@@ -1,7 +1,10 @@
 package dev.folia.domain.repository
 
+import dev.folia.domain.model.ScratchpadAddResult
+import dev.folia.domain.model.ScratchpadEntry
 import dev.folia.domain.model.ScratchpadTag
 import dev.folia.domain.model.ScratchpadTagState
+import dev.folia.domain.model.Track
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -44,4 +47,30 @@ interface ScratchpadRepository {
      * 只影响这一首；标签下没有曲目了就一起从全局标签表里删掉。
      */
     suspend fun removeTag(trackId: String, tag: String)
+
+    /**
+     * 整表编辑全局标签（改名 / 合并 / 删除 / 调序）。
+     *
+     * [transform] 拿到当前状态、返回新状态；结果为空时存储键一起删掉。
+     */
+    suspend fun updateTags(transform: (ScratchpadTagState) -> ScratchpadTagState)
+
+    // ---- 速记簿条目（拉进速记簿的歌，按来源分组；与便签文本 / 标签互不影响）----
+
+    /** 整本条目（收集先后）。 */
+    val entries: Flow<List<ScratchpadEntry>>
+
+    /** 收进速记簿（按曲目 id 去重，最多 1000 首；返回本次收下 / 重复 / 拒绝计数）。 */
+    suspend fun collect(tracks: List<Track>, origin: String? = null): ScratchpadAddResult
+
+    suspend fun collect(track: Track, origin: String? = null): ScratchpadAddResult = collect(listOf(track), origin)
+
+    /** 从速记簿移出若干条（按曲目 id）。 */
+    suspend fun removeEntries(keys: Set<String>)
+
+    /** 组内挪动（松手时提交）：[movingKeys] 挪到组内 [targetIndex]。 */
+    suspend fun moveWithinGroup(groupKey: String, movingKeys: List<String>, targetIndex: Int)
+
+    /** 清空整本条目。 */
+    suspend fun clearEntries()
 }

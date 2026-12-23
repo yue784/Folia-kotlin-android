@@ -30,6 +30,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.view.WindowCompat
@@ -111,7 +113,10 @@ import dev.folia.player.ui.account.AccountViewModel
 import dev.folia.player.ui.account.LoginWindow
 import dev.folia.player.ui.screen.home.HomeScreen
 import dev.folia.player.ui.screen.lattice.LatticeScreen
-import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
+import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
+import dev.folia.player.ui.feature.scratchpad.ScratchpadHostOverlay
+import dev.folia.player.ui.feature.scratchpad.ScratchpadHostState
+import dev.folia.player.ui.feature.scratchpad.ScratchpadStrings
 import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.feature.explore.ExploreScreen
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
@@ -550,13 +555,11 @@ private fun AppNav(
     val signedInAccount = remember(accountState.rows) {
         accountState.rows.firstOrNull { it.status == AccountStatus.AUTHENTICATED }?.user
     }
-    var searchScratchpadTrack by remember { mutableStateOf<Track?>(null) }
     // 歌单与播放器分开：歌单读写走 Room 仓储，播放器不再持有歌单。
     val playlistViewModel: PlaylistViewModel = hiltViewModel()
+    val scratchpadHost = remember { ScratchpadHostState() }
     val ponderViewModel: PonderViewModel = hiltViewModel()
     val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
-    val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
-    val scratchpadTags by viewModel.scratchpadTags.collectAsStateWithLifecycle()
     // 在线播放的准备状态：搜索页显示「正在准备…」与失败原因（契约 01 §9）。
     val preparingOnline by viewModel.onlinePreparing.collectAsStateWithLifecycle()
     val onlineError by viewModel.onlineError.collectAsStateWithLifecycle()
@@ -1184,12 +1187,17 @@ private fun AppNav(
         )
     }
 
+    val scratchpadCovered = searchMounted || settingsOpen || themeParkOpen || paletteOpen ||
+        playlistAddTarget != null || accountState.login.providerId != null
+
     CompositionLocalProvider(
         LocalMorphFlight provides morph,
         LocalGridSurface provides gridSurface,
         LocalArtistSurface provides artistSurface,
         LocalPanelSurface provides panelSurface,
         LocalScratchpadSurface provides scratchpadSurface,
+        LocalScratchpadHost provides scratchpadHost,
+        dev.folia.player.ui.LocalQueueReadOnly provides (viewModel.fm.collectAsStateWithLifecycle().value != null),
         LocalDirectorySurface provides directorySurface,
         LocalAppChrome provides appChrome,
         // 墙面灯光（`lattice_lights_on`，默认开）：墙面的熄灯层与右下面板里的「开灯 / 关灯」共用这一份。
@@ -1211,7 +1219,12 @@ private fun AppNav(
             pageId = ponderPageId,
             onOpenLibrary = { navigate(Screen.Ponder) },
         ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onPreviewKeyEvent { scratchpadHost.handlePreviewKey(it, scratchpadCovered) }
+                .onKeyEvent { scratchpadHost.handleKey(it, scratchpadCovered) },
+        ) {
             when (base) {
                 Screen.Home -> HomeScreen(
                     onOpenSettings = { navigate(Screen.Settings) },
@@ -1467,7 +1480,7 @@ private fun AppNav(
                         onEnqueue = { viewModel.enqueue(listOf(it)) },
                         onSaveToPlaylist = { playlistAddTarget = PlaylistAddTarget.Local(it) },
                         onSaveOnlineToPlaylist = { playlistAddTarget = PlaylistAddTarget.Online(it) },
-                        onCollect = { searchScratchpadTrack = it },
+                        onCollect = { scratchpadHost.collect(listOf(it), ScratchpadStrings.originSearch) },
                     )
                 }
             }
@@ -1486,21 +1499,6 @@ private fun AppNav(
                         playlistAddTarget = null
                     },
                     onDismiss = { playlistAddTarget = null },
-                )
-            }
-
-            // 搜索结果的「存进速记簿」：复用播放页同一个 Sheet 与存储，不另做一套输入框。
-            searchScratchpadTrack?.let { track ->
-                ScratchpadSheet(
-                    track = track,
-                    tracks = tracks,
-                    notes = scratchpadNotes,
-                    noteFlow = viewModel::noteFlow,
-                    onSave = viewModel::saveNote,
-                    onDismiss = { searchScratchpadTrack = null },
-                    tagState = scratchpadTags,
-                    onAddTag = viewModel::addTag,
-                    onRemoveTag = viewModel::removeTag,
                 )
             }
 
@@ -1531,6 +1529,19 @@ private fun AppNav(
             if (accountState.login.providerId != null) {
                 LoginWindow(accountViewModel = accountViewModel)
             }
+
+            // 速记簿：全局非模态面板 / 展开整页 / 左缘热区 / 标签浮层（盖在页面之上，模态窗口之下）。
+            ScratchpadHostOverlay(
+                host = scratchpadHost,
+                player = viewModel,
+                playlistViewModel = playlistViewModel,
+                playlists = playlists,
+                covered = scratchpadCovered,
+                showHandle = settingsValues["scratchpad_show_handle"] != "false",
+                handleStyle = settingsValues["scratchpad_handle_style"] ?: "strip",
+                handlePosition = (settingsValues["scratchpad_handle_position"]?.toFloatOrNull() ?: 0.5f).coerceIn(0f, 1f),
+                onSetting = { key, value -> settingsViewModel.set(key, value) },
+            )
         }
         }
     }
