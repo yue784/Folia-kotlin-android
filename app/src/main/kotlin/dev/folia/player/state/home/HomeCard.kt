@@ -39,6 +39,9 @@ enum class HomeCardType {
 
     /** 平台的「每日推荐」：点开走在线集合页（曲目按平台现拉，id 为 [DAILY_PLAYLIST_ID]）。 */
     ONLINE_DAILY,
+
+    /** 在线收藏 / 自己的专辑：点开走在线集合页（曲目按平台现拉，id 以 `@album:` 开头）。 */
+    ONLINE_ALBUM,
     ;
 
     companion object {
@@ -80,5 +83,14 @@ sealed interface HomeContent {
         val artists: List<HomeCard>,
         /** 「推荐」页签：各平台的私人 FM / 每日推荐 / 推荐歌单。 */
         val radio: List<HomeCard> = emptyList(),
+        /** 在线歌单卡（网易云 / 酷狗 / QQ）：Bravais 的「在线」组用；grid 首页的 Folia 页签仍把两者并排显示。 */
+        val onlineCards: List<HomeCard> = emptyList(),
+        /** 在线收藏专辑（Navidrome / 已支持专辑接口的平台）；Bravais 在线组有数据时才出「专辑」页。 */
+        val onlineAlbums: List<HomeCard> = emptyList(),
+        /**
+         * 在线平台的显示名（providerId → 平台注册表里的 displayName）。
+         * Bravais 首页的在线组按平台拆组、组名取真实平台名；grid 首页不读它。
+         */
+        val providerLabels: Map<String, String> = emptyMap(),
     ) : HomeContent
 }

@@ -38,22 +38,22 @@ class BravaisFrameTest {
     fun `两半墙关于视图中心对称`() {
         val f = frame()
         // cameraX = lineX − center.x × scale = 640；left / right 各让开半个开口 + pad。
-        assertEquals(640f, (f.leftX + f.rightX) / 2f, 0.01f)
+        assertEquals(640f, (f.first.x + f.second.x) / 2f, 0.01f)
         // cameraY = viewHeight/2 − center.y × scale = 400。
-        assertEquals(400f, f.layerY, 0.01f)
+        assertEquals(400f, f.first.y, 0.01f)
     }
 
     @Test
     fun `缝的开口让两半墙各让开半个开口加半个 gap`() {
         val f = frame(openWidth = 120f, scale = 0.65f)
         val pad = (BravaisMetrics.GAP / 2f) * 0.65f * 1f  // = 2.6
-        assertEquals(120f + 2 * pad, f.rightX - f.leftX, 0.01f)
+        assertEquals(120f + 2 * pad, f.second.x - f.first.x, 0.01f)
     }
 
     @Test
     fun `缝合拢时两半墙重合、缝不可见`() {
         val f = frame(anchorX = null, openWidth = 0f)
-        assertEquals(f.leftX, f.rightX, 0.001f)
+        assertEquals(f.first.x, f.second.x, 0.001f)
         assertFalse(f.seamVisible)
     }
 
@@ -99,7 +99,7 @@ class BravaisFrameTest {
         assertTrue(f.collapsed)
         assertFalse(f.seamVisible)
         assertEquals(0f, f.seamWidth, 0.01f)
-        assertEquals(f.leftX, f.rightX, 0.001f)
+        assertEquals(f.first.x, f.second.x, 0.001f)
         assertTrue(f.collapsedSideLeft)
     }
 
@@ -126,8 +126,8 @@ class BravaisFrameTest {
         // 缝已经开到 120（0.36s 时钟），两半墙还停在 60 的让位（0.42s 时钟）。
         assertEquals(120f, f.seamWidth, 0.01f)
         val pad = (BravaisMetrics.GAP / 2f) * 0.65f
-        assertEquals(60f + 2 * pad, f.rightX - f.leftX, 0.01f)
-        assertEquals(640f, (f.leftX + f.rightX) / 2f, 0.01f)
+        assertEquals(60f + 2 * pad, f.second.x - f.first.x, 0.01f)
+        assertEquals(640f, (f.first.x + f.second.x) / 2f, 0.01f)
     }
 
     @Test
@@ -143,6 +143,46 @@ class BravaisFrameTest {
         )
         assertFalse(f.collapsed)
         assertFalse(f.seamVisible)
-        assertTrue(f.rightX - f.leftX > 0f)
+        assertTrue(f.second.x - f.first.x > 0f)
+    }
+
+    @Test
+    fun `横缝：墙分上下两半、缝居中、不倾斜`() {
+        val f = BravaisFrameGeometry.compute(
+            center = BravaisWorldPoint(0f, 0f),
+            anchorX = null,
+            anchorY = 0f,
+            axis = BravaisSeamAxis.Y,
+            viewWidth = 393f,
+            viewHeight = 852f,
+            scale = 0.52f,
+            openWidth = 52f,
+        )
+        assertEquals(BravaisSeamAxis.Y, f.axis)
+        assertEquals(196.5f, f.seamScreenX, 0.01f)
+        assertEquals(426f, f.seamScreenY, 0.01f)
+        assertEquals(52f, f.seamHeight, 0.01f)
+        assertEquals(393f, f.seamWidth, 0.01f)
+        assertEquals(400f, f.seamTop, 0.01f)
+        assertEquals(0f, f.tiltPivotX, 0.01f)
+        assertTrue(f.seamVisible)
+        // 上半墙让开半个高度 + pad，下半墙在下方。
+        assertTrue(f.first.y < f.second.y)
+        assertEquals(196.5f, f.first.x, 0.01f)
+        assertEquals(196.5f, f.second.x, 0.01f)
+    }
+
+    @Test
+    fun `横缝：nearestSeamBoundaryY 落在块行边界`() {
+        assertEquals(-4f, BravaisFrameGeometry.nearestSeamBoundaryY(0f), 0.01f)
+        // blockHeight = 8 × 136 = 1088；1300 更靠近 1088 的边界 1084。
+        assertEquals(1084f, BravaisFrameGeometry.nearestSeamBoundaryY(1300f), 0.01f)
+    }
+
+    @Test
+    fun `横缝按 y 分上下半墙`() {
+        assertTrue(BravaisFrameGeometry.isFirstHalf(0f, 0f, null, 100f, BravaisSeamAxis.Y))
+        assertFalse(BravaisFrameGeometry.isFirstHalf(0f, 101f, null, 100f, BravaisSeamAxis.Y))
+        assertFalse(BravaisFrameGeometry.isFirstHalf(0f, 0f, null, null, BravaisSeamAxis.Y))
     }
 }

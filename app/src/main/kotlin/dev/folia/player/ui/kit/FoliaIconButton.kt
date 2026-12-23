@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -40,10 +41,17 @@ fun FoliaIconButton(
     tint: Color? = null,
     container: Color = Color.Transparent,
     circular: Boolean = false,
+    /** 圆角方形按钮的圆角；null 时沿用旧行为（胶囊 / 圆形）。 */
+    corner: Dp? = null,
+    /**
+     * 是否保证外层触控热区不小于 44dp。桌面稿里 30–40dp 的缝内按钮需要精确排版时传 false
+     * （与 major 的 `bravais-seam-icon` 同尺寸），其它可点控件保持 true。
+     */
+    minTouchTarget: Boolean = true,
 ) {
-    val alpha = if (enabled) 1f else 0.38f
+    val alpha = if (enabled) 1f else 0.40f
     val resolvedTint = tint ?: FoliaTheme.colors.primary
-    val touchSize = if (size < MIN_TOUCH_TARGET) MIN_TOUCH_TARGET else size
+    val touchSize = if (minTouchTarget && size < MIN_TOUCH_TARGET) MIN_TOUCH_TARGET else size
     Box(
         modifier = modifier.size(touchSize),
         contentAlignment = Alignment.Center,
@@ -51,7 +59,13 @@ fun FoliaIconButton(
         Box(
             modifier = Modifier
                 .size(size)
-                .clip(if (circular) CircleShape else FoliaRadius.pill)
+                .clip(
+                    when {
+                        corner != null -> RoundedCornerShape(corner)
+                        circular -> CircleShape
+                        else -> FoliaRadius.pill
+                    },
+                )
                 .background(container)
                 .foliaClickable(enabled = enabled, onClick = onClick),
             contentAlignment = Alignment.Center,

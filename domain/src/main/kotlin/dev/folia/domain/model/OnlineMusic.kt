@@ -37,6 +37,10 @@ data class OnlineAlbum(
     val id: String? = null,
     val name: String,
     val coverUrl: String? = null,
+    /** 专辑歌手 / 乐队（首页专辑卡副标题用）；专辑内歌曲的 album 对象可以不带。 */
+    val artist: String? = null,
+    /** 专辑曲目数（平台给多少算多少；专辑内歌曲的 album 对象可以不带）。 */
+    val trackCount: Int = 0,
 )
 
 /**

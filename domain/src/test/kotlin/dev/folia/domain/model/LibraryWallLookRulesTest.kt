@@ -53,4 +53,15 @@ class LibraryWallLookRulesTest {
         assertFalse(LibraryWallLookRules.seamStyleApplies(seamClear = true))
         assertTrue(LibraryWallLookRules.seamStyleApplies(seamClear = false))
     }
+
+    @Test
+    fun `默认墙面偏好对齐 major`() {
+        val state = LibraryWallLookState()
+        assertEquals(LibraryWallSeamDirection.AUTO, state.seamDirection)
+        assertTrue(state.homeWideSeam)
+        assertTrue(state.collectionTilt)
+        assertFalse(state.homeFinite)
+        assertTrue(state.seamClear)
+        assertEquals(LibraryWallLook.SOLID, state.look)
+    }
 }

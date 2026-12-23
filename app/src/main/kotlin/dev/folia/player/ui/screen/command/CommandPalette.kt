@@ -2,8 +2,6 @@ package dev.folia.player.ui.screen.command
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -11,24 +9,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,12 +40,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,13 +57,19 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.folia.domain.model.AppCommand
 import dev.folia.domain.model.CommandSearch
+import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaEmptyState
+import dev.folia.player.ui.kit.FoliaIconButton
+import dev.folia.player.ui.kit.FoliaListGroup
+import dev.folia.player.ui.kit.FoliaListRow
+import dev.folia.player.ui.kit.FoliaTextButton
+import dev.folia.player.ui.kit.FoliaTextField
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.LocalReducedMotion
-import dev.folia.player.ui.icons.FoliaIcons
 
 /**
  * 命令 + 它真正要做的事。UI 只发意图，动作由调用方注入（见 `AppNav` 的组装）。
@@ -89,6 +97,12 @@ data class CommandEntry(
  * 触屏用户不需要记快捷键，但仍需要一个"什么都能找到"的地方。
  *
  * 只显示 [entries] 里真实存在的命令；搜不到就是没有，不做"敬请期待"的占位项。
+ *
+ * 交互对齐 major command-palette：顶部居中浮层（宽屏 900 + 右侧预览、窄屏 92%）、圆角 16、
+ * `window` 底 + `line2` 描边 + 投影、遮罩点外部关闭；搜索框用 [FoliaTextField]（自动聚焦），
+ * 结果按 `command.section` 分组、卡片列表行用 [FoliaListRow]；↑↓ 换选中、回车执行、Esc/返回关闭、
+ * 空闲态用 [FoliaEmptyState]；底部显示当前作用域（分组）与快捷键提示。
+ * 打开时在遮罩根套 `WindowInsets.safeDrawing`：横竖屏、状态栏 / 手势区 / 软键盘都不会盖住面板。
  */
 @Composable
 fun CommandPalette(
@@ -98,21 +112,74 @@ fun CommandPalette(
     val colors = FoliaTheme.colors
     val reducedMotion = LocalReducedMotion.current
     var query by remember { mutableStateOf("") }
-    val results = remember(entries, query) {
-        CommandSearch.filter(entries.map { it.command }, query)
-            .mapNotNull { command -> entries.firstOrNull { it.command.id == command.id } }
+    val results = remember(entries, query) { filterEntries(entries, query) }
+    // 选中项：默认第一条带预览的命令（打开就有东西看，不必先摸索）；↑↓ 在结果里循环。
+    var activeIndex by remember {
+        mutableStateOf(entries.indexOfFirst { it.surface != null }.coerceAtLeast(0))
     }
-    // 预览选中项：默认选中第一条带 surface 的命令（打开就有东西看，不必先摸索）。
-    var previewId by remember {
-        mutableStateOf(entries.firstOrNull { it.surface != null }?.command?.id)
-    }
-    val preview = results.firstOrNull { it.command.id == previewId } ?: results.firstOrNull { it.surface != null }
+    val preview = results.getOrNull(activeIndex)?.takeIf { it.surface != null }
+        ?: results.firstOrNull { it.surface != null }
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val listState = rememberLazyListState()
+    // FoliaTextField 的 IME 完成会清焦点；命令不关面板时补一次聚焦，键盘不会莫名收起。
+    var refocusTick by remember { mutableStateOf(0) }
+
+    fun updateQuery(next: String) {
+        query = next
+        activeIndex = filterEntries(entries, next).indexOfFirst { it.surface != null }.coerceAtLeast(0)
+    }
+
+    fun runEntry(entry: CommandEntry) {
+        entry.run()
+        if (entry.dismissOnRun) onDismiss()
+    }
+
+    fun executeActive() {
+        val entry = results.getOrNull(activeIndex) ?: results.firstOrNull() ?: return
+        runEntry(entry)
+    }
+
+    fun moveActive(step: Int) {
+        if (results.isEmpty()) return
+        val current = activeIndex.coerceIn(0, results.lastIndex)
+        activeIndex = (current + step + results.size) % results.size
+    }
 
     LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+        runCatching { focusRequester.requestFocus() }
         keyboard?.show()
+    }
+    LaunchedEffect(refocusTick) {
+        if (refocusTick > 0) {
+            runCatching { focusRequester.requestFocus() }
+            keyboard?.show()
+        }
+    }
+    LaunchedEffect(results) {
+        if (activeIndex !in results.indices) {
+            activeIndex = results.indexOfFirst { it.surface != null }.coerceAtLeast(0)
+        }
+    }
+    // 方向键换了选中项、或输入把列表筛短了：把选中行滚回视野。
+    LaunchedEffect(activeIndex, query, results) {
+        if (activeIndex in results.indices) {
+            listState.animateScrollToItem(activeIndex)
+        }
+    }
+
+    val panelShape = RoundedCornerShape(FoliaRadius.window)
+    val scrim = if (colors.isDark) {
+        Color.Black.copy(alpha = 0.52f)
+    } else {
+        Color(0xFF18120C).copy(alpha = 0.36f)
+    }
+    val shadowAlpha = if (colors.isDark) 0.60f else 0.26f
+    val activeSection = results.getOrNull(activeIndex)?.command?.section ?: "全部"
+    val keyHint = if (reducedMotion) {
+        "点一条执行 · ↑↓ 选择"
+    } else {
+        "↑↓ 选择 · 回车执行 · 点一条执行 · Esc 关闭"
     }
 
     Dialog(
@@ -125,64 +192,106 @@ fun CommandPalette(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.5f))
+                .background(scrim)
+                // 安全区 + 软键盘：面板排在状态栏 / 手势区 / 刘海 / 输入法之上。
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .foliaTap(onClick = onDismiss),
             contentAlignment = Alignment.TopCenter,
         ) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val wide = maxWidth >= 720.dp
+                // 竖屏顶部留白；横屏 / 很矮的屏收紧，给列表和预览留高度。
+                val topGap = if (maxHeight < 480.dp) 16.dp else 72.dp
                 val panelWidth = if (wide) 900.dp else maxWidth * 0.92f
+                val panelMaxHeight = (maxHeight - 8.dp).coerceAtLeast(120.dp)
                 Column(
                     Modifier
-                        .padding(top = 88.dp)
+                        .heightIn(max = panelMaxHeight)
+                        .padding(top = topGap)
                         .widthIn(max = panelWidth)
                         .fillMaxWidth(if (wide) 1f else 0.92f)
-                        .clip(RoundedCornerShape(FoliaRadius.window))
+                        .shadow(
+                            elevation = 24.dp,
+                            shape = panelShape,
+                            clip = false,
+                            ambientColor = Color.Black.copy(alpha = shadowAlpha),
+                            spotColor = Color.Black.copy(alpha = shadowAlpha),
+                        )
+                        .clip(panelShape)
                         .background(colors.window)
-                        .border(1.dp, colors.line2, RoundedCornerShape(FoliaRadius.window))
+                        .border(1.dp, colors.line2, panelShape)
                         // 吃掉点击，避免点到卡片上时把面板关掉
-                        .foliaTap(onClick = {}),
+                        .foliaTap(onClick = {})
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                                onDismiss()
+                                true
+                            } else {
+                                false
+                            }
+                        },
                 ) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.md),
+                            .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.md)
+                            // 键位只在搜索框所在行生效：焦点进到预览面板的滑杆等控件时，方向键归它们。
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (event.key) {
+                                    Key.DirectionDown -> {
+                                        moveActive(1)
+                                        true
+                                    }
+
+                                    Key.DirectionUp -> {
+                                        moveActive(-1)
+                                        true
+                                    }
+
+                                    Key.Enter -> {
+                                        executeActive()
+                                        true
+                                    }
+
+                                    else -> false
+                                }
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = FoliaIcons.Search,
-                            contentDescription = null,
-                            tint = colors.textTertiary,
-                            modifier = Modifier.size(18.dp),
+                        FoliaTextField(
+                            value = query,
+                            onValueChange = { updateQuery(it) },
+                            modifier = Modifier.weight(1f),
+                            placeholder = "搜索命令、设置、页面…",
+                            leadingIcon = FoliaIcons.Search,
+                            height = 40.dp,
+                            imeAction = ImeAction.Go,
+                            contentDescription = "搜索命令",
+                            focusRequester = focusRequester,
+                            onDone = {
+                                val entry = results.getOrNull(activeIndex) ?: results.firstOrNull()
+                                if (entry != null) {
+                                    runEntry(entry)
+                                    if (!entry.dismissOnRun) refocusTick += 1
+                                } else {
+                                    refocusTick += 1
+                                }
+                            },
                         )
-                        Box(Modifier.weight(1f).padding(horizontal = FoliaSpacing.md)) {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = "搜索命令、设置、页面…",
-                                    color = colors.textTertiary,
-                                    fontSize = FoliaType.rowEmphasis,
-                                )
-                            }
-                            BasicTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                singleLine = true,
-                                textStyle = TextStyle(color = colors.primary, fontSize = FoliaType.rowEmphasis),
-                                cursorBrush = SolidColor(colors.accent),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                keyboardActions = KeyboardActions(
-                                    onGo = {
-                                        results.firstOrNull()?.let {
-                                            it.run()
-                                            onDismiss()
-                                        }
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(focusRequester),
+                        if (query.isNotEmpty()) {
+                            Spacer(Modifier.width(FoliaSpacing.xs))
+                            FoliaIconButton(
+                                icon = FoliaIcons.Close,
+                                contentDescription = "清空搜索",
+                                onClick = { updateQuery("") },
+                                size = 24.dp,
+                                iconSize = 14.dp,
+                                tint = colors.textTertiary,
+                                minTouchTarget = false,
                             )
                         }
+                        Spacer(Modifier.width(FoliaSpacing.sm))
                         Text(
                             text = "${results.size}",
                             color = colors.textTertiary,
@@ -192,17 +301,20 @@ fun CommandPalette(
 
                     Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
 
-                    if (wide) {
+                    if (results.isEmpty()) {
+                        FoliaEmptyState(
+                            message = "没有这条命令",
+                            modifier = Modifier.fillMaxWidth().height(200.dp),
+                        )
+                    } else if (wide) {
                         Row(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
                             CommandList(
                                 results = results,
                                 modifier = Modifier.weight(1f),
-                                previewId = previewId,
-                                onPreview = { previewId = it },
-                                onRun = { entry ->
-                                    entry.run()
-                                    if (entry.dismissOnRun) onDismiss()
-                                },
+                                listState = listState,
+                                activeIndex = activeIndex,
+                                onPreview = { activeIndex = it },
+                                onRun = { entry -> runEntry(entry) },
                             )
                             if (preview?.surface != null) {
                                 Box(Modifier.width(1.dp).fillMaxHeight().background(colors.line))
@@ -216,12 +328,10 @@ fun CommandPalette(
                         CommandList(
                             results = results,
                             modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                            previewId = previewId,
-                            onPreview = { previewId = it },
-                            onRun = { entry ->
-                                entry.run()
-                                if (entry.dismissOnRun) onDismiss()
-                            },
+                            listState = listState,
+                            activeIndex = activeIndex,
+                            onPreview = { activeIndex = it },
+                            onRun = { entry -> runEntry(entry) },
                         )
                         if (preview?.surface != null) {
                             Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
@@ -233,44 +343,56 @@ fun CommandPalette(
                         }
                     }
 
-                    Spacer(Modifier.height(FoliaSpacing.xs))
-                    Text(
-                        text = if (reducedMotion) "点一条执行 · 点「预览」看当前值" else "点一条执行 · 回车执行第一条 · 点「预览」看当前值",
-                        color = colors.textTertiary,
-                        fontSize = FoliaType.tag,
-                        modifier = Modifier.padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.sm),
-                    )
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = FoliaSpacing.lg, vertical = FoliaSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "作用域：$activeSection · ${results.size} 条 · $keyHint",
+                            color = colors.textTertiary,
+                            fontSize = FoliaType.tag,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+/** 命令搜索 + 保持命令目录里的原对象（同一份 run / surface）。 */
+private fun filterEntries(entries: List<CommandEntry>, query: String): List<CommandEntry> {
+    val commands = CommandSearch.filter(entries.map { it.command }, query)
+    return commands.mapNotNull { command -> entries.firstOrNull { it.command.id == command.id } }
+}
+
 @Composable
 private fun CommandList(
     results: List<CommandEntry>,
     modifier: Modifier = Modifier,
-    previewId: String?,
-    onPreview: (String) -> Unit,
+    listState: LazyListState,
+    activeIndex: Int,
+    onPreview: (Int) -> Unit,
     onRun: (CommandEntry) -> Unit,
 ) {
     val colors = FoliaTheme.colors
-    if (results.isEmpty()) {
-        Box(modifier.padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
-            Text("没有这条命令", color = colors.textTertiary, fontSize = FoliaType.row)
-        }
-        return
-    }
-    LazyColumn(modifier, contentPadding = PaddingValues(vertical = FoliaSpacing.xs)) {
-        items(results, key = { it.command.id }) { entry ->
-            val index = results.indexOf(entry)
-            val showSection = index == 0 || results[index - 1].command.section != entry.command.section
-            Column {
+    FoliaListGroup(modifier = modifier) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(vertical = FoliaSpacing.xs),
+        ) {
+            itemsIndexed(results, key = { _, entry -> entry.command.id }) { index, entry ->
+                val showSection = index == 0 || results[index - 1].command.section != entry.command.section
                 if (showSection) {
                     Text(
                         text = entry.command.section,
                         color = colors.textTertiary,
                         fontSize = FoliaType.tag,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(
                             start = FoliaSpacing.lg,
                             top = FoliaSpacing.sm,
@@ -280,10 +402,10 @@ private fun CommandList(
                 }
                 CommandRow(
                     command = entry.command,
-                    selected = entry.command.id == previewId,
+                    selected = index == activeIndex,
                     hasSurface = entry.surface != null,
                     onClick = { onRun(entry) },
-                    onPreview = { onPreview(entry.command.id) },
+                    onPreview = { onPreview(index) },
                 )
             }
         }
@@ -326,53 +448,38 @@ private fun CommandRow(
     onPreview: () -> Unit,
 ) {
     val colors = FoliaTheme.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
+    FoliaListRow(
+        title = command.title,
+        subtitle = command.detail.takeIf { it.isNotEmpty() },
+        titleWeight = FontWeight.Medium,
+        modifier = Modifier
             .padding(horizontal = FoliaSpacing.xs)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) colors.primary.copy(alpha = 0.08f) else Color.Transparent)
-            .foliaTap(onClick = onClick)
-            .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.md),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = command.title,
-                color = colors.primary,
-                fontSize = FoliaType.rowEmphasis,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (command.detail.isNotEmpty()) {
-                Text(
-                    text = command.detail,
-                    color = colors.textTertiary,
-                    fontSize = FoliaType.tag,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            .background(if (selected) colors.primary.copy(alpha = 0.08f) else Color.Transparent),
+        trailing = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
+            ) {
+                if (hasSurface) {
+                    FoliaTextButton(
+                        text = "预览",
+                        onClick = onPreview,
+                        color = if (selected) colors.accent else colors.textTertiary,
+                        container = colors.primary.copy(alpha = if (selected) 0.10f else 0.05f),
+                        corner = 12.dp,
+                        horizontalPadding = 8.dp,
+                        verticalPadding = 3.dp,
+                    )
+                }
+                Icon(
+                    imageVector = FoliaIcons.KeyboardReturn,
+                    contentDescription = null,
+                    tint = colors.textTertiary.copy(alpha = 0.5f),
+                    modifier = Modifier.size(14.dp),
                 )
             }
-        }
-        if (hasSurface) {
-            Text(
-                text = "预览",
-                color = if (selected) colors.accent else colors.textTertiary,
-                fontSize = FoliaType.tag,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(colors.primary.copy(alpha = if (selected) 0.10f else 0.05f))
-                    .foliaTap(onClick = onPreview)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            )
-        }
-        Icon(
-            imageVector = FoliaIcons.KeyboardReturn,
-            contentDescription = null,
-            tint = colors.textTertiary.copy(alpha = 0.5f),
-            modifier = Modifier.size(14.dp),
-        )
-    }
+        },
+        onClick = onClick,
+    )
 }

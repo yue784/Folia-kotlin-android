@@ -1,6 +1,7 @@
 package dev.folia.player.ui.screen.home
 
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -18,37 +19,75 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.model.BravaisMotion
 import dev.folia.domain.model.BravaisSeamLevel
 import dev.folia.domain.model.BravaisSeamSpec
 import dev.folia.domain.model.BravaisSurface
-import dev.folia.domain.model.LibraryWallLook
+import dev.folia.domain.model.LibraryWallLookRules
+import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
+import dev.folia.domain.model.onlineEntryOf
+import dev.folia.domain.navigation.BravaisCrumb
+import dev.folia.domain.sorting.LocalSortField
+import dev.folia.domain.sorting.SortDirection
+import dev.folia.domain.sorting.sortLocalTracks
+import dev.folia.player.state.collection.OnlineCollectionViewModel
 import dev.folia.player.state.home.HomeCard
+import dev.folia.player.state.home.HomeCardType
+import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
-import dev.folia.player.ui.feature.bravais.BravaisSeam
-import dev.folia.player.ui.feature.bravais.BravaisSeamActions
-import dev.folia.player.ui.feature.bravais.BravaisSeamModel
+import dev.folia.player.ui.feature.bravais.BravaisCollectionSeam
+import dev.folia.player.ui.feature.bravais.BravaisCollectionSeamActions
+import dev.folia.player.ui.feature.bravais.BravaisCollectionSeamModel
+import dev.folia.player.ui.feature.bravais.BravaisFilterUi
+import dev.folia.player.ui.feature.bravais.BravaisListPanelItem
+import dev.folia.player.ui.feature.bravais.BravaisListPanelModel
+import dev.folia.player.ui.feature.bravais.BravaisMenuItem
+import dev.folia.player.ui.feature.bravais.BravaisMetaReloadUi
+import dev.folia.player.ui.feature.bravais.BravaisPanelSortUi
+import dev.folia.player.ui.feature.bravais.BravaisPosterKind
+import dev.folia.player.ui.feature.bravais.BravaisPosterSong
+import dev.folia.player.ui.feature.bravais.BravaisPosterUi
+import dev.folia.player.ui.feature.bravais.BravaisScopeLabels
+import dev.folia.player.ui.feature.bravais.BravaisSeamFormUi
+import dev.folia.player.ui.feature.bravais.BravaisSeamPlaylistOption
 import dev.folia.player.ui.feature.bravais.BravaisStage
+import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
+import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
+import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
+import dev.folia.player.ui.feature.playlist.PlaylistViewModel
+import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaEmptyState
+import dev.folia.player.ui.kit.FoliaSelectOption
+import dev.folia.player.ui.search.PlaylistPickerDialog
+import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
-import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.util.formatTime
+import kotlinx.coroutines.launch
 
 /**
  * 集合页 · bravais 版本（契约 13 号 §7）。
  *
  * **点歌单不切主题**：这一屏仍是 bravais 的墙，只是从 home 层翻到 collection 层，
- * 整层倾斜 −4°（[BravaisSurface.COLLECTION]）。缝从书脊展开成完整信息条，标题是歌单名。
+ * 整层倾斜 −4°（[BravaisSurface.COLLECTION]）。缝的形态（竖完整 300 / 竖书脊 64 / 横完整 212 / 横书脊 52 /
+ * 列表面板 / 缝内表单）由 [BravaisSeamSpec.resolveTarget] 按视口、等级、方向与过滤 / 面板 / 折叠状态算出来，
+ * 内容由 [BravaisCollectionSeam] 按 [dev.folia.domain.model.BravaisSeamTarget] 排版。
+ *
+ * 本组件负责：缝等级（含折叠 HIDDEN）、列表面板开合、当前页过滤、本地文件夹排序、在线集合重新拉取、
+ * 「加入歌单」缝内表单，以及这些状态到缝模型 / 动作 / Stage 聚焦卡动作的投影。播放 / 随机 / 入队按**未过滤**的
+ * 整列走，列表行与聚焦卡按原下标定位。
+ *
+ * 聚焦卡右上角的「收藏到速记簿 / 收藏到歌单」：集合里的曲目都能做（本地曲目写本地引用、在线曲目写在线引用）；
+ * 未传上层回调时复用应用现有的 `ScratchpadSheet` / `PlaylistPickerDialog`，不另造弹窗。
  *
  * 与 grid 的 [CollectionScreen] 并列：两者只共享 `card / tracks / onBack / onPlay` 这组参数，
  * 谁也不 import 谁的内部实现。
@@ -61,29 +100,106 @@ fun BravaisCollectionScreen(
     onBack: () -> Unit,
     onPlay: (List<Track>, Int) -> Unit,
     onOpenPlayer: () -> Unit,
+    /** 整列加入队列（缝上的「加入队列」与聚焦卡的单曲入队）；默认什么都不做。 */
+    onEnqueue: (List<Track>) -> Unit = {},
     /** 正在播放的曲目 id：对应磁贴勾描边（契约 18 号 §5.1 `.is-current`）。 */
     currentTrackId: String? = null,
+    /** 正在播放：聚焦卡把播放键画成暂停 / 继续。 */
+    isPlaying: Boolean = false,
+    /** 播放队列里的曲目 id：聚焦卡显示「✓ 已在队列」。 */
+    queueTrackIds: Set<String> = emptySet(),
+    /** 当前曲暂停 / 继续；null = 不切换。 */
+    onTogglePlayback: (() -> Unit)? = null,
     /** 「降低拼贴动态」 / 「禁用首页动态背景」：与首页墙面同一套开关。 */
     reducedMotion: Boolean = dev.folia.player.ui.theme.LocalReducedMotion.current,
     dynamicBackground: Boolean = true,
     /** 「降低转场覆盖动画」：进出层不再淡入淡出，直接切换。 */
     reduceTransitionOverlay: Boolean = dev.folia.player.ui.theme.LocalReducedTransitionOverlay.current,
     /** 面包屑（契约 04 §3.2）：多级集合时由宿主算好后传进来，单层时为空。 */
-    crumbs: List<dev.folia.domain.navigation.BravaisCrumb> = emptyList(),
+    crumbs: List<BravaisCrumb> = emptyList(),
     /** 面包屑点击：退到第 N 层（0 = 回书库）。 */
     onPopTo: (Int) -> Unit = {},
     /** 面包屑「…」展开。 */
     onExpandCrumbs: () -> Unit = {},
+    /** 「收藏到速记簿」：null = 屏幕内复用 ScratchpadSheet；上层可接管（主线程回调）。 */
+    onCollectTrack: ((Track) -> Unit)? = null,
+    /** 「收藏到歌单」：null = 屏幕内复用 PlaylistPickerDialog。 */
+    onSaveToPlaylist: ((Track) -> Unit)? = null,
+    /** 在线集合的重新拉取：null = 屏幕内调 OnlineCollectionViewModel.reload。 */
+    onReload: (() -> Unit)? = null,
     wallLookViewModel: LibraryWallLookViewModel = hiltViewModel(),
+    playlistViewModel: PlaylistViewModel = hiltViewModel(),
+    playerViewModel: PlayerViewModel = hiltViewModel(),
+    onlineCollectionViewModel: OnlineCollectionViewModel = hiltViewModel(),
+    settingsViewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
-    val resolved = remember(card.trackIds, tracks) {
-        card.trackIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
-    }
-    val items = remember(resolved) { resolved.mapIndexed { index, track -> track.toBravaisUi(index) } }
+    val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
+    val playlistMessage by playlistViewModel.message.collectAsStateWithLifecycle()
+    val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
+    val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
+    val favoriteIds by playerViewModel.favoriteIds.collectAsStateWithLifecycle()
+    val onlineState by onlineCollectionViewModel.state.collectAsStateWithLifecycle()
+    val settings by settingsViewModel.values.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val density = LocalDensity.current.density
+    // 工具按钮上方的定位钮：Stage 写「当前曲在不在墙上」，HomePlayerBar 画按钮；同一份状态同时交给两边。
+    val wallLocate = rememberBravaisWallLocateState()
+    // 加入歌单 / 新建歌单的结果提示走同一个 PlaylistViewModel 的一次性 message。
+    LaunchedEffect(playlistMessage) {
+        playlistMessage?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+        if (playlistMessage != null) playlistViewModel.clearMessage()
+    }
 
+    // 本地文件夹（含「全部歌曲」）用本地排序，与网格 / 命令面板共用同一对设置键。
+    val sortable = card.type == HomeCardType.FOLDER || card.type == HomeCardType.ALL_SONGS
+    val sortField = LocalSortField.fromId(settings["local_track_sort_field"])
+    val sortDirection = SortDirection.fromId(settings["local_track_sort_direction"])
+    val resolved = remember(card.trackIds, tracks, sortable, sortField, sortDirection) {
+        val base = card.trackIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
+        if (sortable) sortLocalTracks(base, sortField, sortDirection) else base
+    }
+    val totalMs = remember(resolved) { resolved.sumOf { it.durationMs } }
+    // 在线曲目按需拉一次该平台的已喜欢列表，聚焦卡的喜欢按钮才点亮真实状态。
+    LaunchedEffect(resolved) { resolved.forEach(playerViewModel::ensureLikesLoaded) }
+    // 在线集合（平台歌单 / 每日推荐）的曲目 id → 可写回歌单的 OnlineSong；本地集合为空。
+    val isOnline = card.providerId != null
+    val onlineSongIds = remember(card.providerId, tracks) {
+        if (card.providerId == null) {
+            emptySet()
+        } else {
+            tracks.mapNotNullTo(HashSet()) { track -> track.id.takeIf { onlineCollectionViewModel.songOf(it) != null } }
+        }
+    }
+    val trackRefOf: (Track) -> PlaylistEntryRef? = { track ->
+        if (isOnline) {
+            onlineCollectionViewModel.songOf(track.id)?.let { onlineEntryOf(it) }
+        } else {
+            PlaylistEntryRef.Local(track.id)
+        }
+    }
+
+    // -1 = 跟随视口默认（<900 书脊 / 宽屏完整信息条）；HIDDEN = 折叠到侧边。
     var levelOverride by rememberSaveable { mutableStateOf(-1) }
+    // 折叠 / 重开时恢复的上一档（SPINE / FULL）。
+    var lastOpenLevel by rememberSaveable { mutableStateOf(BravaisSeamLevel.SPINE.ordinal) }
+    var panelOpen by rememberSaveable { mutableStateOf(false) }
+    var filterQuery by rememberSaveable { mutableStateOf("") }
+    var filterEditing by rememberSaveable { mutableStateOf(false) }
+    // 定位正在播放：有过滤时先清掉过滤，Stage 会在 items 变化后重新找卡；找不到由 Stage 写状态行。
+    val locateAttempt = wallLocate.attempt
+    LaunchedEffect(locateAttempt) {
+        if (locateAttempt > 0) {
+            filterQuery = ""
+            filterEditing = false
+        }
+    }
+    // 「加入歌单」缝内表单（major pick-playlist）：pickCreating = 展开新建歌单输入框。
+    var pickOpen by rememberSaveable { mutableStateOf(false) }
+    var pickCreating by rememberSaveable { mutableStateOf(false) }
+    // 收藏到速记簿 / 收藏到歌单（屏幕内兜底时用）。
+    var collectTrack by remember { mutableStateOf<Track?>(null) }
+    var saveTarget by remember { mutableStateOf<PlaylistAddTarget?>(null) }
 
     // 进/出层交接（契约 18 号 §4.6 D6）：Lattice 不在本期，先按允许的降级做整层淡入淡出。
     val scope = rememberCoroutineScope()
@@ -103,8 +219,29 @@ fun BravaisCollectionScreen(
             }
         }
     }
+    // 表单取消：选歌单里展开的新建输入框先收起，再撤销整个表单（major bravaisFormModel 的 cancel）。
+    val cancelForm: () -> Unit = {
+        if (pickOpen && pickCreating) {
+            pickCreating = false
+        } else {
+            pickOpen = false
+            pickCreating = false
+        }
+    }
+    // 左上角返回（Stage 的圆形返回）：表单开着先撤销表单，否则离开这一层。
+    val stageBack: () -> Unit = {
+        if (pickOpen) cancelForm() else dismiss()
+    }
 
-    BackHandler(onBack = dismiss)
+    BackHandler {
+        when {
+            pickOpen -> cancelForm()
+            panelOpen -> panelOpen = false
+            filterEditing -> filterEditing = false
+            levelOverride == BravaisSeamLevel.HIDDEN.ordinal -> levelOverride = lastOpenLevel
+            else -> dismiss()
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -121,19 +258,255 @@ fun BravaisCollectionScreen(
         } else {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val widthDp = constraints.maxWidth / density
-                val autoLevel = BravaisSeamSpec.defaultLevel(widthDp)
-                val level = if (levelOverride < 0) autoLevel else BravaisSeamLevel.entries[levelOverride]
-                val totalMs = resolved.sumOf { it.durationMs }
+                val heightDp = constraints.maxHeight / density
+                // 专辑 / 歌手：默认展开到完整海报（−10° poster 缝），用户仍可收起成书脊看墙。
+                val posterLayer = card.type == HomeCardType.ALBUM || card.type == HomeCardType.ARTIST
+                val seamSurface = if (posterLayer) BravaisSurface.ARTIST else BravaisSurface.COLLECTION
+                val autoLevel = if (posterLayer) BravaisSeamLevel.FULL else BravaisSeamSpec.defaultLevel(widthDp)
+                val level = if (levelOverride < 0) autoLevel else BravaisSeamLevel.entries[levelOverride.coerceIn(0, 2)]
+                val horizontal = LibraryWallLookRules.resolveSeamHorizontal(
+                    wallLook.seamDirection,
+                    LibraryWallLookRules.isPortraitWall(widthDp, heightDp),
+                )
+                val target = BravaisSeamSpec.resolveTarget(
+                    surface = seamSurface,
+                    level = level,
+                    viewportWidthDp = widthDp,
+                    horizontal = horizontal,
+                    homeWide = wallLook.homeWideSeam,
+                    formOpen = pickOpen,
+                    panelOpen = panelOpen,
+                    filterOpen = filterEditing,
+                    poster = posterLayer,
+                )
+                val collectionRefs: List<PlaylistEntryRef> = resolved.mapNotNull(trackRefOf)
+
+                // 当前页过滤：只按标题 / 歌手收窄这面墙，不发请求；播放仍按未过滤的整列与原始下标走。
+                val query = filterQuery.trim()
+                val indexed = remember(resolved) { resolved.mapIndexed { index, track -> index to track } }
+                val filtered = remember(indexed, query) {
+                    if (query.isEmpty()) {
+                        indexed
+                    } else {
+                        indexed.filter { (_, track) ->
+                            track.title.contains(query, ignoreCase = true) ||
+                                track.displaySubtitle.contains(query, ignoreCase = true)
+                        }
+                    }
+                }
+                val items = remember(filtered, queueTrackIds, isOnline, onlineSongIds) {
+                    filtered.map { (_, track) ->
+                        track.toBravaisUi(
+                            queuedIds = queueTrackIds,
+                            // 本地曲目都能收藏到歌单；在线曲目只有在能还原出平台歌（写回在线引用）时才给按钮，不假装本地。
+                            canSaveToPlaylist = !isOnline || track.id in onlineSongIds,
+                        )
+                    }
+                }
+                val meta = if (query.isEmpty()) {
+                    "${resolved.size} 首 · ${formatTime(totalMs)}"
+                } else {
+                    "${filtered.size} / ${resolved.size} 首"
+                }
+                val playId: (String) -> Unit = { id ->
+                    val index = filtered.firstOrNull { it.second.id == id }?.first
+                    if (index != null) onPlay(resolved, index)
+                }
+                // 专辑 / 歌手海报：封面、歌手、热门曲目（前 4 首）都来自当前集合的真实数据。
+                val posterUi: BravaisPosterUi? = if (posterLayer) {
+                    BravaisPosterUi(
+                        kind = if (card.type == HomeCardType.ALBUM) BravaisPosterKind.ALBUM else BravaisPosterKind.ARTIST,
+                        coverAlbumId = card.coverAlbumId,
+                        coverUrl = card.coverUrl,
+                        loadCover = loadCover,
+                        artists = card.description,
+                        songs = resolved.take(4).mapIndexed { index, track ->
+                            BravaisPosterSong(
+                                key = track.id,
+                                title = track.title,
+                                subtitle = track.displaySubtitle,
+                                onClick = { onPlay(resolved, index) },
+                            )
+                        },
+                    )
+                } else {
+                    null
+                }
+
+                // 聚焦卡快捷动作：先问上层回调；没给就复用应用现有的 Sheet / 歌单选择器。
+                val collect: (Track) -> Unit = { track ->
+                    if (onCollectTrack != null) onCollectTrack.invoke(track) else collectTrack = track
+                }
+                val saveTrackToPlaylist: (Track) -> Unit = { track ->
+                    if (onSaveToPlaylist != null) {
+                        onSaveToPlaylist.invoke(track)
+                    } else {
+                        saveTarget = when {
+                            isOnline -> onlineCollectionViewModel.songOf(track.id)?.let { PlaylistAddTarget.Online(it) }
+                            else -> PlaylistAddTarget.Local(track)
+                        }
+                    }
+                }
+
+                val filter = BravaisFilterUi(
+                    query = filterQuery,
+                    onQueryChange = { filterQuery = it },
+                    matchLabel = if (query.isNotEmpty()) "${filtered.size} / ${resolved.size}" else "",
+                    editing = filterEditing,
+                    onEditingChange = { filterEditing = it },
+                    onClear = { filterQuery = "" },
+                )
+                // 菜单只放「过滤当前页」与「加入歌单」；「折叠到侧边」由缝自己追加在末尾（带分隔线）。
+                val menu = buildList {
+                    add(
+                        BravaisMenuItem(
+                            id = "filter-current",
+                            label = "过滤当前页",
+                            icon = FoliaIcons.ListFilter,
+                            onClick = { filterEditing = true },
+                        ),
+                    )
+                    add(
+                        BravaisMenuItem(
+                            id = "add-to-playlist",
+                            label = "加入歌单",
+                            icon = FoliaIcons.Star,
+                            dividerBefore = true,
+                            disabled = collectionRefs.isEmpty(),
+                            onClick = {
+                                pickCreating = false
+                                pickOpen = true
+                            },
+                        ),
+                    )
+                }
+                val seamModel = BravaisCollectionSeamModel(
+                    title = card.name,
+                    meta = meta,
+                    crumbs = crumbs,
+                    filter = filter,
+                    status = wallLocate.status,
+                    menu = menu,
+                    listLabel = "列表",
+                    scopeLabels = BravaisScopeLabels(),
+                )
+                val seamActions = BravaisCollectionSeamActions(
+                    onBack = stageBack,
+                    onToggleLevel = {
+                        filterEditing = false
+                        val next = when (level) {
+                            BravaisSeamLevel.FULL -> BravaisSeamLevel.SPINE
+                            else -> BravaisSeamLevel.FULL
+                        }
+                        lastOpenLevel = next.ordinal
+                        levelOverride = next.ordinal
+                    },
+                    onFold = {
+                        lastOpenLevel = if (level == BravaisSeamLevel.HIDDEN) lastOpenLevel else level.ordinal
+                        levelOverride = BravaisSeamLevel.HIDDEN.ordinal
+                        panelOpen = false
+                        filterEditing = false
+                    },
+                    onPopTo = onPopTo,
+                    onExpandCrumbs = onExpandCrumbs,
+                    onPlay = { if (resolved.isNotEmpty()) onPlay(resolved, 0) },
+                    onShuffle = { if (resolved.isNotEmpty()) onPlay(resolved.shuffled(), 0) },
+                    onEnqueue = { if (resolved.isNotEmpty()) onEnqueue(resolved) },
+                    onOpenList = {
+                        filterEditing = false
+                        panelOpen = true
+                    },
+                )
+                val panelModel = BravaisListPanelModel(
+                    title = card.name,
+                    meta = meta,
+                    items = filtered.map { (index, track) ->
+                        BravaisListPanelItem(
+                            key = track.id,
+                            badge = (index + 1).toString().padStart(2, '0'),
+                            title = track.title,
+                            subtitle = track.displaySubtitle,
+                            time = formatTime(track.durationMs),
+                            current = track.id == currentTrackId,
+                        )
+                    },
+                    onClose = { panelOpen = false },
+                    onPlay = { key -> playId(key) },
+                )
+                // 在线集合 / 每日推荐：元数据行就是「重新拉取」按钮（major BravaisSeamMetaLine 的 reload）。
+                // 走 refresh（保留旧曲目、不整屏 loading），缝不卸载；失败保留旧内容并结束 pending。
+                val onlineKey = card.providerId?.let { "$it:${card.id}" }
+                val reloadUi = if (isOnline) {
+                    BravaisMetaReloadUi(
+                        label = "重新拉取",
+                        pending = onlineState.refreshing && onlineState.key == onlineKey,
+                        enabled = !(onlineState.refreshing && onlineState.key == onlineKey),
+                        onReload = {
+                            if (onReload != null) {
+                                onReload.invoke()
+                            } else {
+                                card.providerId?.let { providerId ->
+                                    onlineCollectionViewModel.refresh(providerId, card.id)
+                                }
+                            }
+                        },
+                    )
+                } else {
+                    null
+                }
+                // 本地文件夹列表面板的排序工具（major `.bravais-panel-tools`）。
+                val sortUi = if (sortable) {
+                    BravaisPanelSortUi(
+                        field = sortField.id,
+                        options = LocalSortField.entries.map { FoliaSelectOption(it.id, it.label) },
+                        ascending = sortDirection == SortDirection.ASC,
+                        directionLabel = if (sortDirection == SortDirection.ASC) "升序" else "降序",
+                        onField = { settingsViewModel.set("local_track_sort_field", it) },
+                        onToggleDirection = {
+                            settingsViewModel.set("local_track_sort_direction", sortDirection.reversed().id)
+                        },
+                    )
+                } else {
+                    null
+                }
+                // 缝内的「加入歌单」表单（major pick-playlist）：选中歌单 / 新建歌单都把整列可播放曲目写进去。
+                val formUi: BravaisSeamFormUi? = if (pickOpen) {
+                    BravaisSeamFormUi.PickPlaylist(
+                        title = "加入歌单",
+                        cancelLabel = "取消",
+                        onCancel = cancelForm,
+                        playlists = playlists.map { BravaisSeamPlaylistOption(id = it.id, name = it.name, detail = "${it.entryCount} 首") },
+                        creating = pickCreating,
+                        createLabel = "新建歌单…",
+                        placeholder = "输入歌单名",
+                        submitLabel = "创建",
+                        emptyLabel = "还没有歌单",
+                        onPick = { playlistId ->
+                            pickOpen = false
+                            pickCreating = false
+                            if (collectionRefs.isNotEmpty()) playlistViewModel.addEntries(playlistId, collectionRefs)
+                        },
+                        onStartCreate = { pickCreating = true },
+                        onCreate = { name ->
+                            pickOpen = false
+                            pickCreating = false
+                            playlistViewModel.create(name) { id ->
+                                if (collectionRefs.isNotEmpty()) playlistViewModel.addEntries(id, collectionRefs)
+                            }
+                        },
+                    )
+                } else {
+                    null
+                }
+                // 内容身份：层（集合卡 id）+ 形态；过滤词 / 元数据变化不翻。
+                val contentKey = "${target.variant.name}|${card.id}"
 
                 BravaisStage(
                     items = items,
                     look = wallLook,
                     loadCover = loadCover,
-                    onSelectItem = { selected ->
-                        val index = items.indexOfFirst { it.id == selected.id }
-                        if (index >= 0) onPlay(resolved, index)
-                    },
-                    surface = BravaisSurface.COLLECTION,
+                    onSelectItem = { selected -> playId(selected.id) },
+                    surface = seamSurface,
                     seamLevel = level,
                     modifier = Modifier
                         .fillMaxSize()
@@ -142,51 +515,114 @@ fun BravaisCollectionScreen(
                     currentCardId = currentTrackId,
                     reducedMotion = reducedMotion,
                     dynamicBackground = dynamicBackground,
+                    seamTarget = target,
+                    // 折叠（hidden）时边缘标签点一下恢复上一档；被拖出屏（collapsed）时交给 Stage 在当前视口重开。
+                    onRestoreSeam = if (level == BravaisSeamLevel.HIDDEN) {
+                        { levelOverride = lastOpenLevel }
+                    } else {
+                        null
+                    },
+                    onPlayItem = { selected ->
+                        // 正在播放的那一首：播放键是暂停 / 继续（宿主给了开关时）。
+                        if (selected.id == currentTrackId && onTogglePlayback != null) {
+                            onTogglePlayback.invoke()
+                        } else {
+                            playId(selected.id)
+                        }
+                    },
+                    onEnqueueItem = { selected ->
+                        val index = filtered.firstOrNull { it.second.id == selected.id }?.first
+                        if (index != null) onEnqueue(listOf(resolved[index]))
+                    },
+                    onCollectItem = { selected ->
+                        filtered.firstOrNull { it.second.id == selected.id }?.second?.let(collect)
+                    },
+                    onSaveToPlaylistItem = { selected ->
+                        filtered.firstOrNull { it.second.id == selected.id }?.second?.let(saveTrackToPlaylist)
+                    },
+                    likedCardIds = favoriteIds,
+                    canLikeItem = { selected ->
+                        filtered.firstOrNull { it.second.id == selected.id }?.second?.let(playerViewModel::canLike) == true
+                    },
+                    onLikeItem = { selected ->
+                        filtered.firstOrNull { it.second.id == selected.id }?.second?.let(playerViewModel::toggleFavorite)
+                    },
+                    onEnterPlayer = onOpenPlayer,
+                    onBack = stageBack,
+                    isPlaying = isPlaying,
+                    togglesCurrent = onTogglePlayback != null,
+                    wallLocate = wallLocate,
                     seam = {
-                        BravaisSeam(
-                            model = BravaisSeamModel(
-                                variant = BravaisSeamSpec.variant(BravaisSurface.COLLECTION, level),
-                                title = card.name,
-                                meta = "${resolved.size} 首 · ${formatTime(totalMs)}",
-                                crumbs = crumbs,
-                            ),
-                            actions = BravaisSeamActions(
-                                onBack = dismiss,
-                                onPopTo = onPopTo,
-                                onExpandCrumbs = onExpandCrumbs,
-                                onToggleLevel = {
-                                    levelOverride = when (level) {
-                                        BravaisSeamLevel.FULL -> BravaisSeamLevel.SPINE.ordinal
-                                        else -> BravaisSeamLevel.FULL.ordinal
-                                    }
-                                },
-                                onPlay = { onPlay(resolved, 0) },
-                                onShuffle = { onPlay(resolved.shuffled(), 0) },
-                            ),
-                            compact = level == BravaisSeamLevel.SPINE,
-                            bottomInset = if (level == BravaisSeamLevel.SPINE) 84.dp else 96.dp,
-                            seeThrough = wallLook.look != LibraryWallLook.SOLID,
-                            seamClear = wallLook.seamClear,
-                            // 换档 = 换一屏内容；进层时的首次排版不翻（key 只在首次组合时登记）。
-                            contentKey = "${card.id}/${level.name}",
+                        BravaisCollectionSeam(
+                            target = target,
+                            model = seamModel,
+                            actions = seamActions,
+                            panel = panelModel,
+                            look = wallLook,
+                            contentKey = contentKey,
+                            form = formUi,
+                            metaReload = reloadUi,
+                            sort = sortUi,
+                            poster = posterUi,
                         )
                     },
                 )
             }
-
-            HomePlayerBar(
-                onOpenPlayer = onOpenPlayer,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
-            )
         }
+
+        HomePlayerBar(
+            onOpenPlayer = onOpenPlayer,
+            // Bravais 墙：右下独立 48dp 工具钮 + 上方 40dp 定位钮（major 墙面布局）。
+            wallToolsMode = HomePlayerBarToolsMode.Standalone,
+            wallLocate = wallLocate,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+    }
+
+    // 「收藏到速记簿」：复用播放页同一个 Sheet 与存储，不另做一套输入框。
+    collectTrack?.let { track ->
+        ScratchpadSheet(
+            track = track,
+            tracks = tracks,
+            notes = scratchpadNotes,
+            noteFlow = playerViewModel::noteFlow,
+            onSave = playerViewModel::saveNote,
+            onDismiss = { collectTrack = null },
+            tagState = scratchpadTags,
+            onAddTag = playerViewModel::addTag,
+            onRemoveTag = playerViewModel::removeTag,
+        )
+    }
+
+    // 「收藏到歌单」：应用的歌单选择器（含新建歌单），写入走同一份 PlaylistViewModel。
+    saveTarget?.let { target ->
+        PlaylistPickerDialog(
+            title = target.title,
+            playlists = playlists,
+            onAdd = { playlistId ->
+                playlistViewModel.add(playlistId, target)
+                saveTarget = null
+            },
+            onCreate = { name ->
+                playlistViewModel.create(name) { id -> playlistViewModel.add(id, target) }
+                saveTarget = null
+            },
+            onDismiss = { saveTarget = null },
+        )
     }
 }
 
-/** 曲目 → 磁贴：角标是时长，标题是曲名，副标题是歌手。 */
-private fun Track.toBravaisUi(index: Int): BravaisCardUi = BravaisCardUi(
+/**
+ * 曲目 → 磁贴：角标是时长，标题是曲名，副标题是歌手；聚焦卡右上角给「收藏到速记簿 / 收藏到歌单」。
+ * [canSaveToPlaylist] 由调用方判定（在线集合只有能还原平台歌时才给，本地集合都能给）。
+ */
+private fun Track.toBravaisUi(
+    queuedIds: Set<String> = emptySet(),
+    canSaveToPlaylist: Boolean = true,
+): BravaisCardUi = BravaisCardUi(
     // id 保持曲目 id：墙上「正在播放」按它对齐；集合内曲目 id 唯一。
     id = id,
     name = title,
@@ -197,4 +633,11 @@ private fun Track.toBravaisUi(index: Int): BravaisCardUi = BravaisCardUi(
     coverUrl = coverUrl,
     trackCount = 1,
     isTrack = true,
+    artists = listOf(displaySubtitle),
+    album = album.ifBlank { null },
+    durationText = formatTime(durationMs),
+    queued = id in queuedIds,
+    // 速记簿按曲目 id 存，本端 / 在线曲目都能写；收藏到歌单是否可做见参数。
+    canCollect = true,
+    canSaveToPlaylist = canSaveToPlaylist,
 )

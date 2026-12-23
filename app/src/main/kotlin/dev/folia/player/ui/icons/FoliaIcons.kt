@@ -87,6 +87,30 @@ import com.composables.icons.lucide.ScrollText
 import com.composables.icons.lucide.Shapes
 import com.composables.icons.lucide.WandSparkles
 import com.composables.icons.lucide.Wind
+import com.composables.icons.lucide.Compass
+import com.composables.icons.lucide.ListFilter
+import com.composables.icons.lucide.FoldHorizontal
+import com.composables.icons.lucide.FolderTree
+import com.composables.icons.lucide.EyeOff
+import com.composables.icons.lucide.Eye
+import com.composables.icons.lucide.BrickWall
+import com.composables.icons.lucide.Radio
+import com.composables.icons.lucide.Hash
+import com.composables.icons.lucide.CalendarPlus
+import com.composables.icons.lucide.History
+import com.composables.icons.lucide.Plug
+import com.composables.icons.lucide.MonitorPlay
+import com.composables.icons.lucide.List
+import com.composables.icons.lucide.ListX
+import com.composables.icons.lucide.MicVocal
+import com.composables.icons.lucide.DiscAlbum
+import com.composables.icons.lucide.ArrowUp
+import com.composables.icons.lucide.CircleX
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Undo2
+import com.composables.icons.lucide.Redo2
+import com.composables.icons.lucide.ArrowUpNarrowWide
+import com.composables.icons.lucide.ArrowDownWideNarrow
 
 /**
  * 图标单一入口（风格对齐 sonnet）。
@@ -211,4 +235,35 @@ object FoliaIcons {
     val Subtitles: ImageVector get() = Lucide.Captions
     val Cloud: ImageVector get() = Lucide.Cloud
     val EditNote: ImageVector get() = Lucide.NotebookPen
+
+    // —— Bravais 缝 / 首页分组 / 集合动作（major 对应 lucide 图标）——
+    val ListFilter: ImageVector get() = Lucide.ListFilter
+    val FoldHorizontal: ImageVector get() = Lucide.FoldHorizontal
+    val Compass: ImageVector get() = Lucide.Compass
+    val FolderTree: ImageVector get() = Lucide.FolderTree
+    val EyeOff: ImageVector get() = Lucide.EyeOff
+    val Eye: ImageVector get() = Lucide.Eye
+    val BrickWall: ImageVector get() = Lucide.BrickWall
+    val Radio: ImageVector get() = Lucide.Radio
+    val Hash: ImageVector get() = Lucide.Hash
+    val CalendarPlus: ImageVector get() = Lucide.CalendarPlus
+    val History: ImageVector get() = Lucide.History
+    val Plug: ImageVector get() = Lucide.Plug
+    val MonitorPlay: ImageVector get() = Lucide.MonitorPlay
+    val List: ImageVector get() = Lucide.List
+    val ListX: ImageVector get() = Lucide.ListX
+    val MicVocal: ImageVector get() = Lucide.MicVocal
+    val DiscAlbum: ImageVector get() = Lucide.DiscAlbum
+    val ArrowUp: ImageVector get() = Lucide.ArrowUp
+    val ArrowDown: ImageVector get() = Lucide.ArrowDown
+    val CircleX: ImageVector get() = Lucide.CircleX
+    val CircleCheck: ImageVector get() = Lucide.CircleCheck
+    val ListMusicIcon: ImageVector get() = Lucide.ListMusic
+
+    /** 删除模式的撤销 / 重做（major `Undo2` / `Redo2`）。 */
+    val Undo: ImageVector get() = Lucide.Undo2
+    val Redo: ImageVector get() = Lucide.Redo2
+    /** 本地文件夹排序的方向（major `ArrowUpNarrowWide` / `ArrowDownWideNarrow`）。 */
+    val ArrowUpNarrowWide: ImageVector get() = Lucide.ArrowUpNarrowWide
+    val ArrowDownWideNarrow: ImageVector get() = Lucide.ArrowDownWideNarrow
 }

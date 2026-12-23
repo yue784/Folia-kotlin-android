@@ -1,7 +1,7 @@
 package dev.folia.player.ui.kit
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -12,9 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -25,31 +22,36 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.theme.FoliaControl
 import dev.folia.player.ui.theme.FoliaTheme
-import dev.folia.player.ui.icons.FoliaIcons
 
 /** 下拉的一个选项（值 + 显示名）。值的相等性是选项的唯一标识。 */
 data class FoliaSelectOption(val value: String, val label: String)
 
 /**
- * 紧凑下拉（对应 sonnet `settings/kit/Select.tsx` → `shared/CustomSelect` 的 `compact` 形态）。
+ * 紧凑下拉（对应 major `settings/kit/Select.tsx` → `CustomSelect` 的 compact 形态）。
  *
- * 参数逐条取自 `CustomSelect.tsx:236-247` 与 `CustomSelectMenu.tsx:78-80,281-307`：
- * - 触发按钮：高 32dp、圆角 8dp、`pl-3 pr-2`、13sp；底色 `primary 7%`，展开时为 12%；
- * - 右侧 ChevronDown 16dp（展开转 180°）；
- * - 菜单：圆角 10dp、1px 描边、底色 `--st-menu`、垂直内边距 8dp、最大高 320dp；
- * - 选项行：高 30dp、圆角 6dp、左右 10dp、13sp；选中项底色 `accent 12%/18%` + 右侧对勾 14dp。
+ * - 触发钮：高 32、圆角 8、`pl 12 pr 8`、13sp；底 `fill`，展开时 `fill2`；ChevronDown 16 展开转 180°；
+ *   禁用整体 .40；最小宽 136 / 最大 240。
+ * - 菜单：圆角 10、底 `menu`、1px `line2` 描边、阴影 14dp；最大高 320、宽 160–320；
+ *   选项行高 30、圆角 6、左右 10、13sp；选中底 accent 12%（浅）/18%（深）+ 右侧勾 14；
+ *   选中**不加粗**；选项之间留 2dp；禁用行不可点。
  *
- * 与 sonnet 的差异：菜单由 Compose `DropdownMenu` 承载（原生弹层，自动避让屏幕边缘），
- * 不做 portal 到 body 的那层玻璃——安卓上弹层本身就在窗口最上层。
+ * 与 major 的差异：菜单由 Compose `DropdownMenu` 承载（安卓原生弹层，自动避让屏幕边缘），
+ * 不做 portal 到 body 的那层玻璃。
  */
 @Composable
 fun FoliaSelect(
@@ -59,6 +61,8 @@ fun FoliaSelect(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentDescription: String? = null,
+    onOpen: (() -> Unit)? = null,
+    preferAbove: Boolean = false,
 ) {
     val colors = FoliaTheme.colors
     var open by remember { mutableStateOf(false) }
@@ -70,16 +74,24 @@ fun FoliaSelect(
             modifier = Modifier
                 .widthIn(min = 136.dp, max = 240.dp)
                 .height(32.dp)
+                .alpha(if (enabled && options.isNotEmpty()) 1f else 0.40f)
                 .clip(triggerShape)
                 .background(if (open) colors.fill2 else colors.fill)
-                .foliaClickable(enabled = enabled && options.isNotEmpty()) { open = true }
+                .foliaClickable(enabled = enabled && options.isNotEmpty()) {
+                    onOpen?.invoke()
+                    open = true
+                }
+                .semantics {
+                    role = Role.DropdownList
+                    if (contentDescription != null) this.contentDescription = contentDescription
+                }
                 .padding(start = 12.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = selected?.label ?: "—",
-                color = colors.primary.copy(alpha = if (enabled) 1f else 0.4f),
+                color = colors.primary,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 maxLines = 1,
@@ -88,7 +100,7 @@ fun FoliaSelect(
             )
             Icon(
                 imageVector = FoliaIcons.KeyboardArrowDown,
-                contentDescription = contentDescription,
+                contentDescription = null,
                 tint = colors.textSecondary,
                 modifier = Modifier
                     .size(16.dp)
@@ -100,7 +112,7 @@ fun FoliaSelect(
             expanded = open,
             onDismissRequest = { open = false },
             modifier = Modifier
-                .widthIn(min = 136.dp, max = 240.dp)
+                .widthIn(min = 160.dp, max = 320.dp)
                 .heightIn(max = 320.dp),
             shape = RoundedCornerShape(10.dp),
             containerColor = colors.menu,
@@ -109,42 +121,45 @@ fun FoliaSelect(
         ) {
             options.forEach { option ->
                 val isSelected = option.value == value
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(32.dp)
-                        .padding(bottom = 2.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(
-                            when {
-                                isSelected -> colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.12f)
-                                else -> Color.Transparent
-                            },
+                // 行高 30 + 行间 2；外层 Box 负责 2dp 间隔，内层 Row 保持 30 高。
+                Box(modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(30.dp)
+                            .padding(horizontal = 2.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                when {
+                                    isSelected -> colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.12f)
+                                    else -> Color.Transparent
+                                },
+                            )
+                            .foliaTap(enabled = enabled) {
+                                open = false
+                                if (!isSelected) onSelect(option.value)
+                            }
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = option.label,
+                            color = colors.primary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
-                        .foliaClickable {
-                            open = false
-                            if (!isSelected) onSelect(option.value)
+                        if (isSelected) {
+                            Icon(
+                                imageVector = FoliaIcons.Check,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
                         }
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = option.label,
-                        color = colors.primary,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (isSelected) {
-                        Icon(
-                            imageVector = FoliaIcons.Check,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(14.dp),
-                        )
                     }
                 }
             }

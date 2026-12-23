@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
@@ -50,11 +53,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.RectangleShape
@@ -73,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import dev.folia.domain.model.BravaisFrame
 import dev.folia.domain.model.BravaisLayoutStyle
 import dev.folia.domain.model.BravaisFrameGeometry
@@ -80,8 +88,11 @@ import dev.folia.domain.model.BravaisMetrics
 import dev.folia.domain.model.BravaisReflow
 import dev.folia.domain.model.BravaisMotion
 import dev.folia.domain.model.BravaisScalePolicy
+import dev.folia.domain.model.BravaisSeamAxis
 import dev.folia.domain.model.BravaisSeamLevel
+import dev.folia.domain.model.BravaisSeamTarget
 import dev.folia.domain.model.BravaisSeamSpec
+import dev.folia.domain.model.BravaisSeamVariant
 import dev.folia.domain.model.BravaisSlot
 import dev.folia.domain.model.BravaisSurface
 import dev.folia.domain.model.BravaisTexture
@@ -106,6 +117,8 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaIconButton
+import dev.folia.player.ui.insets.LocalPhoneInsets
 
 /**
  * bravais 墙面（契约 12 号 + 13 号 · B10 修正 + 交互修正）。
@@ -162,7 +175,7 @@ fun BravaisStage(
      */
     followPlayingSong: Boolean = true,
     /**
-     * 基准缩放档的取数来源：首页 / 集合页用 [BravaisScalePolicy.BRAVAIS]（0.44 / 0.54 / 0.65），
+     * 基准缩放档的取数来源：首页 / 集合页用 [BravaisScalePolicy.BRAVAIS]（0.52 / 0.64 / 0.76，与 major 0.8.4 一致），
      * 队列拼贴（歌词墙）用 [BravaisScalePolicy.LATTICE]（0.52 / 0.64 / 0.76，且短边 < 480 压回竖屏档）。
      * 两套数是 sonnet 里两个文件各自的实际行为，不是这里另造的。
      */
@@ -177,6 +190,53 @@ fun BravaisStage(
      *  `.lattice-poster-controls`（左 32 / 右 24 / 底 28，世界 dp）摆放。 */
     expandedChrome: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
     seam: @Composable BoxScope.() -> Unit = {},
+    /** 缝目标（宽度 / 形态 / 轴）。null = 用当前 surface、等级与墙面方向偏好自算（major `resolveSeamTarget`）。 */
+    seamTarget: BravaisSeamTarget? = null,
+    /** 边缘标签被点时由宿主在当前视口重开缝；null = Stage 自己把最近的块边界带到正中。 */
+    onRestoreSeam: (() -> Unit)? = null,
+    // ---- 聚焦卡动作（Bravais 表面；Lattice 走 expandedChrome，不读这些）----
+    /** 播放键：普通曲目 = 播放；正在播放的那首 = 由调用方决定暂停 / 继续（`togglesCurrent`）。双击曲目也走它。 */
+    onPlayItem: (BravaisCardUi) -> Unit = {},
+    /** 正在播放的那张卡上按播放键：暂停 / 继续。不给时退回到 onPlayItem（由宿主自行判断是否当前曲）。 */
+    onTogglePlayback: (() -> Unit)? = null,
+    onEnqueueItem: (BravaisCardUi) -> Unit = {},
+    /** 正在播放的那张卡上的「进入」按钮；null = 不显示。 */
+    onEnterPlayer: (() -> Unit)? = null,
+    onOpenArtistItem: (BravaisCardUi, Int) -> Unit = { _, _ -> },
+    onOpenAlbumItem: (BravaisCardUi) -> Unit = {},
+    onCollectItem: (BravaisCardUi) -> Unit = {},
+    onSaveToPlaylistItem: (BravaisCardUi) -> Unit = {},
+    /** 聚焦卡右上角「⋯」菜单条目（major `actions.menuFor`）；空 = 不显示 ⋯。 */
+    focusMenu: (BravaisCardUi) -> List<BravaisMenuItem> = { emptyList() },
+    /** 当前是否正在播放（正在播放的聚焦卡上，播放键画成暂停 / 继续）。 */
+    isPlaying: Boolean = false,
+    /** 宿主提供了播放开关：正在播放的那张卡上，播放键改为暂停 / 继续。 */
+    togglesCurrent: Boolean = true,
+    /** 管理隐藏视图（首页目录树面板开着）：歌单类磁贴常驻眼睛按钮。对应 major `.is-managing-hidden`。 */
+    managingHidden: Boolean = false,
+    /** 磁贴右上角眼睛 / X 的回调（字段缺省时不会画出来）。 */
+    onToggleHiddenItem: (BravaisCardUi) -> Unit = {},
+    onRemoveItem: (BravaisCardUi) -> Unit = {},
+    /** 已喜欢的卡片 id（本地 track id / 在线 `online:<provider>:<mediaId>`）；聚焦卡的喜欢按钮点亮。 */
+    likedCardIds: Set<String> = emptySet(),
+    /** 这张卡能不能写喜欢（本地恒可；在线看平台 likes 能力；首页集合卡不可）。 */
+    canLikeItem: (BravaisCardUi) -> Boolean = { false },
+    /** 聚焦卡上按喜欢 / 取消喜欢。 */
+    onLikeItem: (BravaisCardUi) -> Unit = {},
+    /** 左上角隐藏式返回（major `WallBackButton`）：非首页层 / 首页有正在播时可回到播放页；null = 不画。 */
+    onBack: (() -> Unit)? = null,
+    backContentDescription: String = "返回",
+    /**
+     * 空墙说明（major `BravaisWallHint`）：[items] 为空时在「缝两侧较宽（或较高）的一边」画一段淡色大字。
+     * null = 不画（空歌单 / 过滤无匹配这类没有说明的空墙）。淡出途中保留上一条文字。
+     */
+    wallHint: BravaisWallHint? = null,
+    /**
+     * 「定位正在播放」的共享状态（major `GridLocateButton` + `useBravaisLocate`）：
+     * Stage 写「当前曲在不在墙上」并执行展开 + 镜头居中，HomePlayerBar 画工具按钮上方的 40dp 定位按钮。
+     * null = 这一层不提供定位（Lattice 等不需要的调用方保持原样）。
+     */
+    wallLocate: BravaisWallLocateState? = null,
 ) {
     val colors = FoliaTheme.colors
     val isDark = colors.isDark
@@ -194,8 +254,19 @@ fun BravaisStage(
         val reserved = remember(look.look, look.windowsPerBlock) {
             LibraryWallLookRules.visibleWindows(look.look, look.windowsPerBlock)
         }
-        // 缝宽与倾斜都来自契约的纯规则：缝留出多少、整层转多少度，只在这一处决定。
-        val targetOpenWidth = BravaisSeamSpec.openWidth(surface, seamLevel, widthDp)
+        // 缝目标（宽度 / 形态 / 轴）：优先用宿主投影的 seamTarget；没给时按 surface、等级、方向偏好自算
+        // （major `resolveSeamTarget`）。竖屏默认横缝（AUTO），宽缝 / 面板 / 表单总是竖缝。
+        val portraitWall = LibraryWallLookRules.isPortraitWall(widthDp, heightDp)
+        val seamHorizontal = LibraryWallLookRules.resolveSeamHorizontal(look.seamDirection, portraitWall)
+        val resolvedTarget = seamTarget ?: BravaisSeamSpec.resolveTarget(
+            surface = surface,
+            level = seamLevel,
+            viewportWidthDp = widthDp,
+            horizontal = seamHorizontal,
+            homeWide = look.homeWideSeam,
+        )
+        val seamAxis = resolvedTarget.axis
+        val targetOpenWidth = resolvedTarget.width
         // 契约 18 号 §4.2：缝开口 0.36s、两半墙让位 0.42s，两条补间错开收尾（差 0.06s 看得见）。
         val seamEasing = remember { CubicBezierEasing(0.4f, 0f, 0.2f, 1f) }
         val reflowEasing = remember {
@@ -223,8 +294,14 @@ fun BravaisStage(
             label = "bravaisSeamCamera",
         )
         // 契约 18 号 §4.3：入 0.95s + 延迟 0.12s，出 0.5s，缓动 [.45,0,.2,1]；
-        // 降级动效 / 有限拼贴时不倾斜（resolveTiltDeg 返回 0，自然回正）。
-        val tiltTarget = if (!dynamicBackground) {
+        // 降级动效 / 有限拼贴时不倾斜；横缝、面板与搜索框保持端正（major `resolveBravaisTiltPage`）。
+        val tiltAllowed = dynamicBackground &&
+            seamAxis == BravaisSeamAxis.X &&
+            resolvedTarget.variant != BravaisSeamVariant.PANEL &&
+            resolvedTarget.variant != BravaisSeamVariant.SEARCH &&
+            !(surface == BravaisSurface.COLLECTION && !look.collectionTilt) &&
+            !(surface == BravaisSurface.HOME && look.homeFinite)
+        val tiltTarget = if (!tiltAllowed) {
             0f
         } else {
             BravaisMotion.resolveTiltDeg(
@@ -248,13 +325,22 @@ fun BravaisStage(
         var centerX by rememberSaveable(surface) { mutableStateOf(0f) }
         var centerY by rememberSaveable(surface) { mutableStateOf(0f) }
         // 缝锚点（世界 dp 的块边界）：骑在世界坐标上，拖动时不变，缝跟着世界走。
+        // 竖缝用 anchorX（块列边界），横缝用 anchorY（块行边界）。
         var anchorX by rememberSaveable(surface) { mutableStateOf<Float?>(null) }
+        var anchorY by rememberSaveable(surface) { mutableStateOf<Float?>(null) }
 
         // 首次展开：锚点取离视图中心最近的块边界，相机让位把缝带到正中（blockSeamPlan 的居中结果）。
-        if (targetOpenWidth > 0f && anchorX == null) {
-            val boundary = BravaisFrameGeometry.nearestSeamBoundaryX(centerX)
-            anchorX = boundary
-            centerX = boundary
+        if (targetOpenWidth > 0f) {
+            if (seamAxis == BravaisSeamAxis.X && anchorX == null) {
+                val boundary = BravaisFrameGeometry.nearestSeamBoundaryX(centerX)
+                anchorX = boundary
+                centerX = boundary
+            }
+            if (seamAxis == BravaisSeamAxis.Y && anchorY == null) {
+                val boundary = BravaisFrameGeometry.nearestSeamBoundaryY(centerY)
+                anchorY = boundary
+                centerY = boundary
+            }
         }
 
         // 相机补间（sonnet `panTo`：BRAVAIS_CAMERA_TWEEN_S = 0.42s）。
@@ -304,9 +390,21 @@ fun BravaisStage(
                 panTarget = null
             }
         }
+        // 缝贴边时的安全边距：横缝不能开到状态栏 / 手势区里（竖缝不能贴到刘海），否则内容点不到。
+        val safeInsets = LocalPhoneInsets.current
+        val seamEdge = with(LocalDensity.current) {
+            val safePx = if (seamAxis == BravaisSeamAxis.Y) {
+                maxOf(safeInsets.top, safeInsets.bottom)
+            } else {
+                maxOf(safeInsets.left, safeInsets.right)
+            }
+            maxOf(BravaisFrameGeometry.SEAM_EDGE_MARGIN, safePx.toDp().value + 8f)
+        }
         val frame = BravaisFrameGeometry.compute(
             center = center,
             anchorX = if (targetOpenWidth > 0f) anchorX else null,
+            anchorY = if (targetOpenWidth > 0f) anchorY else null,
+            axis = seamAxis,
             viewWidth = widthDp,
             viewHeight = heightDp,
             scale = scale,
@@ -314,6 +412,7 @@ fun BravaisStage(
             openWidth = seamOpen,
             contentWidth = targetOpenWidth,
             cameraOpenWidth = cameraOpen,
+            edge = seamEdge,
         )
 
         // 聚焦卡展开（契约 18 号 §4.7 D7）：块内 12 张卡按让位表重排，块外不动。
@@ -334,7 +433,7 @@ fun BravaisStage(
         }
 
         val plan = remember(
-            items, look.look, reserved, center.x, center.y, anchorX, frame, widthDp, heightDp,
+            items, look.look, reserved, center.x, center.y, anchorX, anchorY, frame, widthDp, heightDp,
             reflowSlotKey, expandedSlotKey, reflowProgress.value,
         ) {
             buildPlan(
@@ -343,6 +442,7 @@ fun BravaisStage(
                 reservedPerBlock = reserved,
                 center = center,
                 anchorX = anchorX,
+                anchorY = anchorY,
                 frame = frame,
                 widthDp = widthDp,
                 heightDp = heightDp,
@@ -425,6 +525,79 @@ fun BravaisStage(
             expandedSlotKey = target.key
         }
 
+        // 定位正在播放（major `useBravaisLocate` + 工具按钮上方的 `GridLocateButton`）：
+        // 「当前曲在不在这一面墙上」由 Stage 按 items × currentCardId 算，写回共享状态供 HomePlayerBar 画按钮
+        // （首页 currentCardId 为空 = 当前页没有这首 → 不画；集合 / 歌单 / 探索 currentTrackId 非空 → 画，但在墙上
+        // 找不到时是禁用态）。按下时把那张卡展开成聚焦卡，并把镜头居中到展开后的 6×6 矩形——复用自动展开与
+        // 相机补间（从「此刻画面上的位置」起步，不往回跳）；当前墙没有这首时什么也不动。
+        val locateState = wallLocate
+        val locateHere = currentCardId != null && items.any { it.id == currentCardId }
+        SideEffect {
+            if (locateState != null) {
+                locateState.isHere = locateHere
+                locateState.visible = currentCardId != null
+            }
+        }
+        val locateRequest = locateState?.attempt ?: 0
+        var handledLocateAttempt by remember { mutableStateOf(0) }
+        // 换歌时清掉上一首的「这里没有 / 尚未读完」提示；同一首再按定位会重新走一次 attempt。
+        LaunchedEffect(currentCardId) {
+            locateState?.reportStatus(null)
+        }
+        LaunchedEffect(locateState, locateRequest, items, currentCardId) {
+            if (locateState == null || locateRequest == 0 || locateRequest <= handledLocateAttempt) {
+                return@LaunchedEffect
+            }
+            val id = currentCardId
+            if (id == null) {
+                locateState.reportStatus(null)
+                return@LaunchedEffect
+            }
+            val itemIndex = items.indexOfFirst { it.id == id }
+            if (itemIndex < 0) {
+                // 页面可能正在清过滤 / 列表还没到齐：先如实说「这里没有」，items 变了会再试一次。
+                locateState.reportStatus(BRAVAIS_LOCATE_NOT_HERE)
+                return@LaunchedEffect
+            }
+            val onScreen = (plan.left + plan.right).firstOrNull { it.card?.id == id }?.slot
+            val target = onScreen ?: BravaisWall.nearestSlotFor(
+                itemIndex = itemIndex,
+                itemCount = items.size,
+                reservedPerBlock = reserved,
+                nearX = centerX,
+                nearY = centerY,
+                style = layoutStyle,
+            ) ?: return@LaunchedEffect
+            val slotIndex = BravaisWall.blockSlots(target.column, target.row, layoutStyle)
+                .indexOfFirst { it.key == target.key }
+            val grown = BravaisReflow.expandedRect(target.column, target.row, slotIndex, layoutStyle)
+            val focusX = if (grown != null) {
+                target.column * BravaisMetrics.blockWidth +
+                    grown.x * BravaisMetrics.PITCH +
+                    (grown.cols * BravaisMetrics.PITCH - BravaisMetrics.GAP) / 2f
+            } else {
+                target.centerX
+            }
+            val focusY = if (grown != null) {
+                target.row * BravaisMetrics.blockHeight +
+                    grown.y * BravaisMetrics.PITCH +
+                    (grown.rows * BravaisMetrics.PITCH - BravaisMetrics.GAP) / 2f
+            } else {
+                target.centerY
+            }
+            val targetX = if (anchorX != null) {
+                // 开着缝的墙（集合页）相机由缝锚点决定，锚点也要跟着挪。
+                BravaisFrameGeometry.nearestSeamBoundaryX(focusX).also { anchorX = it }
+            } else {
+                focusX
+            }
+            handledLocateAttempt = locateRequest
+            locateState.reportStatus(null)
+            expandedSlotKey = target.key
+            panFrom = center
+            panTarget = BravaisWorldPoint(targetX, focusY)
+        }
+
         // 契约 18 号 §4.1：换页签 / suite / 透光档 / 窗数 / 搜索进出 → 整墙翻牌波次。
         // 只由这几项驱动；滚动换内容不翻牌（否则每次滑动整墙都在闪）。
         val flipKey = FlipKey(surface, look.look, look.windowsPerBlock)
@@ -494,6 +667,40 @@ fun BravaisStage(
         val currentFrame = rememberUpdatedState(frame)
         val currentTilt = rememberUpdatedState(tilt)
         val currentOnSelect = rememberUpdatedState(onSelectItem)
+        // 播放键 / 双击：正在播放的那首走 onTogglePlayback（暂停 / 继续），其余走 onPlayItem。
+        val playOrToggle: (BravaisCardUi) -> Unit = { card ->
+            if (togglesCurrent && card.id == currentCardId && onTogglePlayback != null) {
+                onTogglePlayback.invoke()
+            } else {
+                onPlayItem(card)
+            }
+        }
+        val currentOnPlay = rememberUpdatedState(playOrToggle)
+        // 双击曲目磁贴直接播放（major #834）：只在 Bravais 聚焦卡上生效；Lattice 仍走原来的
+        // 「第二下收起并播放」。按 slot 记上一次点击的时间。
+        var lastTapSlotKey by remember(surface) { mutableStateOf<String?>(null) }
+        var lastTapAtMs by remember(surface) { mutableStateOf(0L) }
+        // 聚焦卡要的动作 / 状态收成一份，传给墙里的每张磁贴（只有展开的那张会读）。
+        val focusHost = BravaisFocusHost(
+            isPlaying = isPlaying,
+            togglesCurrent = togglesCurrent,
+            enterAvailable = onEnterPlayer != null,
+            onPlay = playOrToggle,
+            onEnter = { onEnterPlayer?.invoke() },
+            onEnqueue = onEnqueueItem,
+            onOpenArtist = onOpenArtistItem,
+            onOpenAlbum = onOpenAlbumItem,
+            onCollect = onCollectItem,
+            onSaveToPlaylist = onSaveToPlaylistItem,
+            menu = focusMenu,
+            onToggleHidden = onToggleHiddenItem,
+            onRemove = onRemoveItem,
+            likedCardIds = likedCardIds,
+            canLike = canLikeItem,
+            onLike = onLikeItem,
+        )
+        val currentFocusHost = rememberUpdatedState(focusHost)
+        val currentCard = rememberUpdatedState(currentCardId)
         // 松手惯性（契约 22 号 §4.1，真源 wallPanMotion.ts）：指数衰减，时间常数 280ms。
         val inertiaScope = rememberCoroutineScope()
         var inertiaJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -663,36 +870,47 @@ fun BravaisStage(
                             val x = tap.x
                             val y = tap.y
                             val f = pressedFrame
-                            val inSeam = f.seamVisible && x >= f.seamLeft && x <= f.seamLeft + f.seamWidth
+                            // 竖缝：点落在缝的屏幕 x 区间里；横缝：落在缝的屏幕 y 区间里。
+                            val inSeam = f.seamVisible && if (f.axis == BravaisSeamAxis.X) {
+                                x >= f.seamLeft && x <= f.seamLeft + f.seamWidth
+                            } else {
+                                y >= f.seamTop && y <= f.seamTop + f.seamHeight
+                            }
                             if (!inSeam) {
                                 val tiles = pressedPlan.left + pressedPlan.right
                                 val hit = tiles.lastOrNull { it.card != null && it.rect.contains(Offset(x, y)) }
                                 val card = hit?.card
-                                // 展开卡右下角的「播放」按钮（手势层盖在墙之上，命中在这里判）。
-                                // 按钮按屏幕尺寸排版（见 TileFace 的 1/s 还原），命中区同样是屏幕 dp。
-                                val pillW = EXPANDED_PILL_WIDTH
-                                val pillH = EXPANDED_PILL_HEIGHT
-                                val pillRight = EXPANDED_PILL_RIGHT
-                                val pillBottom = EXPANDED_PILL_BOTTOM
-                                // 有外部 chrome 时那颗 pill 不画（TileFace 走 expandedChrome 分支），
-                                // 它的命中区也就不能再生效，否则会命中一块空白。
-                                val onPlayPill = expandedChrome == null && hit != null && hit.isExpanded && card != null &&
-                                    x >= hit.rect.right - pillRight - pillW &&
-                                    x <= hit.rect.right - pillRight &&
-                                    y >= hit.rect.bottom - pillBottom - pillH &&
-                                    y <= hit.rect.bottom - pillBottom
                                 when {
-                                    onPlayPill -> {
-                                        expandedSlotKey = null
-                                        currentOnSelect.value(card)
-                                    }
-                                    // 曲目卡：第一下就地展开（块内让位），再点一次播放（契约 18 号 §4.7）。
+                                    // 曲目卡：第一下就地展开（块内让位）。
+                                    // 已展开时：Lattice（expandedChrome != null）保持原行为——收起并播放；
+                                    // Bravais 聚焦卡本体不播放，只有 320ms 内的双击才由 onPlayItem 播放。
                                     card != null && card.isTrack -> {
-                                        if (expandedSlotKey == hit.slot.key) {
+                                        val now = down.uptimeMillis
+                                        if (card.removable) {
+                                            // 删除模式：点磁贴不展开聚焦卡（移出用 X）；双击照常播放。
                                             expandedSlotKey = null
-                                            currentOnSelect.value(card)
+                                            if (lastTapSlotKey == hit.slot.key && now - lastTapAtMs in 0..320L) {
+                                                if (!(card.id == currentCard.value && currentFocusHost.value.isPlaying)) {
+                                                    currentOnPlay.value(card)
+                                                }
+                                            }
+                                            lastTapSlotKey = hit.slot.key
+                                            lastTapAtMs = now
+                                        } else if (expandedSlotKey == hit.slot.key) {
+                                            if (expandedChrome != null) {
+                                                expandedSlotKey = null
+                                                currentOnSelect.value(card)
+                                            } else if (lastTapSlotKey == hit.slot.key && now - lastTapAtMs in 0..320L) {
+                                                // 双击正在播放且正在响的那首不暂停（major #834）。
+                                                if (!(card.id == currentCard.value && currentFocusHost.value.isPlaying)) {
+                                                    currentOnPlay.value(card)
+                                                }
+                                                lastTapAtMs = now
+                                            }
                                         } else {
                                             expandedSlotKey = hit.slot.key
+                                            lastTapSlotKey = hit.slot.key
+                                            lastTapAtMs = now
                                         }
                                     }
                                     // 集合卡（歌单 / 专辑 / 文件夹）：直接进层。
@@ -725,8 +943,8 @@ fun BravaisStage(
             WallLayer(
                 tiles = plan.left,
                 plates = plan.leftPlates,
-                transformX = frame.leftX,
-                transformY = frame.layerY,
+                transformX = frame.first.x,
+                transformY = frame.first.y,
                 scale = scale,
                 coverBackground = posterTint,
                 loadCover = loadCover,
@@ -735,14 +953,18 @@ fun BravaisStage(
                 currentCardId = currentCardId,
                 performanceMode = performanceMode,
                 isDark = isDark,
+                wallLook = look.look,
+                stackEdges = look.collectionStackEdges,
+                managingHidden = managingHidden,
+                focusHost = focusHost,
                 expandedOverlay = expandedOverlay,
                 expandedChrome = expandedChrome,
             )
             WallLayer(
                 tiles = plan.right,
                 plates = plan.rightPlates,
-                transformX = frame.rightX,
-                transformY = frame.layerY,
+                transformX = frame.second.x,
+                transformY = frame.second.y,
                 scale = scale,
                 coverBackground = posterTint,
                 loadCover = loadCover,
@@ -751,48 +973,153 @@ fun BravaisStage(
                 currentCardId = currentCardId,
                 performanceMode = performanceMode,
                 isDark = isDark,
+                wallLook = look.look,
+                stackEdges = look.collectionStackEdges,
+                managingHidden = managingHidden,
+                focusHost = focusHost,
                 staggerBase = plan.left.size,
                 expandedOverlay = expandedOverlay,
                 expandedChrome = expandedChrome,
             )
         }
 
-        // 缝层：与墙同一个倾斜（绕缝右缘 + 半高），但**画在手势层之上**，缝里的页签 / 按钮才点得到。
-        // 容器只占缝的矩形：缝外的区域照常命中下面的手势层。
-        if (frame.seamVisible) {
-            // 缝内容按「未挤窄的开口宽」排版（翻转不重排），多出来的两侧被容器裁掉，随宽度淡出。
-            val layoutWidth = targetOpenWidth
+        // 空墙说明（major `BravaisWallHint`）：items 为空时在「缝两侧较宽（或较高）的一边」画一段淡色大字。
+        // 画在两半墙之上、缝之下（与返回按钮同一段层序，不接指针）；淡出途中留着上一条文字（major `lastWallHintRef`）。
+        var lastHint by remember { mutableStateOf<BravaisWallHint?>(null) }
+        SideEffect { if (wallHint != null) lastHint = wallHint }
+        val hintShown = items.isEmpty() && wallHint != null
+        val hint = wallHint ?: lastHint
+        if (hint != null) {
+            // 横向区间（major `wallHintSpan`）：竖缝看两侧哪边宽；横缝看上下哪边高；缝不在屏上时是整个视口。
+            var hintLeft = 0f
+            var hintTop = 0f
+            var hintWidth = widthDp
+            var hintHeight = heightDp
+            if (frame.seamVisible && frame.axis == BravaisSeamAxis.X) {
+                val seamLeft = frame.seamLeft.coerceIn(0f, widthDp)
+                val seamRight = (frame.seamLeft + frame.seamWidth).coerceIn(0f, widthDp)
+                val leftRoom = seamLeft
+                val rightRoom = widthDp - seamRight
+                if (rightRoom >= leftRoom) {
+                    hintLeft = seamRight
+                    hintWidth = rightRoom
+                } else {
+                    hintLeft = 0f
+                    hintWidth = leftRoom
+                }
+            } else if (frame.seamVisible && frame.axis == BravaisSeamAxis.Y) {
+                val seamTop = frame.seamTop.coerceIn(0f, heightDp)
+                val seamBottom = (frame.seamTop + frame.seamHeight).coerceIn(0f, heightDp)
+                val topRoom = seamTop
+                val bottomRoom = heightDp - seamBottom
+                if (bottomRoom >= topRoom) {
+                    hintTop = seamBottom
+                    hintHeight = bottomRoom
+                } else {
+                    hintTop = 0f
+                    hintHeight = topRoom
+                }
+            }
+            BravaisWallHintOverlay(
+                hint = hint,
+                shown = hintShown,
+                leftDp = hintLeft,
+                topDp = hintTop,
+                widthDp = hintWidth,
+                heightDp = hintHeight,
+                viewportWidthDp = widthDp,
+                horizontalSeam = frame.seamVisible && frame.axis == BravaisSeamAxis.Y,
+                reducedMotion = reducedMotion,
+            )
+        }
+
+        // 左上角返回（major `WallBackButton`）：40dp 圆形玻璃钮，贴状态栏下 14dp / 左 16dp；
+        // 画在墙与手势层之上、缝之下（竖缝正好开在左上角时让缝自己的返回在上面）。
+        if (onBack != null) {
+            val topPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             Box(
                 modifier = Modifier
-                    .offset(x = frame.seamLeft.dp)
-                    .width(frame.seamWidth.dp)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        rotationZ = tilt
-                        // 转轴在缝自己的坐标里就是右缘、半高（缝落定时不随拖动变）。
-                        transformOrigin = TransformOrigin(1f, 0.5f)
-                    }
-                    .shadow(
-                        if (performanceMode) 8.dp else BravaisTexture.SEAM_SHADOW_RADIUS_DP.dp,
-                        RectangleShape,
-                    )
-                    .clipToBounds(),
+                    .align(Alignment.TopStart)
+                    .padding(start = 16.dp, top = topPad + 14.dp)
+                    .zIndex(2f),
             ) {
+                FoliaIconButton(
+                    icon = FoliaIcons.ChevronLeft,
+                    contentDescription = backContentDescription,
+                    onClick = onBack,
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    tint = colors.primary.copy(alpha = 0.88f),
+                    container = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f),
+                    circular = true,
+                    minTouchTarget = false,
+                )
+            }
+        }
+
+        // 缝层：与墙同一个倾斜（纵缝绕缝右缘 + 半高；横缝不倾斜），但**画在手势层之上**，
+        // 缝里的页签 / 按钮才点得到。容器只占缝的矩形：缝外的区域照常命中下面的手势层。
+        if (frame.seamVisible) {
+            // 缝内容按「未挤窄的开口宽」排版（翻转不重排），多出来的两侧被容器裁掉，随宽度淡出。
+            val layoutSize = targetOpenWidth
+            if (frame.axis == BravaisSeamAxis.Y) {
+                // 横缝：一道横跨视口的横条，内容高度按目标开口排、垂直居中；不倾斜。
                 Box(
                     modifier = Modifier
-                        .offset(x = ((frame.seamWidth - layoutWidth) / 2f).dp)
-                        .width(layoutWidth.dp)
-                        .fillMaxHeight()
-                        .alpha(frame.contentOpacity),
+                        .offset(y = frame.seamTop.dp)
+                        .height(frame.seamHeight.dp)
+                        .fillMaxWidth()
+                        .shadow(
+                            if (performanceMode) 8.dp else BravaisTexture.SEAM_SHADOW_RADIUS_DP.dp,
+                            RectangleShape,
+                        )
+                        .clipToBounds(),
                 ) {
-                    seam()
+                    Box(
+                        modifier = Modifier
+                            .offset(y = ((frame.seamHeight - layoutSize) / 2f).dp)
+                            .height(layoutSize.dp)
+                            .fillMaxWidth()
+                            .alpha(frame.contentOpacity),
+                    ) {
+                        seam()
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .offset(x = frame.seamLeft.dp)
+                        .width(frame.seamWidth.dp)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            rotationZ = tilt
+                            // 转轴在缝自己的坐标里就是右缘、半高（缝落定时不随拖动变）。
+                            transformOrigin = TransformOrigin(1f, 0.5f)
+                        }
+                        .shadow(
+                            if (performanceMode) 8.dp else BravaisTexture.SEAM_SHADOW_RADIUS_DP.dp,
+                            RectangleShape,
+                        )
+                        .clipToBounds(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = ((frame.seamWidth - layoutSize) / 2f).dp)
+                            .width(layoutSize.dp)
+                            .fillMaxHeight()
+                            .alpha(frame.contentOpacity),
+                    ) {
+                        seam()
+                    }
                 }
             }
         }
 
-        // 收起（被拖出屏）：屏幕侧边一枚竖排标签，点它在当前视口重新裂开（seamPlan 的 collapsed）。
-        if (frame.collapsed && seamLabel.isNotBlank()) {
-            val onLeft = frame.collapsedSideLeft
+        // 收起（被拖出屏 / 折叠到侧边）：屏幕侧边一枚竖排标签（横缝恒在左侧），点它重开当前视口。
+        // hidden 等级（目标开口 0）与 collapsed 都出标签；major `BravaisFrameInput.hidden`。
+        val seamHidden = targetOpenWidth <= 0f
+        if ((frame.collapsed || seamHidden) && seamLabel.isNotBlank()) {
+            val onLeft = frame.axis == BravaisSeamAxis.Y || frame.collapsedSideLeft
             val paper = lerp(colors.background, colors.primary, BravaisTexture.SEAM_PAPER_TINT)
             val tabShape = if (onLeft) {
                 RoundedCornerShape(topEnd = FoliaRadius.sm, bottomEnd = FoliaRadius.sm)
@@ -808,10 +1135,23 @@ fun BravaisStage(
                     .clip(tabShape)
                     .background(paper)
                     .foliaTap {
-                        // 在当前视口重新裂开（reopenHere）：取最近的块边界，相机让位把它带到正中。
-                        val boundary = BravaisFrameGeometry.nearestSeamBoundaryX(centerX)
-                        anchorX = boundary
-                        centerX = boundary
+                        if (onRestoreSeam != null) {
+                            onRestoreSeam.invoke()
+                        } else {
+                            // 在当前视口重新裂开（reopenHere）：取最近的块边界，相机让位把它带到正中。
+                            when (frame.axis) {
+                                BravaisSeamAxis.X -> {
+                                    val boundary = BravaisFrameGeometry.nearestSeamBoundaryX(centerX)
+                                    anchorX = boundary
+                                    centerX = boundary
+                                }
+                                BravaisSeamAxis.Y -> {
+                                    val boundary = BravaisFrameGeometry.nearestSeamBoundaryY(centerY)
+                                    anchorY = boundary
+                                    centerY = boundary
+                                }
+                            }
+                        }
                     }
                     .padding(horizontal = 8.dp, vertical = 14.dp),
                 contentAlignment = Alignment.Center,
@@ -827,6 +1167,26 @@ fun BravaisStage(
         }
     }
 }
+
+/** 聚焦卡要的动作 / 状态：Stage 收一次，沿墙层传给每张磁贴（只有展开的那张会读）。 */
+internal class BravaisFocusHost(
+    val isPlaying: Boolean,
+    val togglesCurrent: Boolean,
+    val enterAvailable: Boolean,
+    val onPlay: (BravaisCardUi) -> Unit,
+    val onEnter: () -> Unit,
+    val onEnqueue: (BravaisCardUi) -> Unit,
+    val onOpenArtist: (BravaisCardUi, Int) -> Unit,
+    val onOpenAlbum: (BravaisCardUi) -> Unit,
+    val onCollect: (BravaisCardUi) -> Unit,
+    val onSaveToPlaylist: (BravaisCardUi) -> Unit,
+    val menu: (BravaisCardUi) -> List<BravaisMenuItem>,
+    val onToggleHidden: (BravaisCardUi) -> Unit,
+    val onRemove: (BravaisCardUi) -> Unit,
+    val likedCardIds: Set<String> = emptySet(),
+    val canLike: (BravaisCardUi) -> Boolean = { false },
+    val onLike: (BravaisCardUi) -> Unit = {},
+)
 
 /** 一张磁贴的落位：世界 slot（place 用）+ 屏幕矩形（命中用，dp）。 */
 private data class BravaisTile(
@@ -858,12 +1218,6 @@ private data class BravaisPlan(
 /** 视口外多渲染的世界距离（bravaisConstants.BRAVAIS_OVERSCAN）：倾斜后转进来的角也有磁贴。 */
 private const val OVERSCAN_WORLD = 420f
 
-/** 展开卡播放按钮的屏幕尺寸（与 TileFace 里的 44dp 高 / 18dp 内边距一致）。 */
-private const val EXPANDED_PILL_HEIGHT = 44f
-private const val EXPANDED_PILL_WIDTH = 92f
-private const val EXPANDED_PILL_RIGHT = 24f
-private const val EXPANDED_PILL_BOTTOM = 24f
-
 /**
  * 屏幕 dp → 墙自己的坐标 dp：把整层的 `rotationZ` 反向转回去。
  *
@@ -894,6 +1248,7 @@ private fun buildPlan(
     reservedPerBlock: Int,
     center: BravaisWorldPoint,
     anchorX: Float?,
+    anchorY: Float?,
     frame: BravaisFrame,
     widthDp: Float,
     heightDp: Float,
@@ -905,12 +1260,12 @@ private fun buildPlan(
     val scale = frame.scale
     if (scale <= 0f || widthDp <= 0f || heightDp <= 0f) return BravaisPlan(emptyList(), emptyList(), emptyList(), emptyList())
 
-    // getViewWorldBounds + seam 放宽（竖缝只放宽左右）+ overscan。
-    val seamSlack = frame.seamWidth
-    val worldLeft = center.x - (widthDp / 2f + seamSlack) / scale - OVERSCAN_WORLD
-    val worldRight = center.x + (widthDp / 2f + seamSlack) / scale + OVERSCAN_WORLD
-    val worldTop = center.y - (heightDp / 2f) / scale - OVERSCAN_WORLD
-    val worldBottom = center.y + (heightDp / 2f) / scale + OVERSCAN_WORLD
+    // getViewWorldBounds + seam 放宽（竖缝放宽左右、横缝放宽上下）+ overscan。
+    val seamSlack = if (frame.axis == BravaisSeamAxis.X) frame.seamWidth else frame.seamHeight
+    val worldLeft = center.x - (widthDp / 2f + if (frame.axis == BravaisSeamAxis.X) seamSlack else 0f) / scale - OVERSCAN_WORLD
+    val worldRight = center.x + (widthDp / 2f + if (frame.axis == BravaisSeamAxis.X) seamSlack else 0f) / scale + OVERSCAN_WORLD
+    val worldTop = center.y - (heightDp / 2f + if (frame.axis == BravaisSeamAxis.Y) seamSlack else 0f) / scale - OVERSCAN_WORLD
+    val worldBottom = center.y + (heightDp / 2f + if (frame.axis == BravaisSeamAxis.Y) seamSlack else 0f) / scale + OVERSCAN_WORLD
 
     val blockWidth = BravaisMetrics.blockWidth
     val blockHeight = BravaisMetrics.blockHeight
@@ -947,8 +1302,16 @@ private fun buildPlan(
         val slots = BravaisWall.blockSlots(column, row, layoutStyle)
         val mask = if (reservedPerBlock > 0) BravaisWall.reservedMask(column, row, reservedPerBlock) else null
         val holes = ArrayList<Rect>(4)
-        val blockIsLeft = BravaisFrameGeometry.isLeftHalf(column * blockWidth, anchorX)
-        val layerX = if (blockIsLeft) frame.leftX else frame.rightX
+        // 竖缝按块列 x 分左右；横缝按块行 y 分上下（first = 上 / 左，second = 下 / 右）。
+        val blockIsLeft = BravaisFrameGeometry.isFirstHalf(
+            column * blockWidth,
+            row * blockHeight,
+            anchorX,
+            anchorY,
+            frame.axis,
+        )
+        val layerX = if (blockIsLeft) frame.first.x else frame.second.x
+        val layerY = if (blockIsLeft) frame.first.y else frame.second.y
 
         // 展开卡在这一块里吗？在的话取该块的让位表，按进度把 12 张卡从原位插值到让位位。
         val expandedIndex = if (reflowSlotKey != null) {
@@ -982,9 +1345,9 @@ private fun buildPlan(
             }
             val rect = Rect(
                 left = placed.x * scale + layerX,
-                top = placed.y * scale + frame.layerY,
+                top = placed.y * scale + layerY,
                 right = (placed.x + placed.width) * scale + layerX,
-                bottom = (placed.y + placed.height) * scale + frame.layerY,
+                bottom = (placed.y + placed.height) * scale + layerY,
             )
             if (!isPinned && (rect.right < 0f || rect.left > widthDp || rect.bottom < 0f || rect.top > heightDp)) return@forEachIndexed
 
@@ -992,7 +1355,7 @@ private fun buildPlan(
             val card = index?.let(items::getOrNull)
             val reserved = mask?.getOrNull(slot.slotIndex) == true
             val kind = BravaisWall.tileKind(hasItem = card != null, reserved = reserved)
-            val seeThrough = BravaisWall.isSeeThrough(look, kind)
+            val seeThrough = BravaisWall.isSeeThrough(look, kind) && slot.key != expandedSlotKey
             if (BravaisWall.isPlateHole(kind, seeThrough)) {
                 holes += Rect(
                     left = placed.x,
@@ -1051,6 +1414,10 @@ private fun WallLayer(
     currentCardId: String?,
     performanceMode: Boolean,
     isDark: Boolean,
+    wallLook: LibraryWallLook,
+    stackEdges: Boolean,
+    managingHidden: Boolean,
+    focusHost: BravaisFocusHost,
     staggerBase: Int = 0,
     expandedOverlay: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
     expandedChrome: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
@@ -1114,6 +1481,10 @@ private fun WallLayer(
                             isDark = isDark,
                             expanded = tile.isExpanded,
                             worldScale = scale,
+                            wallLook = wallLook,
+                            stackEdges = stackEdges,
+                            managingHidden = managingHidden,
+                            focusHost = focusHost,
                             expandedOverlay = expandedOverlay,
                             expandedChrome = expandedChrome,
                         )
@@ -1144,6 +1515,25 @@ private fun WallLayer(
     }
 }
 
+/**
+ * 置灰 + 半透明（管理隐藏 / 批量未选中的磁贴，major 约 45% 的压暗）：
+ * 整张磁贴先去饱和（ColorMatrix saturation 0，经 saveLayer 套一次），再整体 0.45 透明度。
+ */
+private fun Modifier.bravaisDimmed(): Modifier = this
+    .alpha(0.45f)
+    .drawWithContent {
+        drawContext.canvas.saveLayer(
+            Rect(0f, 0f, size.width, size.height),
+            Paint().apply {
+                colorFilter = ColorFilter.colorMatrix(
+                    ColorMatrix().apply { setToSaturation(0f) },
+                )
+            },
+        )
+        drawContent()
+        drawContext.canvas.restore()
+    }
+
 /** 磁贴的三种面：内容 / 空画框 / 窗。 */
 @Composable
 private fun BravaisTileFace(
@@ -1157,6 +1547,10 @@ private fun BravaisTileFace(
     isDark: Boolean,
     expanded: Boolean,
     worldScale: Float,
+    wallLook: LibraryWallLook,
+    stackEdges: Boolean,
+    managingHidden: Boolean,
+    focusHost: BravaisFocusHost,
     expandedOverlay: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
     expandedChrome: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
 ) {
@@ -1164,6 +1558,8 @@ private fun BravaisTileFace(
     val density = LocalDensity.current.density
     // 墙面灯光（面板里的「开灯 / 关灯」）：关灯才盖熄灯层，正在播放的那张豁免。
     val lightsOn = LocalWallLights.current
+    // 状态栏高度（dp）：聚焦卡贴近屏幕顶部时，右上角那排快捷按钮额外下移，避免压在状态栏下面。
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding().value
 
     // 翻牌（契约 18 号 §4.1）：绕 Y 轴转到 90° → 换内容 → 转回，150 + 210ms。
     // 波次让每张磁贴错开 24ms；降级档不错开、换成 180ms 淡入淡出（§4.4）。
@@ -1189,10 +1585,13 @@ private fun BravaisTileFace(
     }
     // 非翻牌期间内容直接跟随：滚动换卡不翻牌，只换画面。
     SideEffect { if (!flipping) shownCard = tile.card }
+    // 管理隐藏 / 批量未选中（major `.is-hidden`）：整张磁贴去色 + 半透明；熄灯 / 当前描边等其它层照旧。
+    val dimmed = shownCard?.dimmed == true
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .then(if (dimmed) Modifier.bravaisDimmed() else Modifier)
             .graphicsLayer {
                 if (reducedMotion) {
                     alpha = fade.value
@@ -1241,22 +1640,59 @@ private fun BravaisTileFace(
                     // 展开的当前卡把整块标题让给歌词（sonnet: `expanded && isCurrent` 时
                     // 用 LatticeLyrics 替换 lattice-poster-copy）。
                     val lyricsInsteadOfCopy = expanded && expandedOverlay != null && card.id == currentCardId
-                    Box(modifier = Modifier.fillMaxSize().background(coverBackground)) {
-                        if (!tile.seeThrough) {
-                            FoliaCover(
-                                key = if (!card.coverUrl.isNullOrBlank()) card.coverUrl else card.coverAlbumId,
-                                load = {
-                                    when {
-                                        // 在线歌单只有远端地址；本地卡才有 MediaStore 专辑 id。
-                                        !card.coverUrl.isNullOrBlank() -> RemoteCoverLoader.load(card.coverUrl, 512)
-                                        card.coverAlbumId >= 0 -> loadCover(card.coverAlbumId, 512)
-                                        else -> null
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                                contentDescription = card.name,
-                                placeholder = sampleCoverFor(card.id),
+                    val isCurrent = card.id == currentCardId
+                    // 磁贴形态（major `bravaisTileForm`）：歌手 = 双色调人像；集合（歌单 / 专辑 / 文件夹 /
+                    // 在线歌单 / 其它非动作卡）= 叠页边；曲目 = 普通海报。
+                    val isPortrait = card.kind == BravaisCardKind.ARTIST
+                    val isStack = card.action == BravaisCardAction.OPEN &&
+                        card.kind != BravaisCardKind.TRACK &&
+                        card.kind != BravaisCardKind.ARTIST
+                    // 熄灯（`.is-lights-out`）：关灯时非当前、非聚焦卡压黑 82%（日光也压黑）；全透明档不涂黑，
+                    // 只把标题与徽标压到 0.28（major `bravaisAppearance.css`）。
+                    val lightsOut = !lightsOn && !isCurrent && !expanded
+                    val textAlpha = if (lightsOut && wallLook == LibraryWallLook.CLEAR) 0.28f else 1f
+                    val duoLight = colors.accent
+                    val duoDark = if (isDark) {
+                        lerp(colors.background, duoLight, 0.12f)
+                    } else {
+                        lerp(colors.primary, duoLight, 0.18f)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .bravaisStackEdges(
+                                enabled = stackEdges && isStack,
+                                background = colors.background,
+                                ink = colors.primary,
+                                dimmed = lightsOut && wallLook != LibraryWallLook.CLEAR,
                             )
+                            .background(coverBackground),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .bravaisPortraitDuo(
+                                    enabled = isPortrait && !isCurrent && !expanded && !tile.seeThrough,
+                                    light = duoLight,
+                                    dark = duoDark,
+                                ),
+                        ) {
+                            if (!tile.seeThrough) {
+                                FoliaCover(
+                                    key = if (!card.coverUrl.isNullOrBlank()) card.coverUrl else card.coverAlbumId,
+                                    load = {
+                                        when {
+                                            // 在线歌单只有远端地址；本地卡才有 MediaStore 专辑 id。
+                                            !card.coverUrl.isNullOrBlank() -> RemoteCoverLoader.load(card.coverUrl, 512)
+                                            card.coverAlbumId >= 0 -> loadCover(card.coverAlbumId, 512)
+                                            else -> null
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentDescription = card.name,
+                                    placeholder = sampleCoverFor(card.id),
+                                )
+                            }
                         }
                         // 压暗层（sonnet `wall.css` + `Lattice.css`）：
                         // 普通卡 5%(34%) / 24%(56%) / 92%(100%)；
@@ -1296,35 +1732,32 @@ private fun BravaisTileFace(
                             )
                         }
 
-                        // 熄灯（`.is-lights-out`）：**关灯时**非当前卡压到 opacity .82，当前卡豁免
-                        // （`wall.css` 的 `.lattice-poster:not(.is-current)`）。
-                        if (!lightsOn && currentCardId != null && card.id != currentCardId) {
+                        // 熄灯：非当前、非聚焦卡压黑 82%（日光也压黑）；CLEAR 档不涂黑、只把标题/徽标压到 0.28。
+                        // 对应 `wall.css .lattice-poster-lights-out` + `bravaisAppearance.css` 的豁免。
+                        if (lightsOut && wallLook != LibraryWallLook.CLEAR) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(
-                                        (if (isDark) Color.Black else Color.White)
-                                            .copy(alpha = 1f - BravaisTexture.LIGHTS_OUT_OPACITY),
-                                    ),
+                                    .background(Color.Black.copy(alpha = BravaisTexture.LIGHTS_OUT_OPACITY)),
                             )
                         }
 
-                        // 左上角序号（`.lattice-poster-badge`：top/left 14、padding 5×8、11px/800、0.12em、底 62%）；
-                        // 正在播放的那张把字借给强调色、底压到 78%（`.is-current`）。
-                        val badgeCurrent = card.id == currentCardId
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(start = 14.dp, top = 14.dp)
-                                .background(Color.Black.copy(alpha = if (badgeCurrent) 0.78f else 0.62f))
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = card.tag,
-                                color = if (badgeCurrent) colors.accent else Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.32.sp,
+                        // 左上角类型 / 序号徽标；特殊集合换强调色底（`bravaisTileMarks.tsx`）。
+                        BravaisTileBadge(
+                            card = card,
+                            current = isCurrent,
+                            alpha = textAlpha,
+                            modifier = Modifier.align(Alignment.TopStart),
+                        )
+
+                        // 右上角标记：隐藏眼睛 / 删除 X / 批量选中勾（字段缺省时不画）。
+                        if (card.hideable || card.removable || card.selected) {
+                            BravaisTileMarks(
+                                card = card,
+                                showEye = managingHidden,
+                                onToggleHidden = { focusHost.onToggleHidden(card) },
+                                onRemove = { focusHost.onRemove(card) },
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
 
@@ -1359,53 +1792,59 @@ private fun BravaisTileFace(
                         val titleSize = when {
                             lyricsInsteadOfCopy -> 22f
                             expanded -> expandedTitle
+                            isPortrait -> typeTitle * 1.3f
                             else -> typeTitle
                         }
-                        Column(
-                            modifier = copyModifier,
-                            verticalArrangement = Arrangement.spacedBy(
-                                when {
-                                    lyricsInsteadOfCopy -> 2.dp
-                                    expanded -> 7.dp
-                                    else -> 5.dp
-                                },
-                            ),
-                        ) {
-                            Text(
-                                text = card.name,
-                                color = Color.White,
-                                fontSize = titleSize.sp,
-                                lineHeight = (titleSize * when {
-                                    lyricsInsteadOfCopy -> 1.2f
-                                    expanded -> 0.95f
-                                    else -> 0.96f
-                                }).sp,
-                                letterSpacing = (-0.045f * titleSize).sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = when {
-                                    lyricsInsteadOfCopy -> 1
-                                    expanded -> 2
-                                    else -> 3
-                                },
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = card.subtitle,
-                                color = Color.White.copy(alpha = 0.78f),
-                                fontSize = when {
-                                    lyricsInsteadOfCopy -> 13f
-                                    expanded -> 17f
-                                    else -> typeSub
-                                }.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        // Bravais 的聚焦卡由 BravaisFocusCard 接管左下文字区；这里只在非聚焦卡 / Lattice 展开卡时画旧标题块。
+                        if (!(expanded && expandedChrome == null)) {
+                            Column(
+                                modifier = copyModifier.alpha(textAlpha),
+                                verticalArrangement = Arrangement.spacedBy(
+                                    when {
+                                        lyricsInsteadOfCopy -> 2.dp
+                                        expanded -> 7.dp
+                                        else -> 5.dp
+                                    },
+                                ),
+                            ) {
+                                Text(
+                                    text = card.name,
+                                    color = Color.White,
+                                    fontSize = titleSize.sp,
+                                    lineHeight = (titleSize * (when {
+                                        lyricsInsteadOfCopy -> 1.2f
+                                        expanded -> 0.95f
+                                        else -> 0.96f
+                                    })).sp,
+                                    letterSpacing = ((if (isPortrait) -0.05f else -0.045f) * titleSize).sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = when {
+                                        lyricsInsteadOfCopy -> 1
+                                        expanded -> 2
+                                        else -> 3
+                                    },
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                // 歌手（portrait）：名字 1.3×，副标题隐藏（major `bravaisTileKinds.css`）。
+                                if (!isPortrait) {
+                                    Text(
+                                        text = card.subtitle,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        fontSize = when {
+                                            lyricsInsteadOfCopy -> 13f
+                                            expanded -> 17f
+                                            else -> typeSub
+                                        }.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
 
                         // 展开卡底部控件（`.lattice-poster-controls`：left 32 / right 24 / bottom 28）。
-                        // 队列拼贴从这里接上真正的 transport + 进度条；首页 / 集合页没有这个 lambda，
-                        // 仍用原来那颗「播放」按钮。
+                        // 队列拼贴从这里接上真正的 transport + 进度条；Bravais 表面走下面的 BravaisFocusCard。
                         if (expanded && expandedChrome != null) {
                             Box(
                                 modifier = Modifier
@@ -1415,40 +1854,31 @@ private fun BravaisTileFace(
                             ) {
                                 expandedChrome(card.id, worldScale)
                             }
-                        } else if (expanded) {
-                            // 集合卡上唯一的那颗动作（`LatticeChrome.css .lattice-open-collection`）：
-                            // 手机档 86 高、内边距 0 28 0 22、图标 30、字 22/650、圆角 20。
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(start = 32.dp, bottom = 28.dp)
-                                    .height(86.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(Color.White.copy(alpha = 0.16f))
-                                    .border(
-                                        width = 1.dp,
-                                        color = Color.White.copy(alpha = 0.22f),
-                                        shape = RoundedCornerShape(20.dp),
-                                    )
-                                    .padding(start = 22.dp, end = 28.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = FoliaIcons.PlayArrow,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(30.dp),
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = "播放",
-                                        color = Color.White,
-                                        fontSize = 22.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
+                        }
+                        // Bravais 聚焦卡（Bravais 表面 expandedChrome == null）：标题 + 歌手/专辑/时长 +
+                        // 底部动作行（播放/进入/入队）+ 右上收藏/歌单 + ⋯ 菜单。
+                        if (expanded && expandedChrome == null) {
+                            BravaisFocusCard(
+                                card = card,
+                                current = isCurrent,
+                                isPlaying = focusHost.isPlaying,
+                                queued = card.queued,
+                                togglesCurrent = focusHost.togglesCurrent,
+                                enterAvailable = focusHost.enterAvailable,
+                                menu = focusHost.menu(card),
+                                onPlay = { focusHost.onPlay(card) },
+                                onEnter = focusHost.onEnter,
+                                onEnqueue = { focusHost.onEnqueue(card) },
+                                onOpenArtist = { index -> focusHost.onOpenArtist(card, index) },
+                                onOpenAlbum = { focusHost.onOpenAlbum(card) },
+                                onCollect = { focusHost.onCollect(card) },
+                                onSaveToPlaylist = { focusHost.onSaveToPlaylist(card) },
+                                liked = card.id in focusHost.likedCardIds,
+                                likeable = focusHost.canLike(card),
+                                onLike = { focusHost.onLike(card) },
+                                topSafeDp = ((statusBarTopDp - tile.rect.top + 8f).coerceIn(0f, 40f)) /
+                                    worldScale.coerceAtLeast(0.1f),
+                            )
                         }
 
                         // 歌词（`LatticeLyrics.css .lattice-lyrics`）：手机 `inset: 160px 24px 164px`，
@@ -1469,21 +1899,13 @@ private fun BravaisTileFace(
                             }
                         }
 
-                        // 正在播放（wall.css `.is-current`）：2dp 强调色描边 + 内发光（inset 15px -7px 46%）。
+                        // 正在播放（wall.css `.is-current`）：2dp 强调色内描边 + 1px 阴影发丝线 + inset 主色柔光。
                         // 画在最上层，压过熄灯层：非当前卡被压暗，当前卡反而勾一圈亮边。
-                        if (card.id == currentCardId) {
+                        if (isCurrent) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .border(2.dp, colors.accent)
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            0f to colors.accent.copy(alpha = 0.46f),
-                                            0.14f to Color.Transparent,
-                                            0.86f to Color.Transparent,
-                                            1f to colors.accent.copy(alpha = 0.28f),
-                                        ),
-                                    ),
+                                    .bravaisCurrentStroke(true, colors.accent),
                             )
                         }
                     }

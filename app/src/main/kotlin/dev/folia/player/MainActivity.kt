@@ -529,6 +529,17 @@ private fun AppNav(
         viewModel.snapshot.map { it.currentTrack?.id }.distinctUntilChanged()
     }
     val currentTrackId by currentTrackFlow.collectAsStateWithLifecycle(initialValue = null)
+    // Bravais 聚焦卡：播放/暂停态与播放队列里的曲目 id（只订阅离散值，进度跳动不触发重组）。
+    val bravaisPlayingFlow = remember(viewModel) {
+        viewModel.snapshot
+            .map { it.status == PlaybackStatus.PLAYING || it.status == PlaybackStatus.PREPARING }
+            .distinctUntilChanged()
+    }
+    val bravaisPlaying by bravaisPlayingFlow.collectAsStateWithLifecycle(initialValue = false)
+    val bravaisQueueFlow = remember(viewModel) {
+        viewModel.queue.map { queue -> queue.mapTo(HashSet()) { it.id } }.distinctUntilChanged()
+    }
+    val bravaisQueuedIds by bravaisQueueFlow.collectAsStateWithLifecycle(initialValue = emptySet())
     // 搜索结果的「加入歌单 / 存进速记簿」：两个弹窗的当前曲目，null = 关着。
     // 与播放页的速记簿共用同一份 note 存储，搜索里写下的备注在播放页能直接看到。
     // 「加入歌单」的目标既可能是本地曲目也可能是在线歌曲，统一收进 PlaylistAddTarget。
@@ -545,6 +556,7 @@ private fun AppNav(
     val ponderViewModel: PonderViewModel = hiltViewModel()
     val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
     val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
+    val scratchpadTags by viewModel.scratchpadTags.collectAsStateWithLifecycle()
     // 在线播放的准备状态：搜索页显示「正在准备…」与失败原因（契约 01 §9）。
     val preparingOnline by viewModel.onlinePreparing.collectAsStateWithLifecycle()
     val onlineError by viewModel.onlineError.collectAsStateWithLifecycle()
@@ -1286,6 +1298,9 @@ private fun AppNav(
                     onEnqueue = { list -> viewModel.enqueue(list) },
                     onExit = ::back,
                     currentTrackId = currentTrackId,
+                    isPlaying = bravaisPlaying,
+                    queueTrackIds = bravaisQueuedIds,
+                    onTogglePlayback = viewModel::togglePlayback,
                     // 点歌单 = 在 bravais 这一套主题里翻到 collection 层（仍铺墙，−4°），不切 suite。
                     isBravais = isBravaisActive(activeSuite),
                     onOpenPlayer = { navigate(Screen.Player) },
@@ -1360,7 +1375,11 @@ private fun AppNav(
                             onOpenCollection = openCollection,
                             onPlaySongs = { songs, index -> viewModel.playOnlineQueue(songs, index) },
                             onOpenPlayer = { navigate(Screen.Player) },
+                            onEnqueueSongs = { songs -> viewModel.enqueueOnline(songs) },
                             currentTrackId = currentTrackId,
+                            isPlaying = bravaisPlaying,
+                            queueTrackIds = bravaisQueuedIds,
+                            onTogglePlayback = viewModel::togglePlayback,
                             loadCover = viewModel::loadCover,
                             reducedMotion = homeReducedMotion,
                             dynamicBackground = homeDynamicBackground,
@@ -1392,7 +1411,11 @@ private fun AppNav(
                                     navigateAfterPlay()
                                 },
                                 onOpenPlayer = { navigate(Screen.Player) },
+                                onEnqueue = viewModel::enqueue,
                                 currentTrackId = currentTrackId,
+                                isPlaying = bravaisPlaying,
+                                queueTrackIds = bravaisQueuedIds,
+                                onTogglePlayback = viewModel::togglePlayback,
                                 reducedMotion = homeReducedMotion,
                                 dynamicBackground = homeDynamicBackground,
                                 reduceTransitionOverlay = reduceTransitionOverlay,
@@ -1475,6 +1498,9 @@ private fun AppNav(
                     noteFlow = viewModel::noteFlow,
                     onSave = viewModel::saveNote,
                     onDismiss = { searchScratchpadTrack = null },
+                    tagState = scratchpadTags,
+                    onAddTag = viewModel::addTag,
+                    onRemoveTag = viewModel::removeTag,
                 )
             }
 

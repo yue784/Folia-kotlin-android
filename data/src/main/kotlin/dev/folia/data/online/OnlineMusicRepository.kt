@@ -10,6 +10,7 @@ import dev.folia.domain.model.OnlineAudioSource
 import dev.folia.domain.model.OnlineErrorCode
 import dev.folia.domain.model.OnlineLyricsResult
 import dev.folia.domain.model.OnlinePage
+import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlinePlaylist
 import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
@@ -105,6 +106,33 @@ class OnlineMusicRepository(
         )
         val page = library.playlistSongs(playlistId, limit, offset)
         return page.withFilledCovers(provider)
+    }
+
+    override suspend fun favoriteAlbums(
+        providerId: String,
+        limit: Int,
+        offset: Int,
+    ): OnlinePage<OnlineAlbum> {
+        val provider = OnlineProviderRegistry.get(providerId) ?: return OnlinePage(emptyList(), 0, false, offset)
+        val library = provider.library ?: return OnlinePage(emptyList(), 0, false, offset)
+        // 首页一个页签失败不该清空别的平台：与 playlists 同一条降级。
+        return runCatching { library.favoriteAlbums(limit, offset) }
+            .getOrElse { OnlinePage(emptyList(), 0, false, offset) }
+    }
+
+    override suspend fun albumSongs(
+        providerId: String,
+        albumId: String,
+        limit: Int,
+        offset: Int,
+    ): OnlinePage<OnlineSong> {
+        val provider = OnlineProviderRegistry.require(providerId)
+        val library = provider.library ?: throw OnlineProviderError(
+            code = OnlineErrorCode.UNSUPPORTED,
+            message = "该平台没有专辑曲目接口",
+            providerId = providerId,
+        )
+        return library.albumSongs(albumId, limit, offset).withFilledCovers(provider)
     }
 
     override suspend fun dailySongs(providerId: String): List<OnlineSong> {

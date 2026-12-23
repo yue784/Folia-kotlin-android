@@ -39,6 +39,9 @@ class DataStoreLibraryWallLookRepository(private val context: Context) : Library
         val SEAM_CLEAR = booleanPreferencesKey("library_wall_seam_clear")
         val SEAM_STYLE = stringPreferencesKey("library_wall_seam_style")
         val SEAM_DIRECTION = stringPreferencesKey("library_wall_seam_direction")
+        val HOME_FINITE = booleanPreferencesKey("library_wall_home_finite")
+        val HOME_WIDE_SEAM = booleanPreferencesKey("library_wall_home_wide_seam")
+        val COLLECTION_TILT = booleanPreferencesKey("library_wall_collection_tilt")
 
         /** 旧版独立开关：只翻 auto 那一支（只读，迁移后删除）。 */
         val SEAM_REVERSE_LEGACY = booleanPreferencesKey("library_wall_seam_direction_reverse")
@@ -77,6 +80,12 @@ class DataStoreLibraryWallLookRepository(private val context: Context) : Library
         it[Keys.SEAM_DIRECTION_MIGRATED] = true
     }
 
+    override suspend fun setHomeFinite(enabled: Boolean) = write { it[Keys.HOME_FINITE] = enabled }
+
+    override suspend fun setHomeWideSeam(enabled: Boolean) = write { it[Keys.HOME_WIDE_SEAM] = enabled }
+
+    override suspend fun setCollectionTilt(enabled: Boolean) = write { it[Keys.COLLECTION_TILT] = enabled }
+
     override suspend fun setBackdropLyrics(enabled: Boolean) = write { it[Keys.LYRICS] = enabled }
 
     override suspend fun setBackdropBlur(enabled: Boolean) = write { it[Keys.BLUR] = enabled }
@@ -103,6 +112,9 @@ class DataStoreLibraryWallLookRepository(private val context: Context) : Library
             seamDirection = prefs[Keys.SEAM_DIRECTION].toEnumOr(defaults.seamDirection) { name ->
                 LibraryWallSeamDirection.entries.firstOrNull { it.name == name }
             },
+            homeFinite = prefs[Keys.HOME_FINITE] ?: defaults.homeFinite,
+            homeWideSeam = prefs[Keys.HOME_WIDE_SEAM] ?: defaults.homeWideSeam,
+            collectionTilt = prefs[Keys.COLLECTION_TILT] ?: defaults.collectionTilt,
             backdropLyrics = prefs[Keys.LYRICS] ?: defaults.backdropLyrics,
             backdropBlur = prefs[Keys.BLUR] ?: defaults.backdropBlur,
         )
@@ -117,9 +129,11 @@ class DataStoreLibraryWallLookRepository(private val context: Context) : Library
         if (prefs[Keys.SEAM_DIRECTION_MIGRATED] == true) return
 
         val legacyReverse = prefs[Keys.SEAM_REVERSE_LEGACY] == true
+        // 新版默认「自动」（major 0.8.4）：旧安装里没存过方向的人迁移后也应落到 AUTO；
+        // 只有旧版独立 reverse 开关曾经开着时，才把 AUTO 折成 AUTO_REVERSE。
         val current = prefs[Keys.SEAM_DIRECTION]
             ?.let { raw -> LibraryWallSeamDirection.entries.firstOrNull { it.name == raw } }
-            ?: LibraryWallSeamDirection.AUTO_REVERSE
+            ?: LibraryWallSeamDirection.AUTO
         val folded = if (legacyReverse && current == LibraryWallSeamDirection.AUTO) {
             LibraryWallSeamDirection.AUTO_REVERSE
         } else {

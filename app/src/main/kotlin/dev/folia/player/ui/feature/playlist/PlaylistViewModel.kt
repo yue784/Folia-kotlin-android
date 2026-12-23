@@ -113,6 +113,28 @@ class PlaylistViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 新建歌单并一次写入一批条目（把队列存为歌单、批量建歌单用）。
+     *
+     * 合并成一次提示：分两次调 create + addEntries 会连续弹「已新建」「已加入 N 首」两条 Toast，
+     * 实际只是一个动作。写入失败仍保留空歌单（与 create 行为一致），提示带上错误。
+     */
+    fun createWithEntries(name: String, refs: List<PlaylistEntryRef>, onCreated: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val playlist = repository.create(name)
+            val result = if (refs.isEmpty()) null else runCatching { repository.addEntries(playlist.id, refs) }.getOrNull()
+            _message.value = when {
+                refs.isEmpty() -> "已新建歌单「${playlist.name}」"
+                result == null -> "已新建歌单「${playlist.name}」，但写入曲目失败"
+                result.added == 0 && result.duplicates > 0 -> "已新建歌单「${playlist.name}」，这些歌已经在歌单里了"
+                result.duplicates > 0 -> "已存为歌单「${playlist.name}」，${result.added} 首（${result.duplicates} 首已在歌单里）"
+                else -> "已存为歌单「${playlist.name}」，共 ${result.added} 首"
+            }
+            refreshIfOpen(playlist.id)
+            onCreated(playlist.id)
+        }
+    }
+
     fun rename(id: String, name: String) {
         viewModelScope.launch {
             repository.rename(id, name)
@@ -170,6 +192,26 @@ class PlaylistViewModel @Inject constructor(
         viewModelScope.launch {
             repository.removeEntry(playlistId, entryKey)
             refreshIfOpen(playlistId)
+        }
+    }
+
+    /**
+     * 批量移出（bravais 删除模式退出时的一次提交）：按条目 key 逐个从歌单移除，全部落库后刷新详情并弹一次汇总提示。
+     * [onDone] 在写入与刷新之后回调，供界面放开「提交中仍然隐藏」的那批条目（失败时会重新显示）。
+     */
+    fun removeEntries(playlistId: String, entryKeys: List<String>, onDone: () -> Unit = {}) {
+        if (entryKeys.isEmpty()) {
+            onDone()
+            return
+        }
+        viewModelScope.launch {
+            try {
+                entryKeys.forEach { repository.removeEntry(playlistId, it) }
+                _message.value = "已移出 ${entryKeys.size} 首"
+                refreshIfOpen(playlistId)
+            } finally {
+                onDone()
+            }
         }
     }
 
