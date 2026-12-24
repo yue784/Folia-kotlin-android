@@ -29,6 +29,7 @@ import dev.folia.player.state.home.HomeContent
 import dev.folia.player.state.home.HomeHiddenRules
 import dev.folia.player.state.home.HomeViewModel
 import dev.folia.player.state.home.LOCAL_ALL_SONGS_ID
+import dev.folia.player.state.locator.QueueSource
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.account.AccountViewModel
 import dev.folia.player.ui.feature.bravais.BravaisAccountUi
@@ -41,7 +42,6 @@ import dev.folia.player.ui.feature.bravais.BravaisHomeSurface
 import dev.folia.player.ui.feature.bravais.BravaisHomeTool
 import dev.folia.player.ui.feature.bravais.BravaisMenuItem
 import dev.folia.player.ui.feature.bravais.BravaisWallHint
-import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
 import dev.folia.player.ui.feature.chrome.LocalAppChrome
 import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
 import dev.folia.player.ui.feature.playlist.PlaylistActions
@@ -49,6 +49,7 @@ import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.playlist.PlaylistActionsHost
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaLoadingState
+import dev.folia.player.ui.kit.GridLocateUi
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
@@ -104,8 +105,20 @@ fun BravaisHomeScreen(
     }
     val hiddenByScope by homeViewModel.hiddenByScope.collectAsStateWithLifecycle()
     val ready = content as? HomeContent.Ready
-    // 首页 Chrome：定位状态同时给 Stage（写「当前曲在不在当前页」+ 展开 / 居中）与 HomePlayerBar（画定位钮）。
-    val wallLocate = rememberBravaisWallLocateState()
+    // 首页层的定位钮（pageKey = null）：只有当前曲所在的卡就在当前页的墙上时才出现，点击只做本地
+    // 展开 + 居中（不发全局请求）；卡 id 由 Surface 按当前组 / 二级页 / 过滤结果算好回传。
+    var homeCurrentCardId by remember { mutableStateOf<String?>(null) }
+    var homeFocusCardId by remember { mutableStateOf<String?>(null) }
+    var homeFocusNonce by remember { mutableStateOf(0) }
+    val homeLocate = homeCurrentCardId?.let { cardId ->
+        GridLocateUi(
+            isHere = true,
+            onClick = {
+                homeFocusCardId = cardId
+                homeFocusNonce += 1
+            },
+        )
+    }
     // 只在换歌时 recompose（不跟着播放进度刷新整面墙）。
     val playerViewModel: PlayerViewModel = hiltViewModel()
     val currentTrack by remember(playerViewModel) {
@@ -212,12 +225,14 @@ fun BravaisHomeScreen(
                 nowPlayingTrackId = currentTrack?.id,
                 reducedMotion = reducedMotion,
                 dynamicBackground = dynamicBackground,
-                // Chrome：定位状态 + 空墙大字（Surface 按当前组的空因算文案）+ 有当前曲时左上角返回播放页。
-                wallLocate = wallLocate,
+                // Chrome：本地定位（当前卡 id 回传 + 聚焦请求）+ 空墙大字（Surface 按当前组的空因算文案）+ 有当前曲时左上角返回播放页。
+                onCurrentCardIdChanged = { homeCurrentCardId = it },
+                localFocusCardId = homeFocusCardId,
+                localFocusNonce = homeFocusNonce,
                 hasCurrentSong = hasCurrentSong,
                 onPlaySelectedCardIds = { ids ->
                     val tracks = selectedTracksFor(ids)
-                    if (tracks.isNotEmpty()) playerViewModel.playQueue(tracks, 0)
+                    if (tracks.isNotEmpty()) playerViewModel.playQueue(tracks, 0, QueueSource.None)
                 },
                 onEnqueueSelectedCardIds = { ids ->
                     val tracks = selectedTracksFor(ids)
@@ -246,7 +261,7 @@ fun BravaisHomeScreen(
         HomePlayerBar(
             onOpenPlayer = openPlayerAction,
             wallToolsMode = HomePlayerBarToolsMode.Standalone,
-            wallLocate = wallLocate,
+            locate = homeLocate,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()

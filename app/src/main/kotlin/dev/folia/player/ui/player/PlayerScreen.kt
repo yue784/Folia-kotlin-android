@@ -87,6 +87,7 @@ import dev.folia.player.ui.feature.playerpanel.PanelQueueTab
 import dev.folia.player.ui.feature.playerpanel.PanelSongHeader
 import dev.folia.player.ui.feature.playerpanel.PanelTab
 import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
+import dev.folia.player.state.locator.LocalPlayingSongLocator
 import dev.folia.player.ui.feature.playerpanel.UnifiedPanel
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.insets.safePadding
@@ -213,6 +214,7 @@ fun PlayerScreen(
         }
     }
 
+    val locator = LocalPlayingSongLocator.current
     var panelOpen by rememberSaveable { mutableStateOf(false) }
     var tabName by rememberSaveable { mutableStateOf(PanelTab.COVER.name) }
     var formName by rememberSaveable { mutableStateOf(CapsuleForm.REST.name) }
@@ -291,7 +293,7 @@ fun PlayerScreen(
                 },
             )
             PlayerControlSlotAction.SLEEP_TIMER -> Triple(true, false, { openTab(PanelTab.CONTROLS) })
-            PlayerControlSlotAction.LOCATE -> Triple(true, false, { openTab(PanelTab.QUEUE) })
+            PlayerControlSlotAction.LOCATE -> Triple(true, false, { locator?.locatePlayingSong(); Unit })
             PlayerControlSlotAction.LYRICS_TIMELINE -> Triple(false, false, {})
         }
         val liked = action == PlayerControlSlotAction.LIKE &&
@@ -571,8 +573,9 @@ fun PlayerScreen(
                     onShowCover = { tabName = PanelTab.COVER.name },
                     onNavigateHome = onBack,
                     onLocate = {
-                        tabName = PanelTab.QUEUE.name
-                        panelOpen = true
+                        // 先收起面板再定位：对齐 major UnifiedPanel 的「关面板后 locatePlayingSong」。
+                        panelOpen = false
+                        locator?.locatePlayingSong()
                     },
                     onOpenSettings = onOpenSettings,
                 )

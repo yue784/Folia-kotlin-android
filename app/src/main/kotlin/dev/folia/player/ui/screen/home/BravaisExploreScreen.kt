@@ -66,7 +66,6 @@ import dev.folia.player.ui.feature.bravais.BravaisScopeLabels
 import dev.folia.player.ui.feature.bravais.BravaisSeamShell
 import dev.folia.player.ui.feature.bravais.BravaisSeamTab
 import dev.folia.player.ui.feature.bravais.BravaisStage
-import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
 import dev.folia.player.ui.feature.bravais.SeamActionButton
 import dev.folia.player.ui.feature.bravais.SeamBackButton
 import dev.folia.player.ui.feature.bravais.SeamIconButton
@@ -134,8 +133,6 @@ fun BravaisExploreScreen(
     val playlistMessage by playlistViewModel.message.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current.density
-    // 工具按钮上方的定位钮：Stage 写「当前曲在不在墙上」，HomePlayerBar 画按钮；同一份状态同时交给两边。
-    val wallLocate = rememberBravaisWallLocateState()
     // 收藏到歌单 / 新建歌单的结果提示走同一个 PlaylistViewModel 的一次性 message。
     LaunchedEffect(playlistMessage) {
         playlistMessage?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
@@ -183,13 +180,6 @@ fun BravaisExploreScreen(
         selected?.items?.map { it.toBravaisCard(queueTrackIds) }.orEmpty()
     }
     val items = cards.map { it.first }
-    LaunchedEffect(wallLocate.attempt) {
-        if (wallLocate.attempt > 0 && currentTrackId != null &&
-            cards.none { it.first.id == currentTrackId }
-        ) {
-            wallLocate.reportStatus(dev.folia.player.ui.feature.bravais.BRAVAIS_LOCATE_NOT_HERE)
-        }
-    }
     // 探索的在线歌曲：按需拉一次已喜欢列表，聚焦卡喜欢按钮显示真实状态。
     LaunchedEffect(cards) {
         selected?.items?.forEach { item ->
@@ -268,7 +258,7 @@ fun BravaisExploreScreen(
                     tabs = tabs,
                     selectedTabKey = selected.id,
                     scopeLabels = BravaisScopeLabels(),
-                    status = wallLocate.status,
+                    status = null,
                 )
                 val seamActions = ExploreSeamActions(
                     onBack = dismiss,
@@ -356,7 +346,6 @@ fun BravaisExploreScreen(
                     onBack = dismiss,
                     isPlaying = isPlaying,
                     togglesCurrent = onTogglePlayback != null,
-                    wallLocate = wallLocate,
                     seam = {
                         ExploreSeam(
                             target = target,
@@ -373,9 +362,8 @@ fun BravaisExploreScreen(
         if (state.sections.isNotEmpty()) {
             HomePlayerBar(
                 onOpenPlayer = onOpenPlayer,
-                // Bravais 墙：右下独立 48dp 工具钮 + 上方 40dp 定位钮（major 墙面布局）。
+                // Bravais 墙：右下独立 48dp 工具钮（探索页不参与全局定位，不给定位钮）。
                 wallToolsMode = HomePlayerBarToolsMode.Standalone,
-                wallLocate = wallLocate,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()

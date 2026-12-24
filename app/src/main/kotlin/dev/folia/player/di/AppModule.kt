@@ -17,6 +17,7 @@ import dev.folia.data.DataStoreHudProjectionRepository
 import dev.folia.data.DataStoreLibrarySuiteRepository
 import dev.folia.data.DataStoreLibraryWallLookRepository
 import dev.folia.data.DataStorePlaybackRestoreStore
+import dev.folia.data.DataStorePlaybackSourceStore
 import dev.folia.data.DataStorePresetRepository
 import dev.folia.data.DataStorePonderRepository
 import dev.folia.data.FoliaPlaylistDatabase
@@ -83,6 +84,7 @@ import dev.folia.domain.repository.OnlineProviderRegistry
 import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.domain.repository.ResolvedAudio
 import dev.folia.domain.repository.PlaybackRestoreStore
+import dev.folia.domain.repository.PlaybackSourceStore
 import dev.folia.domain.repository.PlayerController
 import dev.folia.domain.repository.FoliaPlaylistRepository
 import dev.folia.domain.repository.PonderRepository
@@ -389,6 +391,12 @@ object AppModule {
     @Singleton
     fun providePlaybackRestoreStore(@ApplicationContext context: Context): PlaybackRestoreStore =
         DataStorePlaybackRestoreStore(context)
+
+    /** 「定位正在播放」的来源（队列从哪张集合页开始播）：与现场分开存，跨重启有效。 */
+    @Provides
+    @Singleton
+    fun providePlaybackSourceStore(@ApplicationContext context: Context): PlaybackSourceStore =
+        DataStorePlaybackSourceStore(context)
 
     @Provides
     @Singleton

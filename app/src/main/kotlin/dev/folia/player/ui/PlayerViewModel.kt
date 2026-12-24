@@ -42,6 +42,9 @@ import dev.folia.player.integration.RunLog
 import dev.folia.domain.lyrics.beatfx.BeatEffectIds
 import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.player.integration.LibraryCatalog
+import dev.folia.player.state.locator.LocatorPlaybackSnapshot
+import dev.folia.player.state.locator.PlayingSongLocator
+import dev.folia.player.state.locator.QueueSource
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -92,6 +95,8 @@ class PlayerViewModel @Inject constructor(
     private val featureRepo: AudioFeatureRepository,
     /** 全应用统一的连续音频时钟：歌词逐字 / 换行过渡 / 拍点相位共用同一个时间源。 */
     private val audioClock: AudioClock,
+    /** 「定位正在播放」的全局服务：绑定播放现场并接收来源登记。 */
+    private val locator: PlayingSongLocator,
 ) : ViewModel() {
 
     val snapshot: StateFlow<PlaybackSnapshot> = player.snapshot
@@ -127,6 +132,14 @@ class PlayerViewModel @Inject constructor(
 
     /** 只读队列镜像（来自 QueueController）。 */
     val queue: StateFlow<List<Track>> = queueController.queue
+
+    /** 提供给 locator 的现场读取器（队列取同一个 List 实例，用于判定是否真的换过队列）。 */
+    private val locatorPlayback: () -> LocatorPlaybackSnapshot = {
+        LocatorPlaybackSnapshot(
+            currentSongId = snapshot.value.currentTrack?.id,
+            queue = queue.value,
+        )
+    }
 
     /**
      * 私人 FM 会话：非 null 表示「现在这条队列是电台」。
@@ -291,6 +304,18 @@ class PlayerViewModel @Inject constructor(
     }
 
     init {
+        // 「定位正在播放」：绑定现场读取器；当前曲 / 队列一变就把结果喂给 locator
+        // （含接管待登记的队列来源、作废换歌前的定位请求）。
+        locator.bindPlayback(locatorPlayback)
+        viewModelScope.launch {
+            combine(
+                queue,
+                snapshot.map { it.currentTrack?.id }.distinctUntilChanged(),
+            ) { _, _ -> Unit }.collect { locator.onPlaybackChanged() }
+        }
+    }
+
+    init {
         // 第一次播到某个平台的在线歌时，把那边的收藏拉一遍，把心点亮。
         // 放在「当前曲」上而不是启动时：没登录 / 没播过在线歌的用户不该为此多付一次请求。
         viewModelScope.launch {
@@ -315,17 +340,28 @@ class PlayerViewModel @Inject constructor(
     fun playAt(index: Int) {
         val list = _tracksSnapshot()
         if (index !in list.indices) return
+        noteSource(QueueSource.None, list)
         leaveFm()
         clearOnlinePreparing()
         player.setQueue(list, index)
     }
 
-    /** 播放指定队列（歌单 / 搜索结果等），从 [startIndex] 起。 */
-    fun playQueue(tracks: List<Track>, startIndex: Int = 0) {
+    /** 播放指定队列（歌单 / 搜索结果等），从 [startIndex] 起；[source] 决定是否登记定位来源。 */
+    fun playQueue(tracks: List<Track>, startIndex: Int = 0, source: QueueSource = QueueSource.Keep) {
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
+        noteSource(source, tracks)
         leaveFm()
         clearOnlinePreparing()
         player.setQueue(tracks, startIndex)
+    }
+
+    /** 真正换队列前把「想登记的来源」交给 locator；Keep 不动当前来源。 */
+    private fun noteSource(source: QueueSource, tracks: List<Track>) {
+        when (source) {
+            QueueSource.Keep -> Unit
+            QueueSource.None -> locator.noteQueueStarted(null, tracks)
+            is QueueSource.Collection -> locator.noteQueueStarted(source.collection, tracks)
+        }
     }
 
     /**
@@ -361,8 +397,12 @@ class PlayerViewModel @Inject constructor(
      * 不再预下载：队列里放 `folia-online://` 占位，引擎播到时才解析地址
      * （见 [OnlineAudioResolver] 与 [playOnlineQueue]）。
      */
-    fun playOnline(song: OnlineSong, onStarted: (() -> Unit)? = null) {
-        playOnlineQueue(listOf(song), 0)
+    fun playOnline(
+        song: OnlineSong,
+        onStarted: (() -> Unit)? = null,
+        source: QueueSource = QueueSource.None,
+    ) {
+        playOnlineQueue(listOf(song), 0, source = source)
         // 起播之后再交给上层决定去哪：解析要一两秒，先跳页会看到一页空白。
         onStarted?.invoke()
     }
@@ -373,11 +413,16 @@ class PlayerViewModel @Inject constructor(
      * 这是「一次只能播一首」的修复口：曲目不再逐首下载、也不再一首一队列，
      * 切歌 / 下一首 / 随机都由引擎在这条队列里走，每首播到时懒解析地址。
      */
-    fun playOnlineQueue(songs: List<OnlineSong>, startIndex: Int = 0) {
+    fun playOnlineQueue(
+        songs: List<OnlineSong>,
+        startIndex: Int = 0,
+        source: QueueSource = QueueSource.Keep,
+    ) {
         if (songs.isEmpty()) return
         leaveFm()
         val tracks = songs.map { it.toQueueTrack() }
         val index = startIndex.coerceIn(0, tracks.lastIndex)
+        noteSource(source, tracks)
         // 在线曲要现场取流（未命中缓存时还要等签名 / 重定向），这几百毫秒到两秒里
         // 界面给一个「准备中」，而不是让点击看起来没反应。出声、失败、超时都会清掉。
         val token = ++prepareToken
@@ -1008,6 +1053,7 @@ class PlayerViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        locator.unbindPlayback(locatorPlayback)
         // 不释放 player：它是 Application 级单例，界面销毁不代表播放结束。
     }
 

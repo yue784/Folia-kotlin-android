@@ -177,7 +177,7 @@ private fun SongHeaderBig(
                 Spacer(Modifier.width(FoliaSpacing.xs))
                 SongActionButton(
                     icon = FoliaIcons.Crosshair,
-                    contentDescription = "定位当前曲目",
+                    contentDescription = "定位正在播放",
                     onClick = onLocate,
                 )
             }

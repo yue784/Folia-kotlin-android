@@ -76,6 +76,10 @@ class PlaylistViewModel @Inject constructor(
     private val _detail = MutableStateFlow<FoliaPlaylist?>(null)
     val detail: StateFlow<FoliaPlaylist?> = _detail.asStateFlow()
 
+    /** 最近一次 [open] / [refreshDetail] 读完的 id：区分「还在读」与「读完了但不存在 / 失败」。 */
+    private val _detailLoadedId = MutableStateFlow<String?>(null)
+    val detailLoadedId: StateFlow<String?> = _detailLoadedId.asStateFlow()
+
     private val _onlineSearch = MutableStateFlow(OnlineSearchState())
     val onlineSearch: StateFlow<OnlineSearchState> = _onlineSearch.asStateFlow()
 
@@ -94,7 +98,15 @@ class PlaylistViewModel @Inject constructor(
     }
 
     fun open(id: String) {
-        viewModelScope.launch { _detail.value = repository.playlist(id) }
+        // 换歌单时先把上一张的清掉：否则读取期间界面（与定位应答）会拿着上一张的条目。
+        if (_detail.value?.id != id) {
+            _detail.value = null
+            _detailLoadedId.value = null
+        }
+        viewModelScope.launch {
+            _detail.value = runCatching { repository.playlist(id) }.getOrNull()
+            _detailLoadedId.value = id
+        }
     }
 
     fun closeDetail() {
@@ -102,7 +114,10 @@ class PlaylistViewModel @Inject constructor(
     }
 
     fun refreshDetail(id: String) {
-        viewModelScope.launch { _detail.value = repository.playlist(id) }
+        viewModelScope.launch {
+            _detail.value = runCatching { repository.playlist(id) }.getOrNull()
+            _detailLoadedId.value = id
+        }
     }
 
     fun create(name: String, onCreated: (String) -> Unit = {}) {

@@ -16,14 +16,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -36,6 +42,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +56,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.folia.domain.locator.LocateAnswer
+import dev.folia.domain.locator.LocateStep
+import dev.folia.domain.locator.resolveLocateStep
 import dev.folia.domain.model.LibraryCollectionDescriptor
 import dev.folia.domain.model.Track
 import dev.folia.domain.sorting.LocalSortField
@@ -53,6 +66,9 @@ import dev.folia.domain.sorting.SortDirection
 import dev.folia.player.state.collection.LocalCollections
 import dev.folia.player.state.home.HomeCard
 import dev.folia.player.state.home.HomeCardType
+import dev.folia.player.state.locator.LocalPlayingSongLocator
+import dev.folia.player.ui.kit.GridLocateButton
+import dev.folia.player.ui.kit.GridLocateUi
 import dev.folia.player.ui.feature.hexgrid.state.rememberHexGridCamera
 import dev.folia.player.ui.feature.hexgrid.view.HexGridChrome
 import dev.folia.player.ui.feature.hexgrid.view.HexGridItemUi
@@ -109,6 +125,8 @@ fun CollectionScreen(
     onOpenAccount: (() -> Unit)? = null,
     accountAvatarUrl: String? = null,
     accountSignedIn: Boolean = false,
+    /** 这一层在全局定位器里的页面 key（集合的 `collectionKey`；null = 不参与页面定位）。 */
+    locatePageKey: String? = null,
     settingsViewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
@@ -126,6 +144,39 @@ fun CollectionScreen(
     val supportsSort = card.type == HomeCardType.FOLDER || card.type == HomeCardType.ALL_SONGS
     val resolved = remember(card.trackIds, tracks) {
         card.trackIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
+    }
+    // 全局定位器：网格页无搜索过滤，卡片已完整 → 直接按是否在列中回答；命中时让六边形网格平滑居中。
+    val locator = LocalPlayingSongLocator.current
+    val locateRequest = locator?.request
+    var revealIndex by remember(card.id) { mutableStateOf<Int?>(null) }
+    var revealNonce by remember(card.id) { mutableStateOf(0) }
+    LaunchedEffect(locateRequest, locatePageKey, resolved) {
+        val req = locateRequest ?: return@LaunchedEffect
+        val page = locatePageKey ?: return@LaunchedEffect
+        if (req.collectionKey != page) return@LaunchedEffect
+        val index = resolved.indexOfFirst { it.id == req.songKey }
+        when (val step = resolveLocateStep(
+            isHere = index >= 0,
+            isFiltered = false,
+            waits = req.waits,
+            cardsStillArriving = false,
+            hasReadFailed = false,
+        )) {
+            is LocateStep.Answer -> {
+                if (step.answer == LocateAnswer.HERE && index >= 0) {
+                    revealIndex = index
+                    revealNonce += 1
+                }
+                locator.answerLocateRequest(req.nonce, step.answer)
+            }
+
+            LocateStep.Unfilter, LocateStep.Wait -> Unit
+        }
+    }
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val cutoutRightDp: Dp = with(density) {
+        WindowInsets.displayCutout.getRight(density, layoutDirection).toDp()
     }
     // §5.6 / §11：相机与焦点状态放状态持有者，按集合键恢复，不放 rememberSaveable 散件。
     val camera = rememberHexGridCamera(card.id)
@@ -230,6 +281,8 @@ fun CollectionScreen(
                     minCardScale = minCardScale,
                     minCardOpacity = minCardOpacity,
                     squareCards = squareCards,
+                    revealIndex = revealIndex,
+                    revealNonce = revealNonce,
                 )
             }
             HexGridChrome(
@@ -275,6 +328,8 @@ fun CollectionScreen(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .statusBarsPadding()
+                    // 横屏挖孔：信息面板贴左时让出左侧挖孔。
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
                     .padding(start = 24.dp, top = 56.dp),
             ) {
                 CollectionInfoPanel(
@@ -306,6 +361,21 @@ fun CollectionScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
             )
+
+            // 网格集合页的定位钮（major GridView 悬浮在右下、播放条上方；避开右侧挖孔与导航栏）。
+            if (currentTrackId != null && locatePageKey != null) {
+                GridLocateButton(
+                    ui = GridLocateUi(
+                        isHere = resolved.any { it.id == currentTrackId },
+                        isSeeking = locateRequest?.collectionKey == locatePageKey,
+                        onClick = { locator?.locatePlayingSongOnPage(locatePageKey) },
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp + cutoutRightDp, bottom = 88.dp),
+                )
+            }
         }
     }
 }

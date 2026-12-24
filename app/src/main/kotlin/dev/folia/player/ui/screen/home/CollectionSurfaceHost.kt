@@ -15,6 +15,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.folia.domain.locator.LocateStep
+import dev.folia.domain.locator.resolveLocateStep
 import dev.folia.domain.model.LibraryCollectionDescriptor
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.Track
@@ -25,6 +27,7 @@ import dev.folia.domain.sorting.LocalSortField
 import dev.folia.domain.sorting.SortDirection
 import dev.folia.domain.sorting.sortLocalTracks
 import dev.folia.player.state.collection.CollectionNavController
+import dev.folia.player.state.locator.LocalPlayingSongLocator
 import dev.folia.player.state.collection.LocalCollections
 import dev.folia.player.state.collection.OnlineCollectionViewModel
 import dev.folia.player.state.collection.resolveTracks
@@ -109,15 +112,37 @@ fun CollectionSurfaceHost(
         if (online != null) onlineViewModel.load(online.providerId, online.id)
     }
     val onlineState by onlineViewModel.state.collectAsStateWithLifecycle()
+    val pageKey = top.collectionKey
+    val locator = LocalPlayingSongLocator.current
+    val locateRequest = locator?.request
+    val onlineLoading = onlineKey != null && (onlineState.loading || onlineState.key != onlineKey)
+    val onlineFailed = onlineKey != null && !onlineLoading && onlineState.error != null
+    // 在线集合还没读出来 / 读失败时子屏被换成 loading / 错误页：匹配这一页的定位请求在这里按同一套规则
+    // 回答（等待型在读取中先等；页面按钮型回「尚未读取完全」；失败回「尚未读取完全」）。成功后交由子屏应答。
+    LaunchedEffect(locateRequest, pageKey, onlineLoading, onlineFailed) {
+        if (!onlineLoading && !onlineFailed) return@LaunchedEffect
+        val req = locateRequest ?: return@LaunchedEffect
+        if (req.collectionKey != pageKey) return@LaunchedEffect
+        when (val step = resolveLocateStep(
+            isHere = false,
+            isFiltered = false,
+            waits = req.waits,
+            cardsStillArriving = onlineLoading,
+            hasReadFailed = onlineFailed,
+        )) {
+            is LocateStep.Answer -> locator?.answerLocateRequest(req.nonce, step.answer)
+            LocateStep.Unfilter, LocateStep.Wait -> Unit
+        }
+    }
     if (onlineKey != null) {
         // 读取中就画整套 loading（两个主题同一句），不要再让用户先看到「没有歌」。
-        if (onlineState.loading || onlineState.key != onlineKey) {
+        if (onlineLoading) {
             Box(modifier = Modifier.fillMaxSize().background(FoliaTheme.colors.background)) {
                 FoliaLoadingState(label = "正在读取歌单…")
             }
             return
         }
-        if (onlineState.error != null) {
+        if (onlineFailed) {
             Box(modifier = Modifier.fillMaxSize().background(FoliaTheme.colors.background)) {
                 FoliaEmptyState(
                     message = onlineState.error ?: "歌单读取失败",
@@ -254,6 +279,7 @@ fun CollectionSurfaceHost(
                 // depth 0 = 整个关掉（回书库）；其余保留 N 层。
                 onPopTo = { depth -> nav.popTo(depth) },
                 onExpandCrumbs = { crumbsExpanded = true },
+                locatePageKey = pageKey,
             )
         }
         else -> {
@@ -282,6 +308,7 @@ fun CollectionSurfaceHost(
                 onOpenAccount = onOpenAccount,
                 accountAvatarUrl = accountAvatarUrl,
                 accountSignedIn = accountSignedIn,
+                locatePageKey = pageKey,
             )
         }
         }

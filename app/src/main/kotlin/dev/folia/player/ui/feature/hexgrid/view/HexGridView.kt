@@ -111,6 +111,9 @@ fun HexGridView(
     tapSelects: Boolean = false,
     /** 已选中的条目 id：画强调描边与勾选角标。 */
     selectedIds: Set<String> = emptySet(),
+    /** 页面定位：要居中显示的下标（命中请求时由宿主递增 [revealNonce] 触发平滑居中）。 */
+    revealIndex: Int? = null,
+    revealNonce: Int = 0,
 ) {
     if (items.isEmpty()) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -270,6 +273,15 @@ fun HexGridView(
                         animated = false,
                     )
                 }
+            }
+        }
+
+        // 页面定位（PR #67 B9）：每次请求命中这里的条目就平滑居中。
+        LaunchedEffect(revealNonce) {
+            if (revealNonce <= 0) return@LaunchedEffect
+            val index = revealIndex ?: return@LaunchedEffect
+            if (coords.isNotEmpty() && index in coords.indices) {
+                centerOnIndex(jobs, scope, camera, bounds, hull, coords, index, animated = true)
             }
         }
 
