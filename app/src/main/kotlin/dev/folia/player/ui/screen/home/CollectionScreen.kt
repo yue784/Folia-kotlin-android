@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.model.LibraryCollectionDescriptor
+import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
@@ -93,6 +93,8 @@ import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.util.formatTime
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlin.math.abs
 
 /**
@@ -242,17 +244,26 @@ fun CollectionScreen(
         }
     }
     // 播放 / 当前曲 / 队列状态：宿主传了就认宿主的，没传就读同一台 PlayerViewModel（不另建状态）。
-    val snapshot by playerViewModel.snapshot.collectAsStateWithLifecycle()
-    val currentId = currentTrackId ?: snapshot.currentTrack?.id
-    val playing = isPlaying
-        ?: (snapshot.status == PlaybackStatus.PLAYING || snapshot.status == PlaybackStatus.PREPARING)
+    // 只订离散字段（当前曲 id + 是否在播）：引擎播放中每 50ms 发一次进度，直接 collect 整份
+    // snapshot 会让整页 20Hz 重组（全屏 30dp 模糊背景、六边形墙、侧栏与所有按钮全部重算）。
+    val observedPlayback by remember(playerViewModel) {
+        playerViewModel.snapshot
+            .map { snapshot ->
+                CollectionPlaybackMarker(
+                    currentId = snapshot.currentTrack?.id,
+                    playing = snapshot.status == PlaybackStatus.PLAYING ||
+                        snapshot.status == PlaybackStatus.PREPARING,
+                )
+            }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = playerViewModel.snapshot.value.toCollectionMarker())
+    val currentId = currentTrackId ?: observedPlayback.currentId
+    val playing = isPlaying ?: observedPlayback.playing
     // major useGridStayPlayback：只有「播放后留在原处」时当前曲的播放钮才变暂停/继续。
     val playbackEntry = settings["playback_entry_view"]
     val stayMode = playbackEntry == null || playbackEntry == "stay"
-    val togglePlayback: (() -> Unit)? = if (stayMode) {
-        onTogglePlayback ?: { playerViewModel.togglePlayback() }
-    } else {
-        null
+    val togglePlayback: (() -> Unit)? = remember(stayMode, onTogglePlayback, playerViewModel) {
+        if (stayMode) onTogglePlayback ?: { playerViewModel.togglePlayback() } else null
     }
     // 当前曲在当前可见（过滤后）列表里的下标：定位按钮、当前描边与侧栏高亮都用它。
     val currentIndex = visibleTracks.indexOfFirst { it.id == currentId }
@@ -273,21 +284,25 @@ fun CollectionScreen(
     var saveTarget by remember { mutableStateOf<PlaylistAddTarget?>(null) }
     var saveAllOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    val collectTrackAction: (Track) -> Unit = { track ->
-        val hostCollect = onCollectTrack
-        if (hostCollect != null) hostCollect(track) else collectTrackTarget = track
+    val collectTrackAction: (Track) -> Unit = remember(onCollectTrack) {
+        { track ->
+            val hostCollect = onCollectTrack
+            if (hostCollect != null) hostCollect(track) else collectTrackTarget = track
+        }
     }
-    val saveTrackAction: (Track) -> Unit = { track ->
-        val hostSave = onSaveToPlaylist
-        if (hostSave != null) {
-            hostSave(track)
-        } else {
-            // Folia 歌单混排本地/在线条目：宿主给了条目目标就按条目原类型写回（保住在线引用）；
-            // 否则按集合类型推断（在线集合查 OnlineCollectionViewModel，本地集合用本地引用）。
-            val entryTarget = playlistEntryTargetFor?.invoke(track)
-            saveTarget = entryTarget ?: when {
-                providerId != null -> onlineCollectionViewModel.songOf(track.id)?.let { PlaylistAddTarget.Online(it) }
-                else -> PlaylistAddTarget.Local(track)
+    val saveTrackAction: (Track) -> Unit = remember(onSaveToPlaylist, playlistEntryTargetFor, providerId, onlineCollectionViewModel) {
+        { track ->
+            val hostSave = onSaveToPlaylist
+            if (hostSave != null) {
+                hostSave(track)
+            } else {
+                // Folia 歌单混排本地/在线条目：宿主给了条目目标就按条目原类型写回（保住在线引用）；
+                // 否则按集合类型推断（在线集合查 OnlineCollectionViewModel，本地集合用本地引用）。
+                val entryTarget = playlistEntryTargetFor?.invoke(track)
+                saveTarget = entryTarget ?: when {
+                    providerId != null -> onlineCollectionViewModel.songOf(track.id)?.let { PlaylistAddTarget.Online(it) }
+                    else -> PlaylistAddTarget.Local(track)
+                }
             }
         }
     }
@@ -334,6 +349,9 @@ fun CollectionScreen(
     var centerIndex by remember(card.id) { mutableIntStateOf(0) }
     var centerNonce by remember(card.id) { mutableIntStateOf(0) }
     var revealNonce by remember(card.id) { mutableIntStateOf(0) }
+    // 定位请求的目标行（过滤复位=0、定位正在播放=当前曲下标）；侧栏按它滚，不再依赖
+    // focusedIndex 的滞后提交（居中 spring 跑完才写 focusedIndex，之前会先滚到旧行）。
+    var revealTargetIndex by remember(card.id) { mutableIntStateOf(0) }
     // 删除动作（确认框在页面层弹；null = 没有删除能力，面板不画删除钮）。
     val deleteAction = onDeleteCollection
 
@@ -344,6 +362,7 @@ fun CollectionScreen(
             filterInitialized = true
         } else {
             centerIndex = 0
+            revealTargetIndex = 0
             centerNonce += 1
             revealNonce += 1
         }
@@ -496,15 +515,82 @@ fun CollectionScreen(
                         )
                     }
                 }
-                val enqueueTrack: ((Track) -> Unit)? = onEnqueue?.let { enqueue ->
-                    { track: Track -> enqueue(listOf(track)) }
+                val enqueueTrack: ((Track) -> Unit)? = remember(onEnqueue) {
+                    onEnqueue?.let { enqueue -> { track: Track -> enqueue(listOf(track)) } }
                 }
-                val shuffleAction: () -> Unit = {
-                    onPlayShuffled?.invoke(visibleTracks) ?: onPlay(visibleTracks.shuffled(), 0)
+                val shuffleAction: () -> Unit = remember(visibleTracks, onPlayShuffled, onPlay) {
+                    { onPlayShuffled?.invoke(visibleTracks) ?: onPlay(visibleTracks.shuffled(), 0) }
                 }
                 // 过滤后一首都没有：墙换成空态（Chrome / 过滤浮层仍在；FAB 隐藏，符合 major
                 // `displayTracks.length > 0` 才画列表按钮）。
                 val filteredEmpty = visibleTracks.isEmpty()
+                val selectIndex: (Int) -> Unit = remember(visibleTracks, onPlay) {
+                    { index -> onPlay(visibleTracks, index) }
+                }
+                val togglePlaybackOnCard: (() -> Unit)? = togglePlayback
+                val addQueueAt: ((Int) -> Unit)? = remember(enqueueTrack, visibleTracks) {
+                    enqueueTrack?.let { enqueue ->
+                        { index -> visibleTracks.getOrNull(index)?.let { enqueue(it) } }
+                    }
+                }
+                val collectAt: (Int) -> Unit = remember(visibleTracks, collectTrackAction) {
+                    { index -> visibleTracks.getOrNull(index)?.let(collectTrackAction) }
+                }
+                val saveAt: (Int) -> Unit = remember(visibleTracks, saveTrackAction) {
+                    { index -> visibleTracks.getOrNull(index)?.let(saveTrackAction) }
+                }
+                val removeAt: ((Int) -> Unit)? = remember(onRemoveTrack, visibleTracks) {
+                    onRemoveTrack?.let { remove ->
+                        { index -> visibleTracks.getOrNull(index)?.let { remove(it) } }
+                    }
+                }
+                val hexOpenArtist: ((String) -> Unit)? = remember(onOpenArtist, visibleTracks, tracks) {
+                    onOpenArtist?.let { open ->
+                        { id ->
+                            visibleTracks.firstOrNull { it.id == id }?.let { track ->
+                                open(LocalCollections.artistOf(track, tracks))
+                            }
+                        }
+                    }
+                }
+                val hexOpenAlbum: ((String) -> Unit)? = remember(onOpenAlbum, visibleTracks, tracks) {
+                    onOpenAlbum?.let { open ->
+                        { id ->
+                            visibleTracks.firstOrNull { it.id == id }?.let { track ->
+                                open(LocalCollections.albumOf(track, tracks))
+                            }
+                        }
+                    }
+                }
+                val closePanel: () -> Unit = remember(card.id) { { sidePanelOpen = false } }
+                val panelLocate: (() -> Unit)? = remember(card.id, currentIndex) {
+                    if (currentIndex >= 0) {
+                        {
+                            centerIndex = currentIndex
+                            revealTargetIndex = currentIndex
+                            centerNonce += 1
+                            revealNonce += 1
+                        }
+                    } else {
+                        null
+                    }
+                }
+                val panelSort: GridTrackSortUi? = remember(supportsSort, sortField, sortDirection, settingsViewModel) {
+                    if (supportsSort) {
+                        GridTrackSortUi(
+                            field = sortField,
+                            direction = sortDirection,
+                            onDirectionChange = {
+                                settingsViewModel.set("local_track_sort_direction", sortDirection.reversed().id)
+                            },
+                            onFieldChange = { field ->
+                                settingsViewModel.set("local_track_sort_field", field.id)
+                            },
+                        )
+                    } else {
+                        null
+                    }
+                }
 
                 // 移形换影的落点：把网格容器实测矩形交给飞行层（契约 18 号 §4.5 D9）。
                 val morph = LocalMorphFlight.current
@@ -525,40 +611,24 @@ fun CollectionScreen(
                             items = items,
                             camera = camera,
                             loadCover = loadCover,
-                            onSelect = { index -> onPlay(visibleTracks, index) },
+                            onSelect = selectIndex,
                             emptyMessage = "这个集合里还没有歌",
                             currentId = currentId,
-                            onOpenArtist = onOpenArtist?.let { open ->
-                                { id ->
-                                    visibleTracks.firstOrNull { it.id == id }?.let { track ->
-                                        open(LocalCollections.artistOf(track, tracks))
-                                    }
-                                }
-                            },
-                            onOpenAlbum = onOpenAlbum?.let { open ->
-                                { id ->
-                                    visibleTracks.firstOrNull { it.id == id }?.let { track ->
-                                        open(LocalCollections.albumOf(track, tracks))
-                                    }
-                                }
-                            },
+                            onOpenArtist = hexOpenArtist,
+                            onOpenAlbum = hexOpenAlbum,
                             layoutMode = layoutMode,
                             minCardScale = minCardScale,
                             minCardOpacity = minCardOpacity,
                             squareCards = squareCards,
                             // 当前曲暂停/继续（major useGridStayPlayback）：只有留在原处时播放键才变暂停/继续。
                             isPlaying = playing,
-                            onTogglePlayback = togglePlayback,
+                            onTogglePlayback = togglePlaybackOnCard,
                             // 单曲入队 / 收进速记簿 / 收藏到歌单 / 编辑模式移除：缺回调的那一颗不画。
-                            onAddQueue = enqueueTrack?.let { enqueue ->
-                                { index -> visibleTracks.getOrNull(index)?.let { enqueue(it) } }
-                            },
-                            onCollect = { index -> visibleTracks.getOrNull(index)?.let(collectTrackAction) },
-                            onSaveToPlaylist = { index -> visibleTracks.getOrNull(index)?.let(saveTrackAction) },
+                            onAddQueue = addQueueAt,
+                            onCollect = collectAt,
+                            onSaveToPlaylist = saveAt,
                             isEditMode = editMode,
-                            onRemoveTrack = onRemoveTrack?.let { remove ->
-                                { index -> visibleTracks.getOrNull(index)?.let { remove(it) } }
-                            },
+                            onRemoveTrack = removeAt,
                             // 集合页按 major：点卡只居中，播放走右下播放钮（焦点卡点击不再直接起播）。
                             openWhenFocusedOnCardClick = false,
                             // 过滤词变化 / 定位正在播放共用这条居中指令（过滤后复位到 0）。
@@ -636,6 +706,7 @@ fun CollectionScreen(
                                     contentDescription = "定位正在播放",
                                     onClick = {
                                         centerIndex = currentIndex
+                                        revealTargetIndex = currentIndex
                                         centerNonce += 1
                                         revealNonce += 1
                                     },
@@ -770,46 +841,26 @@ fun CollectionScreen(
                     // ---- 曲目侧栏：right-6 top-24 w-80，底部按播放条收底 ----
                     GridTrackPanel(
                         open = sidePanelOpen,
-                        onClose = { sidePanelOpen = false },
+                        onClose = closePanel,
                         title = card.name,
                         // 侧栏与墙用同一份过滤后列表：过滤状态在墙与侧栏一致。
                         tracks = visibleTracks,
                         loadCover = loadCover,
                         focusedIndex = camera.focusedIndex,
-                        onPlay = { index -> onPlay(visibleTracks, index) },
+                        onPlay = selectIndex,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(end = sideInset, top = panelTop, bottom = 80.dp)
                             .width(panelWidth),
-                        onLocate = if (currentIndex >= 0) {
-                            {
-                                centerIndex = currentIndex
-                                centerNonce += 1
-                                revealNonce += 1
-                            }
-                        } else {
-                            null
-                        },
+                        onLocate = panelLocate,
                         isPlayingHere = currentIndex >= 0,
                         revealNonce = revealNonce,
+                        revealIndex = revealTargetIndex,
                         onCollect = collectTrackAction,
                         onEnqueue = enqueueTrack,
                         isEditMode = editMode,
                         onRemove = onRemoveTrack,
-                        sort = if (supportsSort) {
-                            GridTrackSortUi(
-                                field = sortField,
-                                direction = sortDirection,
-                                onDirectionChange = {
-                                    settingsViewModel.set("local_track_sort_direction", sortDirection.reversed().id)
-                                },
-                                onFieldChange = { field ->
-                                    settingsViewModel.set("local_track_sort_field", field.id)
-                                },
-                            )
-                        } else {
-                            null
-                        },
+                        sort = panelSort,
                     )
 
                     // ---- 集合内过滤浮层：顶部居中（major `top-24 left-1/2 w-[min(28rem,calc(100%-2rem))]`）----
@@ -945,3 +996,15 @@ private fun sectionLabel(card: HomeCard): String = when (card.type) {
     HomeCardType.ONLINE_ALBUM -> "专辑"
     HomeCardType.PERSONAL_FM -> "私人 FM"
 }
+
+/** 集合页真正依赖的播放态：当前曲 id + 是否在播（进度跳动不参与重组）。 */
+private data class CollectionPlaybackMarker(
+    val currentId: String?,
+    val playing: Boolean,
+)
+
+private fun PlaybackSnapshot.toCollectionMarker(): CollectionPlaybackMarker =
+    CollectionPlaybackMarker(
+        currentId = currentTrack?.id,
+        playing = status == PlaybackStatus.PLAYING || status == PlaybackStatus.PREPARING,
+    )

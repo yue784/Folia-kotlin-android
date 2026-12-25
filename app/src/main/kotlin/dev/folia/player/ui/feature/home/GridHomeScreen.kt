@@ -70,6 +70,8 @@ import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * 网格主题首页（major `Grid3D.tsx` 的 Compose 投影）。
@@ -125,7 +127,10 @@ fun GridHomeScreen(
     val lastHomeSection by homeViewModel.lastHomeSection.collectAsStateWithLifecycle()
     val libraryTracks by homeViewModel.tracks.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
-    val snapshot by playerViewModel.snapshot.collectAsStateWithLifecycle()
+    // 只订当前曲（换歌才变）：整份 snapshot 每 50ms 发一次进度，直接 collect 会让整面首页跟着 20Hz 重组。
+    val currentTrack by remember(playerViewModel) {
+        playerViewModel.snapshot.map { it.currentTrack }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = playerViewModel.snapshot.value.currentTrack)
     val queue by playerViewModel.queue.collectAsStateWithLifecycle()
     val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
     val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
@@ -502,7 +507,7 @@ fun GridHomeScreen(
                                                 emptyMessage = emptyMessage,
                                                 style = cardStyle,
                                                 topInset = topInset,
-                                                hasFloatingPlayer = snapshot.currentTrack != null,
+                                                hasFloatingPlayer = currentTrack != null,
                                             )
                                         }
                                     }
@@ -564,7 +569,7 @@ fun GridHomeScreen(
                 // 速记簿：全应用同一个 Sheet 与同一份便签 / 标签数据（标签卡点开带 initialTag）。
                 if (scratchpadOpen) {
                     ScratchpadSheet(
-                        track = snapshot.currentTrack,
+                        track = currentTrack,
                         tracks = (libraryTracks + queue).distinctBy { it.id },
                         notes = scratchpadNotes,
                         noteFlow = playerViewModel::noteFlow,

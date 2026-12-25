@@ -30,10 +30,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,8 +87,10 @@ fun GridTrackPanel(
     /** 定位正在播放（当前曲在本页时增 nonce 让面板也滚回它）。 */
     onLocate: (() -> Unit)? = null,
     isPlayingHere: Boolean = false,
-    /** 定位请求的序号：变化时强制滚到 focusedIndex（同一下标也生效）。 */
+    /** 定位请求的序号：变化时强制滚到 [revealIndex]（同一下标也生效）。 */
     revealNonce: Int = 0,
+    /** 本次定位请求的目标下标；null = 用 [focusedIndex]。 */
+    revealIndex: Int? = null,
     /** 收进速记簿；null = 行尾不画这颗。 */
     onCollect: ((Track) -> Unit)? = null,
     /** 单曲入队；null = 行尾不画这颗。 */
@@ -102,12 +106,28 @@ fun GridTrackPanel(
     val shape = RoundedCornerShape(24.dp)
     val listState = rememberLazyListState()
     var sortMenuOpen by remember { mutableStateOf(false) }
-
-    // 打开 / 聚焦下标 / 定位序号变化时滚动到聚焦行（major 的 revealTimes 语义）。
-    LaunchedEffect(open, focusedIndex, revealNonce) {
-        if (open && tracks.isNotEmpty()) {
-            val target = focusedIndex.coerceIn(0, tracks.lastIndex)
+    // 滚动只在「打开面板」与「主动定位（revealNonce）」时发生：
+    // 不跟随 focusedIndex 每次变化（拖墙 / 居中提交都会改它），否则用户正在点列表时列表被滚走，
+    // 且每次拖墙结束都多出一轮 animateScrollToItem + 大块重组。
+    val latestFocusedIndex = rememberUpdatedState(focusedIndex)
+    val latestRevealIndex = rememberUpdatedState(revealIndex ?: focusedIndex)
+    val latestTrackCount = rememberUpdatedState(tracks.size)
+    var panelWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(open, revealNonce) {
+        if (!open) {
+            panelWasOpen = false
+            return@LaunchedEffect
+        }
+        val count = latestTrackCount.value
+        if (count == 0) return@LaunchedEffect
+        val requested = if (panelWasOpen) latestRevealIndex.value else latestFocusedIndex.value
+        val target = requested.coerceIn(0, count - 1)
+        if (panelWasOpen) {
             listState.animateScrollToItem(target)
+        } else {
+            // 首次打开直接定位：集合几百首时从 0 一路滚到焦点行既慢又会持续打断点击。
+            panelWasOpen = true
+            listState.scrollToItem(target)
         }
     }
 
@@ -263,6 +283,7 @@ fun GridTrackPanel(
 }
 
 /** 排序控件（LocalTrackSortMenu 的 Android 版）：当前字段 + 方向 + 两个回调。 */
+@Immutable
 data class GridTrackSortUi(
     val field: LocalSortField,
     val direction: SortDirection,
@@ -382,17 +403,17 @@ private fun GridTrackRow(
 internal val gridPanelEase = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
 
 /**
- * 侧栏 / 信息面板是叠在六边形墙上的覆盖层：吞掉落在面板空白处的指针事件，
- * 避免穿透到下面的墙触发拖拽/居中（等价 major `theme-glass-panel` 的 `pointer-events: auto`
- * 与画布 pointerdown 对 `.theme-glass-panel` 的排除）。
+ * 侧栏 / 信息面板是叠在六边形墙上的覆盖层：在面板根上挂一个**只占命中、不消费事件**的指针节点，
+ * 让 Compose 命中测试停在面板这一层，落在面板空白处的触摸不会穿透到同级的六边形墙触发拖拽/居中
+ * （等价 major `theme-glass-panel` 的 `pointer-events: auto`）。
  *
- * 只消费 Main pass，子节点（按钮、输入框）先收到事件；不添加点击语义，不改变无障碍读法。
+ * 注意不能在这里 consume()：面板根在 Main pass 消费后，后代 clickable / LazyColumn 的点击、
+ * 拖动回收不到未消费事件，表现就是面板里所有按钮失效（关闭 / 收藏 / 入队 / 播放全都点不动）。
  */
 internal fun Modifier.consumePanelPointer(): Modifier = pointerInput(Unit) {
     awaitPointerEventScope {
         while (true) {
-            val event = awaitPointerEvent()
-            event.changes.forEach { it.consume() }
+            awaitPointerEvent()
         }
     }
 }

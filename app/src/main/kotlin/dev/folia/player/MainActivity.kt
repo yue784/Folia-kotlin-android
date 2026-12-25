@@ -210,7 +210,11 @@ class MainActivity : ComponentActivity() {
         // 契约 22 号 §5.1：边到边，控制系统栏透明；真正的避让交给 PhoneInsets。
         enableEdgeToEdge()
         setContent {
-            val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+            // 根布局只订播放状态的离散变化（status）：整份 snapshot 每 50ms 发一次进度，
+            // 在 setContent 里直接 collect 会让整个 App 壳跟着 20Hz 重组（主题、窗口 insets、AppNav 全部重算）。
+            val playbackStatus by remember(viewModel) {
+                viewModel.snapshot.map { it.status }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = viewModel.snapshot.value.status)
             val tracks by viewModel.tracks.collectAsStateWithLifecycle()
             val themeMode by themeViewModel.mode.collectAsStateWithLifecycle()
             // 自定义 / 按歌曲生成的封面主题（双主题）；null 时用内置午夜/日光主题。
@@ -354,13 +358,14 @@ class MainActivity : ComponentActivity() {
             // 这期间切走应用的话，服务还没起、进程没有前台身份，系统可以把播放掐掉。
             // PREPARING 时 playWhenReady 已为真、列表也不为空，MediaSessionService 的
             // isPlaybackOngoing() 同样成立，会正常进前台，不会被 5 秒规则判为「没调 startForeground」。
-            LaunchedEffect(snapshot.status, resumed) {
+            LaunchedEffect(playbackStatus, resumed) {
                 // 只在状态真的翻页时写一行，别把每帧都记下来（那会把真正有用的那几条挤掉）。
-                RunLog.i("Playback", "${snapshot.status} · ${snapshot.currentTrack?.title ?: "-"}")
+                val title = viewModel.snapshot.value.currentTrack?.title ?: "-"
+                RunLog.i("Playback", "$playbackStatus · $title")
                 // 只在界面可见时拉起：Android 12+ 不允许后台启动前台服务，后台再叫一次
                 // 只会拿到 ForegroundServiceStartNotAllowedException（崩溃记录的另一种来源）。
                 if (!resumed) return@LaunchedEffect
-                if (snapshot.status == PlaybackStatus.PLAYING || snapshot.status == PlaybackStatus.PREPARING) {
+                if (playbackStatus == PlaybackStatus.PLAYING || playbackStatus == PlaybackStatus.PREPARING) {
                     PlaybackService.start(this@MainActivity)
                 }
             }
@@ -813,10 +818,12 @@ private fun AppNav(
                 run = { navigate(Screen.Player) },
                 surface = {
                     val queue by viewModel.queue.collectAsStateWithLifecycle()
-                    val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+                    val currentTrackId by remember(viewModel) {
+                        viewModel.snapshot.map { it.currentTrack?.id }.distinctUntilChanged()
+                    }.collectAsStateWithLifecycle(initialValue = viewModel.snapshot.value.currentTrack?.id)
                     QueueSurface(
                         tracks = queue,
-                        currentTrackId = snapshot.currentTrack?.id,
+                        currentTrackId = currentTrackId,
                         onPlayAt = viewModel::playAt,
                         onShuffle = viewModel::shuffle,
                         onClear = viewModel::clearQueue,

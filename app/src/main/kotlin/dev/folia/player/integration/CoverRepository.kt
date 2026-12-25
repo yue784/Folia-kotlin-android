@@ -43,6 +43,9 @@ object CoverRepository {
     /** 失败后多久允许重试（同一来源 + 尺寸）。 */
     private const val FAILURE_TTL_MS = 60_000L
 
+    /** 失败集合上限：避免长时间浏览大量不同封面 / 坏链后只增不减。 */
+    private const val FAILED_MAX_ENTRIES = 256
+
     /** 全工程唯一一份位图 LRU（按字节计）。 */
     private val cache = object : LruCache<String, Bitmap>(cacheBudgetBytes()) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -118,24 +121,6 @@ object CoverRepository {
         }
     }
 
-    /** 同步命中（不触发取图）；给需要首帧直接出图 / 断言的调用方。 */
-    fun peek(albumId: Long, url: String?, sizePx: Int): Bitmap? {
-        if (sizePx <= 0) return null
-        val remoteUrl = url?.takeIf { it.isNotBlank() } ?: remoteUrlFor(albumId)
-        return cache.get(cacheKey(remoteUrl, albumId, sizePx))
-    }
-
-    /** 清空位图缓存与失败集合（显式刷新 / 测试）。 */
-    fun clear() {
-        cache.evictAll()
-        failed.clear()
-    }
-
-    /** 只清失败集合：允许之前失败的封面重试（例如登录 / 网络恢复后）。 */
-    fun clearFailures() {
-        failed.clear()
-    }
-
     private suspend fun fetchAndStore(key: String, albumId: Long, remoteUrl: String?, sizePx: Int): Bitmap? {
         val bitmap = try {
             if (remoteUrl != null) {
@@ -152,9 +137,26 @@ object CoverRepository {
             cache.put(key, bitmap)
             failed.remove(key)
         } else {
-            failed[key] = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            failed[key] = now
+            if (failed.size > FAILED_MAX_ENTRIES) pruneFailures(now)
         }
         return bitmap
+    }
+
+    /** 先清过期项；仍超上限就按失败时间从旧到新淘汰（只在超过上限时触发，不是热路径）。 */
+    private fun pruneFailures(now: Long) {
+        val cutoff = now - FAILURE_TTL_MS
+        val iterator = failed.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value < cutoff) iterator.remove()
+        }
+        if (failed.size <= FAILED_MAX_ENTRIES) return
+        val oldest = failed.entries.sortedBy { it.value }
+        for (entry in oldest) {
+            if (failed.size <= FAILED_MAX_ENTRIES) break
+            failed.remove(entry.key, entry.value)
+        }
     }
 
     private suspend fun awaitOrNull(deferred: Deferred<Bitmap?>): Bitmap? = try {

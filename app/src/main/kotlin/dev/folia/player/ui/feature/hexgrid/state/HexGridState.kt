@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import dev.folia.player.integration.CoverRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -120,25 +121,33 @@ class HexCoverCache(private val load: suspend (Long, Int) -> Bitmap?) {
     /** 已尝试且失败的远端 URL。 */
     val urlFailed: SnapshotStateMap<String, Unit> = mutableStateMapOf()
 
-    /** 挂到组合生命周期作用域（HexGridView 的 LaunchedEffect）。 */
+    /** 挂到组合生命周期作用域（HexGridView 的持久 scope，不随可见窗口变化取消）。 */
     fun attach(scope: CoroutineScope) {
         this.scope = scope
+    }
+
+    /** 组合离开时解绑；只有仍是当前 scope 才清（防止新旧 scope 乱序）。 */
+    fun detach(scope: CoroutineScope) {
+        if (this.scope === scope) this.scope = null
     }
 
     /** 批量预加载（按 visibleIndexes 的封面集合调用）。 */
     fun preload(albumIds: Collection<Long>, sizePx: Int) {
         val target = scope ?: return
         for (id in albumIds) {
-            if (id < 0 || bitmaps.containsKey(id) || preloading.contains(id) || failed.containsKey(id)) continue
-            preloading.add(id)
+            if (id < 0 || bitmaps.containsKey(id) || failed.containsKey(id)) continue
+            if (!preloading.add(id)) continue
             target.launch {
-                val bitmap = runCatching { load(id, sizePx) }.getOrNull()
-                if (bitmap != null) {
-                    bitmaps[id] = bitmap
-                } else {
-                    failed[id] = Unit
+                try {
+                    val bitmap = loadOrNull { load(id, sizePx) }
+                    if (bitmap != null) {
+                        bitmaps[id] = bitmap
+                    } else {
+                        failed[id] = Unit
+                    }
+                } finally {
+                    preloading.remove(id)
                 }
-                preloading.remove(id)
             }
         }
     }
@@ -151,17 +160,49 @@ class HexCoverCache(private val load: suspend (Long, Int) -> Bitmap?) {
     fun preloadUrls(urls: Collection<String>, sizePx: Int) {
         val target = scope ?: return
         for (url in urls) {
-            if (url.isBlank() || urlBitmaps.containsKey(url) || preloadingUrls.contains(url) || urlFailed.containsKey(url)) continue
-            preloadingUrls.add(url)
+            if (url.isBlank() || urlBitmaps.containsKey(url) || urlFailed.containsKey(url)) continue
+            if (!preloadingUrls.add(url)) continue
             target.launch {
-                val bitmap = runCatching { CoverRepository.loadUrl(url, sizePx) }.getOrNull()
-                if (bitmap != null) {
-                    urlBitmaps[url] = bitmap
-                } else {
-                    urlFailed[url] = Unit
+                try {
+                    val bitmap = loadOrNull { CoverRepository.loadUrl(url, sizePx) }
+                    if (bitmap != null) {
+                        urlBitmaps[url] = bitmap
+                    } else {
+                        urlFailed[url] = Unit
+                    }
+                } finally {
+                    preloadingUrls.remove(url)
                 }
-                preloadingUrls.remove(url)
             }
         }
+    }
+
+    /**
+     * 按当前可见窗口裁剪本地位图映射：只额外保留可见项 + [extra] 张余量。
+     * 位图本体由共享 [CoverRepository] 的字节 LRU 管理；这里若不裁剪，会把逛过的整条集合
+     * （512px 约 1MB/张）的强引用一直攥在内存里，越逛越涨并挤掉 LRU 的淘汰意义。
+     */
+    fun retainVisible(visibleAlbumIds: Set<Long>, visibleUrls: Set<String>, extra: Int = 12) {
+        trimBitmaps(bitmaps, visibleAlbumIds, extra)
+        trimBitmaps(urlBitmaps, visibleUrls, extra)
+    }
+
+    private fun <K> trimBitmaps(map: SnapshotStateMap<K, Bitmap>, visible: Set<K>, extra: Int) {
+        val limit = visible.size + extra
+        if (map.size <= limit) return
+        var excess = map.size - limit
+        for (key in map.keys.toList()) {
+            if (excess <= 0) break
+            if (key !in visible && map.remove(key) != null) excess--
+        }
+    }
+
+    /** 取图取消不算失败（进组合离开 / 窗口变化不写 failed），其它异常按失败处理。 */
+    private suspend fun loadOrNull(block: suspend () -> Bitmap?): Bitmap? = try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
     }
 }

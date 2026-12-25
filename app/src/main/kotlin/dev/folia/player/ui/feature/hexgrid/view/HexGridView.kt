@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -271,23 +272,26 @@ fun HexGridView(
         // 缓存实例反复重建、位图反复清空。这里固定缓存实例，内部转发到最新的 loadCover。
         val latestLoadCover = rememberUpdatedState(loadCover)
         val cache = remember { HexCoverCache { albumId, sizePx -> latestLoadCover.value(albumId, sizePx) } }
-        // attach 与 preload 必须在**同一个** effect 里：分开时若预载 effect 先跑，
-        // scope 还是空，封面会一直不加载。
+        // 预加载协程挂在组合生命周期 scope 上，不挂在随 visibleIndexes 反复重建的 LaunchedEffect 上：
+        // 拖墙时可见窗口一直在变，挂在 effect 上会把正在取的封面协程反复取消（旧缓存把取消也当失败，
+        // 于是整屏封面永久停在占位）。attach 与 detach 同在这里，离开组合才清。
+        val preloadScope = rememberCoroutineScope()
+        DisposableEffect(cache, preloadScope) {
+            cache.attach(preloadScope)
+            onDispose { cache.detach(preloadScope) }
+        }
         LaunchedEffect(cache, visibleIndexes) {
-            cache.attach(this)
             val visibleItems = visibleIndexes.map { items[it] }
             // 有远端 URL 的走 URL 通道（CoverRepository 的 url@size key）；其余（本地专辑卡）
             // 走专辑 id 通道（loadCover → 同一份 CoverRepository）。两条通道互斥，避免同一张
             // 封面被请求两次；两通道命中同一份共享缓存。
-            cache.preload(
-                visibleItems.filter { it.coverUrl.isNullOrBlank() }
-                    .map { it.coverAlbumId }.filter { it >= 0 },
-                FoliaHexGrid.coverRequestPx,
-            )
-            cache.preloadUrls(
-                visibleItems.mapNotNull { it.coverUrl?.takeIf(String::isNotBlank) },
-                FoliaHexGrid.coverRequestPx,
-            )
+            val albumIds = visibleItems.filter { it.coverUrl.isNullOrBlank() }
+                .map { it.coverAlbumId }.filter { it >= 0 }
+            val urls = visibleItems.mapNotNull { it.coverUrl?.takeIf(String::isNotBlank) }
+            // 额外位图引用只留可见卡 + 少量余量，别把整条集合的 512px 封面全钉在内存里。
+            cache.retainVisible(albumIds.toSet(), urls.toSet())
+            cache.preload(albumIds, FoliaHexGrid.coverRequestPx)
+            cache.preloadUrls(urls, FoliaHexGrid.coverRequestPx)
         }
 
         // ---- §5.6 首次定位只允许一次（shouldApplyInitialGridFocus）----

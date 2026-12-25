@@ -53,7 +53,11 @@ fun FoliaIconButton(
     val resolvedTint = tint ?: FoliaTheme.colors.primary
     val touchSize = if (minTouchTarget && size < MIN_TOUCH_TARGET) MIN_TOUCH_TARGET else size
     Box(
-        modifier = modifier.size(touchSize),
+        modifier = modifier
+            .size(touchSize)
+            // 点击 / 按压反馈挂在整个触控热区上：手指落在图标外圈（44dp 与视觉尺寸之间）也算命中，
+            // 不会漏到底下整行/整卡变成「点按钮却触发播放 / 选中」。
+            .foliaClickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -66,8 +70,7 @@ fun FoliaIconButton(
                         else -> FoliaRadius.pill
                     },
                 )
-                .background(container)
-                .foliaClickable(enabled = enabled, onClick = onClick),
+                .background(container),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

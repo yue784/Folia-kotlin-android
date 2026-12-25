@@ -26,13 +26,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -63,6 +63,8 @@ import dev.folia.player.ui.settings.ThemeViewModel
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.player.ui.theme.FoliaTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * 底部播放胶囊 + 墙面工具面板 —— **全应用唯一的一套**。
@@ -126,7 +128,14 @@ fun HomePlayerBar(
     val themeViewModel: ThemeViewModel = hiltViewModel()
     val playlistViewModel: PlaylistViewModel = hiltViewModel()
 
-    val snapshot by playerViewModel.snapshot.collectAsStateWithLifecycle()
+    // 本栏只订离散值（当前曲 / 队列下标 / 音量等）：整份 snapshot 每 50ms 发一次进度，
+    // 直接 collect 会让整个工具条连同收起状态的面板 20Hz 重组。进度只落在内部播放条子组合里。
+    val currentTrack by remember(playerViewModel) {
+        playerViewModel.snapshot.map { it.currentTrack }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = playerViewModel.snapshot.value.currentTrack)
+    val queueIndex by remember(playerViewModel) {
+        playerViewModel.snapshot.map { it.queueIndex }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = playerViewModel.snapshot.value.queueIndex)
     val queue by playerViewModel.queue.collectAsStateWithLifecycle()
     val volume by playerViewModel.volume.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
@@ -140,7 +149,7 @@ fun HomePlayerBar(
     val posterTint = settings[POSTER_TINT_KEY] != "false"
     // 墙面灯光（`lattice_lights_on`，默认开）：与 MainActivity 放进 LocalWallLights 的是同一个键。
     val lightsOn = settings[WALL_LIGHTS_KEY] != "false"
-    val hasCurrent = snapshot.currentTrack != null
+    val hasCurrent = currentTrack != null
 
     val standalone = wallToolsMode == HomePlayerBarToolsMode.Standalone
     // 横屏挖孔安全区：独立形态下按钮列在胶囊右边，这里把屏宽两侧的 displayCutout 让出来
@@ -190,11 +199,8 @@ fun HomePlayerBar(
         // 底对齐：独立模式下工具钮与胶囊底边对齐（定位钮往上面长），内嵌模式等价于原来的居中。
         verticalAlignment = Alignment.Bottom,
     ) {
-        FloatingPlayerControls(
-            track = snapshot.currentTrack,
-            snapshot = snapshot,
-            onToggle = playerViewModel::togglePlayback,
-            onSeek = playerViewModel::seekTo,
+        HomePlayerBarPlayback(
+            playerViewModel = playerViewModel,
             onOpenPlayer = onOpenPlayer,
             modifier = Modifier.weight(1f),
             trailing = embeddedTrailing,
@@ -257,7 +263,7 @@ fun HomePlayerBar(
             // 本端音量没有独立的静音位：0 就是静音（与面板里「0% / 静音」同一个显示）。
             muted = volume <= 0f,
             queue = queue,
-            currentIndex = snapshot.queueIndex,
+            currentIndex = queueIndex,
             canShuffle = !queueReadOnly && queue.size > 1,
             hasCurrent = hasCurrent,
             onDismiss = { toolsOpen = false },
@@ -305,6 +311,29 @@ fun HomePlayerBar(
             endInset = 16.dp + cutoutRightDp,
         )
     }
+}
+
+/**
+ * 播放条本体：只有这一小块订阅整份快照（时间 / 进度每 50ms 更新），
+ * 外层 [HomePlayerBar] 的工具区 / 面板不跟着进度跳动重组。
+ */
+@Composable
+private fun HomePlayerBarPlayback(
+    playerViewModel: PlayerViewModel,
+    onOpenPlayer: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val snapshot by playerViewModel.snapshot.collectAsStateWithLifecycle()
+    FloatingPlayerControls(
+        track = snapshot.currentTrack,
+        snapshot = snapshot,
+        onToggle = { playerViewModel.togglePlayback() },
+        onSeek = { playerViewModel.seekTo(it) },
+        onOpenPlayer = onOpenPlayer,
+        modifier = modifier,
+        trailing = trailing,
+    )
 }
 
 /**
