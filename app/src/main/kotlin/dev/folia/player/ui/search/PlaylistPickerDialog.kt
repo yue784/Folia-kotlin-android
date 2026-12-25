@@ -26,7 +26,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.model.FoliaPlaylistSummary
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaButton
 import dev.folia.player.ui.kit.FoliaButtonVariant
@@ -219,7 +219,8 @@ private fun PlaylistThumb(playlist: FoliaPlaylistSummary) {
         if (coverUrl != null) {
             FoliaCover(
                 key = coverUrl,
-                load = { RemoteCoverLoader.load(coverUrl, 120) },
+                // 只有远端 URL（无本地专辑 id）：直接走共享 CoverRepository（D4 同一份缓存）。
+                load = { CoverRepository.loadUrl(coverUrl, 120) },
                 modifier = Modifier.fillMaxSize(),
             )
         } else {

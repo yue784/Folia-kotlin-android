@@ -1,0 +1,96 @@
+# 本轮网格主题改动文件（基线 75d81d1，2026-12-25）
+
+## git status --short
+ M app/src/main/kotlin/dev/folia/player/MainActivity.kt
+ M app/src/main/kotlin/dev/folia/player/state/home/HomeCard.kt
+ M app/src/main/kotlin/dev/folia/player/state/home/HomeViewModel.kt
+ M app/src/main/kotlin/dev/folia/player/state/home/LocalHomeModel.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/hexgrid/geometry/GridBreakpoint.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/hexgrid/view/ArtistIntroCards.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/hexgrid/view/GridChrome.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/hexgrid/view/HexCardFrame.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/hexgrid/view/HexGridView.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/hexgrid/view/PolaroidCard.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/home/GridCard.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/home/GridSlider.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/home/HomeHeader.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/home/HomeTabs.kt
+ D app/src/main/kotlin/dev/folia/player/ui/feature/playlist/PlaylistActionsBar.kt
+ M app/src/main/kotlin/dev/folia/player/ui/kit/FoliaListRow.kt
+ M app/src/main/kotlin/dev/folia/player/ui/kit/FoliaSettingsGroup.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/command/CommandSurfaces.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/ArtistCollectionScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/BravaisHomeScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/CollectionInfoPanel.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/CollectionScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/CollectionSurfaceHost.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/DirectoryScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/HomeScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/settings/HomeAndPlaylistPage.kt
+ M app/src/main/kotlin/dev/folia/player/ui/settings/SettingsSchema.kt
+ M app/src/main/kotlin/dev/folia/player/ui/settings/SettingsScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/theme/FoliaHexGrid.kt
+ M app/src/test/kotlin/dev/folia/player/ui/preview/ScreenshotGalleryTest.kt
+ M app/src/test/kotlin/dev/folia/player/ui/settings/SettingsSchemaTest.kt
+?? app/src/main/kotlin/dev/folia/player/state/home/HomeProjection.kt
+?? app/src/main/kotlin/dev/folia/player/ui/feature/home/GridHomeModel.kt
+?? app/src/main/kotlin/dev/folia/player/ui/feature/home/GridHomeScreen.kt
+?? app/src/main/kotlin/dev/folia/player/ui/feature/home/HomeSearchHistory.kt
+?? app/src/main/kotlin/dev/folia/player/ui/kit/FoliaPillButton.kt
+?? app/src/main/kotlin/dev/folia/player/ui/kit/FoliaSearchField.kt
+?? app/src/main/kotlin/dev/folia/player/ui/kit/FoliaSpinner.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/home/CollectionActionDialogs.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/home/GridArtistChrome.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/home/GridArtistInfoPanel.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/home/GridArtistSheets.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/home/GridMapBatchSheet.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/home/GridMapCardText.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/home/GridMapListSheet.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/home/GridTrackPanel.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/settings/GridCardsPreview.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/settings/GridCardsSettings.kt
+?? app/src/test/kotlin/dev/folia/player/state/home/
+?? app/src/test/kotlin/dev/folia/player/ui/feature/hexgrid/geometry/GridBreakpointTest.kt
+?? docs/grid-audit/
+?? "docs/ui-replication/22-\347\275\221\346\240\274\344\270\273\351\242\230-major\345\257\271\351\275\220\350\256\260\345\275\225.md"
+
+## git diff --stat
+ .../main/kotlin/dev/folia/player/MainActivity.kt   |  12 +-
+ .../kotlin/dev/folia/player/state/home/HomeCard.kt |  32 +-
+ .../dev/folia/player/state/home/HomeViewModel.kt   | 105 +++-
+ .../dev/folia/player/state/home/LocalHomeModel.kt  |   4 +-
+ .../ui/feature/hexgrid/geometry/GridBreakpoint.kt  |  54 +-
+ .../ui/feature/hexgrid/view/ArtistIntroCards.kt    |  66 +-
+ .../player/ui/feature/hexgrid/view/GridChrome.kt   | 357 +++++++----
+ .../player/ui/feature/hexgrid/view/HexCardFrame.kt |  35 ++
+ .../player/ui/feature/hexgrid/view/HexGridView.kt  |  75 ++-
+ .../player/ui/feature/hexgrid/view/PolaroidCard.kt | 603 +++++++++++++-----
+ .../dev/folia/player/ui/feature/home/GridCard.kt   | 186 ++++--
+ .../dev/folia/player/ui/feature/home/GridSlider.kt | 539 ++++++++++------
+ .../dev/folia/player/ui/feature/home/HomeHeader.kt | 562 ++++++++++-------
+ .../dev/folia/player/ui/feature/home/HomeTabs.kt   | 359 +++++------
+ .../ui/feature/playlist/PlaylistActionsBar.kt      |  73 ---
+ .../kotlin/dev/folia/player/ui/kit/FoliaListRow.kt |  32 +-
+ .../dev/folia/player/ui/kit/FoliaSettingsGroup.kt  |  62 +-
+ .../player/ui/screen/command/CommandSurfaces.kt    |  51 +-
+ .../ui/screen/home/ArtistCollectionScreen.kt       | 634 +++++++------------
+ .../player/ui/screen/home/BravaisHomeScreen.kt     |  86 +--
+ .../player/ui/screen/home/CollectionInfoPanel.kt   | 537 ++++++++++------
+ .../player/ui/screen/home/CollectionScreen.kt      | 699 +++++++++++++++------
+ .../player/ui/screen/home/CollectionSurfaceHost.kt |  25 +
+ .../folia/player/ui/screen/home/DirectoryScreen.kt | 484 +++++++-------
+ .../dev/folia/player/ui/screen/home/HomeScreen.kt  | 330 +---------
+ .../ui/screen/settings/HomeAndPlaylistPage.kt      |  84 ++-
+ .../dev/folia/player/ui/settings/SettingsSchema.kt |  19 +-
+ .../dev/folia/player/ui/settings/SettingsScreen.kt |   2 +-
+ .../dev/folia/player/ui/theme/FoliaHexGrid.kt      |  11 +-
+ .../player/ui/preview/ScreenshotGalleryTest.kt     |  20 +-
+ .../folia/player/ui/settings/SettingsSchemaTest.kt |  29 +
+ 31 files changed, 3600 insertions(+), 2567 deletions(-)
+
+## 说明
+- Bravais 只改 BravaisHomeScreen.kt（去重接线：provider 排序/回退名、标签卡模型、allHomeCards、label/kind 改取共享 HomeProjection；以及 Folia 歌单副标题「歌单 · N 首」→「歌单」按 major 两主题共用）。
+- 共享 kit 改 FoliaListRow（Checkbox indeterminate）、FoliaSettingsGroup（action/preview/foot）；新增 FoliaPillButton/FoliaSearchField/FoliaSpinner。
+- 删除 ui/feature/playlist/PlaylistActionsBar.kt（首页旧动作条，已无引用）。
+- 歌手/目录页补共享 HomePlayerBar；歌手页整只异构卡盒按视口高 70% 等比缩（800×360）。
+- 最终验证：:app:compileDebugKotlin :app:compileDebugUnitTestKotlin :domain:test :app:testDebugUnitTest（3 个目标类 19 tests）EXIT=0；domain 893 tests / 0 failed。

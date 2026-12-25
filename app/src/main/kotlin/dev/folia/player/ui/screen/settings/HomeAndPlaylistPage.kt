@@ -28,14 +28,20 @@ import dev.folia.domain.model.LibraryWallLookState
 import dev.folia.domain.model.LibraryWallSeamDirection
 import dev.folia.domain.model.LibraryWallSeamStyle
 import dev.folia.domain.model.isBravaisActive
+import dev.folia.domain.model.isGridActive
+import dev.folia.player.ui.kit.FoliaButton
+import dev.folia.player.ui.kit.FoliaButtonVariant
 import dev.folia.player.ui.kit.FoliaPictureChoice
 import dev.folia.player.ui.kit.FoliaSegmented
 import dev.folia.player.ui.kit.FoliaSettingBlock
 import dev.folia.player.ui.kit.FoliaSettingRow
 import dev.folia.player.ui.kit.FoliaSettingsGroup
 import dev.folia.player.ui.kit.FoliaToggle
+import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.state.suite.LibrarySuiteViewModel
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
+import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
@@ -47,19 +53,24 @@ import dev.folia.player.ui.theme.FoliaType
  * 网格卡片在「首页显示」之后**。把 bravais 分组塞进 grid 分组里就变成「包含」，
  * 所以这里用两个并列的 `if` 做条件渲染，而不是一个分组里再分叉。
  *
- * 本轮只落地两组「有真实存储」的设置：
+ * 分组：
  *  - 资料库界面（suite 选择）；
- *  - Bravais 墙面（Wall Look，仅 bravais）。
- * 网格卡片参数依赖 HexGridView 先接受这些入参（10 号专项），不在本轮伪造控件。
+ *  - Bravais 墙面（Wall Look，仅 bravais）；
+ *  - 网格卡片（仅 grid；major `Group def={GRID}`，带实时预览与恢复默认衰减）。
+ *
+ * 其余主页/速记簿设置仍由 SettingsScreen 的 SpecList 按 schema 铺；网格卡片这几项由
+ * [SettingsSchema.customRenderedSpecIds] 排除，避免同一个开关出现两次。
  */
 @Composable
 fun HomeAndPlaylistPage(
     modifier: Modifier = Modifier,
     suiteViewModel: LibrarySuiteViewModel = hiltViewModel(),
     wallLookViewModel: LibraryWallLookViewModel = hiltViewModel(),
+    settingsViewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val active by suiteViewModel.active.collectAsStateWithLifecycle()
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
+    val values by settingsViewModel.values.collectAsStateWithLifecycle()
 
     Column(modifier = modifier.fillMaxWidth()) {
         FoliaSettingsGroup(bare = true, first = true) {
@@ -99,6 +110,73 @@ fun HomeAndPlaylistPage(
                 onBackdropBlurChange = wallLookViewModel::setBackdropBlur,
             )
         }
+
+        if (isGridActive(active)) {
+            GridCardsGroup(values = values, onSet = settingsViewModel::set)
+        }
+    }
+}
+
+/**
+ * 网格卡片组（对应 major `HomePage.tsx` 的 `Group def={GRID}`）：
+ * 顶部实时预览 + 卡片样式 + 全出血 / 方形开关 + 两条衰减滑杆 + 标题行右端「恢复默认衰减」。
+ *
+ * 预览与墙用同一份 `computeHexCardFrame`；默认值与边界来自 [FoliaHexGrid]（major 出厂 0.45 / 0.4），
+ * 设置页不再自己写一份常量。只在生效 suite 为 GRID 时出现，Bravais 墙面不读取这些值。
+ */
+@Composable
+private fun GridCardsGroup(
+    values: Map<String, String>,
+    onSet: (String, String) -> Unit,
+) {
+    val fullBleed = values["grid_view_full_bleed_cover"] == "true"
+    val square = values["grid_view_square_card"] == "true"
+    val minScale = (values["grid_view_min_card_scale"]?.toFloatOrNull() ?: FoliaHexGrid.minScaleDefault)
+        .coerceIn(FoliaHexGrid.minScaleMin, FoliaHexGrid.minScaleMax)
+    val minOpacity = (values["grid_view_min_card_opacity"]?.toFloatOrNull() ?: FoliaHexGrid.minOpacityDefault)
+        .coerceIn(FoliaHexGrid.minOpacityMin, FoliaHexGrid.minOpacityMax)
+    val cardStyle = values["grid3d_card_style"] ?: "card"
+    val isDefaultFalloff = kotlin.math.abs(minScale - FoliaHexGrid.minScaleDefault) < 0.0005f &&
+        kotlin.math.abs(minOpacity - FoliaHexGrid.minOpacityDefault) < 0.0005f
+
+    FoliaSettingsGroup(
+        title = "网格卡片",
+        action = {
+            FoliaButton(
+                text = "恢复默认衰减",
+                icon = FoliaIcons.Undo,
+                variant = FoliaButtonVariant.Quiet,
+                enabled = !isDefaultFalloff,
+                onClick = {
+                    onSet("grid_view_min_card_scale", FoliaHexGrid.minScaleDefault.toString())
+                    onSet("grid_view_min_card_opacity", FoliaHexGrid.minOpacityDefault.toString())
+                },
+            )
+        },
+        preview = {
+            GridCardsPreview(
+                minScale = minScale,
+                minOpacity = minOpacity,
+                fullBleedCover = fullBleed,
+                squareCards = square,
+            )
+        },
+        foot = "只作用于网格界面；Bravais 墙面不读取这些值。预览与墙使用同一份衰减公式。",
+    ) {
+        GridCardSettingsContent(
+            minScale = minScale,
+            minOpacity = minOpacity,
+            fullBleed = fullBleed,
+            squareCards = square,
+            onMinScale = { onSet("grid_view_min_card_scale", it.toString()) },
+            onMinOpacity = { onSet("grid_view_min_card_opacity", it.toString()) },
+            onFullBleed = { onSet("grid_view_full_bleed_cover", it.toString()) },
+            onSquareCards = { onSet("grid_view_square_card", it.toString()) },
+            cardStyle = cardStyle,
+            onCardStyle = { onSet("grid3d_card_style", it) },
+            first = true,
+            showReset = false,
+        )
     }
 }
 

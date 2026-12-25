@@ -119,8 +119,6 @@ fun WallToolsPanel(
     themeBusy: Boolean = false,
     /** 有正在播放的歌，可生成主题；false 时主题格禁用。 */
     canGenerateTheme: Boolean = false,
-    /** 生成主题失败的具体原因（PR #67 B12）。 */
-    themeError: String? = null,
     onGenerateTheme: () -> Unit = {},
     /** 面板最大高度（横屏 / 小窗口）：超出时面板内部滚动；null = 不限制。 */
     maxHeight: Dp? = null,
@@ -165,15 +163,6 @@ fun WallToolsPanel(
             onOpenSettings = onOpenSettings,
             onDismiss = onDismiss,
         )
-        if (themeError != null) {
-            Text(
-                text = themeError,
-                color = colors.error,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
 
             VolumeRow(
                 dark = dark,

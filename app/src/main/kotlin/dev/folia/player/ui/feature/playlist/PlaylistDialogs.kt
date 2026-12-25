@@ -3,7 +3,6 @@ package dev.folia.player.ui.feature.playlist
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -163,72 +162,3 @@ fun PlaylistExportDialog(
     }
 }
 
-/**
- * 歌单管理菜单（两个皮肤共用：bravais 收在缝的「更多」里，网格收在标题栏的「更多」里）。
- *
- * [canDelete] 为假时（「我喜欢的音乐」）不画删除项——把不能做的事摆出来再置灰，
- * 只会让人以为界面坏了。
- *
- * 保留旧的 AlertDialog 形态给 grid 使用；Bravais 的「更多」已改用 FoliaMenu，不再走这里。
- */
-@Composable
-fun PlaylistManageDialog(
-    canDelete: Boolean,
-    onAdd: () -> Unit,
-    onManageTracks: () -> Unit,
-    onExport: () -> Unit,
-    onRename: () -> Unit,
-    onDelete: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("歌单", color = colors.primary, fontSize = FoliaType.rowEmphasis) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs)) {
-                FoliaTextButton(
-                    text = "添加曲目",
-                    onClick = {
-                        onDismiss()
-                        onAdd()
-                    },
-                )
-                FoliaTextButton(
-                    text = "管理曲目（移动 / 移除）",
-                    onClick = {
-                        onDismiss()
-                        onManageTracks()
-                    },
-                )
-                FoliaTextButton(
-                    text = "导出",
-                    onClick = {
-                        onDismiss()
-                        onExport()
-                    },
-                )
-                FoliaTextButton(
-                    text = "重命名",
-                    onClick = {
-                        onDismiss()
-                        onRename()
-                    },
-                )
-                if (canDelete) {
-                    FoliaTextButton(
-                        text = "删除歌单",
-                        color = colors.error,
-                        onClick = {
-                            onDismiss()
-                            onDelete()
-                        },
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            FoliaTextButton(text = "取消", onClick = onDismiss)
-        },
-    )
-}

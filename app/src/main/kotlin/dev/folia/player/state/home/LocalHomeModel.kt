@@ -129,7 +129,9 @@ fun buildPlaylistCards(
         // 歌单卡点开走详情页（可能在线上千条），这里不带曲目 id。
         trackIds = emptyList(),
         trackCount = playlist.entryCount,
-        description = if (playlist.isFavorite) "收藏歌单" else "歌单 · ${playlist.entryCount} 首",
+        // 第二行对齐 major `home.foliaPlaylist`：只写「歌单」（首数在卡片信息条里由 trackCount 显示）；
+        // 收藏歌单保留「收藏歌单」——Bravais 的收藏歌单直达入口按这句文案兜底找卡。
+        description = if (playlist.isFavorite) "收藏歌单" else "歌单",
         coverAlbumId = localCover,
         coverUrl = playlist.coverUrl,
         playlistId = playlist.id,

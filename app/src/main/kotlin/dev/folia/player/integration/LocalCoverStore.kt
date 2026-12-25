@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.util.LruCache
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.OnlineMusicFacade
@@ -34,6 +33,9 @@ import javax.inject.Singleton
  *
  * 识别结果缩到 600px JPEG 落盘，下次启动直接命中；失败也记 7 天负缓存避免反复网络请求。
  * [LibraryCatalog] 每次扫描后调用 [updateTracks] 提供 albumId → 曲目，供按需解析。
+ *
+ * 内存位图缓存已收口到 [CoverRepository]（全工程唯一一份字节 LRU），这里只保留磁盘缓存与
+ * 负缓存；不要再在 `load` 里加第二份内存 LRU。
  */
 @Singleton
 class LocalCoverStore @Inject constructor(
@@ -41,10 +43,6 @@ class LocalCoverStore @Inject constructor(
     private val online: OnlineMusicFacade,
 ) {
     private val dir = File(context.filesDir, "local-covers")
-
-    private val memory = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
-    }
 
     @Volatile
     private var byAlbum: Map<Long, List<Track>> = emptyMap()
@@ -69,15 +67,9 @@ class LocalCoverStore @Inject constructor(
 
     suspend fun load(albumId: Long, sizePx: Int): Bitmap? {
         if (albumId < 0) return null
-        val key = "$albumId@$sizePx"
-        memory.get(key)?.let { return it }
         val lock = locks.getOrPut(albumId) { Mutex() }
         val file = lock.withLock { ensureCached(albumId) } ?: return null
-        return withContext(Dispatchers.IO) {
-            val bitmap = decodeSampled(file, sizePx)
-            if (bitmap != null) memory.put(key, bitmap)
-            bitmap
-        }
+        return withContext(Dispatchers.IO) { decodeSampled(file, sizePx) }
     }
 
     /** 解析并缓存指定专辑的封面文件；失败返回 null（写负缓存）。 */

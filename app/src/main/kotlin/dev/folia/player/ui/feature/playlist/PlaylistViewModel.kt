@@ -49,6 +49,18 @@ data class OnlineImportState(
     val error: String? = null,
 )
 
+/** 重排歌单的落库结果，[PlaylistViewModel.reorder] 的回调参数。 */
+enum class PlaylistReorderOutcome {
+    /** 已写入；摘要流随后给出新顺序。 */
+    Saved,
+
+    /** 歌单集合已变化（编辑期间有新建 / 删除 / 导入），仓储没有写入。 */
+    Stale,
+
+    /** 写入抛错，可以重试。 */
+    Failed,
+}
+
 /**
  * 歌单的唯一状态持有者。
  *
@@ -76,10 +88,6 @@ class PlaylistViewModel @Inject constructor(
     private val _detail = MutableStateFlow<FoliaPlaylist?>(null)
     val detail: StateFlow<FoliaPlaylist?> = _detail.asStateFlow()
 
-    /** 最近一次 [open] / [refreshDetail] 读完的 id：区分「还在读」与「读完了但不存在 / 失败」。 */
-    private val _detailLoadedId = MutableStateFlow<String?>(null)
-    val detailLoadedId: StateFlow<String?> = _detailLoadedId.asStateFlow()
-
     private val _onlineSearch = MutableStateFlow(OnlineSearchState())
     val onlineSearch: StateFlow<OnlineSearchState> = _onlineSearch.asStateFlow()
 
@@ -98,15 +106,7 @@ class PlaylistViewModel @Inject constructor(
     }
 
     fun open(id: String) {
-        // 换歌单时先把上一张的清掉：否则读取期间界面（与定位应答）会拿着上一张的条目。
-        if (_detail.value?.id != id) {
-            _detail.value = null
-            _detailLoadedId.value = null
-        }
-        viewModelScope.launch {
-            _detail.value = runCatching { repository.playlist(id) }.getOrNull()
-            _detailLoadedId.value = id
-        }
+        viewModelScope.launch { _detail.value = repository.playlist(id) }
     }
 
     fun closeDetail() {
@@ -114,10 +114,7 @@ class PlaylistViewModel @Inject constructor(
     }
 
     fun refreshDetail(id: String) {
-        viewModelScope.launch {
-            _detail.value = runCatching { repository.playlist(id) }.getOrNull()
-            _detailLoadedId.value = id
-        }
+        viewModelScope.launch { _detail.value = repository.playlist(id) }
     }
 
     fun create(name: String, onCreated: (String) -> Unit = {}) {
@@ -162,6 +159,29 @@ class PlaylistViewModel @Inject constructor(
             val deleted = repository.delete(id)
             _message.value = if (deleted) "歌单已删除" else "「我喜欢的音乐」不能删除"
             if (deleted) _detail.value = null
+        }
+    }
+
+    /**
+     * 调整歌单顺序：只排非收藏歌单，收藏歌单固定置顶（由仓储保证）。
+     *
+     * 和其它写操作一样不在这里维护副本：仓储写入后 `summaries` 流自己刷新，首页卡片随之生效。
+     * 结果提示走现有 [message]（界面消费后 [clearMessage]），不新增状态；[onResult] 供对话框
+     * 区分「已保存 / 集合已变化（冲突）/ 写入失败」后决定关闭或留在原地提示。
+     */
+    fun reorder(orderedIds: List<String>, onResult: (PlaylistReorderOutcome) -> Unit = {}) {
+        viewModelScope.launch {
+            val attempt = runCatching { repository.reorder(orderedIds) }
+            val outcome = attempt.fold(
+                onSuccess = { saved -> if (saved) PlaylistReorderOutcome.Saved else PlaylistReorderOutcome.Stale },
+                onFailure = { PlaylistReorderOutcome.Failed },
+            )
+            _message.value = when (outcome) {
+                PlaylistReorderOutcome.Saved -> "歌单顺序已更新"
+                PlaylistReorderOutcome.Stale -> "歌单有增减，请重新打开编辑器以载入最新顺序。"
+                PlaylistReorderOutcome.Failed -> "保存失败，请重试。"
+            }
+            onResult(outcome)
         }
     }
 
@@ -210,47 +230,6 @@ class PlaylistViewModel @Inject constructor(
         }
     }
 
-    /** 删除模式提交后的一次撤销 / 失败重试批次（PR #67 B16）。 */
-    data class RemovalCommit(
-        val playlistId: String,
-        val entries: List<Pair<Int, PlaylistEntryRef>>,
-        val failed: Boolean = false,
-    )
-
-    private val _removalCommit = MutableStateFlow<RemovalCommit?>(null)
-    val removalCommit: StateFlow<RemovalCommit?> = _removalCommit.asStateFlow()
-
-    fun dismissRemovalCommit() {
-        _removalCommit.value = null
-    }
-
-    /** 按原位置把刚移出的条目插回（从后往前挪，保证结果顺序不变）。 */
-    fun undoLastRemoval() {
-        val commit = _removalCommit.value ?: return
-        if (commit.failed) return
-        _removalCommit.value = null
-        viewModelScope.launch {
-            val ordered = commit.entries.sortedBy { it.first }
-            val startSize = repository.playlist(commit.playlistId)?.entryCount ?: 0
-            val added = repository.addEntries(commit.playlistId, ordered.map { it.second })
-            if (added.added > 0) {
-                var current = startSize
-                ordered.forEach { (index, _) ->
-                    val target = index.coerceAtMost(current)
-                    if (target < current) repository.moveEntry(commit.playlistId, current - 1, target)
-                    current -= 1
-                }
-            }
-            refreshIfOpen(commit.playlistId)
-        }
-    }
-
-    /** 失败批次原样重试。 */
-    fun retryLastRemoval(onDone: () -> Unit = {}) {
-        val commit = _removalCommit.value?.takeIf { it.failed } ?: return@retryLastRemoval
-        removeEntries(commit.playlistId, commit.entries.map { it.second.key }, onDone = onDone)
-    }
-
     /**
      * 批量移出（bravais 删除模式退出时的一次提交）：按条目 key 逐个从歌单移除，全部落库后刷新详情并弹一次汇总提示。
      * [onDone] 在写入与刷新之后回调，供界面放开「提交中仍然隐藏」的那批条目（失败时会重新显示）。
@@ -260,20 +239,11 @@ class PlaylistViewModel @Inject constructor(
             onDone()
             return
         }
-        val keySet = entryKeys.toSet()
-        val snapshot = _detail.value?.takeIf { it.id == playlistId }?.entries
-            ?.mapIndexedNotNull { index, entry ->
-                entry.takeIf { it.ref.key in keySet }?.let { index to it.ref }
-            }.orEmpty()
         viewModelScope.launch {
             try {
                 entryKeys.forEach { repository.removeEntry(playlistId, it) }
                 _message.value = "已移出 ${entryKeys.size} 首"
-                _removalCommit.value = RemovalCommit(playlistId, snapshot)
                 refreshIfOpen(playlistId)
-            } catch (t: Throwable) {
-                _message.value = "移出失败，可重试"
-                _removalCommit.value = RemovalCommit(playlistId, snapshot, failed = true)
             } finally {
                 onDone()
             }

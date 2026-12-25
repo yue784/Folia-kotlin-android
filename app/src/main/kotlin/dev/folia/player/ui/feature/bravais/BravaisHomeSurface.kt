@@ -6,7 +6,6 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -133,17 +132,12 @@ fun BravaisHomeSurface(
     initialSectionKey: String? = null,
     /** 当前播放曲目所属专辑：用来给对应磁贴勾「正在播放」描边。 */
     nowPlayingAlbumId: Long? = null,
-    /** 当前播放曲目 id：专辑卡匹配不到时，按曲目 id 定位「最近播放」等曲目卡（PR #67 B9）。 */
-    nowPlayingTrackId: String? = null,
     /** 扫描进度文案（本地导入 / 重扫时）。 */
     scan: String? = null,
     reducedMotion: Boolean = dev.folia.player.ui.theme.LocalReducedMotion.current,
     dynamicBackground: Boolean = true,
-    /** 页面内本地聚焦（首页定位钮）：展开并居中这张卡（不改全局来源 / 不发请求）。 */
-    localFocusCardId: String? = null,
-    localFocusNonce: Int = 0,
-    /** 当前曲对应卡 id（当前组 / 二级页 / 过滤后）回传给宿主，用来决定首页定位钮出不出。 */
-    onCurrentCardIdChanged: ((String?) -> Unit)? = null,
+    /** 定位正在播放的共享状态（Chrome）：透传给 [BravaisStage]，由 HomePlayerBar 画工具按钮上方的定位钮。 */
+    wallLocate: BravaisWallLocateState? = null,
     /** 空墙说明（major `BravaisWallHint`）：宿主给了就用宿主的；没给时按当前组（在线未登录 / 本地未导入）兜底。 */
     wallHint: BravaisWallHint? = null,
     /** 有正在加载 / 正在播放的当前曲：首页左上角「回到播放页」才出现（没歌时不画，major `bravaisBack`）。 */
@@ -301,13 +295,11 @@ fun BravaisHomeSurface(
             baseTarget
         }
 
-        val currentCardId =
-            (if (nowPlayingAlbumId != null) {
-                filteredCards.firstOrNull { it.coverAlbumId >= 0 && it.coverAlbumId == nowPlayingAlbumId }?.id
-            } else null)
-                ?: (if (nowPlayingTrackId != null) filteredCards.firstOrNull { it.id == nowPlayingTrackId }?.id else null)
-        LaunchedEffect(currentCardId) { onCurrentCardIdChanged?.invoke(currentCardId) }
-        DisposableEffect(Unit) { onDispose { onCurrentCardIdChanged?.invoke(null) } }
+        val currentCardId = if (nowPlayingAlbumId != null) {
+            filteredCards.firstOrNull { it.coverAlbumId >= 0 && it.coverAlbumId == nowPlayingAlbumId }?.id
+        } else {
+            null
+        }
 
         // 内容身份：同组内换二级页不换身份（不翻缝）；换组、换形态才翻（major `resolveSeamContentIdentity`）。
         val contentKey = "${target.variant.name}|${target.axis.name}|${group?.key.orEmpty()}"
@@ -622,9 +614,8 @@ fun BravaisHomeSurface(
             // 管理隐藏：眼睛常驻（Stage 读 managingHidden），已隐藏卡的 dimmed 由宿主投影时带上。
             managingHidden = manageActive,
             onToggleHiddenItem = onToggleHidden,
-            // 首页本地定位（展开 / 居中当前卡）；空墙大字按当前组的空因给。
-            localFocusCardId = localFocusCardId,
-            localFocusNonce = localFocusNonce,
+            // 工具按钮上方的定位钮（Stage 写「当前曲在不在当前页」并展开 / 居中）；空墙大字按当前组的空因给。
+            wallLocate = wallLocate,
             wallHint = resolvedWallHint,
             // 左上角隐藏式返回：首页根层有正在播放 / 已加载的歌时回播放页，没歌时不画（与 major `bravaisBack` 一致）。
             onBack = if (hasCurrentSong) onOpenPlayer else null,

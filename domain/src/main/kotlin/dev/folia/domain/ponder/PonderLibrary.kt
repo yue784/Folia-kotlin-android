@@ -206,7 +206,7 @@ object PonderLibrary {
             chapter(
                 "explore-refresh", "换一批",
                 step("顶部的「换一批」只换推荐内容，不会把你的播放队列清掉。", PonderAnchorIds.EXPLORE_REFRESH),
-                step("某个分区还有更多时，分区底部会出现「更多」，单独往下翻。", PonderAnchorIds.EXPLORE_FEED),
+                step("某个分区还有更多时，分区标题右侧会出现「更多」，单独往下翻。", PonderAnchorIds.EXPLORE_FEED),
             ),
             chapter(
                 "explore-preferences", "推荐口味",

@@ -19,19 +19,22 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.model.FoliaPlaylist
 import dev.folia.domain.model.PlaylistEntryRef
-import dev.folia.domain.account.RowStatus
-import dev.folia.domain.account.rowStatus
-import dev.folia.domain.model.ScratchpadTags
 import dev.folia.domain.model.Track
+import dev.folia.player.state.home.HOME_TAG_CARD_ID_PREFIX
 import dev.folia.player.state.home.HomeCard
+import dev.folia.player.state.home.HomeCardKind
 import dev.folia.player.state.home.HomeCardType
 import dev.folia.player.state.home.HomeContent
 import dev.folia.player.state.home.HomeHiddenRules
 import dev.folia.player.state.home.HomeViewModel
 import dev.folia.player.state.home.LOCAL_ALL_SONGS_ID
-import dev.folia.player.state.locator.QueueSource
+import dev.folia.player.state.home.ONLINE_PROVIDER_ORDER
+import dev.folia.player.state.home.allHomeCards
+import dev.folia.player.state.home.buildHomeTagCards
+import dev.folia.player.state.home.homeCardKind
+import dev.folia.player.state.home.homeLabel
+import dev.folia.player.state.home.providerLabel
 import dev.folia.player.ui.PlayerViewModel
-import dev.folia.player.ui.account.AccountViewModel
 import dev.folia.player.ui.feature.bravais.BravaisAccountUi
 import dev.folia.player.ui.feature.bravais.BravaisCardKind
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
@@ -42,14 +45,14 @@ import dev.folia.player.ui.feature.bravais.BravaisHomeSurface
 import dev.folia.player.ui.feature.bravais.BravaisHomeTool
 import dev.folia.player.ui.feature.bravais.BravaisMenuItem
 import dev.folia.player.ui.feature.bravais.BravaisWallHint
+import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
 import dev.folia.player.ui.feature.chrome.LocalAppChrome
-import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
+import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
 import dev.folia.player.ui.feature.playlist.PlaylistActions
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.playlist.PlaylistActionsHost
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaLoadingState
-import dev.folia.player.ui.kit.GridLocateUi
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
@@ -95,30 +98,12 @@ fun BravaisHomeScreen(
     /** 首页目录的隐藏项（作用域 → 卡片 id）；与 HomeScreen 同一个 activity 级实例。 */
     homeViewModel: HomeViewModel = hiltViewModel(),
     playlistViewModel: PlaylistViewModel = hiltViewModel(),
-    accountViewModel: AccountViewModel = hiltViewModel(),
 ) {
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
-    val accountState by accountViewModel.state.collectAsStateWithLifecycle()
-    // PR #67 B13：空墙文案区分「未登录」与「登录过期」（账号行状态里的 RAN_OUT）。
-    val expiredProviders = remember(accountState.rows) {
-        accountState.rows.filter { rowStatus(it) == RowStatus.RAN_OUT }.map { it.providerId }.toSet()
-    }
     val hiddenByScope by homeViewModel.hiddenByScope.collectAsStateWithLifecycle()
     val ready = content as? HomeContent.Ready
-    // 首页层的定位钮（pageKey = null）：只有当前曲所在的卡就在当前页的墙上时才出现，点击只做本地
-    // 展开 + 居中（不发全局请求）；卡 id 由 Surface 按当前组 / 二级页 / 过滤结果算好回传。
-    var homeCurrentCardId by remember { mutableStateOf<String?>(null) }
-    var homeFocusCardId by remember { mutableStateOf<String?>(null) }
-    var homeFocusNonce by remember { mutableStateOf(0) }
-    val homeLocate = homeCurrentCardId?.let { cardId ->
-        GridLocateUi(
-            isHere = true,
-            onClick = {
-                homeFocusCardId = cardId
-                homeFocusNonce += 1
-            },
-        )
-    }
+    // 首页 Chrome：定位状态同时给 Stage（写「当前曲在不在当前页」+ 展开 / 居中）与 HomePlayerBar（画定位钮）。
+    val wallLocate = rememberBravaisWallLocateState()
     // 只在换歌时 recompose（不跟着播放进度刷新整面墙）。
     val playerViewModel: PlayerViewModel = hiltViewModel()
     val currentTrack by remember(playerViewModel) {
@@ -126,29 +111,28 @@ fun BravaisHomeScreen(
     }.collectAsStateWithLifecycle(initialValue = null)
     val hasCurrentSong = currentTrack != null
     val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
+    val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
     val libraryTracks by homeViewModel.tracks.collectAsStateWithLifecycle()
     val queue by playerViewModel.queue.collectAsStateWithLifecycle()
-    // 标签卡（Folia「标签」页）：一个标签一张；封面取该标签下最早打上标签的本地曲目。
+    // 标签卡（Folia「标签」页）：一个标签一张；模型来自共享投影（grid 首页的标签卡同源）。
     val tagCards = remember(scratchpadTags, libraryTracks, queue) {
-        val lookup = (libraryTracks + queue).associateBy { it.id }
-        ScratchpadTags.tagGroups(scratchpadTags).map { group ->
-            val first = lookup[group.trackIds.firstOrNull()]
+        buildHomeTagCards(scratchpadTags, libraryTracks, queue).map { card ->
             BravaisCardUi(
-                id = "$SONG_NOTE_TAG_PREFIX${group.tag.key}",
-                name = "#${group.tag.name}",
-                subtitle = "${group.trackIds.size} 首",
+                id = card.id,
+                name = card.name,
+                subtitle = "${card.trackCount} 首",
                 tag = "标签",
-                coverAlbumId = first?.albumId ?: -1L,
-                coverUrl = first?.coverUrl,
-                trackCount = group.trackIds.size,
+                coverAlbumId = card.coverAlbumId,
+                coverUrl = card.coverUrl,
+                trackCount = card.trackCount,
                 kind = BravaisCardKind.PLAYLIST,
                 hideable = false,
             )
         }
     }
-    val scratchpadHost = LocalScratchpadHost.current
+    var openedTag by rememberSaveable { mutableStateOf<String?>(null) }
     // 首页内批量：把选中的本地集合卡（文件夹 / 专辑 / 歌手）解析成真实曲目后播放 / 入队 / 建歌单。
-    val homeCardsById = remember(ready) { ready?.allCards()?.associateBy { it.id }.orEmpty() }
+    val homeCardsById = remember(ready) { ready?.allHomeCards()?.associateBy { it.id }.orEmpty() }
     val tracksById = remember(libraryTracks) { libraryTracks.associateBy { it.id } }
     val selectedTracksFor: (List<String>) -> List<Track> = { ids ->
         ids.flatMap { id -> homeCardsById[id]?.trackIds.orEmpty() }
@@ -188,18 +172,17 @@ fun BravaisHomeScreen(
                 onOpenCollection = onOpenCollection,
                 onOpenLogin = onOpenLogin,
                 tagCards = tagCards,
-                expiredProviders = expiredProviders,
             )
             BravaisHomeSurface(
                 groups = groups,
                 wallLook = wallLook,
                 loadCover = loadCover,
                 onSelectCard = { selected ->
-                    if (selected.id.startsWith(SONG_NOTE_TAG_PREFIX)) {
+                    if (selected.id.startsWith(HOME_TAG_CARD_ID_PREFIX)) {
                         // 标签卡不进本地集合：直接打开速记簿的标签视图（该标签下的曲目）。
-                        scratchpadHost?.openTag(selected.id.removePrefix(SONG_NOTE_TAG_PREFIX))
+                        openedTag = selected.id.removePrefix(HOME_TAG_CARD_ID_PREFIX)
                     } else {
-                        val card = ready?.allCards()?.firstOrNull { it.id == selected.id }
+                        val card = ready?.allHomeCards()?.firstOrNull { it.id == selected.id }
                         // 歌单卡不是本地集合：它没有 trackIds（详情页现拉），进集合会是一片空。
                         val playlistId = card?.playlistId
                         when {
@@ -210,7 +193,7 @@ fun BravaisHomeScreen(
                     }
                 },
                 onToggleHidden = { selected ->
-                    val card = ready?.allCards()?.firstOrNull { it.id == selected.id }
+                    val card = ready?.allHomeCards()?.firstOrNull { it.id == selected.id }
                     val scope = card?.let(HomeHiddenRules::scopeOf)
                     if (card != null && scope != null) homeViewModel.toggleHidden(scope, card.id)
                 },
@@ -222,17 +205,14 @@ fun BravaisHomeScreen(
                 onOpenCommands = onOpenCommands,
                 scan = if (scanning) "正在扫描媒体库…" else null,
                 nowPlayingAlbumId = nowPlayingAlbumId,
-                nowPlayingTrackId = currentTrack?.id,
                 reducedMotion = reducedMotion,
                 dynamicBackground = dynamicBackground,
-                // Chrome：本地定位（当前卡 id 回传 + 聚焦请求）+ 空墙大字（Surface 按当前组的空因算文案）+ 有当前曲时左上角返回播放页。
-                onCurrentCardIdChanged = { homeCurrentCardId = it },
-                localFocusCardId = homeFocusCardId,
-                localFocusNonce = homeFocusNonce,
+                // Chrome：定位状态 + 空墙大字（Surface 按当前组的空因算文案）+ 有当前曲时左上角返回播放页。
+                wallLocate = wallLocate,
                 hasCurrentSong = hasCurrentSong,
                 onPlaySelectedCardIds = { ids ->
                     val tracks = selectedTracksFor(ids)
-                    if (tracks.isNotEmpty()) playerViewModel.playQueue(tracks, 0, QueueSource.None)
+                    if (tracks.isNotEmpty()) playerViewModel.playQueue(tracks, 0)
                 },
                 onEnqueueSelectedCardIds = { ids ->
                     val tracks = selectedTracksFor(ids)
@@ -261,7 +241,7 @@ fun BravaisHomeScreen(
         HomePlayerBar(
             onOpenPlayer = openPlayerAction,
             wallToolsMode = HomePlayerBarToolsMode.Standalone,
-            locate = homeLocate,
+            wallLocate = wallLocate,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -269,28 +249,22 @@ fun BravaisHomeScreen(
         )
     }
 
+    // 标签卡打开的速记簿标签视图（Dialog）：复用播放页同一个 Sheet 与标签存储。
+    openedTag?.let { tag ->
+        ScratchpadSheet(
+            track = currentTrack,
+            tracks = (libraryTracks + queue).distinctBy { it.id },
+            notes = scratchpadNotes,
+            noteFlow = playerViewModel::noteFlow,
+            onSave = playerViewModel::saveNote,
+            onDismiss = { openedTag = null },
+            tagState = scratchpadTags,
+            onAddTag = playerViewModel::addTag,
+            onRemoveTag = playerViewModel::removeTag,
+            initialTag = tag,
+        )
+    }
 }
-
-/** 标签卡 id 的前缀：点它打开速记簿的标签视图，不按本地集合解析。 */
-private const val SONG_NOTE_TAG_PREFIX = "song-note-tag:"
-
-/** 在线平台组的固定先后（与平台注册顺序 / 账户行无关，主流平台在前；Navidrome 殿后）。 */
-private val ONLINE_PROVIDER_ORDER = listOf("netease", "kugou", "qq", "feiniu", "lxmusic", "navidrome")
-
-/** 平台显示名的回退（真实名称；providerLabels 缺失时用）。 */
-private fun fallbackProviderLabel(providerId: String): String = when (providerId) {
-    "netease" -> "网易云音乐"
-    "kugou" -> "酷狗音乐"
-    "qq" -> "QQ 音乐"
-    "feiniu" -> "飞牛音乐"
-    "lxmusic" -> "洛雪音源"
-    "navidrome" -> "Navidrome"
-    else -> providerId.ifBlank { "在线" }
-}
-
-/** 平台组名：平台注册表给的 displayName 优先，未知 id 回退真实名映射。 */
-private fun providerLabel(providerId: String, labels: Map<String, String>): String =
-    labels[providerId]?.takeIf { it.isNotBlank() } ?: fallbackProviderLabel(providerId)
 
 /** 数据投影：state 层的 HomeCard → feature 的 BravaisHomeGroup / BravaisCardUi。 */
 private fun buildGroups(
@@ -303,7 +277,6 @@ private fun buildGroups(
     onOpenCollection: (HomeCard) -> Unit,
     onOpenLogin: () -> Unit,
     tagCards: List<BravaisCardUi>,
-    expiredProviders: Set<String> = emptySet(),
 ): List<BravaisHomeGroup> {
     if (ready == null) return emptyList()
     fun ui(card: HomeCard): BravaisCardUi = card.toBravaisUi(hidden = HomeHiddenRules.isHidden(card, hiddenByScope))
@@ -457,17 +430,10 @@ private fun buildGroups(
                         BravaisHomeTool(id = "online-refresh", label = "刷新", icon = FoliaIcons.Refresh, onClick = onRefresh),
                     ),
                     emptyStatus = "还没有在线内容",
-                    wallHint = if (expiredProviders.isNotEmpty()) {
-                        BravaisWallHint(
-                            title = "登录已过期",
-                            body = "有一个在线平台的登录已经失效，到「连接在线平台」里重新登录，歌单、电台和收藏的专辑会重新回到这面墙。",
-                        )
-                    } else {
-                        BravaisWallHint(
-                            title = "还没有连接在线平台",
-                            body = "点信息条里的「连接在线平台」登录，你的歌单、电台和收藏的专辑会铺满这面墙；也可以到「本地」页签扫描设备上的音乐。",
-                        )
-                    },
+                    wallHint = BravaisWallHint(
+                        title = "还没有连接在线平台",
+                        body = "点信息条里的「连接在线平台」登录，你的歌单、电台和收藏的专辑会铺满这面墙；也可以到「本地」页签扫描设备上的音乐。",
+                    ),
                     account = onlineAccount,
                 ),
             )
@@ -523,14 +489,6 @@ private fun buildGroups(
                             "$label 还没有内容"
                         } else {
                             "这个平台还没有内容"
-                        },
-                        wallHint = if (providerId in expiredProviders && onlineUi.isEmpty() && radioUi.isEmpty() && albumUi.isEmpty()) {
-                            BravaisWallHint(
-                                title = "登录已过期",
-                                body = "$label 的登录已经失效，到「连接在线平台」里重新登录，它的歌单、电台和收藏的专辑会重新回到这面墙。",
-                            )
-                        } else {
-                            null
                         },
                         account = onlineAccount,
                     ),
@@ -629,9 +587,6 @@ private fun seamTabShorts(labels: List<String>): List<String> {
     return shorts
 }
 
-private fun HomeContent.Ready.allCards(): List<HomeCard> =
-    foliaCards + onlineCards + radio + onlineAlbums + folders + albums + artists
-
 /** 数据投影：HomeCard → 缝里的卡片（kind / 歌手 / 专辑 / 时长 / 特殊集合 / 隐藏状态等展示字段）。 */
 private fun HomeCard.toBravaisUi(hidden: Boolean = false): BravaisCardUi = BravaisCardUi(
     id = id,
@@ -656,22 +611,13 @@ private fun HomeCard.toBravaisUi(hidden: Boolean = false): BravaisCardUi = Brava
     dimmed = hidden,
 )
 
-private fun HomeCardType.bravaisLabel(): String = when (this) {
-    HomeCardType.ALL_SONGS -> "全部"
-    HomeCardType.FOLDER -> "文件夹"
-    HomeCardType.ALBUM -> "专辑"
-    HomeCardType.ARTIST -> "歌手"
-    HomeCardType.PLAYLIST -> "歌单"
-    HomeCardType.ONLINE_PLAYLIST -> "在线"
-    HomeCardType.ONLINE_ALBUM -> "专辑"
-    HomeCardType.PERSONAL_FM -> "私人 FM"
-    HomeCardType.ONLINE_DAILY -> "每日推荐"
-}
+/** 文案与种类来自共享首页投影（state/home/HomeProjection），grid 首页不再各写一份。 */
+private fun HomeCardType.bravaisLabel(): String = homeLabel
 
-private fun HomeCardType.bravaisKind(): BravaisCardKind = when (this) {
-    HomeCardType.ALL_SONGS, HomeCardType.FOLDER -> BravaisCardKind.FOLDER
-    HomeCardType.ALBUM -> BravaisCardKind.ALBUM
-    HomeCardType.ARTIST -> BravaisCardKind.ARTIST
-    HomeCardType.PLAYLIST -> BravaisCardKind.PLAYLIST
-    HomeCardType.ONLINE_PLAYLIST, HomeCardType.ONLINE_ALBUM, HomeCardType.PERSONAL_FM, HomeCardType.ONLINE_DAILY -> BravaisCardKind.ONLINE
+private fun HomeCardType.bravaisKind(): BravaisCardKind = when (homeCardKind) {
+    HomeCardKind.FOLDER -> BravaisCardKind.FOLDER
+    HomeCardKind.ALBUM -> BravaisCardKind.ALBUM
+    HomeCardKind.ARTIST -> BravaisCardKind.ARTIST
+    HomeCardKind.PLAYLIST -> BravaisCardKind.PLAYLIST
+    HomeCardKind.ONLINE -> BravaisCardKind.ONLINE
 }

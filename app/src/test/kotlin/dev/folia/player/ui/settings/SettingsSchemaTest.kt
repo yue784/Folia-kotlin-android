@@ -44,6 +44,35 @@ class SettingsSchemaTest {
     }
 
     @Test
+    fun grid_card_specs_use_major_defaults_and_are_rendered_by_the_grid_group() {
+        // 默认值取 major `HEX_CARD_MIN_SCALE_DEFAULT` / `HEX_CARD_MIN_OPACITY_DEFAULT`。
+        val scale = specs.firstOrNull { it.id == "grid_view_min_card_scale" }
+        assertNotNull("缺少网格最小缩放", scale)
+        assertEquals("0.45", scale!!.default)
+        assertEquals(0.2f, scale.min, 0.0001f)
+        assertEquals(1.1f, scale.max, 0.0001f)
+
+        val opacity = specs.firstOrNull { it.id == "grid_view_min_card_opacity" }
+        assertNotNull("缺少网格最小透明度", opacity)
+        assertEquals("0.4", opacity!!.default)
+        assertEquals(0f, opacity.min, 0.0001f)
+        assertEquals(1f, opacity.max, 0.0001f)
+
+        val style = specs.firstOrNull { it.id == "grid3d_card_style" }
+        assertNotNull("缺少首页卡片样式", style)
+        assertEquals("card", style!!.default)
+        assertNull("首页卡片样式已接线（image/card），不应标不适用", style.unavailable)
+
+        // 这五项由 HomeAndPlaylistPage 的网格卡片组画，必须都在 schema 里（供搜索）且被排除出通用列表。
+        val custom = setOf(
+            "grid3d_card_style", "grid_view_full_bleed_cover", "grid_view_square_card",
+            "grid_view_min_card_scale", "grid_view_min_card_opacity",
+        )
+        assertEquals(custom, SettingsSchema.customRenderedSpecIds)
+        custom.forEach { id -> assertTrue("customRenderedSpecIds 里的 $id 不存在于 schema", specs.any { it.id == id }) }
+    }
+
+    @Test
     fun home_tab_visibility_defaults_to_visible() {
         // 默认必须"看得见"：新增的可见性开关如果默认 false，升级后首页会突然少三栏。
         listOf(

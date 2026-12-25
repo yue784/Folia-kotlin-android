@@ -27,7 +27,7 @@ import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
 import dev.folia.domain.model.onlineEntryOf
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaButton
 import dev.folia.player.ui.kit.FoliaButtonVariant
@@ -275,7 +275,9 @@ private fun OnlineSource(
                     val coverUrl = song.album?.coverUrl?.takeIf { it.isNotBlank() }
                     PickRow(
                         coverKey = coverUrl ?: song.id,
-                        loadCover = { coverUrl?.let { RemoteCoverLoader.load(it, 120) } },
+                        // 在线搜索结果只有远端 URL（没有本地专辑 id）：直接走共享 CoverRepository
+                        // （D4 同一份缓存/去重，与首页、集合墙、详情页的同一 URL 命中同一 key）。
+                        loadCover = { coverUrl?.let { CoverRepository.loadUrl(it, 120) } },
                         title = song.name,
                         subtitle = song.artistText.ifBlank { "未知歌手" },
                         already = ref.key in existingKeys,

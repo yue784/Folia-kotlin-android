@@ -4,10 +4,12 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -28,6 +30,13 @@ val SAMPLE_COVERS = listOf(
 /**
  * 通用封面（无业务语义）：异步加载 [load]，成功显示位图，未就绪时显示占位色。
  * [key] 变化时重新加载。组件不知道 albumId / Track 是什么，只认「一个可加载的位图」。
+ *
+ * 组件自身不持有缓存：D4 之后所有调用方的 [load] 都走共享 [dev.folia.player.integration.CoverRepository]
+ * （本地经 `loadCover` → AppCoverLoader，远端直接经 CoverRepository），同一张图 +
+ * 同一尺寸只加载/缓存一份。这里只负责「把异步结果变成 Compose 状态」。
+ *
+ * [placeholderContent] 给需要自定义占位内容（例如网格首页卡片中央的唱片图标）的调用方用；
+ * 默认 null = 旧行为（只铺 [placeholder] 底色），视觉不变。
  */
 @Composable
 fun FoliaCover(
@@ -36,10 +45,12 @@ fun FoliaCover(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     placeholder: Color = sampleCoverFor(key),
+    placeholderContent: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val bitmap by produceState<Bitmap?>(initialValue = null, key1 = key) {
         value = load()
     }
+    val customPlaceholder = placeholderContent
     Box(modifier = modifier) {
         val bmp = bitmap
         if (bmp != null) {
@@ -49,6 +60,13 @@ fun FoliaCover(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
+        } else if (customPlaceholder != null) {
+            Box(
+                modifier = Modifier.fillMaxSize().background(placeholder),
+                contentAlignment = Alignment.Center,
+            ) {
+                customPlaceholder.invoke(this)
+            }
         } else {
             Box(Modifier.fillMaxSize().background(placeholder))
         }

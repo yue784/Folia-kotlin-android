@@ -1,16 +1,15 @@
 package dev.folia.player.ui.feature.home
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -18,250 +17,260 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Map
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import dev.folia.player.state.home.HomeTab
-import dev.folia.player.state.home.LocalSection
-import dev.folia.player.ui.theme.FoliaRadius
-import dev.folia.player.ui.theme.FoliaType
+import androidx.compose.ui.unit.sp
+import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.theme.FoliaTab
 import dev.folia.player.ui.theme.FoliaTheme
 import kotlin.math.roundToInt
-import dev.folia.player.ui.icons.FoliaIcons
 
 /**
- * 首页页签胶囊族（Grid3DHomeTabs.tsx + GridViewTabs.tsx）：
- * 容器玻璃底、激活项底下白色滑块（spring stiffness 460 / dampingRatio 0.885，M60）、
- * 文字颜色 300ms 过渡（M61）。安卓无 hover，页签切换即视觉反馈。
+ * 网格首页的两级页签（major `Grid3DHomeTabs.tsx` + `GridViewTabs.tsx` 的 Compose 投影）。
+ *
+ * 安卓触屏适配：视觉高度对齐 major（一级胶囊 40、二级胶囊 28），触控热区统一扩到 44dp——
+ * 一级页签的可点盒子 48dp（胶囊底仍 40dp 居中），二级页签的可点盒子 44dp（胶囊底 28dp 居中）。
+ * 二级页签不是 `FoliaPillButton`：major 的 GridViewTabs 本身就是独立组件（激活项文字 / 未激活项图标、
+ * 地图入口 + 分隔线），这里逐条复刻它的结构。
  */
 
-/** 通用胶囊页签行：一级页签与本地 section 页签共用同一滑块逻辑。 */
+/**
+ * 一级组页签（major Grid3DHomeTabs）：Folia / 各在线平台 / 本地 / Navidrome。
+ * 激活项白色胶囊（spring 460/0.885 滑动）、未激活 60% 文字；容器黑 5% / 白 10%。
+ */
 @Composable
-private fun <T> PillTabRow(
-    tabs: List<T>,
-    label: (T) -> String,
-    isActive: (T) -> Boolean,
-    onSelect: (T) -> Unit,
-    containerColor: Color,
-    pillColor: Color,
-    activeText: Color,
-    inactiveText: Color,
-    textStyle: TextStyle,
-    itemPaddingH: Dp,
-    itemPaddingV: Dp,
+fun HomeGroupTabs(
+    groups: List<HomeGroup>,
+    activeKey: String,
+    onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
-    labelMaxWidth: Dp = Dp.Unspecified,
-    itemHeight: Dp = Dp.Unspecified,
-    /** 页签左侧的额外入口（GridViewTabs 的「地图」胶囊 + 竖线分隔）；null = 纯页签。 */
-    leading: (@Composable () -> Unit)? = null,
 ) {
+    if (groups.isEmpty()) return
+    val colors = FoliaTheme.colors
+    val isDaylight = !colors.isDark
+    val container = if (isDaylight) Color.Black.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.10f)
+    val inactiveText = if (isDaylight) Color.Black.copy(alpha = 0.60f) else Color.White.copy(alpha = 0.60f)
+    // major 的激活文字两档都是黑（白胶囊上黑字）；胶囊始终白色。
+    val activeText = Color.Black
+    val density = LocalDensity.current
     val springSpec = spring<Dp>(dampingRatio = FoliaTab.snapDampingRatio, stiffness = FoliaTab.snapStiffness)
-    // 页签记窗口坐标，滑块渲染时再用容器当前原点现算相对位置：
-    // 1) 坐标系统一在 padding 之后的内层（滑块也在内层），滑块四周留出 containerPadding 灰边（PC p-1）；
-    // 2) 消除容器/页签定位回调的时序依赖，首帧不再错位。
-    val containerOrigin = remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    val windowBounds = remember { mutableStateMapOf<T, androidx.compose.ui.geometry.Rect>() } // key → 窗口 bounds
+    val bounds = remember { mutableStateMapOf<String, Rect>() }
+    val origin = remember { mutableStateOf(Offset.Zero) }
 
     Box(
         modifier = modifier
-            .clip(FoliaRadius.pill)
-            .background(containerColor)
-            .padding(FoliaTab.containerPadding)
-            .onGloballyPositioned { containerOrigin.value = it.positionInWindow() },
+            .height(48.dp)
+            .onGloballyPositioned { origin.value = it.positionInWindow() },
     ) {
-        // 定位层：与内容区同尺寸（matchParentSize 不影响外层自身大小），滑块在其中
-        // 按激活页签的 bounds 摆放——不能把 matchParentSize 直接挂在滑块上，
-        // 否则它会强制滑块宽度等于整行（一个页签变三个页签长）。
+        // 胶囊底：40dp 高居中（major p-1 + 30dp 项 = 38；安卓放大 2dp 与触控档一致）。
+        Box(
+            Modifier
+                .matchParentSize()
+                .padding(vertical = 4.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(container),
+        )
+        // 激活胶囊：按激活项的实测宽度/位置滑过去（spring 460 / dampingRatio 0.885，M60）。
         Box(Modifier.matchParentSize()) {
-            val activeTab = tabs.firstOrNull(isActive)
-            val origin = containerOrigin.value
-            val activeBounds = activeTab?.let { tab ->
-                windowBounds[tab]?.let { rect -> (rect.left - origin.x) to rect.width }
-            }
+            val active = groups.firstOrNull { it.key == activeKey }
+            val activeBounds = active?.let { bounds[it.key] }
             if (activeBounds != null) {
-                val pillX by animateFloatAsState(
-                    targetValue = activeBounds.first,
+                val x by animateFloatAsState(
+                    targetValue = activeBounds.left - origin.value.x,
                     animationSpec = spring(dampingRatio = FoliaTab.snapDampingRatio, stiffness = FoliaTab.snapStiffness),
-                    label = "tabPillX",
+                    label = "groupPillX",
                 )
-                val pillW by animateDpAsState(
-                    targetValue = with(LocalDensity.current) { activeBounds.second.toDp() },
+                val w by animateDpAsState(
+                    targetValue = with(density) { activeBounds.width.toDp() },
                     animationSpec = springSpec,
-                    label = "tabPillW",
+                    label = "groupPillW",
                 )
                 Box(
                     Modifier
-                        .offset { IntOffset(pillX.roundToInt(), 0) }
-                        .width(pillW)
-                        .fillMaxHeight()
-                        .background(pillColor, FoliaRadius.pill),
+                        .offset { IntOffset(x.roundToInt(), with(density) { 6.dp.roundToPx() }) }
+                        .width(w)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(Color.White),
                 )
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            leading?.invoke()
-            tabs.forEach { tab ->
-                val active = isActive(tab)
-                val targetColor = if (active) activeText else inactiveText
-                val color by animateColorAsState(
-                    targetValue = targetColor,
-                    animationSpec = tween(durationMillis = 300),
-                    label = "tabText",
-                )
-                var contentModifier = Modifier
-                    .onGloballyPositioned { coords ->
-                        windowBounds[tab] = coords.boundsInWindow()
-                    }
-                    .clip(FoliaRadius.pill)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { onSelect(tab) },
-                    )
-                contentModifier = if (itemHeight != Dp.Unspecified) {
-                    contentModifier.height(itemHeight)
-                } else {
-                    contentModifier.padding(vertical = itemPaddingV)
-                }
-                Box(contentModifier.padding(horizontal = itemPaddingH), contentAlignment = Alignment.Center) {
+        Row(
+            modifier = Modifier.align(Alignment.Center),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            groups.forEach { group ->
+                val active = group.key == activeKey
+                Box(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .onGloballyPositioned { coords -> bounds[group.key] = coords.boundsInWindow() }
+                        .clip(RoundedCornerShape(percent = 50))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { if (!active) onSelect(group.key) }
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
-                        text = label(tab),
-                        style = textStyle.copy(color = color),
+                        text = group.label,
+                        color = if (active) activeText else inactiveText,
+                        fontSize = 14.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = if (labelMaxWidth != Dp.Unspecified) Modifier.widthIn(max = labelMaxWidth) else Modifier,
+                        modifier = Modifier.widthIn(max = FoliaTab.itemMaxLabelWidth),
                     )
                 }
             }
         }
     }
-}
-
-/** 一级页签（Grid3DHomeTabs）：Folia / 本地。在线音源、舞台、队列拼贴判定不适用（差异表 D1/D5）。 */
-@Composable
-fun HomeTabBar(
-    active: HomeTab,
-    onSelect: (HomeTab) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = FoliaTheme.colors
-    val isDaylight = !colors.isDark
-    PillTabRow(
-        tabs = HomeTab.entries.toList(),
-        label = { it.label },
-        isActive = { it == active },
-        onSelect = onSelect,
-        // 容器：亮 bg-black/5 / 暗 bg-white/10；激活胶囊白底黑字（activeText text-black）。
-        containerColor = if (isDaylight) Color.Black.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.1f),
-        pillColor = Color.White,
-        activeText = Color.Black,
-        inactiveText = if (isDaylight) Color.Black.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.6f),
-        textStyle = TextStyle(fontSize = FoliaType.homeTab, fontWeight = FontWeight.Medium),
-        itemPaddingH = FoliaTab.itemPaddingH,
-        itemPaddingV = FoliaTab.itemPaddingV,
-        labelMaxWidth = FoliaTab.itemMaxLabelWidth,
-        modifier = modifier,
-    )
 }
 
 /**
- * 本地页签的 section 页签（GridViewTabs 语义）：地图 / 文件夹 / 专辑 / 歌手。
- *
- * 与 sonnet `GridViewTabs.tsx` 一致：胶囊最左是一颗「地图」钮（图标 + 文字），
- * 用一条 1dp 竖线（`mx-1 h-3.5 w-px`）与后面的类型页签分开——地图是**打开目录页**的入口，
- * 不是第四个页签（它不参与 section 切换，点击即离开首页去目录 surface）。
+ * 二级页签胶囊（major GridViewTabs）：容器 28dp、项 24dp、地图入口 + 竖线分隔。
+ * 激活项显示图标 + 文字；未激活项有图标时只显示图标（major：没有图标才保留文字）；
+ * 地图入口与「探索」这类 door 永远显示图标 + 文字（它们不参与选中态）。
  */
 @Composable
-fun LocalSectionTabs(
-    active: LocalSection,
-    onSelect: (LocalSection) -> Unit,
-    onOpenMap: () -> Unit,
+fun GridViewTabs(
+    sections: List<GridSection>,
+    activeKey: String,
+    onSelect: (GridSection) -> Unit,
     modifier: Modifier = Modifier,
-    /** 可见的 section 页签（设置 `show_home_tab_*`）；调用方保证非空。 */
-    sections: List<LocalSection> = LocalSection.entries.toList(),
-    /** 「地图」入口是否显示（设置 `show_home_directory_entry`）。 */
-    showMap: Boolean = true,
+    /** 非 null 时最左画「地图」入口（本地组；major 的 `home.allAlbums` = 全部）。 */
+    onOpenMap: (() -> Unit)? = null,
+    mapLabel: String = "全部",
 ) {
+    if (sections.isEmpty() && onOpenMap == null) return
     val colors = FoliaTheme.colors
-    // 地图钮不是页签：它不参与 section 切换，点了直接离开首页去目录 surface。
-    val mapEntry: (@Composable () -> Unit)? = if (!showMap) {
-        null
-    } else {
-        {
-            Row(
-                Modifier
-                    .clip(FoliaRadius.pill)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onOpenMap,
-                    )
-                    .height(FoliaTab.sectionItemHeight)
-                    .padding(horizontal = FoliaTab.sectionItemPaddingH),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = FoliaIcons.Map,
-                    contentDescription = null,
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(14.dp),
+    val isDaylight = !colors.isDark
+    val container = if (isDaylight) Color.Black.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.10f)
+    val softText = colors.textSecondary
+    val strongText = if (isDaylight) colors.primary.copy(alpha = 0.85f) else colors.primary.copy(alpha = 0.90f)
+    val activePill = if (isDaylight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.15f)
+    val divider = if (isDaylight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.15f)
+
+    Box(modifier = modifier.height(44.dp)) {
+        // 28dp 视觉胶囊居中；44dp 是触控热区（点按范围）。
+        Box(
+            Modifier
+                .matchParentSize()
+                .padding(vertical = 8.dp)
+                .clip(RoundedCornerShape(percent = 50))
+                .background(container),
+        )
+        Row(
+            modifier = Modifier.align(Alignment.Center),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onOpenMap != null) {
+                GridViewTabItem(
+                    icon = FoliaIcons.Map,
+                    label = mapLabel,
+                    showLabel = true,
+                    active = false,
+                    color = softText,
+                    activePill = activePill,
+                    onClick = onOpenMap,
                 )
-                Box(Modifier.width(6.dp))
-                Text(
-                    text = "地图",
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.hint,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                Box(
+                    Modifier
+                        .padding(horizontal = 4.dp)
+                        .width(1.dp)
+                        .height(14.dp)
+                        .background(divider),
                 )
             }
-            // 竖线分隔（sonnet mx-1 h-3.5 w-px，用 1dp / 14dp 等价）。
-            Box(
-                Modifier
-                    .padding(horizontal = 4.dp)
-                    .width(1.dp)
-                    .height(14.dp)
-                    .background(colors.line2),
-            )
+            sections.forEach { section ->
+                val active = !section.door && section.key == activeKey
+                val showLabel = section.door || active || section.icon == null
+                GridViewTabItem(
+                    icon = section.icon,
+                    label = section.label,
+                    showLabel = showLabel,
+                    active = active,
+                    color = if (active) strongText else softText,
+                    activePill = activePill,
+                    onClick = { if (section.door || !active) onSelect(section) },
+                )
+            }
         }
     }
-    PillTabRow(
-        tabs = sections,
-        label = { it.label },
-        isActive = { it == active },
-        onSelect = onSelect,
-        containerColor = colors.fill2,
-        pillColor = colors.raise,
-        activeText = colors.primary,
-        inactiveText = colors.textSecondary,
-        textStyle = TextStyle(fontSize = FoliaType.hint, fontWeight = FontWeight.Medium),
-        itemPaddingH = FoliaTab.sectionItemPaddingH,
-        itemPaddingV = 0.dp,
-        itemHeight = FoliaTab.sectionItemHeight,
-        modifier = modifier
-            .height(FoliaTab.sectionHeight)
-            .padding(FoliaTab.sectionPadding),
-        leading = mapEntry,
-    )
+}
+
+/** 二级页签的一项：44dp 触控盒；内部 24dp 胶囊（激活时底色加深一档）。 */
+@Composable
+private fun GridViewTabItem(
+    icon: ImageVector?,
+    label: String,
+    showLabel: Boolean,
+    active: Boolean,
+    color: Color,
+    activePill: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 44.dp)
+            .height(44.dp)
+            .clip(RoundedCornerShape(percent = 50))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .height(24.dp)
+                .clip(RoundedCornerShape(percent = 50))
+                .background(if (active) activePill else Color.Transparent)
+                .padding(horizontal = if (showLabel) 12.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = color,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            if (showLabel) {
+                Text(
+                    text = label,
+                    color = color,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }

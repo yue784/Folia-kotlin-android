@@ -29,6 +29,20 @@ data class HomeCard(
     val coverUrl: String? = null,
     /** Folia 歌单卡的歌单 id；点开走歌单详情页而不是本地集合页。 */
     val playlistId: String? = null,
+    /**
+     * 在线歌单的创建者昵称（major 在线歌单卡的「description」）。
+     *
+     * 两个主题都读：grid 首页拿它当卡片第二行（creator 优先，空则退回 [description]），
+     * Bravais 保持原来的 subtitle 投影不变。
+     */
+    val creator: String? = null,
+    /**
+     * 卡片第三行摘要（major `getGrid3DSliderSummaryText` 的 `summary`）。
+     *
+     * 只有在线歌单有真实摘要来源：把「平台 · N 首」放这一行（第二行给创建者）；
+     * 其余类型没有独立的摘要数据，保持空串。Bravais 不读它。
+     */
+    val summary: String = "",
 )
 
 enum class HomeCardType {
@@ -54,12 +68,6 @@ enum class HomeCardType {
          */
         const val DAILY_PLAYLIST_ID = "@daily"
     }
-}
-
-/** 首页一级页签（对齐 PC homeGroups：在线音源判定不适用，本地库保留 Folia + 本地）。 */
-enum class HomeTab(val label: String) {
-    FOLIA("Folia"),
-    LOCAL("本地"),
 }
 
 /**
@@ -89,8 +97,18 @@ sealed interface HomeContent {
         val onlineAlbums: List<HomeCard> = emptyList(),
         /**
          * 在线平台的显示名（providerId → 平台注册表里的 displayName）。
-         * Bravais 首页的在线组按平台拆组、组名取真实平台名；grid 首页不读它。
+         * 两个首页的在线组都按平台拆组、组名取真实平台名。
          */
         val providerLabels: Map<String, String> = emptyMap(),
+        /**
+         * 平台注册顺序（providerId，按注册表原顺序）。
+         * 首页一级在线组的先后由它决定；缺省时由界面按 [HomeProjection.ONLINE_PROVIDER_ORDER] 兜底。
+         */
+        val providerOrder: List<String> = emptyList(),
+        /**
+         * 当前支持「探索」页且可用的平台（原生 `capabilities.explore` 或 `recommendations`）。
+         * grid 的在线组只有这些平台才出「探索」二级页；不支持的平台不画一个点了必空的入口。
+         */
+        val exploreProviderIds: Set<String> = emptySet(),
     ) : HomeContent
 }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
@@ -64,6 +65,22 @@ internal fun HexCardFrame(
     /** 目录页批选：已选中（画勾选角标）/ 点卡即切换（不再要求先居中）。 */
     isSelected: Boolean = false,
     tapSelects: Boolean = false,
+    /** 当前曲的播放钮画成暂停 / 继续（major `playbackMark`）。 */
+    playbackMark: CardPlaybackMark? = null,
+    /** 当前曲的暂停 / 继续。 */
+    onTogglePlayback: (() -> Unit)? = null,
+    /** 单曲加入队列（null = 不画入队钮）。 */
+    onAddQueue: (() -> Unit)? = null,
+    /** 收进速记簿（null = 不画）。 */
+    onCollect: (() -> Unit)? = null,
+    /** 收藏到歌单（null = 不画）。 */
+    onSaveToPlaylist: (() -> Unit)? = null,
+    /** 编辑模式：显示移除钮、隐藏播放/入队/悬浮钮。 */
+    isEditMode: Boolean = false,
+    /** 编辑模式的移除钮（null = 不给移除，不画）。 */
+    onRemoveTrack: (() -> Unit)? = null,
+    /** 焦点卡点击 = 选择（major `openWhenFocusedOnCardClick`）。 */
+    openWhenFocusedOnCardClick: Boolean = true,
 ) {
     val density = LocalDensity.current
     // 异构节点（歌手页的头像 / 简介）自带尺寸；普通卡沿用整墙卡盒。
@@ -110,6 +127,10 @@ internal fun HexCardFrame(
     }
     // zIndex 整数离散（§4.2：中心 50 → 远端 1）：只在整数变化时触发重组。
     val zIndexState = remember(frameState) { derivedStateOf { frameState.value.zIndex } }
+    // 播放钮（距离 < 40 才出现）与入队钮（lodStart..lodEnd 之外不可点）的指针开关：
+    // 只在「是否可点」翻转时重组，逐帧透明度仍走 draw 阶段（见 PolaroidCard 的 graphicsLayer）。
+    val playVisible by remember(frameState) { derivedStateOf { frameState.value.playOpacity > 0f } }
+    val queueVisible by remember(frameState) { derivedStateOf { frameState.value.queueOpacity > 0f } }
 
     Box(
         modifier = modifier
@@ -170,6 +191,20 @@ internal fun HexCardFrame(
                 onOpenAlbum = onOpenAlbum,
                 isSelected = isSelected,
                 tapSelects = tapSelects,
+                playbackMark = playbackMark,
+                onTogglePlayback = onTogglePlayback,
+                onAddQueue = onAddQueue,
+                onCollect = onCollect,
+                onSaveToPlaylist = onSaveToPlaylist,
+                isEditMode = isEditMode,
+                onRemoveTrack = onRemoveTrack,
+                openWhenFocusedOnCardClick = openWhenFocusedOnCardClick,
+                // 拖拽帧值只在 draw 阶段读（graphicsLayer lambda），不触发重组。
+                playOpacity = { frameState.value.playOpacity },
+                playScale = { frameState.value.playScale },
+                queueOpacity = { frameState.value.queueOpacity },
+                playVisible = playVisible,
+                queueVisible = queueVisible,
             )
         }
     }

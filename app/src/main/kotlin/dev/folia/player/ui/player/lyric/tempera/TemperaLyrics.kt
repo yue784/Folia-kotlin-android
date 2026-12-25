@@ -47,7 +47,7 @@ import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.WordColor
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import dev.folia.player.integration.RunLog
 import dev.folia.player.ui.player.lyric.NextSong
 import dev.folia.player.ui.player.lyrics.findLineIndex
@@ -152,8 +152,10 @@ fun TemperaLyrics(
         }
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
+                // 远端 / 本地封面统一走共享入口（D4）：远端地址直接交给 CoverRepository（与其它屏
+                // 共享 url@size 缓存）；本地曲仍走注入的 loadCover → 同一份 CoverRepository。
                 val bitmap = if (!coverUrl.isNullOrBlank()) {
-                    RemoteCoverLoader.load(coverUrl, 128)
+                    CoverRepository.load(albumId, coverUrl, 128)
                 } else {
                     loadCover?.invoke(albumId, 128)
                 }

@@ -147,8 +147,7 @@ class OnlineCollectionViewModel @Inject constructor(
         val cover = album?.coverUrl?.takeIf { it.isNotBlank() }
         val albumId = cover?.let { OnlineCoverStore.albumIdFor(it) } ?: -1L
         return Track(
-            // 与播放队列（OnlineSong.toQueueTrack 用 sourceRef）同一口径：歌单页高亮 / 定位才能对上队列表项。
-            id = trackId(sourceRef.providerId, sourceRef.mediaId),
+            id = trackId(providerId, id),
             uri = OnlineTrackUri.build(this),
             title = name,
             artist = artistText.ifBlank { "未知歌手" },

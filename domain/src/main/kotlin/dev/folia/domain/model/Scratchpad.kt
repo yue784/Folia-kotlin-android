@@ -195,50 +195,6 @@ object ScratchpadTags {
         if (ids.isEmpty()) null else ScratchpadTagGroup(tag, ids)
     }
 
-
-    /**
-     * 标签改名（对应 major「整理标签 · 改名」）：新名字规整后与原名 key 相同则只更新写法；
-     * 新 key 已存在则合并过去（把本标签下的曲目按顺序并到对方末尾，原标签移除，保留对方的写法）；
-     * 否则改 key 与写法，全局位置不变。
-     */
-    fun renameTag(state: ScratchpadTagState, key: String, rawNewName: String): ScratchpadTagState {
-        val tag = state.order.firstOrNull { it.key == key } ?: return state
-        val name = normalizeName(rawNewName) ?: return state
-        val newKey = keyOf(name)
-        if (newKey == key) return if (tag.name == name) state else state.copy(order = state.order.map { if (it.key == key) it.copy(name = name) else it })
-        val existingTracks = state.tracksByTag[key].orEmpty()
-        val targetTracks = state.tracksByTag[newKey].orEmpty()
-        if (targetTracks.isNotEmpty() || state.order.any { it.key == newKey }) {
-            val merged = (targetTracks + existingTracks).distinct()
-            return state.copy(
-                order = state.order.filter { it.key != key },
-                tracksByTag = state.tracksByTag - key + (newKey to merged),
-            )
-        }
-        return state.copy(
-            order = state.order.map { if (it.key == key) ScratchpadTag(newKey, name) else it },
-            tracksByTag = state.tracksByTag - key + (newKey to existingTracks),
-        )
-    }
-
-    /** 删除一个标签（评论不受影响）：从全局表与所有曲目上一起移除。 */
-    fun deleteTag(state: ScratchpadTagState, key: String): ScratchpadTagState {
-        if (state.order.none { it.key == key }) return state
-        return state.copy(order = state.order.filter { it.key != key }, tracksByTag = state.tracksByTag - key)
-    }
-
-    /** 标签在全局表里往前 / 往后挪一格。 */
-    fun moveTag(state: ScratchpadTagState, key: String, delta: Int): ScratchpadTagState {
-        val index = state.order.indexOfFirst { it.key == key }
-        if (index < 0) return state
-        val target = (index + delta).coerceIn(0, state.order.lastIndex)
-        if (target == index) return state
-        val list = state.order.toMutableList()
-        val item = list.removeAt(index)
-        list.add(target, item)
-        return state.copy(order = list)
-    }
-
     /** 按码点截断，不拆代理对。 */
     private fun takeCodePoints(text: String, max: Int): String {
         if (text.length <= max) return text

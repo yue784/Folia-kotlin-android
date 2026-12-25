@@ -7,6 +7,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import dev.folia.domain.repository.PlaybackRestoreCodec
 import dev.folia.domain.repository.PlaybackRestoreStore
 import dev.folia.domain.repository.RestoreState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -104,16 +105,28 @@ class DataStorePlaybackRestoreStore(private val context: Context) : PlaybackRest
             mutex.withLock {
                 runCatching { queueFile.delete() }
                 cachedIndex = null
-                context.restoreDataStore.edit { prefs ->
-                    prefs.remove(Keys.POSITION)
-                    prefs.remove(Keys.LEGACY)
+                try {
+                    context.restoreDataStore.edit { prefs ->
+                        prefs.remove(Keys.POSITION)
+                        prefs.remove(Keys.LEGACY)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // 磁盘/数据文件异常不能把播放进程带崩（与位置写入同口径）。
                 }
             }
         }
     }
 
     private suspend fun readPosition(): Pair<Int, Long>? {
-        val raw = context.restoreDataStore.data.first()[Keys.POSITION] ?: return null
+        val raw = try {
+            context.restoreDataStore.data.first()[Keys.POSITION]
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            return null
+        } ?: return null
         val parts = raw.split('\t')
         if (parts.size != 2) return null
         val index = parts[0].toIntOrNull() ?: return null
@@ -122,12 +135,25 @@ class DataStorePlaybackRestoreStore(private val context: Context) : PlaybackRest
     }
 
     private suspend fun writePosition(index: Int, positionMs: Long) {
-        context.restoreDataStore.edit { prefs ->
-            prefs[Keys.POSITION] = "$index\t${positionMs.coerceAtLeast(0L)}"
+        try {
+            context.restoreDataStore.edit { prefs ->
+                prefs[Keys.POSITION] = "$index\t${positionMs.coerceAtLeast(0L)}"
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // 位置落盘只是「下次接着播」的锦上添花：磁盘满 / DataStore 文件损坏 / IO 异常时
+            // 丢掉这一次位置，不能让 viewModelScope 里未捕获的异常直接结束进程（后台播放也会崩）。
         }
     }
 
     private suspend fun clearLegacy() {
-        context.restoreDataStore.edit { prefs -> prefs.remove(Keys.LEGACY) }
+        try {
+            context.restoreDataStore.edit { prefs -> prefs.remove(Keys.LEGACY) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // 同 writePosition：清理旧键失败不影响播放/存档主流程。
+        }
     }
 }

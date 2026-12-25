@@ -26,7 +26,9 @@ import dev.folia.player.ui.feature.capsule.PlayerCapsule
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.player.ControlSlotUi
 import dev.folia.player.ui.player.controlSlotIcon
-import dev.folia.player.state.home.HomeTab
+import dev.folia.player.ui.feature.home.GridHomeKeys
+import dev.folia.player.ui.feature.home.HomeGroup
+import dev.folia.player.ui.feature.home.HomeGroupKind
 import dev.folia.player.ui.feature.home.HomeHeader
 import dev.folia.player.ui.feature.playerpanel.PanelControlsTab
 import dev.folia.player.ui.theme.FoliaColors
@@ -90,14 +92,22 @@ class ScreenshotGalleryTest {
             Surface {
                 Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
                     HomeHeader(
-                        activeTab = HomeTab.LOCAL,
-                        onTabSelected = {},
+                        groups = listOf(
+                            HomeGroup(GridHomeKeys.FOLIA, "Folia", HomeGroupKind.Folia),
+                            HomeGroup(GridHomeKeys.LOCAL, "本地", HomeGroupKind.Local),
+                        ),
+                        activeGroupKey = GridHomeKeys.LOCAL,
+                        onSelectGroup = {},
                         searchQuery = "",
                         onSearchQueryChange = {},
                         onSearchSubmit = {},
                         onOpenSettings = {},
-                        onOpenSearchEntry = {},
-                        onOpenQueue = {},
+                        compact = true,
+                        compactSearchOpen = false,
+                        onCompactSearchOpenChange = {},
+                        searchFocused = false,
+                        onSearchFocusChange = {},
+                        placeholder = "搜索本地歌曲...",
                     )
                 }
             }

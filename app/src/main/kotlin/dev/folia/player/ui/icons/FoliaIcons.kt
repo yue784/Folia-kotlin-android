@@ -12,7 +12,6 @@ import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.ChevronUp
 import com.composables.icons.lucide.BookmarkPlus
 import com.composables.icons.lucide.Blend
-import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.CircleHelp
 import com.composables.icons.lucide.Command
 import com.composables.icons.lucide.Crosshair
@@ -106,6 +105,7 @@ import com.composables.icons.lucide.ListX
 import com.composables.icons.lucide.MicVocal
 import com.composables.icons.lucide.DiscAlbum
 import com.composables.icons.lucide.ArrowUp
+import com.composables.icons.lucide.ArrowUpDown
 import com.composables.icons.lucide.CircleX
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.Undo2
@@ -154,9 +154,6 @@ object FoliaIcons {
     val Search: ImageVector get() = Lucide.Search
     val Settings: ImageVector get() = Lucide.Settings
     val Help: ImageVector get() = Lucide.CircleHelp
-
-    /** 错误 / 警示（lucide `CircleAlert`，对应上游 `AlertCircle`）：全局状态提示的 error 图标。 */
-    val AlertCircle: ImageVector get() = Lucide.CircleAlert
     /** 墙面工具按钮（sonnet `Settings2`：两条滑杆）。 */
     val Settings2: ImageVector get() = Lucide.Settings2
     val Tune: ImageVector get() = Lucide.SlidersHorizontal
@@ -260,6 +257,8 @@ object FoliaIcons {
     val DiscAlbum: ImageVector get() = Lucide.DiscAlbum
     val ArrowUp: ImageVector get() = Lucide.ArrowUp
     val ArrowDown: ImageVector get() = Lucide.ArrowDown
+    /** 调整歌单顺序（major `FoliaGrid3DView` 的 `ArrowUpDown`）。 */
+    val ArrowUpDown: ImageVector get() = Lucide.ArrowUpDown
     val CircleX: ImageVector get() = Lucide.CircleX
     val CircleCheck: ImageVector get() = Lucide.CircleCheck
     val ListMusicIcon: ImageVector get() = Lucide.ListMusic

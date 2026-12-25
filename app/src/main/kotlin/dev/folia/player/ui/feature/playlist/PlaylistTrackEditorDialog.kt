@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import dev.folia.domain.model.FoliaPlaylist
 import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.FoliaEmptyState
@@ -110,9 +110,11 @@ fun PlaylistTrackEditorDialog(
                                 )
                                 FoliaCover(
                                     key = coverUrl ?: track?.albumId,
+                                    // 在线条目（只有 URL）走共享 CoverRepository；本地条目仍走
+                                    // loadCover → AppCoverLoader → 同一份 CoverRepository（D4）。
                                     load = {
                                         if (coverUrl != null) {
-                                            RemoteCoverLoader.load(coverUrl, 120)
+                                            CoverRepository.load(track?.albumId ?: -1L, coverUrl, 120)
                                         } else {
                                             track?.albumId?.takeIf { it >= 0 }?.let { loadCover(it, 120) }
                                         }

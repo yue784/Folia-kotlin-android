@@ -1,0 +1,113 @@
+# 补全轮改动（基线 3e44055，2026-12-25）
+
+## git status --short
+ M app/src/main/kotlin/dev/folia/player/MainActivity.kt
+ M app/src/main/kotlin/dev/folia/player/integration/CoverLoader.kt
+ M app/src/main/kotlin/dev/folia/player/integration/LocalCoverStore.kt
+ M app/src/main/kotlin/dev/folia/player/integration/OnlineCoverStore.kt
+ M app/src/main/kotlin/dev/folia/player/integration/RemoteCoverLoader.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/bravais/BravaisSeamPoster.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/bravais/BravaisStage.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/explore/ExploreScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/explore/RecommendationPreferencesDialog.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/hexgrid/state/HexGridState.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/hexgrid/view/GridChrome.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/hexgrid/view/HexGridView.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/home/GridCard.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/home/GridHomeScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/playerpanel/PanelSongHeader.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/playlist/AddTracksDialog.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/playlist/PlaylistActionsHost.kt
+ D app/src/main/kotlin/dev/folia/player/ui/feature/playlist/PlaylistDetailScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/playlist/PlaylistDialogs.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/playlist/PlaylistImportDialog.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/playlist/PlaylistTrackEditorDialog.kt
+ M app/src/main/kotlin/dev/folia/player/ui/feature/playlist/PlaylistViewModel.kt
+ M app/src/main/kotlin/dev/folia/player/ui/icons/FoliaIcons.kt
+ M app/src/main/kotlin/dev/folia/player/ui/kit/FoliaCover.kt
+ M app/src/main/kotlin/dev/folia/player/ui/player/PlayerScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/player/lyric/tempera/TemperaLyrics.kt
+ M app/src/main/kotlin/dev/folia/player/ui/player/monet/MonetBackdrop.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/BravaisCollectionScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/BravaisExploreScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/BravaisPlaylistScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/CollectionActionDialogs.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/CollectionInfoPanel.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/CollectionScreen.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/GridArtistChrome.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/GridArtistSheets.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/GridMapListSheet.kt
+ M app/src/main/kotlin/dev/folia/player/ui/screen/home/HomePlayerBar.kt
+ M app/src/main/kotlin/dev/folia/player/ui/search/PlaylistPickerDialog.kt
+ M data/src/main/kotlin/dev/folia/data/FoliaPlaylistDatabase.kt
+ M data/src/main/kotlin/dev/folia/data/FoliaPlaylistMigration.kt
+ M data/src/main/kotlin/dev/folia/data/RoomFoliaPlaylistRepository.kt
+ M data/src/test/kotlin/dev/folia/data/FoliaPlaylistRepositoryTest.kt
+ M domain/src/main/kotlin/dev/folia/domain/model/FoliaPlaylist.kt
+ M domain/src/main/kotlin/dev/folia/domain/ponder/PonderLibrary.kt
+ M domain/src/main/kotlin/dev/folia/domain/repository/FoliaPlaylistRepository.kt
+?? app/src/main/kotlin/dev/folia/player/integration/CoverRepository.kt
+?? app/src/main/kotlin/dev/folia/player/ui/feature/explore/ExploreSections.kt
+?? app/src/main/kotlin/dev/folia/player/ui/feature/hexgrid/view/GridTitleCapsule.kt
+?? app/src/main/kotlin/dev/folia/player/ui/feature/playlist/PlaylistOrderDialog.kt
+?? app/src/main/kotlin/dev/folia/player/ui/feature/playlist/PlaylistQueue.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/home/CollectionListSheet.kt
+?? app/src/main/kotlin/dev/folia/player/ui/screen/home/GridPlaylistScreen.kt
+?? data/schemas/dev.folia.data.FoliaPlaylistDatabase/2.json
+?? docs/grid-audit/changed-files-round2.txt
+?? docs/grid-audit/compile-round2.log
+?? docs/grid-audit/test-round2.log
+?? "docs/ui-replication/23-\347\275\221\346\240\274\344\270\273\351\242\230-\350\241\245\345\205\250\350\256\260\345\275\225.md"
+
+## git diff --stat HEAD
+ .../main/kotlin/dev/folia/player/MainActivity.kt   |  19 +-
+ .../dev/folia/player/integration/CoverLoader.kt    |  65 +--
+ .../folia/player/integration/LocalCoverStore.kt    |  16 +-
+ .../folia/player/integration/OnlineCoverStore.kt   |   6 +-
+ .../folia/player/integration/RemoteCoverLoader.kt  |  39 +-
+ .../player/ui/feature/bravais/BravaisSeamPoster.kt |  11 +-
+ .../player/ui/feature/bravais/BravaisStage.kt      |  13 +-
+ .../player/ui/feature/explore/ExploreScreen.kt     | 641 +++++++++++++--------
+ .../explore/RecommendationPreferencesDialog.kt     |  38 +-
+ .../ui/feature/hexgrid/state/HexGridState.kt       |  42 +-
+ .../player/ui/feature/hexgrid/view/GridChrome.kt   | 140 +----
+ .../player/ui/feature/hexgrid/view/HexGridView.kt  |   7 +-
+ .../dev/folia/player/ui/feature/home/GridCard.kt   |  61 +-
+ .../folia/player/ui/feature/home/GridHomeScreen.kt | 100 +++-
+ .../ui/feature/playerpanel/PanelSongHeader.kt      |  12 +-
+ .../player/ui/feature/playlist/AddTracksDialog.kt  |   6 +-
+ .../ui/feature/playlist/PlaylistActionsHost.kt     |  26 +-
+ .../ui/feature/playlist/PlaylistDetailScreen.kt    | 443 --------------
+ .../player/ui/feature/playlist/PlaylistDialogs.kt  |  70 ---
+ .../ui/feature/playlist/PlaylistImportDialog.kt    |   5 +-
+ .../feature/playlist/PlaylistTrackEditorDialog.kt  |   6 +-
+ .../ui/feature/playlist/PlaylistViewModel.kt       |  35 ++
+ .../kotlin/dev/folia/player/ui/icons/FoliaIcons.kt |   3 +
+ .../kotlin/dev/folia/player/ui/kit/FoliaCover.kt   |  18 +
+ .../dev/folia/player/ui/player/PlayerScreen.kt     |   1 -
+ .../ui/player/lyric/tempera/TemperaLyrics.kt       |   6 +-
+ .../folia/player/ui/player/monet/MonetBackdrop.kt  |   9 +-
+ .../ui/screen/home/BravaisCollectionScreen.kt      |  52 +-
+ .../player/ui/screen/home/BravaisExploreScreen.kt  |  56 +-
+ .../player/ui/screen/home/BravaisPlaylistScreen.kt |  54 +-
+ .../ui/screen/home/CollectionActionDialogs.kt      |  16 +-
+ .../player/ui/screen/home/CollectionInfoPanel.kt   |  42 +-
+ .../player/ui/screen/home/CollectionScreen.kt      | 482 ++++++++++++----
+ .../player/ui/screen/home/GridArtistChrome.kt      |  95 +--
+ .../player/ui/screen/home/GridArtistSheets.kt      | 121 +---
+ .../player/ui/screen/home/GridMapListSheet.kt      | 133 +----
+ .../folia/player/ui/screen/home/HomePlayerBar.kt   |   5 +-
+ .../folia/player/ui/search/PlaylistPickerDialog.kt |   5 +-
+ .../kotlin/dev/folia/data/FoliaPlaylistDatabase.kt |  63 +-
+ .../dev/folia/data/FoliaPlaylistMigration.kt       |   5 +
+ .../dev/folia/data/RoomFoliaPlaylistRepository.kt  |  38 +-
+ .../dev/folia/data/FoliaPlaylistRepositoryTest.kt  |  62 ++
+ .../kotlin/dev/folia/domain/model/FoliaPlaylist.kt |   7 +
+ .../dev/folia/domain/ponder/PonderLibrary.kt       |   2 +-
+ .../domain/repository/FoliaPlaylistRepository.kt   |  19 +-
+ 45 files changed, 1481 insertions(+), 1614 deletions(-)
+
+## 编译/测试
+- :app:compileDebugKotlin + :app:compileDebugUnitTestKotlin EXIT=0
+- :domain:test 893/0/0；app 目标 4 类 26/0/0
+- :data:testDebugUnitTest 离线缺 org.json:20240303，环境阻塞未运行

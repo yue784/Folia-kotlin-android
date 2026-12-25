@@ -892,7 +892,7 @@ private fun SpecList(
     onChange: (String, String) -> Unit,
     firstGroup: Boolean = false,
 ) {
-    val visible = page.specs.filter { it.visible(values) }
+    val visible = page.specs.filter { it.visible(values) && it.id !in SettingsSchema.customRenderedSpecIds }
     // 本端生效的项照常铺；不能生效的收进页底折叠组（见 SettingSpec.unavailable 的说明）。
     val active = visible.filter { it.unavailable == null }
     val blocked = visible.filter { it.unavailable != null }
