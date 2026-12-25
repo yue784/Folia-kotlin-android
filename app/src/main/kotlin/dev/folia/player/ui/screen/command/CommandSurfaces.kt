@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import dev.folia.domain.model.LibrarySuiteId
 import dev.folia.domain.model.Track
 import dev.folia.player.ui.kit.FoliaToggle
+import dev.folia.player.ui.screen.settings.GridCardSettingsContent
+import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaSpacing
@@ -152,6 +154,11 @@ fun SleepTimerSurface(deadline: Long?, onStart: (Int) -> Unit, onCancel: () -> U
     }
 }
 
+/**
+ * 命令面板的「网格外观」预览（对应 major `GridViewCardsSurfaceView.tsx` 复用
+ * `GridViewSettingsSection`）。控件本体与设置页共用 [GridCardSettingsContent]，
+ * 参数范围/默认值/方形只随全出血生效等规则只有一份实现；这里只补「恢复默认」。
+ */
 @Composable
 fun GridLookSurface(
     minScale: Float,
@@ -163,34 +170,22 @@ fun GridLookSurface(
     onFullBleed: (Boolean) -> Unit,
     onSquareCards: (Boolean) -> Unit,
 ) {
-    val colors = FoliaTheme.colors
-    Column {
-        SurfaceSwitch("全出血封面", fullBleed, onFullBleed)
-        SurfaceSwitch("方形卡片", squareCards, onSquareCards, enabled = fullBleed)
-        Spacer(Modifier.height(FoliaSpacing.xs))
-        Text("卡片最小缩放 ${(minScale * 100).toInt()}%", color = colors.textSecondary, fontSize = FoliaType.tag)
-        Slider(
-            value = minScale,
-            onValueChange = onMinScale,
-            valueRange = 0.2f..1.1f,
-            colors = SliderDefaults.colors(
-                thumbColor = colors.accent,
-                activeTrackColor = colors.accent,
-                inactiveTrackColor = colors.track,
-            ),
-        )
-        Text("卡片最小透明度 ${(minOpacity * 100).toInt()}%", color = colors.textSecondary, fontSize = FoliaType.tag)
-        Slider(
-            value = minOpacity,
-            onValueChange = onMinOpacity,
-            valueRange = 0f..1f,
-            colors = SliderDefaults.colors(
-                thumbColor = colors.accent,
-                activeTrackColor = colors.accent,
-                inactiveTrackColor = colors.track,
-            ),
-        )
-    }
+    GridCardSettingsContent(
+        minScale = minScale,
+        minOpacity = minOpacity,
+        fullBleed = fullBleed,
+        squareCards = squareCards,
+        onMinScale = onMinScale,
+        onMinOpacity = onMinOpacity,
+        onFullBleed = onFullBleed,
+        onSquareCards = onSquareCards,
+        onReset = {
+            onMinScale(FoliaHexGrid.minScaleDefault)
+            onMinOpacity(FoliaHexGrid.minOpacityDefault)
+        },
+        showReset = true,
+        first = true,
+    )
 }
 
 @Composable

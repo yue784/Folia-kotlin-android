@@ -11,6 +11,8 @@ import dev.folia.player.integration.CoverLoader
 import dev.folia.player.integration.LibraryCatalog
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.FoliaPlaylistRepository
+import dev.folia.domain.repository.SettingsRepository
+import dev.folia.domain.search.SearchHistory
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -55,6 +58,8 @@ class HomeViewModel @Inject constructor(
     private val lxSources: dev.folia.data.online.lx.LxSourceManager,
     /** 首页目录的隐藏项用 SharedPreferences 落盘（见 [HomeHiddenStore]）。 */
     @ApplicationContext context: Context,
+    /** 搜索历史（与搜索页 / 命令面板同一份 `search_history`）与首页上次所在页签（仅本机状态）。 */
+    private val settings: SettingsRepository,
 ) : ViewModel() {
 
     val tracks: StateFlow<List<Track>> = catalog.tracks
@@ -64,6 +69,53 @@ class HomeViewModel @Inject constructor(
 
     /** 首页目录的隐藏项（作用域 → 卡片 id 集合）；浏览 / 管理隐藏 / 只看隐藏都读这一份。 */
     val hiddenByScope: StateFlow<Map<String, Set<String>>> = hiddenStore.hiddenByScope
+
+    /**
+     * 搜索历史：与搜索页、命令面板同一份（设置存储键 `search_history`，规则在 [SearchHistory]）。
+     * 首页搜索框只为它加读写方法，不另起一份存储 / 状态。
+     */
+    val searchHistory: StateFlow<List<String>> = settings.values
+        .map { SearchHistory.decode(it[KEY_SEARCH_HISTORY]) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 首页上次停在哪一组（major `last_home_view_tab`；仅本机状态，不进设置导出）。 */
+    val lastHomeGroup: StateFlow<String?> = settings.values
+        .map { it[KEY_LAST_HOME_GROUP]?.takeIf { key -> key.isNotBlank() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** 首页上次停在那个组的哪一页（`last_home_section`；仅本机状态）。 */
+    val lastHomeSection: StateFlow<String?> = settings.values
+        .map { it[KEY_LAST_HOME_SECTION]?.takeIf { key -> key.isNotBlank() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** 记一条搜索（提交时调用；空词 / 超长词由 [SearchHistory] 忽略）。 */
+    fun recordSearch(query: String) {
+        val current = searchHistory.value
+        val next = SearchHistory.withQuery(current, query)
+        if (next != current) viewModelScope.launch { settings.set(KEY_SEARCH_HISTORY, SearchHistory.encode(next)) }
+    }
+
+    /** 从历史里删一条（任何大小写写法都算同一条）。 */
+    fun removeSearchHistory(query: String) {
+        val current = searchHistory.value
+        val next = SearchHistory.withoutQuery(current, query)
+        if (next != current) viewModelScope.launch { settings.set(KEY_SEARCH_HISTORY, SearchHistory.encode(next)) }
+    }
+
+    /** 清空搜索历史。 */
+    fun clearSearchHistory() {
+        viewModelScope.launch { settings.set(KEY_SEARCH_HISTORY, null) }
+    }
+
+    /** 记下首页当前的一级组（grid 首页；下次打开回到这里）。 */
+    fun rememberHomeGroup(key: String) {
+        viewModelScope.launch { settings.set(KEY_LAST_HOME_GROUP, key) }
+    }
+
+    /** 记下首页当前二级页（grid 首页；下次打开回到这里）。 */
+    fun rememberHomeSection(key: String) {
+        viewModelScope.launch { settings.set(KEY_LAST_HOME_SECTION, key) }
+    }
 
     /** 切换一张卡在当前作用域的隐藏状态；调用方先用 [HomeHiddenRules.scopeOf] 取作用域。 */
     fun toggleHidden(scope: String, id: String) {
@@ -90,15 +142,24 @@ class HomeViewModel @Inject constructor(
 
     val content: StateFlow<HomeContent> =
         combine(catalog.tracks, playlists, onlineCards, radioCards, onlineAlbums) { tracks, local, remote, radio, albums ->
-            // 平台显示名取自平台注册表（真实名称）；Bravais 首页的在线组名按它显示，未知 id 由界面回退。
-            val labels = online.providers().associate { it.id to it.displayName }
+            // 平台显示名 / 顺序 / 探索能力取自平台注册表（真实数据）；两个首页的在线组共用这一份。
+            val providers = online.providers()
+            val labels = providers.associate { it.id to it.displayName }
+            val order = providers.map { it.id }
+            // 与 ExploreViewModel 的选源口径一致：有推荐能力且此刻可用，探索页才有内容。
+            val exploreIds = providers
+                .filter { it.isReadyForUse && (it.capabilities.explore || it.recommendations != null) }
+                .map { it.id }
+                .toSet()
             when (val base = buildHomeContent(tracks, local)) {
-                // 在线歌单单独一路：Bravais 的「在线」组用 onlineCards；grid 的 Folia 页签并排显示 foliaCards + onlineCards。
+                // 在线歌单单独一路：Bravais 的「在线」组用 onlineCards；grid 的在线平台组也按 providerId 分。
                 is HomeContent.Ready -> base.copy(
                     onlineCards = remote,
                     radio = radio,
                     onlineAlbums = albums,
                     providerLabels = labels,
+                    providerOrder = order,
+                    exploreProviderIds = exploreIds,
                 )
                 // 本地曲库是空的时候，只要在线歌单读到了东西，墙上就该有内容。
                 else -> if (remote.isEmpty() && radio.isEmpty() && albums.isEmpty()) {
@@ -113,6 +174,8 @@ class HomeViewModel @Inject constructor(
                         onlineCards = remote,
                         onlineAlbums = albums,
                         providerLabels = labels,
+                        providerOrder = order,
+                        exploreProviderIds = exploreIds,
                     )
                 }
             }
@@ -207,19 +270,23 @@ class HomeViewModel @Inject constructor(
                         val playlists = runCatching { online.recommendedPlaylists(provider.id, 12) }
                             .getOrElse { emptyList() }
                         playlists.forEach { playlist ->
+                            val description = if (playlist.trackCount > 0) {
+                                "$label · ${playlist.trackCount} 首"
+                            } else {
+                                label
+                            }
                             out += HomeCard(
                                 id = "online:${provider.id}:${playlist.id}",
                                 name = playlist.name,
                                 type = HomeCardType.ONLINE_PLAYLIST,
                                 trackIds = emptyList(),
                                 trackCount = playlist.trackCount,
-                                description = if (playlist.trackCount > 0) {
-                                    "$label · ${playlist.trackCount} 首"
-                                } else {
-                                    label
-                                },
+                                description = description,
                                 providerId = provider.id,
                                 coverUrl = playlist.coverUrl,
+                                creator = playlist.creator,
+                                // grid：第二行给创建者，摘要行给「平台 · N 首」。
+                                summary = description,
                             )
                         }
                     }
@@ -249,19 +316,22 @@ class HomeViewModel @Inject constructor(
                         emptyList()
                     }
                     val playlistCards = playlists.map { playlist ->
+                        val description = if (playlist.trackCount > 0) {
+                            "${provider.displayName} · ${playlist.trackCount} 首"
+                        } else {
+                            provider.displayName
+                        }
                         HomeCard(
                             id = "online:${provider.id}:${playlist.id}",
                             name = playlist.name,
                             type = HomeCardType.ONLINE_PLAYLIST,
                             trackIds = emptyList(),
                             trackCount = playlist.trackCount,
-                            description = if (playlist.trackCount > 0) {
-                                "${provider.displayName} · ${playlist.trackCount} 首"
-                            } else {
-                                provider.displayName
-                            },
+                            description = description,
                             providerId = provider.id,
                             coverUrl = playlist.coverUrl,
+                            creator = playlist.creator,
+                            summary = description,
                         )
                     }
                     val albumCards = albums.mapNotNull { album ->
@@ -292,4 +362,13 @@ class HomeViewModel @Inject constructor(
     /** 封面加载：UI 通过 produceState 调用（G4）。 */
     suspend fun loadCover(albumId: Long, sizePx: Int): android.graphics.Bitmap? =
         coverLoader.load(albumId, sizePx)
+
+    private companion object {
+        /** 搜索历史存储键（与搜索页 / 命令面板同一个键；搜索历史规则在 domain [SearchHistory]）。 */
+        const val KEY_SEARCH_HISTORY = "search_history"
+
+        /** 首页上次所在的一级组 / 二级页（major 的 local 状态键语义；仅本机，不进设置导出）。 */
+        const val KEY_LAST_HOME_GROUP = "last_home_view_tab"
+        const val KEY_LAST_HOME_SECTION = "last_home_section"
+    }
 }

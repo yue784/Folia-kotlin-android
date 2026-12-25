@@ -21,16 +21,13 @@ object FoliaHexGrid {
     /** 1.1 视口中心卡片缩放 */
     const val centerScale = 1.1f
 
-    /**
-     * 0.62 最远端可见卡缩放下限（用户可调 0.2–1.1）。
-     * 原 0.45 会让视口边缘卡缩到不足半张，加上低透明度就"看不见"，观感像只有中心几张。
-     */
-    const val minScaleDefault = 0.62f
+    /** 0.45 最远端可见卡缩放下限（用户可调 0.2–1.1；major `HEX_CARD_MIN_SCALE_DEFAULT`）。 */
+    const val minScaleDefault = 0.45f
     const val minScaleMin = 0.2f
     const val minScaleMax = 1.1f
 
-    /** 0.7 最远端可见卡透明度下限（用户可调 0–1）。原 0.4 在深色背景上几乎与背景同色。 */
-    const val minOpacityDefault = 0.7f
+    /** 0.4 最远端可见卡透明度下限（用户可调 0–1；major `HEX_CARD_MIN_OPACITY_DEFAULT`）。 */
+    const val minOpacityDefault = 0.4f
     const val minOpacityMin = 0f
     const val minOpacityMax = 1f
 

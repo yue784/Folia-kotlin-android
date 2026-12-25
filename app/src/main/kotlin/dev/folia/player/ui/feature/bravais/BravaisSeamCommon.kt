@@ -12,11 +12,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,7 +70,6 @@ import dev.folia.domain.model.BravaisSeamVariant
 import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.LibraryWallLookState
 import dev.folia.domain.model.LibraryWallSeamStyle
-import dev.folia.player.ui.insets.LocalSafeAreaBypass
 import dev.folia.domain.navigation.BravaisCrumb
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.insets.LocalPhoneInsets
@@ -326,9 +320,8 @@ internal fun BravaisSeamShell(
         }
         // 安全区：竖缝贴屏时上/下让出状态栏、刘海与手势区；横条让出左右刘海/挖孔。
         val insets = LocalPhoneInsets.current
-        val bypass = LocalSafeAreaBypass.current
         val safeModifier = with(LocalDensity.current) {
-            val base = if (target.axis == BravaisSeamAxis.Y) {
+            if (target.axis == BravaisSeamAxis.Y) {
                 Modifier.padding(start = insets.left.toDp(), end = insets.right.toDp())
             } else {
                 Modifier.padding(
@@ -337,14 +330,6 @@ internal fun BravaisSeamShell(
                     top = insets.top.toDp(),
                     bottom = insets.bottom.toDp(),
                 )
-            }
-            // bypass（平板 / 横屏）下系统栏已让开，但挖孔仍是物理遮挡：仍让出左右挖孔。
-            if (bypass) {
-                base.windowInsetsPadding(
-                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
-                )
-            } else {
-                base
             }
         }
         Box(

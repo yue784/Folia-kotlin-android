@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,9 +39,6 @@ import dev.folia.domain.navigation.BravaisCrumb
 import dev.folia.domain.sorting.LocalSortField
 import dev.folia.domain.sorting.SortDirection
 import dev.folia.domain.sorting.sortLocalTracks
-import dev.folia.domain.locator.LocateStep
-import dev.folia.domain.locator.resolveLocateStep
-import dev.folia.player.state.locator.LocalPlayingSongLocator
 import dev.folia.player.state.collection.OnlineCollectionViewModel
 import dev.folia.player.state.home.HomeCard
 import dev.folia.player.state.home.HomeCardType
@@ -64,11 +60,10 @@ import dev.folia.player.ui.feature.bravais.BravaisScopeLabels
 import dev.folia.player.ui.feature.bravais.BravaisSeamFormUi
 import dev.folia.player.ui.feature.bravais.BravaisSeamPlaylistOption
 import dev.folia.player.ui.feature.bravais.BravaisStage
-import dev.folia.domain.model.BravaisSeamVariant
-import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
+import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
+import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
-import dev.folia.player.ui.kit.GridLocateUi
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaEmptyState
 import dev.folia.player.ui.kit.FoliaSelectOption
@@ -126,8 +121,6 @@ fun BravaisCollectionScreen(
     onPopTo: (Int) -> Unit = {},
     /** 面包屑「…」展开。 */
     onExpandCrumbs: () -> Unit = {},
-    /** 这一层在全局定位器里的页面 key（集合的 `collectionKey`；null = 不参与应答 / 不显示定位钮）。 */
-    locatePageKey: String? = null,
     /** 「收藏到速记簿」：null = 屏幕内复用 ScratchpadSheet；上层可接管（主线程回调）。 */
     onCollectTrack: ((Track) -> Unit)? = null,
     /** 「收藏到歌单」：null = 屏幕内复用 PlaylistPickerDialog。 */
@@ -143,26 +136,15 @@ fun BravaisCollectionScreen(
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
     val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
     val playlistMessage by playlistViewModel.message.collectAsStateWithLifecycle()
+    val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
+    val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
     val favoriteIds by playerViewModel.favoriteIds.collectAsStateWithLifecycle()
     val onlineState by onlineCollectionViewModel.state.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current.density
-    // 全局定位器：请求经 Stage 统一 resolveLocateStep 应答；页面按钮只问这一页。
-    val locator = LocalPlayingSongLocator.current
-    val locateRequest = locator?.request
-    // B10：列表面板单击定位（清过滤 + 展开墙卡 + 居中），双击播放。
-    var locateCardId by remember { mutableStateOf<String?>(null) }
-    var locateNonce by remember { mutableStateOf(0) }
-    // B10 墙 ↔ 列表悬停联动：墙上 hover 的卡 / 列表 hover 的行。
-    var linkedKey by remember { mutableStateOf<String?>(null) }
-    var wallHoverKey by remember { mutableStateOf<String?>(null) }
-    DisposableEffect(Unit) {
-        onDispose {
-            linkedKey = null
-            wallHoverKey = null
-        }
-    }
+    // 工具按钮上方的定位钮：Stage 写「当前曲在不在墙上」，HomePlayerBar 画按钮；同一份状态同时交给两边。
+    val wallLocate = rememberBravaisWallLocateState()
     // 加入歌单 / 新建歌单的结果提示走同一个 PlaylistViewModel 的一次性 message。
     LaunchedEffect(playlistMessage) {
         playlistMessage?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
@@ -178,17 +160,6 @@ fun BravaisCollectionScreen(
         if (sortable) sortLocalTracks(base, sortField, sortDirection) else base
     }
     val totalMs = remember(resolved) { resolved.sumOf { it.durationMs } }
-    val collectionEmpty = resolved.isEmpty()
-    // 页面定位钮（HomePlayerBar 上方）：只在有当前曲时出现；是否点亮 = 当前曲在不在这张集合里。
-    val locateUi = if (locatePageKey != null && currentTrackId != null) {
-        GridLocateUi(
-            isHere = resolved.any { it.id == currentTrackId },
-            isSeeking = locateRequest?.collectionKey == locatePageKey,
-            onClick = { locator?.locatePlayingSongOnPage(locatePageKey) },
-        )
-    } else {
-        null
-    }
     // 在线曲目按需拉一次该平台的已喜欢列表，聚焦卡的喜欢按钮才点亮真实状态。
     LaunchedEffect(resolved) { resolved.forEach(playerViewModel::ensureLikesLoaded) }
     // 在线集合（平台歌单 / 每日推荐）的曲目 id → 可写回歌单的 OnlineSong；本地集合为空。
@@ -215,33 +186,20 @@ fun BravaisCollectionScreen(
     var panelOpen by rememberSaveable { mutableStateOf(false) }
     var filterQuery by rememberSaveable { mutableStateOf("") }
     var filterEditing by rememberSaveable { mutableStateOf(false) }
-    // 空集合没有 Stage 可应答：匹配这一页的请求在这里按同一套 resolveLocateStep 作答。
-    LaunchedEffect(locateRequest, locatePageKey, collectionEmpty) {
-        if (!collectionEmpty) return@LaunchedEffect
-        val req = locateRequest ?: return@LaunchedEffect
-        val page = locatePageKey ?: return@LaunchedEffect
-        if (req.collectionKey != page) return@LaunchedEffect
-        when (val step = resolveLocateStep(
-            isHere = false,
-            isFiltered = false,
-            waits = req.waits,
-            cardsStillArriving = false,
-            hasReadFailed = false,
-        )) {
-            is LocateStep.Answer -> locator?.answerLocateRequest(req.nonce, step.answer)
-            LocateStep.Unfilter -> {
-                filterQuery = ""
-                filterEditing = false
-            }
-
-            LocateStep.Wait -> Unit
+    // 定位正在播放：有过滤时先清掉过滤，Stage 会在 items 变化后重新找卡；找不到由 Stage 写状态行。
+    val locateAttempt = wallLocate.attempt
+    LaunchedEffect(locateAttempt) {
+        if (locateAttempt > 0) {
+            filterQuery = ""
+            filterEditing = false
         }
     }
     // 「加入歌单」缝内表单（major pick-playlist）：pickCreating = 展开新建歌单输入框。
     var pickOpen by rememberSaveable { mutableStateOf(false) }
     var pickCreating by rememberSaveable { mutableStateOf(false) }
     // 收藏到速记簿 / 收藏到歌单（屏幕内兜底时用）。
-    val scratchpadHost = LocalScratchpadHost.current
+    var collectTrack by remember { mutableStateOf<Track?>(null) }
+    var saveTarget by remember { mutableStateOf<PlaylistAddTarget?>(null) }
 
     // 进/出层交接（契约 18 号 §4.6 D6）：Lattice 不在本期，先按允许的降级做整层淡入淡出。
     val scope = rememberCoroutineScope()
@@ -321,15 +279,6 @@ fun BravaisCollectionScreen(
                     filterOpen = filterEditing,
                     poster = posterLayer,
                 )
-                // 列表面板真正在场时才做墙 ↔ 列表悬停联动（打开表单 / 折叠 / 换层都清掉）。
-                val listLinkedActive = panelOpen && !pickOpen &&
-                    target.variant == BravaisSeamVariant.PANEL
-                LaunchedEffect(listLinkedActive) {
-                    if (!listLinkedActive) {
-                        linkedKey = null
-                        wallHoverKey = null
-                    }
-                }
                 val collectionRefs: List<PlaylistEntryRef> = resolved.mapNotNull(trackRefOf)
 
                 // 当前页过滤：只按标题 / 歌手收窄这面墙，不发请求；播放仍按未过滤的整列与原始下标走。
@@ -386,13 +335,13 @@ fun BravaisCollectionScreen(
 
                 // 聚焦卡快捷动作：先问上层回调；没给就复用应用现有的 Sheet / 歌单选择器。
                 val collect: (Track) -> Unit = { track ->
-                    if (onCollectTrack != null) onCollectTrack.invoke(track) else scratchpadHost?.collect(listOf(track))
+                    if (onCollectTrack != null) onCollectTrack.invoke(track) else collectTrack = track
                 }
                 val saveTrackToPlaylist: (Track) -> Unit = { track ->
                     if (onSaveToPlaylist != null) {
                         onSaveToPlaylist.invoke(track)
                     } else {
-                        scratchpadHost?.playlistAddTarget = when {
+                        saveTarget = when {
                             isOnline -> onlineCollectionViewModel.songOf(track.id)?.let { PlaylistAddTarget.Online(it) }
                             else -> PlaylistAddTarget.Local(track)
                         }
@@ -436,7 +385,7 @@ fun BravaisCollectionScreen(
                     meta = meta,
                     crumbs = crumbs,
                     filter = filter,
-                    status = null,
+                    status = wallLocate.status,
                     menu = menu,
                     listLabel = "列表",
                     scopeLabels = BravaisScopeLabels(),
@@ -483,14 +432,6 @@ fun BravaisCollectionScreen(
                     },
                     onClose = { panelOpen = false },
                     onPlay = { key -> playId(key) },
-                    onLocate = { key ->
-                        filterQuery = ""
-                        panelOpen = false
-                        locateCardId = key
-                        locateNonce += 1
-                    },
-                    highlightKey = if (listLinkedActive) wallHoverKey ?: linkedKey else null,
-                    onHover = { key -> linkedKey = key },
                 )
                 // 在线集合 / 每日推荐：元数据行就是「重新拉取」按钮（major BravaisSeamMetaLine 的 reload）。
                 // 走 refresh（保留旧曲目、不整屏 loading），缝不卸载；失败保留旧内容并结束 pending。
@@ -572,24 +513,6 @@ fun BravaisCollectionScreen(
                         .graphicsLayer { alpha = fade.value },
                     seamLabel = card.name,
                     currentCardId = currentTrackId,
-                    localFocusCardId = locateCardId,
-                    localFocusNonce = locateNonce,
-                    locateRequest = locateRequest,
-                    locatePageKey = locatePageKey,
-                    isLocateFiltered = filterQuery.isNotBlank(),
-                    onClearLocateFilter = {
-                        filterQuery = ""
-                        filterEditing = false
-                    },
-                    locateCardsStillArriving = false,
-                    locateHasReadFailed = false,
-                    onLocateAnswer = { nonce, answer -> locator?.answerLocateRequest(nonce, answer) },
-                    linkedCardId = if (listLinkedActive) linkedKey else null,
-                    onWallHover = if (listLinkedActive) {
-                        { key -> wallHoverKey = key }
-                    } else {
-                        null
-                    },
                     reducedMotion = reducedMotion,
                     dynamicBackground = dynamicBackground,
                     seamTarget = target,
@@ -628,6 +551,7 @@ fun BravaisCollectionScreen(
                     onBack = stageBack,
                     isPlaying = isPlaying,
                     togglesCurrent = onTogglePlayback != null,
+                    wallLocate = wallLocate,
                     seam = {
                         BravaisCollectionSeam(
                             target = target,
@@ -650,7 +574,7 @@ fun BravaisCollectionScreen(
             onOpenPlayer = onOpenPlayer,
             // Bravais 墙：右下独立 48dp 工具钮 + 上方 40dp 定位钮（major 墙面布局）。
             wallToolsMode = HomePlayerBarToolsMode.Standalone,
-            locate = locateUi,
+            wallLocate = wallLocate,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -658,7 +582,37 @@ fun BravaisCollectionScreen(
         )
     }
 
+    // 「收藏到速记簿」：复用播放页同一个 Sheet 与存储，不另做一套输入框。
+    collectTrack?.let { track ->
+        ScratchpadSheet(
+            track = track,
+            tracks = tracks,
+            notes = scratchpadNotes,
+            noteFlow = playerViewModel::noteFlow,
+            onSave = playerViewModel::saveNote,
+            onDismiss = { collectTrack = null },
+            tagState = scratchpadTags,
+            onAddTag = playerViewModel::addTag,
+            onRemoveTag = playerViewModel::removeTag,
+        )
+    }
 
+    // 「收藏到歌单」：应用的歌单选择器（含新建歌单），写入走同一份 PlaylistViewModel。
+    saveTarget?.let { target ->
+        PlaylistPickerDialog(
+            title = target.title,
+            playlists = playlists,
+            onAdd = { playlistId ->
+                playlistViewModel.add(playlistId, target)
+                saveTarget = null
+            },
+            onCreate = { name ->
+                playlistViewModel.create(name) { id -> playlistViewModel.add(id, target) }
+                saveTarget = null
+            },
+            onDismiss = { saveTarget = null },
+        )
+    }
 }
 
 /**

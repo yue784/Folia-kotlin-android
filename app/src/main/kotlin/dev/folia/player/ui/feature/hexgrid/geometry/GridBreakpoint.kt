@@ -1,5 +1,6 @@
 package dev.folia.player.ui.feature.hexgrid.geometry
 
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -45,8 +46,12 @@ fun resolveGridViewCardBox(viewportWidth: Float): GridCardBox = when {
 }
 
 /**
- * 方卡盒（§3.3）：side = round(√(w·h))；spacing 分别乘 side/w、side/h
- * （两个比例相乘 = 1，径向密度不变，maxDistance/lod 不需要调整）。
+ * 方卡盒（§3.3，major `gridCardLayout.ts`）：side = round(√(w·h))；
+ * spacingX = round(spacingX · side/w)、spacingY = round(spacingY · side/h)
+ * （两个比例相乘 ≈ 1，径向密度不变，maxDistance/lod 不需要调整）。
+ *
+ * 间距和 side 一样四舍五入：不取整时每轴差 0–1px，会随环数累积成一圈错位
+ * （major 对 side 与 spacing 都做 Math.round，不是只 round side）。
  */
 fun squareGridCardBox(box: GridCardBox): GridCardBox {
     val side = sqrt(box.cardWidth * box.cardHeight).roundToInt().toFloat()
@@ -55,10 +60,47 @@ fun squareGridCardBox(box: GridCardBox): GridCardBox {
     return box.copy(
         cardWidth = side,
         cardHeight = side,
-        spacingX = box.spacingX * ratioX,
-        spacingY = box.spacingY * ratioY,
+        spacingX = (box.spacingX * ratioX).roundToInt().toFloat(),
+        spacingY = (box.spacingY * ratioY).roundToInt().toFloat(),
     )
 }
+
+/**
+ * 横竖屏比例适配（Android 补充：可按比例缩小布局，不能把桌面断点原样塞进矮视口）：
+ * 焦点卡高 = cardHeight × focusScale；若它超过视口高度的 [FOCUS_CARD_HEIGHT_FRACTION]，
+ * 把**整只卡盒**（卡宽/卡高/间距/maxDistance/lodStart/lodEnd）等比缩小。
+ *
+ * 为什么整只缩小而不是只改 maxDistance：衰减距离、间距、LOD 都是相对卡盒定的，
+ * 只改其中一个会让「卡片在屏幕上的密度 / 渐隐位置」与 major 的断点比例失配；等比缩小
+ * 保留 major 的断点比例与衰减关系，maxDistance 仍是（缩放后的）卡盒自带值。
+ * 竖屏手机（390×844）与平板（800×600）不触发；800×360 这类横屏手机会触发，
+ * 焦点卡不再几乎占满整个视口高度。
+ *
+ * @param focusScale 焦点卡缩放（FoliaHexGrid.centerScale = 1.1），由调用方传，几何层不依赖 theme。
+ */
+fun fitGridViewCardBoxToViewport(
+    box: GridCardBox,
+    viewportHeight: Float,
+    focusScale: Float,
+): GridCardBox {
+    if (viewportHeight <= 0f || box.cardHeight <= 0f || focusScale <= 0f) return box
+    val maxCardHeight = viewportHeight * FOCUS_CARD_HEIGHT_FRACTION
+    val focusCardHeight = box.cardHeight * focusScale
+    if (focusCardHeight <= maxCardHeight) return box
+    val factor = maxCardHeight / focusCardHeight
+    return box.copy(
+        cardWidth = box.cardWidth * factor,
+        cardHeight = box.cardHeight * factor,
+        spacingX = box.spacingX * factor,
+        spacingY = box.spacingY * factor,
+        maxDistance = box.maxDistance * factor,
+        lodStart = box.lodStart * factor,
+        lodEnd = box.lodEnd * factor,
+    )
+}
+
+/** 焦点卡在视口高度里最多占的比例（超过则整只卡盒等比缩小；见 [fitGridViewCardBoxToViewport]）。 */
+private const val FOCUS_CARD_HEIGHT_FRACTION = 0.70f
 
 /** 拖拽边界（§5.2 dragBounds）：相机位移 dragX/dragY 的合法区间。 */
 data class DragBounds(
@@ -104,7 +146,9 @@ fun deriveHexWallLayout(
     val cardRadius = sqrt(box.cardWidth * box.cardWidth + box.cardHeight * box.cardHeight) / 2f
     val clipRadius = viewportRadius + cardRadius + clipRadiusExtra
     val renderRadius = clipRadius + max(box.spacingX, box.spacingY) * renderBufferFactor
-    val renderRing = (renderRadius / min(box.spacingX, box.spacingY)).toInt() + 1
+    // major `GridView.tsx:379`：Math.ceil(renderRadius / min(spacing)) + 1。
+    // 截断会在边缘少挂一环卡（快速拖拽时边缘露白），必须向上取整。
+    val renderRing = ceil(renderRadius / min(box.spacingX, box.spacingY)).toInt() + 1
     return HexWallLayout(box, viewportRadius, clipRadius, renderRadius, renderRing)
 }
 

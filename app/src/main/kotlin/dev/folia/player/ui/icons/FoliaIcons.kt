@@ -12,7 +12,6 @@ import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.ChevronUp
 import com.composables.icons.lucide.BookmarkPlus
 import com.composables.icons.lucide.Blend
-import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.CircleHelp
 import com.composables.icons.lucide.Command
 import com.composables.icons.lucide.Crosshair
@@ -154,9 +153,6 @@ object FoliaIcons {
     val Search: ImageVector get() = Lucide.Search
     val Settings: ImageVector get() = Lucide.Settings
     val Help: ImageVector get() = Lucide.CircleHelp
-
-    /** 错误 / 警示（lucide `CircleAlert`，对应上游 `AlertCircle`）：全局状态提示的 error 图标。 */
-    val AlertCircle: ImageVector get() = Lucide.CircleAlert
     /** 墙面工具按钮（sonnet `Settings2`：两条滑杆）。 */
     val Settings2: ImageVector get() = Lucide.Settings2
     val Tune: ImageVector get() = Lucide.SlidersHorizontal

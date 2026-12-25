@@ -86,8 +86,7 @@ import dev.folia.player.ui.feature.playerpanel.PanelNaviTab
 import dev.folia.player.ui.feature.playerpanel.PanelQueueTab
 import dev.folia.player.ui.feature.playerpanel.PanelSongHeader
 import dev.folia.player.ui.feature.playerpanel.PanelTab
-import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
-import dev.folia.player.state.locator.LocalPlayingSongLocator
+import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
 import dev.folia.player.ui.feature.playerpanel.UnifiedPanel
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.insets.safePadding
@@ -181,6 +180,7 @@ fun PlayerScreen(
     val volume by viewModel.volume.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
+    val scratchpadTags by viewModel.scratchpadTags.collectAsStateWithLifecycle()
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
     val sleepDeadline by viewModel.sleepDeadline.collectAsStateWithLifecycle()
     val hanabiBeats by viewModel.hanabiBeats.collectAsStateWithLifecycle()
@@ -204,7 +204,7 @@ fun PlayerScreen(
     var themeEditorOpen by rememberSaveable { mutableStateOf(false) }
     // 歌词与外观设置弹层当前落点（null = 关闭；由两个步进选择层的「更多设置」打开）。
     var lyricSettingsTab by rememberSaveable { mutableStateOf<String?>(null) }
-    val scratchpadHost = LocalScratchpadHost.current
+    var scratchpadOpen by rememberSaveable { mutableStateOf(false) }
     val toneState by toneViewModel.state.collectAsStateWithLifecycle()
     val audioEffectsOn = !toneState.passthrough
     LaunchedEffect(openConsole) {
@@ -214,7 +214,6 @@ fun PlayerScreen(
         }
     }
 
-    val locator = LocalPlayingSongLocator.current
     var panelOpen by rememberSaveable { mutableStateOf(false) }
     var tabName by rememberSaveable { mutableStateOf(PanelTab.COVER.name) }
     var formName by rememberSaveable { mutableStateOf(CapsuleForm.REST.name) }
@@ -232,6 +231,9 @@ fun PlayerScreen(
     val hidePanelButton = settings["hide_player_right_panel_button"] == "true"
     val alwaysShowSwitch = settings["always_show_track_switch_buttons"] == "true"
     val showPanelClose = settings["show_open_panel_close_button"] != "false"
+    val showScratchpadHandle = settings["scratchpad_show_handle"] != "false"
+    val scratchpadStyle = settings["scratchpad_handle_style"] ?: "strip"
+    val scratchpadPosition = (settings["scratchpad_handle_position"]?.toFloatOrNull() ?: 0.5f).coerceIn(0f, 1f)
     val autoHideChrome = settings["auto_hide_player_chrome"] == "true"
     val alwaysShowBack = settings["always_show_player_back_button"] == "true"
     var chromeVisible by remember { mutableStateOf(true) }
@@ -243,12 +245,6 @@ fun PlayerScreen(
         } else {
             chromeVisible = true
         }
-    }
-    LaunchedEffect(chromeVisible, panelOpen, autoHideChrome, snapshot.currentTrack) {
-        scratchpadHost?.handleHidden = panelOpen || (autoHideChrome && !chromeVisible) || snapshot.currentTrack == null
-    }
-    DisposableEffect(Unit) {
-        onDispose { scratchpadHost?.handleHidden = false }
     }
 
     fun assignSlot(side: PlayerControlSlotSide, action: PlayerControlSlotAction) {
@@ -293,7 +289,7 @@ fun PlayerScreen(
                 },
             )
             PlayerControlSlotAction.SLEEP_TIMER -> Triple(true, false, { openTab(PanelTab.CONTROLS) })
-            PlayerControlSlotAction.LOCATE -> Triple(true, false, { locator?.locatePlayingSong(); Unit })
+            PlayerControlSlotAction.LOCATE -> Triple(true, false, { openTab(PanelTab.QUEUE) })
             PlayerControlSlotAction.LYRICS_TIMELINE -> Triple(false, false, {})
         }
         val liked = action == PlayerControlSlotAction.LIKE &&
@@ -350,7 +346,7 @@ fun PlayerScreen(
                     PanelAction.TAB_QUEUE -> { tabName = PanelTab.QUEUE.name; panelOpen = true }
                     PanelAction.TAB_ACCOUNT -> { tabName = PanelTab.ACCOUNT.name; panelOpen = true }
                     PanelAction.OPEN_CONSOLE -> consoleOpen = true
-                    PanelAction.OPEN_SCRATCHPAD -> scratchpadHost?.open()
+                    PanelAction.OPEN_SCRATCHPAD -> scratchpadOpen = true
                 }
             },
         )
@@ -573,9 +569,8 @@ fun PlayerScreen(
                     onShowCover = { tabName = PanelTab.COVER.name },
                     onNavigateHome = onBack,
                     onLocate = {
-                        // 先收起面板再定位：对齐 major UnifiedPanel 的「关面板后 locatePlayingSong」。
-                        panelOpen = false
-                        locator?.locatePlayingSong()
+                        tabName = PanelTab.QUEUE.name
+                        panelOpen = true
                     },
                     onOpenSettings = onOpenSettings,
                 )
@@ -660,7 +655,7 @@ fun PlayerScreen(
                         onShuffle = viewModel::shuffle,
                         onClear = viewModel::clearQueue,
                         onOpenWall = onOpenWall,
-                        onOpenScratchpad = { scratchpadHost?.open() },
+                        onOpenScratchpad = { scratchpadOpen = true },
                     )
 
                     PanelTab.ACCOUNT -> PanelAccountTab(snapshot = snapshot)
@@ -812,6 +807,29 @@ fun PlayerScreen(
                 )
             }
 
+            if (scratchpadOpen) {
+                ScratchpadSheet(
+                    track = track,
+                    tracks = tracks,
+                    notes = scratchpadNotes,
+                    noteFlow = viewModel::noteFlow,
+                    onSave = viewModel::saveNote,
+                    onDismiss = { scratchpadOpen = false },
+                    tagState = scratchpadTags,
+                    onAddTag = viewModel::addTag,
+                    onRemoveTag = viewModel::removeTag,
+                )
+            }
+
+            if (showScratchpadHandle && !panelOpen && track != null) {
+                ScratchpadHandle(
+                    style = scratchpadStyle,
+                    position = scratchpadPosition,
+                    onClick = { scratchpadOpen = true },
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+            }
+
             pickerSide?.let { side ->
                 PlayerControlSlotPicker(
                     side = side,
@@ -850,6 +868,57 @@ private fun PlayerChrome(onBack: () -> Unit) {
             contentDescription = "返回",
             onClick = onBack,
         )
+    }
+}
+
+/**
+ * 便签把手：贴在播放页左缘的一小截「纸边」。
+ *
+ * 三档样式（设置 `scratchpad_handle_style`）：strip 短条 / line 竖线 / dot 圆点 / shapes 菱形。
+ * 纵向位置由 `scratchpad_handle_position`（0..1）映射到画面中部 ±120dp。
+ */
+@Composable
+private fun ScratchpadHandle(
+    style: String,
+    position: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FoliaTheme.colors
+    val offsetY = FoliaSize.scratchpadTravel * (position - 0.5f)
+    Box(
+        modifier
+            .offset(y = offsetY)
+            .size(width = FoliaSize.scratchpadWidth, height = FoliaSize.scratchpadHeight)
+            .foliaClickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (style) {
+            "line" -> Box(
+                Modifier
+                    .size(width = FoliaSize.scratchpadLine, height = FoliaSize.touchTarget - FoliaSpacing.sm)
+                    .clip(RoundedCornerShape(FoliaSize.panelLine))
+                    .background(colors.primary.copy(alpha = 0.34f)),
+            )
+            "dot" -> Box(
+                Modifier
+                    .size(FoliaSpacing.sm)
+                    .clip(CircleShape)
+                    .background(colors.accent.copy(alpha = 0.72f)),
+            )
+            "shapes" -> Box(
+                Modifier
+                    .size(FoliaSpacing.sm + FoliaSize.panelLine)
+                    .graphicsLayer { rotationZ = 45f }
+                    .background(colors.accent.copy(alpha = 0.72f), RoundedCornerShape(FoliaSize.capsuleLineRadius)),
+            )
+            else -> Box(
+                Modifier
+                    .size(width = FoliaSize.scratchpadStripWidth, height = FoliaSpacing.xs)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(colors.primary.copy(alpha = 0.34f)),
+            )
+        }
     }
 }
 

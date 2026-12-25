@@ -39,6 +39,7 @@ import dev.folia.player.ui.feature.hexgrid.geometry.HexHull
 import dev.folia.player.ui.feature.hexgrid.geometry.buildHexCoordKeyIndex
 import dev.folia.player.ui.feature.hexgrid.geometry.computeDragBounds
 import dev.folia.player.ui.feature.hexgrid.geometry.deriveHexWallLayout
+import dev.folia.player.ui.feature.hexgrid.geometry.fitGridViewCardBoxToViewport
 import dev.folia.player.ui.feature.hexgrid.geometry.resolveGridViewCardBox
 import dev.folia.player.ui.feature.hexgrid.geometry.squareGridCardBox
 import dev.folia.player.ui.feature.hexgrid.geometry.resolveHexGridCoords
@@ -111,9 +112,32 @@ fun HexGridView(
     tapSelects: Boolean = false,
     /** 已选中的条目 id：画强调描边与勾选角标。 */
     selectedIds: Set<String> = emptySet(),
-    /** 页面定位：要居中显示的下标（命中请求时由宿主递增 [revealNonce] 触发平滑居中）。 */
-    revealIndex: Int? = null,
-    revealNonce: Int = 0,
+    /**
+     * 焦点卡点击 = 选择（major `openWhenFocusedOnCardClick`）。
+     * 默认 true 保持歌手页 / 目录页既有语义；集合页按 major 传 false —— 点卡只居中，
+     * 播放走右下播放钮（播放钮只在卡心距视口中心 < 40dp 时出现/可点）。
+     */
+    openWhenFocusedOnCardClick: Boolean = true,
+    /** 当前曲的播放钮画成暂停 / 继续；需要同时给 [onTogglePlayback]。 */
+    isPlaying: Boolean = false,
+    /** 当前曲的暂停 / 继续；null = 不切换（播放钮仍是「立即播放」）。 */
+    onTogglePlayback: (() -> Unit)? = null,
+    /** 单曲加入队列（参数是条目下标）；null = 不画入队钮。 */
+    onAddQueue: ((Int) -> Unit)? = null,
+    /** 收进速记簿；null = 不画右上那颗。 */
+    onCollect: ((Int) -> Unit)? = null,
+    /** 收藏到歌单；null = 不画右上那颗。 */
+    onSaveToPlaylist: ((Int) -> Unit)? = null,
+    /** 编辑模式（major `isEditMode`）：显示移除钮、隐藏播放/入队/悬浮钮，点卡不触发选择。 */
+    isEditMode: Boolean = false,
+    /** 编辑模式的移除钮（参数是条目下标）；null = 该类卡没有移除能力，不画。 */
+    onRemoveTrack: ((Int) -> Unit)? = null,
+    /**
+     * 定位正在播放：把 [locateIndex] 这张卡居中（[locateNonce] 变化才再次执行，同一下标可重复点）。
+     * null = 没有定位目标（不执行）。
+     */
+    locateIndex: Int? = null,
+    locateNonce: Int = 0,
 ) {
     if (items.isEmpty()) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -136,8 +160,13 @@ fun HexGridView(
         val jobs = remember { HexGestureJobs() }
 
         // ---- §3.1 断点：视口宽 dp（08 号规范 1 CSS px = 1 dp），几何全部转 px ----
-        val box: GridCardBox = remember(maxWidth.value, squareCards, boxOverride) {
-            boxOverride ?: resolveGridViewCardBox(maxWidth.value).let { if (squareCards) squareGridCardBox(it) else it }
+        // 横竖屏比例适配：断点表按视口宽选档后，若焦点卡高超过视口高度的 70%（800×360 这类横屏手机），
+        // 整只卡盒等比缩小——不在这里单独改 maxDistance / 间距（那会让衰减与密度和 major 失配）。
+        // 调用方给了 boxOverride（歌手页异构卡）时不缩放：那套坐标由调用方按自己的盒算好。
+        val box: GridCardBox = remember(maxWidth.value, maxHeight.value, squareCards, boxOverride) {
+            boxOverride ?: resolveGridViewCardBox(maxWidth.value)
+                .let { if (squareCards) squareGridCardBox(it) else it }
+                .let { fitGridViewCardBoxToViewport(it, maxHeight.value, FoliaHexGrid.centerScale) }
         }
         val boxPx = remember(box, densityScale) {
             GridCardBox(
@@ -178,12 +207,10 @@ fun HexGridView(
         // ---- §4.2 帧计算入参（Token 组装；§4.1 默认值全部来自 FoliaHexGrid）----
         val frameOptions = remember(layout, containerWidthPx, containerHeightPx) {
             HexFrameOptions(
-                // 衰减距离至少覆盖"视口边缘的卡"。
-                // 断点表给的 420dp 比手机视口半径（约 487dp）还小，导致视口内
-                // 每一张卡都被压到最小缩放 0.45 / 最低透明度 0.4，在深色背景上
-                // 几乎看不见——这正是"只有中间一块、其余像背景"的观感来源。
-                // 取视口半径 + 半卡宽后，视口内的卡 progress < 1，衰减是渐进的。
-                maxDistance = maxOf(boxPx.maxDistance, layout.viewportRadius + boxPx.cardWidth / 2f),
+                // major `GridView.tsx:384`：maxDistance 就是断点表那一档的值，不在视图层二次覆盖。
+                // 衰减随距离线性走到 minScale / minOpacity；有手机适配需求时改断点表（或整体
+                // 等比缩卡盒），而不是在这里用视口半径兜底——那是把「手机好看」写进公式的补丁。
+                maxDistance = boxPx.maxDistance,
                 clipRadius = layout.clipRadius,
                 viewportHalfWidth = containerWidthPx / 2f,
                 viewportHalfHeight = containerHeightPx / 2f,
@@ -276,12 +303,15 @@ fun HexGridView(
             }
         }
 
-        // 页面定位（PR #67 B9）：每次请求命中这里的条目就平滑居中。
-        LaunchedEffect(revealNonce) {
-            if (revealNonce <= 0) return@LaunchedEffect
-            val index = revealIndex ?: return@LaunchedEffect
-            if (coords.isNotEmpty() && index in coords.indices) {
-                centerOnIndex(jobs, scope, camera, bounds, hull, coords, index, animated = true)
+        // ---- 定位正在播放（major GridLocateButton → centerOnIndex）：nonce 变化才重新居中 ----
+        // 与首次定位分开：恢复记录已经把镜头放好了，定位是用户主动再点一次「回到当前曲」。
+        val latestLocateIndex = rememberUpdatedState(locateIndex)
+        LaunchedEffect(locateNonce) {
+            if (locateNonce > 0) {
+                val target = latestLocateIndex.value
+                if (target != null && target in coords.indices) {
+                    centerOnIndex(jobs, scope, camera, bounds, hull, coords, target, animated = true)
+                }
             }
         }
 
@@ -383,6 +413,13 @@ fun HexGridView(
             visibleIndexes.forEach { index ->
                 key(items[index].id) {
                     val coord = coords[index]
+                    val isCurrentItem = items[index].id == currentId
+                    // 「留在原处」且宿主给了播放开关：当前曲的播放钮画成暂停 / 继续（major useGridStayPlayback）。
+                    val playbackMark = if (isCurrentItem && onTogglePlayback != null) {
+                        if (isPlaying) CardPlaybackMark.Playing else CardPlaybackMark.Paused
+                    } else {
+                        null
+                    }
                     HexCardFrame(
                         coord = coord,
                         item = items[index],
@@ -400,9 +437,17 @@ fun HexGridView(
                         onOpenAlbum = onOpenAlbum?.let { open -> { open(items[index].id) } },
                         cascadeTravelPx = cascadeTravelPx,
                         revealedIds = revealedIds,
-                        isCurrent = items[index].id == currentId,
+                        isCurrent = isCurrentItem,
                         isSelected = items[index].id in selectedIds,
                         tapSelects = tapSelects,
+                        playbackMark = playbackMark,
+                        onTogglePlayback = onTogglePlayback,
+                        onAddQueue = onAddQueue?.let { add -> { add(index) } },
+                        onCollect = onCollect?.let { collect -> { collect(index) } },
+                        onSaveToPlaylist = onSaveToPlaylist?.let { save -> { save(index) } },
+                        isEditMode = isEditMode,
+                        onRemoveTrack = onRemoveTrack?.let { remove -> { remove(index) } },
+                        openWhenFocusedOnCardClick = openWhenFocusedOnCardClick,
                     )
                 }
             }

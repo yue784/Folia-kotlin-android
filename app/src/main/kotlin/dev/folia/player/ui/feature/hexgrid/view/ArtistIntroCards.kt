@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,10 +34,12 @@ import dev.folia.player.ui.feature.hexgrid.state.HexCoverCache
 import dev.folia.player.ui.theme.FoliaTheme
 
 /**
- * 歌手页的两张「非相纸」卡（对应 sonnet `ArtistGridCards.tsx:121-236`）：
+ * 歌手页的两张「非相纸」卡（对应 major `ArtistGridView.tsx` 的 index 0 / index 1 与
+ * `ArtistPicture.tsx`）：
  *
  * - [ArtistAvatarCard]：圆形封面，4dp 白色 10% 描边 + 大投影，没有任何文字；
- * - [ArtistBioCard]：编辑部风格的简介卡，标题 / 副题 / 天蓝短线 / 正文 / 底部统计。
+ * - [ArtistBioCard]：编辑部风格的简介卡（`rounded-3xl p-6`，名称 30sp 特粗、别名、天蓝短线、
+ *   正文、底部统计）。
  *
  * 两张卡的点击语义与相纸卡一致：焦点卡点击 = 选择（展开全文 / 进下一层），
  * 非焦点卡点击 = 把它居中。
@@ -54,13 +55,15 @@ internal fun ArtistAvatarCard(
     onSelect: () -> Unit,
 ) {
     val colors = FoliaTheme.colors
+    // `backgroundColor: color-mix(in srgb, var(--bg-color) 20%, transparent)`：没有封面时露出的底色。
+    val placeholder = colors.background.copy(alpha = 0.20f)
     Box(
         modifier = Modifier
             .size(size)
-            .shadow(if (isFocused) 28.dp else 16.dp, CircleShape)
+            .shadow(if (isFocused) 28.dp else 22.dp, CircleShape)
             .clip(CircleShape)
             .border(4.dp, Color.White.copy(alpha = 0.10f), CircleShape)
-            .background(colors.surfaceVariant)
+            .background(placeholder)
             .combinedClickable(
                 interactionSource = MutableInteractionSource(),
                 indication = null,
@@ -71,7 +74,7 @@ internal fun ArtistAvatarCard(
             albumId = item.coverAlbumId,
             coverUrl = item.coverUrl,
             cache = cache,
-            fallbackColor = colors.surfaceVariant,
+            fallbackColor = placeholder,
             contentDescription = item.name,
             modifier = Modifier.fillMaxSize(),
         )
@@ -90,18 +93,16 @@ internal fun ArtistBioCard(
 ) {
     val colors = FoliaTheme.colors
     val shape = RoundedCornerShape(24.dp)
-    val cardBg = if (colors.isDark) {
-        colors.card.copy(alpha = 0.60f)
-    } else {
-        colors.card.copy(alpha = 0.60f)
-    }
+    // 亮：`bg-white/60 border-white/30`；暗：`bg-zinc-900/60 border-white/10`。
+    val cardBg = colors.card.copy(alpha = 0.60f)
     val hairline = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.30f)
+    val divider = colors.primary.copy(alpha = 0.08f)
 
     Column(
         modifier = Modifier
             .width(width)
             .height(height)
-            .shadow(if (isFocused) 26.dp else 18.dp, shape)
+            .shadow(if (isFocused) 28.dp else 22.dp, shape)
             .clip(shape)
             .background(cardBg)
             .border(1.dp, hairline, shape)
@@ -113,17 +114,19 @@ internal fun ArtistBioCard(
             .padding(24.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // `text-3xl font-extrabold tracking-tight truncate`
             Text(
                 text = item.name,
                 color = colors.primary,
-                fontSize = 26.sp,
+                fontSize = 30.sp,
+                lineHeight = 36.sp,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (item.subtitle.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = item.subtitle,
                     color = colors.primary.copy(alpha = 0.5f),
@@ -144,6 +147,7 @@ internal fun ArtistBioCard(
             )
         }
 
+        // `flex-1 overflow-hidden` 的正文：`text-xs opacity-65 leading-relaxed whitespace-pre-wrap`。
         Text(
             text = item.longText.ifBlank { "这位歌手还没有留下简介。" },
             color = colors.primary.copy(alpha = 0.65f),
@@ -157,20 +161,28 @@ internal fun ArtistBioCard(
                 .fillMaxWidth(),
         )
 
+        // 底部统计（`border-t border-white/5 pt-3`、`text-[10px] opacity-40 font-semibold`）。
         if (item.footnote.isNotBlank()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 22.dp)
-                    .padding(top = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = item.footnote,
-                    color = colors.primary.copy(alpha = 0.40f),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(divider),
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = item.footnote,
+                        color = colors.primary.copy(alpha = 0.40f),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
     }

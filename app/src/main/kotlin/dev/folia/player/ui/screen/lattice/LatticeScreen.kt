@@ -17,11 +17,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -72,7 +67,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,10 +76,6 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.color.HexColor
-import dev.folia.domain.locator.LocateAnswer
-import dev.folia.domain.locator.LocateRequest
-import dev.folia.domain.locator.LocateStep
-import dev.folia.domain.locator.resolveLocateStep
 import dev.folia.domain.model.BravaisLayoutStyle
 import dev.folia.domain.model.BravaisScalePolicy
 import dev.folia.domain.model.BravaisSeamLevel
@@ -99,14 +89,10 @@ import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.TimedLine
 import dev.folia.domain.model.Track
-import dev.folia.player.state.locator.LocalPlayingSongLocator
-import dev.folia.player.state.locator.LocatorPages
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
 import dev.folia.player.ui.feature.bravais.BravaisStage
 import dev.folia.player.ui.kit.FoliaCover
-import dev.folia.player.ui.kit.GridLocateButton
-import dev.folia.player.ui.kit.GridLocateUi
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.screen.home.HomePlayerBar
@@ -194,55 +180,6 @@ fun LatticeScreen(
         queue.indexOfFirst { it.id == current.id }
     } ?: -1
 
-    // 全局定位器：墙（歌词墙）由 Stage 应答并展开卡片；海报浮卡 / 电台 / 空队列在这里应答并驱动各自的回位。
-    val locator = LocalPlayingSongLocator.current
-    val locatePageKey = LocatorPages.LATTICE_QUEUE
-    val locateRequest = locator?.request
-    var posterRevealIndex by remember { mutableStateOf<Int?>(null) }
-    var posterRevealNonce by remember { mutableStateOf(0) }
-    var radioReturnNonce by remember { mutableStateOf(0) }
-    val locateUi = if (currentTrack?.id != null) {
-        GridLocateUi(
-            isHere = queue.any { it.id == currentTrack.id },
-            isSeeking = locateRequest?.collectionKey == locatePageKey,
-            title = if (form == LatticeWallForm.RADIO) "回到正在播放" else "在这一页定位正在播放的歌",
-            onClick = { locator?.locatePlayingSongOnPage(locatePageKey) },
-        )
-    } else {
-        null
-    }
-    LaunchedEffect(locateRequest, locatePageKey, form, queue, currentTrack?.id) {
-        // 歌词墙：有卡片时由 BravaisStage 统一应答（resolveLocateStep + revealCard）。
-        if (queue.isNotEmpty() && form == LatticeWallForm.WALL) return@LaunchedEffect
-        val req = locateRequest ?: return@LaunchedEffect
-        if (req.collectionKey != locatePageKey) return@LaunchedEffect
-        val here = queue.any { it.id == req.songKey }
-        when (val step = resolveLocateStep(
-            isHere = here,
-            isFiltered = false,
-            waits = req.waits,
-            cardsStillArriving = false,
-            hasReadFailed = false,
-        )) {
-            is LocateStep.Answer -> {
-                if (step.answer == LocateAnswer.HERE) {
-                    when (form) {
-                        LatticeWallForm.POSTER -> {
-                            posterRevealIndex = queue.indexOfFirst { it.id == req.songKey }
-                            posterRevealNonce += 1
-                        }
-
-                        LatticeWallForm.RADIO -> radioReturnNonce += 1
-                        LatticeWallForm.WALL -> Unit
-                    }
-                }
-                locator.answerLocateRequest(req.nonce, step.answer)
-            }
-
-            LocateStep.Unfilter, LocateStep.Wait -> Unit
-        }
-    }
-
     // 歌词只跟当前曲目走：浮卡与歌词墙都把歌词渲染在「当前那张卡」上，没有额外浮层。
     LaunchedEffect(currentTrack?.id) {
         lyricsViewModel.load(currentTrack)
@@ -273,8 +210,6 @@ fun LatticeScreen(
                         tintColor = tintColor,
                         badgeCurrentOnly = badgeCurrentOnly,
                         reducedMotion = reducedMotion,
-                        revealIndex = posterRevealIndex,
-                        revealNonce = posterRevealNonce,
                         onCardClick = { index, isCurrent ->
                             if (isCurrent) {
                                 viewModel.togglePlayback()
@@ -302,9 +237,6 @@ fun LatticeScreen(
                         wallLook = wallLook,
                         reducedMotion = reducedMotion,
                         followPlayingSong = followPlayingSong,
-                        locateRequest = locateRequest,
-                        locatePageKey = locatePageKey,
-                        onLocateAnswer = { nonce, answer -> locator?.answerLocateRequest(nonce, answer) },
                         // 点卡：别的卡切过去；**已展开的当前卡再点一次 = 暂停 / 继续**
                         // （sonnet PosterWall `onCardClick(index, isCurrent)`：isCurrent 时 togglePlayback）。
                         // 原来这里无条件 playQueue，等于把用户刚按下的暂停又重播了一遍。
@@ -344,7 +276,6 @@ fun LatticeScreen(
                         isPlaying = snapshot.status == PlaybackStatus.PLAYING,
                         lyrics = lyrics,
                         positionMs = snapshot.positionMs,
-                        returnToNowNonce = radioReturnNonce,
                         onSelect = { index -> viewModel.playQueue(queue, index) },
                         onToggle = viewModel::togglePlayback,
                     )
@@ -388,7 +319,6 @@ fun LatticeScreen(
                 Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                     .padding(top = 64.dp, start = FoliaSpacing.md, end = FoliaSpacing.md)
                     .clip(RoundedCornerShape(FoliaRadius.lg))
                     .background(FoliaTheme.colors.surfaceVariant.copy(alpha = 0.92f))
@@ -413,22 +343,6 @@ fun LatticeScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
             )
-            // major `LatticeFocusButton` 放在右下工具按钮上方（`WallToolsButton.above`）：
-            // 本屏底部胶囊内嵌 40dp 工具挂件，定位钮与它右缘对齐、抬到胶囊上方 12dp。
-            locateUi?.let { ui ->
-                val density = LocalDensity.current
-                val layoutDirection = LocalLayoutDirection.current
-                val cutoutRight = with(density) {
-                    WindowInsets.displayCutout.getRight(density, layoutDirection).toDp()
-                }
-                GridLocateButton(
-                    ui = ui,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .navigationBarsPadding()
-                        .padding(end = 20.dp + cutoutRight, bottom = 76.dp),
-                )
-            }
         }
     }
 }
@@ -451,8 +365,6 @@ private fun PosterWall(
     tintColor: Color,
     badgeCurrentOnly: Boolean,
     reducedMotion: Boolean,
-    revealIndex: Int?,
-    revealNonce: Int,
     onCardClick: (Int, Boolean) -> Unit,
     onMoveToNext: (Int) -> Unit,
     onMoveToEnd: (Int) -> Unit,
@@ -464,20 +376,11 @@ private fun PosterWall(
     LaunchedEffect(Unit) {
         if (currentIndex > 0) gridState.scrollToItem(currentIndex.coerceAtMost(queue.lastIndex))
     }
-    // 页面定位（Lattice 定位按钮 / 命令）：滚到正在播放的那张海报。
-    LaunchedEffect(revealNonce) {
-        if (revealNonce <= 0 || queue.isEmpty()) return@LaunchedEffect
-        val index = revealIndex ?: return@LaunchedEffect
-        if (index >= 0) gridState.animateScrollToItem(index.coerceIn(0, queue.lastIndex))
-    }
 
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(columns),
         state = gridState,
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
@@ -863,9 +766,6 @@ private fun LatticeBravaisWall(
     wallLook: dev.folia.domain.model.LibraryWallLookState,
     reducedMotion: Boolean,
     followPlayingSong: Boolean,
-    locateRequest: LocateRequest?,
-    locatePageKey: String?,
-    onLocateAnswer: (Int, LocateAnswer) -> Unit,
     onSelect: (BravaisCardUi) -> Unit,
     onToggle: () -> Unit,
     onPrevious: () -> Unit,
@@ -929,11 +829,6 @@ private fun LatticeBravaisWall(
         },
         autoExpandCardId = currentTrackId,
         followPlayingSong = followPlayingSong,
-        locateRequest = locateRequest,
-        locatePageKey = locatePageKey,
-        locateCardsStillArriving = false,
-        locateHasReadFailed = false,
-        onLocateAnswer = onLocateAnswer,
         seam = {},
     )
 }
@@ -1289,8 +1184,6 @@ internal fun RadioWall(
     /** 正中那张卡面上的歌词（与浮卡同一套数据；只画正在播的那张）。 */
     lyrics: LatticeLyricsState = LatticeLyricsState.Idle,
     positionMs: Long = 0L,
-    /** 定位命中时递增：回到正在播放那张（对应 major `RadioWall` 的 `backToNow`）。 */
-    returnToNowNonce: Int = 0,
     onSelect: (Int) -> Unit,
     onToggle: () -> Unit,
 ) {
@@ -1307,11 +1200,6 @@ internal fun RadioWall(
     val browse = browseAnim.value
     LaunchedEffect(queue.size, currentIndex) {
         if (!dragging) browseAnim.snapTo(0f)
-    }
-    LaunchedEffect(returnToNowNonce) {
-        if (returnToNowNonce <= 0) return@LaunchedEffect
-        dragging = false
-        if (reducedMotion) browseAnim.snapTo(0f) else browseAnim.animateTo(0f, spring(0.85f, 380f))
     }
 
     // 这次打开以来播过的歌：倒回去点一首听过的之后，它后面那些也算听过，仍然正面朝上。
@@ -1760,7 +1648,6 @@ private fun LatticeChrome(
         Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .padding(horizontal = FoliaSpacing.sm, vertical = FoliaSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1783,15 +1670,11 @@ private fun LatticeChrome(
                 color = FoliaTheme.colors.primary,
                 fontSize = FoliaType.rowEmphasis,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
                 color = FoliaTheme.colors.textTertiary,
                 fontSize = FoliaType.tag,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         if (canOperate) {
@@ -1874,8 +1757,7 @@ private fun LatticeEmpty(onBack: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+            .statusBarsPadding(),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {

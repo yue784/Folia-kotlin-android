@@ -1,7 +1,6 @@
 package dev.folia.player.ui.feature.walltools
 
 import android.os.SystemClock
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -14,10 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -56,7 +52,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -83,6 +78,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
 import com.composables.icons.lucide.GripVertical
 import com.composables.icons.lucide.ListEnd
@@ -173,8 +170,6 @@ fun WallToolsDock(
     themeBusy: Boolean = false,
     /** 有正在播放的歌曲，可生成主题。 */
     canGenerateTheme: Boolean = false,
-    /** 生成主题失败的具体原因（PR #67 B12）：非空时在快捷排下方提示。 */
-    themeError: String? = null,
     onGenerateTheme: () -> Unit = {},
     /** 当前队列能不能存成一张本地歌单（major `canSaveQueueAsPlaylist`）。 */
     canSaveQueue: Boolean = false,
@@ -196,12 +191,14 @@ fun WallToolsDock(
     val topReserve = maxOf(48f, safeTopDp.value + 12f).dp
     val rootFocus = remember { FocusRequester() }
 
-    // 同层 overlay（PR #67 B7）：不再用 focusable 的 Popup，宿主把这一层画在内容之上、
-    // 工具按钮之下（见 HomePlayerBar），点工具按钮即「开 / 收」切换；系统返回用 BackHandler。
-    BackHandler(onBack = onDismiss)
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
+    Popup(
+        alignment = Alignment.BottomEnd,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
                 .focusRequester(rootFocus)
                 .onKeyEvent { event ->
                     // 浮岛里没被用掉的 Esc 到这里：收起面板（与 major 的 document 冒泡监听一致）。
@@ -301,7 +298,6 @@ fun WallToolsDock(
                         helpRows = helpRows,
                         themeBusy = themeBusy,
                         canGenerateTheme = canGenerateTheme,
-                        themeError = themeError,
                         onGenerateTheme = onGenerateTheme,
                         onDismiss = onDismiss,
                         maxHeight = panelMaxHeight,
@@ -309,6 +305,7 @@ fun WallToolsDock(
                 }
             }
         }
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -439,10 +436,6 @@ fun WallToolsQueueIsland(
     // ---- 拖拽排序 ----
     var drag by remember { mutableStateOf<QueueDrag?>(null) }
     var dragPointerY by remember { mutableFloatStateOf(0f) }
-    var dragStartY by remember { mutableFloatStateOf(0f) }
-    var dragMoved by remember { mutableStateOf(false) }
-    // ↑↓ 在队列行之间移焦（不移动条目；Alt+↑↓ 才移动）。
-    val rowFocus = remember(queue.size) { List(queue.size) { androidx.compose.ui.focus.FocusRequester() } }
     val latestRowCount = rememberUpdatedState(rowCount)
     val latestQueue = rememberUpdatedState(queue)
 
@@ -450,10 +443,8 @@ fun WallToolsQueueIsland(
         if (drag == null) {
             val y = listViewportY(handle, local, listCoords.value)
             if (y != null) {
-                drag = QueueDrag(index, index, latestQueue.value.map { it.id })
+                drag = QueueDrag(index, index)
                 dragPointerY = y
-                dragStartY = y
-                dragMoved = false
             }
         }
     }
@@ -463,7 +454,6 @@ fun WallToolsQueueIsland(
             val y = listViewportY(handle, local, listCoords.value)
             if (y != null) {
                 dragPointerY = y
-                if (kotlin.math.abs(y - dragStartY) > with(density) { 4.dp.toPx() }) dragMoved = true
                 val target = dropIndexAt(y, listState.layoutInfo.visibleItemsInfo, latestRowCount.value)
                 if (target != current.to) drag = current.copy(to = target)
             }
@@ -473,11 +463,7 @@ fun WallToolsQueueIsland(
         val current = drag
         drag = null
         val list = latestQueue.value
-        // 按 song key 复核：拖拽期间队列若被别处换掉，这次落点作废（major 同一条）。
-        val queueChanged = current != null && current.keys.isNotEmpty() && current.keys != list.map { it.id }
-        if (queueChanged) {
-            announce("队列已变化，这次排序已取消")
-        } else if (current != null && current.from != current.to && current.from in list.indices && current.to in list.indices) {
+        if (current != null && current.from != current.to && current.from in list.indices && current.to in list.indices) {
             onMove(current.from, current.to)
             announce("已移到第 ${current.to + 1} 首")
         }
@@ -494,10 +480,6 @@ fun WallToolsQueueIsland(
         val edge = with(density) { 32.dp.toPx() }
         val maxSpeed = with(density) { 12.dp.toPx() }
         while (isActive && drag != null) {
-            if (!dragMoved) {
-                delay(16)
-                continue
-            }
             val info = listState.layoutInfo
             val top = info.viewportStartOffset.toFloat()
             val bottom = info.viewportEndOffset.toFloat()
@@ -534,14 +516,6 @@ fun WallToolsQueueIsland(
                     onRemoveAt(index)
                     announce("已从队列移除")
                 }
-                true
-            }
-            !alt && key == Key.DirectionUp -> {
-                if (index > 0) rowFocus.getOrNull(index - 1)?.requestFocus()
-                true
-            }
-            !alt && key == Key.DirectionDown -> {
-                if (index < queue.lastIndex) rowFocus.getOrNull(index + 1)?.requestFocus()
                 true
             }
             alt && key == Key.DirectionUp -> {
@@ -785,7 +759,6 @@ fun WallToolsQueueIsland(
                             onKeyDown = { key, alt -> handleRowKeyDown(row, index, key, alt) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .focusRequester(rowFocus.getOrElse(index) { FocusRequester() })
                                 .zIndex(if (isSource) 1f else 0f)
                                 .graphicsLayer { this.translationY = translationY },
                         )
@@ -873,29 +846,15 @@ private fun QueueIslandRow(
                     .height(32.dp)
                     .onGloballyPositioned { handleCoords.value = it }
                     .pointerInput(queueIndex, dragEnabled, rowCountKey) {
-                        // PR #67 B11：按下后移动 4dp 即可开始拖（不再等长按）；没移动就松手仍让给点击。
-                        val threshold = 4.dp.toPx()
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            var dragging = false
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) {
-                                    if (dragging) onDragEnd()
-                                    break
-                                }
-                                if (!dragging) {
-                                    val moved = (change.position - down.position).getDistance()
-                                    if (moved < threshold) continue
-                                    dragging = true
-                                    onBeginDrag(down.position, handleCoords.value)
-                                }
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { local -> onBeginDrag(local, handleCoords.value) },
+                            onDrag = { change, _ ->
                                 onDragMove(change.position, handleCoords.value)
                                 change.consume()
-                            }
-                            if (!dragging) onDragCancel()
-                        }
+                            },
+                            onDragEnd = { onDragEnd() },
+                            onDragCancel = { onDragCancel() },
+                        )
                     }
                     .semantics { contentDescription = "拖动排序" },
                 contentAlignment = Alignment.Center,
@@ -1134,7 +1093,7 @@ fun WallToolsStandaloneButton(
 }
 
 /** 拖拽中的落点（队列下标；搜索筛选中不拖拽，所以就是列表行号）。 */
-private data class QueueDrag(val from: Int, val to: Int, val keys: List<String> = emptyList())
+private data class QueueDrag(val from: Int, val to: Int)
 
 /** 拖拽中第 index 行该让开多少（px）：对齐 major `queueRowShift`。 */
 private fun queueRowShift(index: Int, from: Int, to: Int, rowHeightPx: Float): Float {

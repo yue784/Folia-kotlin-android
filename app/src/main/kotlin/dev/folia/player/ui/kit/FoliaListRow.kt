@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -135,6 +137,8 @@ fun FoliaCheckbox(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentDescription: String? = null,
+    /** 半选（部分条目已选，对应 major 批选全选的 `mixed`）：accent 20% 底 + accent 60% 边 + 减号。 */
+    indeterminate: Boolean = false,
 ) {
     val colors = FoliaTheme.colors
     val shape = RoundedCornerShape(5.dp)
@@ -144,8 +148,22 @@ fun FoliaCheckbox(
             .size(18.dp)
             .alpha(if (enabled) 1f else 0.5f)
             .clip(shape)
-            .background(if (checked) colors.accent else Color.Transparent)
-            .border(1.5.dp, if (checked) colors.accent else colors.line2, shape)
+            .background(
+                when {
+                    checked -> colors.accent
+                    indeterminate -> colors.accent.copy(alpha = 0.20f)
+                    else -> Color.Transparent
+                },
+            )
+            .border(
+                1.5.dp,
+                when {
+                    checked -> colors.accent
+                    indeterminate -> colors.accent.copy(alpha = 0.60f)
+                    else -> colors.line2
+                },
+                shape,
+            )
             .then(
                 if (onCheckedChange != null) {
                     Modifier.toggleable(
@@ -169,8 +187,14 @@ fun FoliaCheckbox(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (checked) {
-            Icon(
+        when {
+            indeterminate -> Icon(
+                imageVector = Icons.Default.Remove,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(12.dp),
+            )
+            checked -> Icon(
                 imageVector = FoliaIcons.Check,
                 contentDescription = null,
                 tint = colors.onAccent,

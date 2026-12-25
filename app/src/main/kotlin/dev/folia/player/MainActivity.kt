@@ -30,8 +30,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.view.WindowCompat
@@ -46,19 +44,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import dagger.hilt.android.AndroidEntryPoint
-import javax.inject.Inject
 import dev.folia.domain.device.AndroidLayout
 import dev.folia.domain.device.Orientation
 import dev.folia.domain.account.AccountStatus
 import dev.folia.domain.model.AppCommand
-import dev.folia.domain.model.LibraryCollectionDescriptor
 import dev.folia.domain.model.LibrarySuiteId
 import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.PlaybackEntryView
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.ThemeMode
 import dev.folia.domain.model.Track
-import dev.folia.domain.model.collectionKey
 import dev.folia.domain.model.isBravaisActive
 import dev.folia.domain.sorting.describeLocalSort
 import dev.folia.domain.navigation.CollectionNavigationSnapshot
@@ -70,12 +65,6 @@ import dev.folia.player.service.PlaybackService
 import dev.folia.player.state.collection.CollectionNavController
 import dev.folia.player.state.collection.CollectionNavSaver
 import dev.folia.player.state.collection.LocalCollections
-import dev.folia.player.state.locator.LocalPlayingSongLocator
-import dev.folia.player.state.locator.LocatorNavigator
-import dev.folia.player.state.locator.LocatorPages
-import dev.folia.player.state.locator.LocatorView
-import dev.folia.player.state.locator.PlayingSongLocator
-import dev.folia.player.state.locator.QueueSource
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.insets.ProvidePhoneInsets
 import dev.folia.player.ui.insets.ProvideUiScale
@@ -122,10 +111,7 @@ import dev.folia.player.ui.account.AccountViewModel
 import dev.folia.player.ui.account.LoginWindow
 import dev.folia.player.ui.screen.home.HomeScreen
 import dev.folia.player.ui.screen.lattice.LatticeScreen
-import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
-import dev.folia.player.ui.feature.scratchpad.ScratchpadHostOverlay
-import dev.folia.player.ui.feature.scratchpad.ScratchpadHostState
-import dev.folia.player.ui.feature.scratchpad.ScratchpadStrings
+import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
 import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.feature.explore.ExploreScreen
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
@@ -134,7 +120,6 @@ import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.ponder.PonderHost
 import dev.folia.player.ui.feature.ponder.PonderViewModel
 import dev.folia.player.ui.screen.ponder.PonderLibraryScreen
-import dev.folia.player.ui.status.StatusToastHost
 import dev.folia.player.ui.search.SearchScreen
 import dev.folia.player.ui.settings.SettingsScreen
 import dev.folia.player.ui.settings.SettingsViewModel
@@ -143,6 +128,7 @@ import dev.folia.player.ui.themepark.ThemeParkScreen
 import dev.folia.player.ui.state.device.DeviceProfileViewModel
 import dev.folia.player.ui.state.suite.LibrarySuiteViewModel
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
+import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.theme.FoliaThemeRoot
 import dev.folia.player.ui.theme.resolveTheme
 import dev.folia.player.ui.theme.LocalPerformanceMode
@@ -158,9 +144,6 @@ class MainActivity : ComponentActivity() {
     private val themeViewModel: ThemeViewModel by viewModels()
     private val deviceViewModel: DeviceProfileViewModel by viewModels()
     private val settingsViewModel: SettingsViewModel by viewModels()
-
-    /** 「定位正在播放」的全局服务（Application 作用域单例，与 PlayerViewModel 绑定）。 */
-    @Inject lateinit var locator: PlayingSongLocator
 
     /** 上一次 onStop 的时刻。用来算「退到后台多久就被拉回来了」。 */
     private var stoppedAt = 0L
@@ -410,7 +393,6 @@ class MainActivity : ComponentActivity() {
                         FoliaThemeRoot(mode = themeMode, dualTheme = overrideDualTheme) {
                             AppNav(
                                 viewModel = viewModel,
-                                locator = locator,
                                 themeViewModel = themeViewModel,
                                 tracks = tracks,
                                 homeReducedMotion = reducedMotion || latticeReduced,
@@ -437,7 +419,6 @@ private enum class Screen { Home, Search, Collection, Player, Tone, Settings, La
 @Composable
 private fun AppNav(
     viewModel: PlayerViewModel,
-    locator: PlayingSongLocator,
     themeViewModel: ThemeViewModel,
     tracks: List<Track>,
     homeReducedMotion: Boolean,
@@ -469,17 +450,6 @@ private fun AppNav(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     // 当前打开的歌单（Playlist 路由的参数）；null = 没有选中。
     var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
-    // 当前底下的那一屏（覆盖层 Settings / Search 除外）：导航器与活动页面 key 都读它。
-    val base = baseOfStack(backStack)
-    // 全局定位器：当前活动的页面 key（集合页 / 歌单页 / Lattice 队列墙；其他页 null）。
-    val activePageKey: String? = when (base) {
-        Screen.Collection -> collectionNav.top?.collectionKey
-        Screen.Playlist -> selectedPlaylistId?.let { LocatorPages.playlistKey(it) }
-        Screen.Lattice -> LocatorPages.LATTICE_QUEUE
-        else -> null
-    }
-    LaunchedEffect(locator, activePageKey) { locator.onActivePageChanged(activePageKey) }
-    DisposableEffect(locator) { onDispose { locator.onActivePageChanged(null) } }
     // 保存快照里的 ordinal 可能来自旧版本（删过路由项），下标越界会当场崩在启动第一帧。
     val current = Screen.entries.getOrNull(backStack.last()) ?: Screen.Home
     // 命令面板（契约 01 号 command-palette）。纯触摸端：面板始终空词打开。
@@ -581,11 +551,13 @@ private fun AppNav(
     val signedInAccount = remember(accountState.rows) {
         accountState.rows.firstOrNull { it.status == AccountStatus.AUTHENTICATED }?.user
     }
+    var searchScratchpadTrack by remember { mutableStateOf<Track?>(null) }
     // 歌单与播放器分开：歌单读写走 Room 仓储，播放器不再持有歌单。
     val playlistViewModel: PlaylistViewModel = hiltViewModel()
-    val scratchpadHost = remember { ScratchpadHostState() }
     val ponderViewModel: PonderViewModel = hiltViewModel()
     val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
+    val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
+    val scratchpadTags by viewModel.scratchpadTags.collectAsStateWithLifecycle()
     // 在线播放的准备状态：搜索页显示「正在准备…」与失败原因（契约 01 §9）。
     val preparingOnline by viewModel.onlinePreparing.collectAsStateWithLifecycle()
     val onlineError by viewModel.onlineError.collectAsStateWithLifecycle()
@@ -614,103 +586,11 @@ private fun AppNav(
         paletteOpen = true
     }
 
-    // 定位器的宿主导航（对齐 major useAppNavigation 的 navigateToHome / navigateToCollection / pushCollection）。
-    val locatorNavigator = remember {
-        object : LocatorNavigator {
-            override fun currentView(): LocatorView = when (baseOfStack(backStack)) {
-                Screen.Player -> LocatorView.PLAYER
-                Screen.Lattice -> LocatorView.LATTICE
-                else -> LocatorView.HOME
-            }
-
-            override fun activeCollection(): LibraryCollectionDescriptor? {
-                return when (baseOfStack(backStack)) {
-                    Screen.Collection -> collectionNav.top
-                    Screen.Playlist -> selectedPlaylistId?.let {
-                        LocatorPages.playlistDescriptor(it, "", emptyList())
-                    }
-
-                    Screen.Player, Screen.Lattice -> collectionNav.top
-                    else -> null
-                }
-            }
-
-            override fun navigateToHome() {
-                val stack = backStack
-                val currentBase = baseOfStack(stack)
-                if (currentBase != Screen.Player && currentBase != Screen.Lattice) return
-                val keep = stack.indexOfLast {
-                    val screen = Screen.entries[it]
-                    screen == Screen.Collection || screen == Screen.Playlist
-                }
-                val keepScreen = stack.getOrNull(keep)?.let { Screen.entries[it] }
-                val open = when (keepScreen) {
-                    Screen.Collection -> collectionNav.top != null
-                    Screen.Playlist -> selectedPlaylistId != null
-                    else -> false
-                }
-                backStack = if (keep >= 0 && open) stack.copyOf(keep + 1) else intArrayOf(Screen.Home.ordinal)
-            }
-
-            override fun navigateToCollection(collection: LibraryCollectionDescriptor, origin: CollectionOrigin) {
-                val playlistId = collection.foliaPlaylistId()
-                val inPlayer = origin == CollectionOrigin.PLAYER && baseOfStack(backStack) == Screen.Player
-                if (playlistId != null) {
-                    selectedPlaylistId = playlistId
-                    backStack = if (inPlayer) {
-                        backStack + Screen.Playlist.ordinal
-                    } else {
-                        intArrayOf(Screen.Home.ordinal, Screen.Playlist.ordinal)
-                    }
-                    return
-                }
-                collectionNav.openRoot(collection, origin)
-                backStack = if (inPlayer) {
-                    backStack + Screen.Collection.ordinal
-                } else {
-                    intArrayOf(Screen.Home.ordinal, Screen.Collection.ordinal)
-                }
-            }
-
-            override fun pushCollection(collection: LibraryCollectionDescriptor) {
-                val playlistId = collection.foliaPlaylistId()
-                if (playlistId != null) {
-                    selectedPlaylistId = playlistId
-                    if (baseOfStack(backStack) != Screen.Playlist) {
-                        backStack = backStack + Screen.Playlist.ordinal
-                    }
-                    return
-                }
-                collectionNav.push(collection)
-                if (baseOfStack(backStack) != Screen.Collection) {
-                    backStack = backStack + Screen.Collection.ordinal
-                }
-            }
-        }
-    }
-    DisposableEffect(locator, locatorNavigator) {
-        locator.setNavigator(locatorNavigator)
-        onDispose { locator.setNavigator(null) }
-    }
-
-    // 歌单页起播：来源登记为这张 Folia 歌单（descriptor key 与 LocatorPages.playlistKey 同源）。
-    fun playlistSource(playlistId: String, list: List<Track>): QueueSource =
-        QueueSource.Collection(
-            LocatorPages.playlistDescriptor(
-                playlistId = playlistId,
-                name = playlists.firstOrNull { it.id == playlistId }?.name.orEmpty(),
-                songIds = list.map { it.id },
-            ),
-        )
-
     BackHandler(enabled = backStack.size > 1) { back() }
 
     // 命令目录：只登记真的有 handler 的项（不做"敬请期待"）。
     val commands = remember(
         viewModel,
-        locator,
-        currentTrackId,
-        base,
         themeViewModel,
         suiteViewModel,
         settingsViewModel,
@@ -818,26 +698,6 @@ private fun AppNav(
                 },
             ),
             CommandEntry(AppCommand("open-player", "打开播放页", "导航", "全屏播放页与右侧面板", listOf("player", "now playing")), { navigate(Screen.Player) }),
-            if (currentTrackId != null) CommandEntry(
-                AppCommand(
-                    "locate-playing-song",
-                    "定位正在播放的歌",
-                    "导航",
-                    "打开它所在的歌单或专辑，并把它的卡片移到中央",
-                    listOf("locate", "find playing song", "now playing", "where is this song", "定位", "定位当前歌曲", "正在播放的歌", "所在歌单"),
-                ),
-                { locator.locatePlayingSong() },
-            ) else null,
-            if (base == Screen.Lattice && currentTrackId != null) CommandEntry(
-                AppCommand(
-                    "lattice-focus-current",
-                    "Lattice 定位正在播放的歌",
-                    "导航",
-                    "在拼贴里把正在播放的歌的海报移到中央",
-                    listOf("lattice", "lattice focus", "lattice locate", "queue collage", "recenter", "now playing", "队列拼贴", "定位", "聚焦当前歌曲", "回到当前歌曲"),
-                ),
-                { locator.locatePlayingSongOnPage(LocatorPages.LATTICE_QUEUE) },
-            ) else null,
             CommandEntry(AppCommand("open-lattice", "打开队列拼贴", "导航", "把当前队列铺成一面海报墙", listOf("lattice", "wall", "拼贴")), { navigate(Screen.Lattice) }),
             CommandEntry(
                 AppCommand("open-search", "搜索曲库", "导航", "按歌名 / 歌手 / 专辑搜索", listOf("search", "find")),
@@ -981,8 +841,8 @@ private fun AppNav(
                 surface = {
                     val values by settingsViewModel.values.collectAsStateWithLifecycle()
                     GridLookSurface(
-                        minScale = values["grid_view_min_card_scale"]?.toFloatOrNull() ?: 0.45f,
-                        minOpacity = values["grid_view_min_card_opacity"]?.toFloatOrNull() ?: 0.4f,
+                        minScale = values["grid_view_min_card_scale"]?.toFloatOrNull() ?: FoliaHexGrid.minScaleDefault,
+                        minOpacity = values["grid_view_min_card_opacity"]?.toFloatOrNull() ?: FoliaHexGrid.minOpacityDefault,
                         fullBleed = values["grid_view_full_bleed_cover"] == "true",
                         squareCards = values["grid_view_square_card"] == "true",
                         onMinScale = { settingsViewModel.set("grid_view_min_card_scale", it.toString()) },
@@ -1303,6 +1163,9 @@ private fun AppNav(
         val above = Screen.entries[it]
         above == Screen.Settings || above == Screen.Search
     }
+    val base = backStack.reversed()
+        .firstOrNull { Screen.entries[it] != Screen.Settings && Screen.entries[it] != Screen.Search }
+        ?.let { Screen.entries[it] } ?: Screen.Home
 
     // 移形换影（D9）：覆盖层挂在导航根上，跨页面存活。
     val morph = remember { MorphFlightController() }
@@ -1322,18 +1185,12 @@ private fun AppNav(
         )
     }
 
-    val scratchpadCovered = searchMounted || settingsOpen || themeParkOpen || paletteOpen ||
-        playlistAddTarget != null || accountState.login.providerId != null
-
     CompositionLocalProvider(
-        LocalPlayingSongLocator provides locator,
         LocalMorphFlight provides morph,
         LocalGridSurface provides gridSurface,
         LocalArtistSurface provides artistSurface,
         LocalPanelSurface provides panelSurface,
         LocalScratchpadSurface provides scratchpadSurface,
-        LocalScratchpadHost provides scratchpadHost,
-        dev.folia.player.ui.LocalQueueReadOnly provides (viewModel.fm.collectAsStateWithLifecycle().value != null),
         LocalDirectorySurface provides directorySurface,
         LocalAppChrome provides appChrome,
         // 墙面灯光（`lattice_lights_on`，默认开）：墙面的熄灯层与右下面板里的「开灯 / 关灯」共用这一份。
@@ -1355,12 +1212,7 @@ private fun AppNav(
             pageId = ponderPageId,
             onOpenLibrary = { navigate(Screen.Ponder) },
         ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .onPreviewKeyEvent { scratchpadHost.handlePreviewKey(it, scratchpadCovered) }
-                .onKeyEvent { scratchpadHost.handleKey(it, scratchpadCovered) },
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
             when (base) {
                 Screen.Home -> HomeScreen(
                     onOpenSettings = { navigate(Screen.Settings) },
@@ -1411,7 +1263,7 @@ private fun AppNav(
                     },
                     tracks = tracks,
                     onPlaySelection = { list ->
-                        viewModel.playQueue(list, 0, QueueSource.None)
+                        viewModel.playQueue(list, 0)
                         navigateAfterPlay()
                     },
                     onEnqueueSelection = viewModel::enqueue,
@@ -1420,6 +1272,13 @@ private fun AppNav(
                             playlistViewModel.addLocalTracks(id, list.map { it.id })
                         }
                     },
+                    // 标题长按 = 命令面板（触摸端没有 Ctrl+K，与首页 / 集合页同一入口）。
+                    onOpenCommands = { openPalette() },
+                    // 底部共享播放条（与首页/集合同一个 HomePlayerBar）。
+                    onOpenPlayer = { navigate(Screen.Player) },
+                    onOpenAccount = { accountViewModel.openLogin(null) },
+                    accountAvatarUrl = signedInAccount?.avatarUrl,
+                    accountSignedIn = signedInAccount != null,
                 )
 
                 Screen.Collection -> CollectionSurfaceHost(
@@ -1427,36 +1286,20 @@ private fun AppNav(
                     tracks = tracks,
                     loadCover = viewModel::loadCover,
                     onPlay = { list, startIndex ->
-                        val top = collectionNav.top
-                        viewModel.playQueue(
-                            list,
-                            startIndex,
-                            if (top != null) QueueSource.Collection(top) else QueueSource.None,
-                        )
+                        viewModel.playQueue(list, startIndex)
                         navigateAfterPlay()
                     },
                     onPlayShuffled = { list ->
-                        val shuffled = list.shuffled()
-                        val top = collectionNav.top
-                        viewModel.playQueue(
-                            shuffled,
-                            0,
-                            if (top != null) QueueSource.Collection(top) else QueueSource.None,
-                        )
+                        viewModel.playQueue(list.shuffled(), 0)
                         navigateAfterPlay()
                     },
                     // 在线集合点一首：曲目不在本地曲库，换回平台歌走取流 → 落盘 → 播。
                     onPlayOnline = { song ->
-                        viewModel.playOnline(song, onStarted = { navigateAfterPlay() })
+                        viewModel.playOnline(song) { navigateAfterPlay() }
                     },
                     // 在线集合整单起播：把整张歌单交给播放器，切歌时引擎逐首懒解析。
                     onPlayOnlineQueue = { songs, index ->
-                        val top = collectionNav.top
-                        viewModel.playOnlineQueue(
-                            songs,
-                            index,
-                            if (top != null) QueueSource.Collection(top) else QueueSource.None,
-                        )
+                        viewModel.playOnlineQueue(songs, index)
                         navigateAfterPlay()
                     },
                     onEnqueueOnline = { songs -> viewModel.enqueueOnline(songs) },
@@ -1538,7 +1381,7 @@ private fun AppNav(
                         BravaisExploreScreen(
                             onBack = ::back,
                             onOpenCollection = openCollection,
-                            onPlaySongs = { songs, index -> viewModel.playOnlineQueue(songs, index, QueueSource.None) },
+                            onPlaySongs = { songs, index -> viewModel.playOnlineQueue(songs, index) },
                             onOpenPlayer = { navigate(Screen.Player) },
                             onEnqueueSongs = { songs -> viewModel.enqueueOnline(songs) },
                             currentTrackId = currentTrackId,
@@ -1554,7 +1397,7 @@ private fun AppNav(
                         ExploreScreen(
                             onBack = ::back,
                             onOpenCollection = openCollection,
-                            onPlaySongs = { songs, index -> viewModel.playOnlineQueue(songs, index, QueueSource.None) },
+                            onPlaySongs = { songs, index -> viewModel.playOnlineQueue(songs, index) },
                             onOpenPlayer = { navigate(Screen.Player) },
                             onOpenLogin = { accountViewModel.openLogin(null) },
                         )
@@ -1572,7 +1415,7 @@ private fun AppNav(
                                 loadCover = viewModel::loadCover,
                                 onBack = ::back,
                                 onPlay = { list, index ->
-                                    viewModel.playQueue(list, index, playlistSource(id, list))
+                                    viewModel.playQueue(list, index)
                                     navigateAfterPlay()
                                 },
                                 onOpenPlayer = { navigate(Screen.Player) },
@@ -1592,7 +1435,7 @@ private fun AppNav(
                                 loadCover = viewModel::loadCover,
                                 onBack = ::back,
                                 onPlay = { list, index ->
-                                    viewModel.playQueue(list, index, playlistSource(id, list))
+                                    viewModel.playQueue(list, index)
                                     navigateAfterPlay()
                                 },
                             )
@@ -1618,7 +1461,7 @@ private fun AppNav(
                             navigateAfterPlay()
                         },
                         onPlayOnline = { song ->
-                            viewModel.playOnline(song, onStarted = { navigateAfterPlay() })
+                            viewModel.playOnline(song) { navigateAfterPlay() }
                         },
                         // 搜索结果点歌手名 → 打开歌手页（origin=SEARCH：返回时回到搜索，不丢关键词）。
                         onOpenArtist = { track ->
@@ -1632,7 +1475,7 @@ private fun AppNav(
                         onEnqueue = { viewModel.enqueue(listOf(it)) },
                         onSaveToPlaylist = { playlistAddTarget = PlaylistAddTarget.Local(it) },
                         onSaveOnlineToPlaylist = { playlistAddTarget = PlaylistAddTarget.Online(it) },
-                        onCollect = { scratchpadHost.collect(listOf(it), ScratchpadStrings.originSearch) },
+                        onCollect = { searchScratchpadTrack = it },
                     )
                 }
             }
@@ -1651,6 +1494,21 @@ private fun AppNav(
                         playlistAddTarget = null
                     },
                     onDismiss = { playlistAddTarget = null },
+                )
+            }
+
+            // 搜索结果的「存进速记簿」：复用播放页同一个 Sheet 与存储，不另做一套输入框。
+            searchScratchpadTrack?.let { track ->
+                ScratchpadSheet(
+                    track = track,
+                    tracks = tracks,
+                    notes = scratchpadNotes,
+                    noteFlow = viewModel::noteFlow,
+                    onSave = viewModel::saveNote,
+                    onDismiss = { searchScratchpadTrack = null },
+                    tagState = scratchpadTags,
+                    onAddTag = viewModel::addTag,
+                    onRemoveTag = viewModel::removeTag,
                 )
             }
 
@@ -1681,36 +1539,10 @@ private fun AppNav(
             if (accountState.login.providerId != null) {
                 LoginWindow(accountViewModel = accountViewModel)
             }
-
-            // 速记簿：全局非模态面板 / 展开整页 / 左缘热区 / 标签浮层（盖在页面之上，模态窗口之下）。
-            ScratchpadHostOverlay(
-                host = scratchpadHost,
-                player = viewModel,
-                playlistViewModel = playlistViewModel,
-                playlists = playlists,
-                covered = scratchpadCovered,
-                showHandle = settingsValues["scratchpad_show_handle"] != "false",
-                handleStyle = settingsValues["scratchpad_handle_style"] ?: "strip",
-                handlePosition = (settingsValues["scratchpad_handle_position"]?.toFloatOrNull() ?: 0.5f).coerceIn(0f, 1f),
-                onSetting = { key, value -> settingsViewModel.set(key, value) },
-            )
-            // 全局状态提示（定位失败 / 歌单未读完等）：挂在最上层，右上角避开状态栏 / 挖孔。
-            StatusToastHost(modifier = Modifier.fillMaxSize())
         }
         }
     }
 }
-
-/** 当前底下的那一屏（跳过 Settings / Search 两个覆盖层路由）。 */
-private fun baseOfStack(stack: IntArray): Screen = stack.reversed()
-    .firstOrNull { Screen.entries[it] != Screen.Settings && Screen.entries[it] != Screen.Search }
-    ?.let { Screen.entries[it] } ?: Screen.Home
-
-/** 本端 Folia 歌单描述符 → 歌单 id（只在 id 带 `playlist:` 前缀时认）。 */
-private fun LibraryCollectionDescriptor.foliaPlaylistId(): String? =
-    (this as? LibraryCollectionDescriptor.Local)
-        ?.takeIf { it.id.startsWith("playlist:") }
-        ?.playlistId
 
 /**
  * 面板页签命令（六个页签各一条）。

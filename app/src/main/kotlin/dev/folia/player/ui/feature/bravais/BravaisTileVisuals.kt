@@ -124,48 +124,6 @@ fun Modifier.bravaisCurrentStroke(enabled: Boolean, accent: Color): Modifier {
     }
 }
 
-/**
- * 列表悬停联动环（major `bravaisCollection.css` `.is-linked:not(.is-focused)` 的 box-shadow 三层）：
- * 内 1px 深、4px 主色、外 1px 深，向外扩出磁贴边界。
- * 夜间深 = 黑 62% / 38%；日光深 = 白 78% / 45%；中间 4px 用当前主题 primary。
- */
-fun Modifier.bravaisLinkedRing(
-    enabled: Boolean,
-    isDaylight: Boolean,
-    primary: Color,
-): Modifier {
-    if (!enabled) return this
-    val innerDark = if (isDaylight) Color.White.copy(alpha = 0.78f) else Color.Black.copy(alpha = 0.62f)
-    val outerDark = if (isDaylight) Color.White.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.38f)
-    return drawWithContent {
-        drawContent()
-        val px = 1.dp.toPx()
-        val w = size.width
-        val h = size.height
-        // 1px..4px 主色（3px 宽，中心线在 2.5px）
-        drawRect(
-            color = primary,
-            topLeft = Offset(2.5f * px, 2.5f * px),
-            size = Size(w - 5f * px, h - 5f * px),
-            style = Stroke(width = 3f * px),
-        )
-        // 0..1px 内深描边
-        drawRect(
-            color = innerDark,
-            topLeft = Offset(0.5f * px, 0.5f * px),
-            size = Size(w - px, h - px),
-            style = Stroke(width = px),
-        )
-        // 4..5px 外深描边
-        drawRect(
-            color = outerDark,
-            topLeft = Offset(4.5f * px, 4.5f * px),
-            size = Size(w - 9f * px, h - 9f * px),
-            style = Stroke(width = px),
-        )
-    }
-}
-
 /** 左上角的类型 / 序号徽标（`wall.css .lattice-poster-badge`；`special` 换成强调色底）。 */
 @Composable
 fun BravaisTileBadge(

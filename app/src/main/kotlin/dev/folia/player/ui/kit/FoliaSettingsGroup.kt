@@ -3,6 +3,7 @@ package dev.folia.player.ui.kit
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -36,6 +37,11 @@ import dev.folia.player.ui.theme.FoliaType
  * - 分组标题 `text-[13px] font-semibold leading-5 text-[--st-t2]`，`mb-2 min-h-6 px-1`。
  *
  * [bare] = true 时不画标题（页面只有一个纯卡片组时用）。
+ *
+ * 对应 major `Group.tsx` 的三个可选槽位（本轮补）：
+ * - [action]：标题行右端的轻动作（如「恢复默认衰减」）；
+ * - [preview]：卡片顶部的一块实时预览（高 136、圆角 8、`--st-pv` 底，四边留 12）；
+ * - [foot]：卡片下面的一行说明。
  */
 @Composable
 fun FoliaSettingsGroup(
@@ -43,6 +49,9 @@ fun FoliaSettingsGroup(
     title: String? = null,
     bare: Boolean = false,
     first: Boolean = false,
+    action: (@Composable () -> Unit)? = null,
+    preview: (@Composable () -> Unit)? = null,
+    foot: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = FoliaTheme.colors
@@ -54,7 +63,7 @@ fun FoliaSettingsGroup(
                 top = if (first) FoliaControl.groupFirstTopGap else FoliaControl.groupTopGap,
             ),
     ) {
-        if (!bare && title != null) {
+        if (!bare && (title != null || action != null)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -63,13 +72,19 @@ fun FoliaSettingsGroup(
                     .padding(bottom = FoliaControl.groupTitleGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = title,
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.groupTitle,
-                    lineHeight = FoliaType.groupTitleLineHeight,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                if (title != null) {
+                    Text(
+                        text = title,
+                        color = colors.textSecondary,
+                        fontSize = FoliaType.groupTitle,
+                        lineHeight = FoliaType.groupTitleLineHeight,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (action != null) {
+                    Spacer(Modifier.weight(1f))
+                    action()
+                }
             }
         }
         Column(
@@ -78,9 +93,34 @@ fun FoliaSettingsGroup(
                 .clip(cardShape)
                 .background(colors.card)
                 .border(FoliaControl.hairline, colors.line, cardShape),
-            verticalArrangement = Arrangement.spacedBy(FoliaControl.groupGap),
-            content = content,
-        )
+        ) {
+            if (preview != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                        .height(136.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.preview),
+                ) {
+                    preview()
+                }
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(FoliaControl.groupGap),
+                content = content,
+            )
+        }
+        if (foot != null) {
+            Text(
+                text = foot,
+                color = colors.textTertiary,
+                fontSize = FoliaType.hint,
+                lineHeight = FoliaType.hintLineHeight,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp),
+            )
+        }
     }
 }
 

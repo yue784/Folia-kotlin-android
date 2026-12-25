@@ -53,6 +53,21 @@ data class SettingsPage(
 
 object SettingsSchema {
 
+    /**
+     * 由专门组件渲染、不在 [SettingsScreen] 的通用 SpecList 里重复铺的项。
+     *
+     * 网格卡片组（预览 + 全出血/方形/两条衰减滑杆 + 恢复默认）在「主页与歌单」页由
+     * `GridCardsGroup` 按 major `Group(preview=GridCardsPreview)` 的形态画；schema 仍保留这些项，
+     * 只是为了避免同一开关出现两次。设置搜索仍按 schema 命中。
+     */
+    val customRenderedSpecIds: Set<String> = setOf(
+        "grid3d_card_style",
+        "grid_view_full_bleed_cover",
+        "grid_view_square_card",
+        "grid_view_min_card_scale",
+        "grid_view_min_card_opacity",
+    )
+
     private fun opts(vararg pairs: Pair<String, String>): List<SettingOption> =
         pairs.map { SettingOption(it.first, it.second) }
 
@@ -200,8 +215,8 @@ object SettingsSchema {
     private val home = SettingsPage(
         id = "home", group = "界面", title = "主页与歌单",
         specs = listOf(
-            picture("grid3d_card_style", "网格卡片样式", "image", opts("image" to "图片", "card" to "卡片"),
-            unavailable = "卡片样式由「网格全出血封面」与相纸卡两档承担，本端不另设一套"),
+            picture("grid3d_card_style", "首页卡片样式", "card", opts("image" to "图片", "card" to "卡片"),
+                subtitle = "图片：整面封面；卡片：相纸卡（封面 + 文字区）。默认卡片"),
             toggle("remember_home_card_position", "记住首页卡片位置", true),
             toggle("grid_view_full_bleed_cover", "网格全出血封面", false),
             toggle(

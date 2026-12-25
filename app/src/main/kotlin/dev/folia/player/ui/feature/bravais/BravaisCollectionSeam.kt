@@ -2,9 +2,6 @@ package dev.folia.player.ui.feature.bravais
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,24 +21,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
@@ -229,6 +221,7 @@ fun BravaisCollectionSeam(
     /** 专辑 / 歌手海报（target.variant == POSTER 时渲染）；null = 不画海报，按普通缝兜底。 */
     poster: BravaisPosterUi? = null,
     /** 面板行单击定位（major：单击行把墙上对应卡展开并居中；双击才播放）。null = 单击仍播放。 */
+    onLocateItem: ((String) -> Unit)? = null,
 ) {
     // 海报：整条缝换成凝彩海报，自己画纸 / 色块与安全区，不走 BravaisSeamShell。
     if (target.variant == BravaisSeamVariant.POSTER && form == null && poster != null) {
@@ -976,18 +969,6 @@ private fun PanelSeam(
     val soft = primary.copy(alpha = 0.55f)
     val title = panel.title.ifBlank { model.title }
     val metaText = panel.meta.ifBlank { model.meta }
-    val listState = rememberLazyListState()
-    // 墙悬停联动（major BravaisListPanel）：高亮行不在可见区时平滑滚过去。
-    LaunchedEffect(panel.highlightKey, panel.items) {
-        val key = panel.highlightKey ?: return@LaunchedEffect
-        val index = panel.items.indexOfFirst { it.key == key }
-        if (index < 0) return@LaunchedEffect
-        val info = listState.layoutInfo
-        val visible = info.visibleItemsInfo.firstOrNull { it.index == index }
-        val fullyVisible = visible != null && visible.offset >= info.viewportStartOffset &&
-            visible.offset + visible.size <= info.viewportEndOffset
-        if (!fullyVisible) listState.animateScrollToItem(index)
-    }
     // 面板开着时面包屑多一级「列表」；调用方已经带 Panel 就不重复加。
     val panelCrumbs = remember(model.crumbs, model.listLabel) {
         if (model.crumbs.any { it is BravaisCrumb.Panel }) {
@@ -1122,7 +1103,6 @@ private fun PanelSeam(
             Spacer(Modifier.weight(1f))
         } else {
             LazyColumn(
-                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -1181,45 +1161,12 @@ private fun PanelRow(
     accent: Color,
     deleteMode: BravaisDeleteModeUi? = null,
 ) {
-    // 墙 → 列表的鼠标悬停联动：只认指针悬停（触屏无 hover），离开行 / 卸载时清掉。
-    val hoverInteraction = remember { MutableInteractionSource() }
-    val hovered by hoverInteraction.collectIsHoveredAsState()
-    val currentOnHover by rememberUpdatedState(panel.onHover)
-    var reportedHovered by remember { mutableStateOf(false) }
-    LaunchedEffect(hovered) {
-        // 初次组合（未悬停）不上报，避免把墙上刚点亮的联动清掉。
-        if (hovered == reportedHovered) return@LaunchedEffect
-        reportedHovered = hovered
-        currentOnHover?.invoke(if (hovered) item.key else null)
-    }
-    DisposableEffect(item.key) {
-        onDispose {
-            // 只有正被悬停的那一行卸载时才清；列表整块换掉时避免把别的行的悬停状态抹掉。
-            if (reportedHovered) currentOnHover?.invoke(null)
-        }
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(
-                if (panel.highlightKey != null && panel.highlightKey == item.key) {
-                    primary.copy(alpha = 0.12f)
-                } else {
-                    Color.Transparent
-                },
-            )
-            .hoverable(hoverInteraction)
-            .pointerInput(panel.onLocate, panel.onPlay, item.key) {
-                detectTapGestures(
-                    onTap = {
-                        val locate = panel.onLocate
-                        if (locate != null) locate(item.key) else panel.onPlay(item.key)
-                    },
-                    onDoubleTap = { panel.onPlay(item.key) },
-                )
-            }
+            .foliaTap { panel.onPlay(item.key) }
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
