@@ -1,12 +1,7 @@
 package dev.folia.player.ui.feature.hexgrid.view
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -17,35 +12,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaCircleIconButton
 import dev.folia.player.ui.kit.FoliaPillButton
 import dev.folia.player.ui.kit.FoliaPillKind
-import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 
 /**
- * 网格墙顶部 Chrome（major `GridView.tsx:1665-1720`）：
+ * 网格墙顶部 Chrome（major `GridView.tsx:1665-1720`）。
  *
  * - 左：40dp 返回圆钮（`left-6 top-5 w-10 h-10 rounded-full shadow-lg`）；
  * - 中：**一个** `rounded-2xl` 胶囊包住标题 + 副标题（`px-5 py-2 backdrop-blur-md`，底 bg 20%），
@@ -62,6 +47,9 @@ import dev.folia.player.ui.theme.FoliaTheme
  *   标题左右各留视口 20%（至少 132dp）的避让带，长标题在避让带内省略；
  * - 无 backdrop-filter 的等价处理：标题胶囊用 65% 底色（`chromeSurfaceAlpha`）而不是 20%，
  *   否则没有模糊的 20% 底在亮封面上读不清。
+ *
+ * 标题胶囊（标题 + 副标题 + 开合指示 + 点击/长按手势）走共享 [GridTitleCapsule]（D15 去重），
+ * 与歌手页头同一份实现；本文件只管左右控件、宽度让位与底色策略。
  */
 @Composable
 fun HexGridChrome(
@@ -92,9 +80,6 @@ fun HexGridChrome(
     }
     // 标题胶囊底：major color-mix(bg 20%) + backdrop-blur-md；无模糊等价用 65% 保证可读。
     val pillBackground = colors.background.copy(alpha = FoliaHexGrid.chromeSurfaceAlpha)
-    val pillShape = RoundedCornerShape(16.dp)
-    // 长按入口不要点击涟漪（会闪一圈水波）。
-    val titleInteraction = remember { MutableInteractionSource() }
 
     Box(
         modifier = modifier
@@ -115,15 +100,13 @@ fun HexGridChrome(
                     verticalAlignment = Alignment.Top,
                 ) {
                     ChromeBackButton(background = backBackground, onBack = onBack)
-                    ChromeTitle(
+                    GridTitleCapsule(
                         title = title,
                         subtitle = subtitle,
-                        onTitleClick = onTitleClick,
-                        onTitleLongClick = onTitleLongClick,
-                        titlePanelOpen = titlePanelOpen,
-                        pillBackground = pillBackground,
-                        pillShape = pillShape,
-                        interaction = titleInteraction,
+                        panelOpen = titlePanelOpen,
+                        onClick = onTitleClick,
+                        onLongClick = onTitleLongClick,
+                        background = pillBackground,
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = FoliaSpacing.xs),
@@ -155,15 +138,13 @@ fun HexGridChrome(
                             .padding(horizontal = sideReserve),
                         contentAlignment = Alignment.TopCenter,
                     ) {
-                        ChromeTitle(
+                        GridTitleCapsule(
                             title = title,
                             subtitle = subtitle,
-                            onTitleClick = onTitleClick,
-                            onTitleLongClick = onTitleLongClick,
-                            titlePanelOpen = titlePanelOpen,
-                            pillBackground = pillBackground,
-                            pillShape = pillShape,
-                            interaction = titleInteraction,
+                            panelOpen = titlePanelOpen,
+                            onClick = onTitleClick,
+                            onLongClick = onTitleLongClick,
+                            background = pillBackground,
                         )
                     }
                     if (trailing != null) {
@@ -193,86 +174,6 @@ private fun ChromeBackButton(background: Color, onBack: () -> Unit) {
         tint = FoliaTheme.colors.primary,
         container = background,
     )
-}
-
-/**
- * 中央标题胶囊：`rounded-2xl px-5 py-2`，标题（18sp bold tracking-tight）+ 面板开合指示，
- * 副标题（12sp opacity-50 line-clamp-2）与标题在**同一个**胶囊里（major `GridView.tsx:1700-1720`）。
- */
-@Composable
-private fun ChromeTitle(
-    title: String,
-    subtitle: String,
-    onTitleClick: (() -> Unit)?,
-    onTitleLongClick: (() -> Unit)?,
-    titlePanelOpen: Boolean,
-    pillBackground: Color,
-    pillShape: Shape,
-    interaction: MutableInteractionSource,
-    modifier: Modifier = Modifier,
-) {
-    val colors = FoliaTheme.colors
-    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.TopCenter) {
-        // 胶囊内左右各 20dp（px-5）；标题文字再让出开合指示（14dp + 6dp 间距）。
-        val innerMax = (maxWidth - 40.dp).coerceAtLeast(0.dp)
-        val titleTextMax = (innerMax - 20.dp).coerceAtLeast(0.dp)
-        Column(
-            modifier = Modifier
-                .clip(pillShape)
-                .background(pillBackground)
-                .then(
-                    when {
-                        onTitleLongClick != null -> Modifier
-                            .clip(pillShape)
-                            .titleCombinedClick(interaction, onTitleClick, onTitleLongClick)
-                        onTitleClick != null -> Modifier.foliaTap(onClick = onTitleClick)
-                        else -> Modifier
-                    },
-                )
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = title,
-                    color = colors.primary,
-                    fontSize = FoliaHexGrid.chromeTitleSize,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.45).sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = titleTextMax),
-                )
-                if (onTitleClick != null) {
-                    Icon(
-                        imageVector = if (titlePanelOpen) {
-                            FoliaIcons.KeyboardArrowUp
-                        } else {
-                            FoliaIcons.KeyboardArrowDown
-                        },
-                        contentDescription = if (titlePanelOpen) "收起信息面板" else "展开信息面板",
-                        tint = colors.primary.copy(alpha = 0.6f),
-                        modifier = Modifier
-                            .padding(start = 6.dp)
-                            .size(14.dp),
-                    )
-                }
-            }
-            if (subtitle.isNotEmpty()) {
-                Text(
-                    text = subtitle,
-                    color = colors.primary.copy(alpha = FoliaHexGrid.chromeSubtitleAlpha),
-                    fontSize = FoliaHexGrid.chromeSubtitleSize,
-                    lineHeight = 19.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(top = 2.dp)
-                        .widthIn(max = innerMax),
-                )
-            }
-        }
-    }
 }
 
 /**
@@ -307,16 +208,3 @@ fun GridSyncPill(
         contentDescription = if (showRetry && !retrying) "$label，点按重试" else label,
     )
 }
-
-/** 标题手势：单击开合信息面板，长按开命令面板；不带涟漪。 */
-@OptIn(ExperimentalFoundationApi::class)
-private fun Modifier.titleCombinedClick(
-    interactionSource: MutableInteractionSource,
-    onClick: (() -> Unit)?,
-    onLongClick: () -> Unit,
-): Modifier = combinedClickable(
-    interactionSource = interactionSource,
-    indication = null,
-    onClick = { onClick?.invoke() },
-    onLongClick = onLongClick,
-)

@@ -13,7 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.model.OnlinePlaylist
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaButton
 import dev.folia.player.ui.kit.FoliaButtonVariant
@@ -175,7 +175,8 @@ private fun OnlinePlaylistRow(
         leading = {
             FoliaCover(
                 key = coverUrl ?: playlist.id,
-                load = { coverUrl?.let { RemoteCoverLoader.load(it, 160) } },
+                // 只有远端 URL（无本地专辑 id）：直接走共享 CoverRepository（D4 同一份缓存）。
+                load = { coverUrl?.let { CoverRepository.loadUrl(it, 160) } },
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(FoliaRadius.md)),

@@ -12,19 +12,26 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -33,21 +40,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.model.LibraryCollectionDescriptor
 import dev.folia.domain.model.PlaybackStatus
+import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
 import dev.folia.domain.model.onlineEntryOf
 import dev.folia.domain.sorting.LocalSortField
@@ -71,6 +85,7 @@ import dev.folia.player.ui.kit.FoliaCircleIconButton
 import dev.folia.player.ui.kit.FoliaConfirmDialog
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.FoliaEmptyState
+import dev.folia.player.ui.kit.FoliaSearchField
 import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.screen.command.GridAction
 import dev.folia.player.ui.screen.command.LocalGridSurface
@@ -78,6 +93,7 @@ import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.util.formatTime
+import kotlin.math.abs
 
 /**
  * 集合页（hex 六边形网格墙，major `grid/collection/GridView.tsx` 的 tracks 模式）：
@@ -87,19 +103,27 @@ import dev.folia.player.ui.util.formatTime
  * - **Chrome**：返回 / 单胶囊标题（点开合 Cut-in、长按开命令面板）/ 右上只在后台刷新时出同步胶囊；
  * - **信息面板**：左 `top-24 w-80`，底部按播放条收底（[CollectionInfoPanel]）；
  * - **曲目侧栏**：右下 48dp 列表圆钮开合（上方 40dp 定位正在播放），行播放/入队/收藏/编辑移除；
- * - **返回阶梯**：侧栏 → 信息面板 → 编辑模式 → 退出（major 的 Escape 阶梯 + 编辑模式）；
+ * - **集合内过滤**：顶部居中 `FoliaSearchField` 浮层（右下搜索圆钮 / 列表圆钮左滑打开），
+ *   过滤词按集合 `rememberSaveable`、默认空；过滤后的列表就是墙、信息面板计数、侧栏与
+ *   「播放全部/随机/入队/收藏」的作用范围（major `useCollectionView` 的 `contextActionTracks`）；
+ *   显示匹配数 / 清除（先清空再关闭）、过滤后无命中出空态；返回键先收过滤再退。
+ *   不做 major 命令面板的 `--play` / `--add` 语法，也不改 CommandPalette（差异登记）。
+ * - **返回阶梯**：过滤 → 侧栏 → 信息面板 → 编辑模式 → 退出（major 的 Escape 阶梯 + 过滤 + 编辑模式）；
  * - 窄视口（< 640dp）信息面板与侧栏互斥且收窄（不挡完墙），宽视口两者可同时开（major 左右各一）。
  *
  * 数据只走既有接口：`tracks` 与 `card.trackIds` 由宿主给（[CollectionSurfaceHost] 已按设置排好），
  * 在线集合的重新拉取走 [OnlineCollectionViewModel]（与宿主同一份）、播放/暂停走 [PlayerViewModel]、
  * 收藏到歌单走 [PlaylistViewModel]、封面走宿主传入的统一 `loadCover`；不另建读取或缓存。
+ * Folia 歌单详情墙（[GridPlaylistScreen]）也复用本屏：歌单的改名/删除/加曲/调序/导出/移除由宿主
+ * 回调 `onRenameCollection` / `onDeleteCollection` / `onAddTracks` / `onEditOrder` /
+ * `onExportCollection` / `onRemoveTrack` 接入；缺回调就不画对应按钮。
  *
  * 与 major 的已知差异（能力/数据不足，均不画假按钮）：
- * - 集合内搜索（major 由命令面板过滤器承担）本端没有滤镜通道，未接；
+ * - 过滤只按歌名/歌手/专辑名匹配，不带 major 命令面板的 `--play` / `--add` 动作语法；
  * - 不可播放徽标 / 来源标签：`Track` 没有下架/不可用/来源字段；
- * - 信息面板的订阅星、播放量、创建者头像昵称、每日推荐控件、重扫/整理标签/设置封面/导出：
- *   本端 `HomeCard` / `Track` 没有对应数据或写链路，缺回调即隐藏（改名/删除/编辑/移除由
- *   `onRenameCollection` / `onDeleteCollection` / `onEditCollection` / `onRemoveTrack` 由宿主接线）。
+ * - 信息面板的订阅星、播放量、创建者头像昵称、每日推荐控件：本端 `HomeCard` / `Track`
+ *   没有对应数据（创建者字段仅在首页在线卡上有）；重扫/整理标签/设置封面/编辑实体等写链路缺失，
+ *   缺回调即隐藏。
  */
 @Composable
 fun CollectionScreen(
@@ -156,6 +180,18 @@ fun CollectionScreen(
     onDeleteCollection: (() -> Unit)? = null,
     /** 从集合移除单曲（「管理曲目」编辑模式下卡面/侧栏出现移除钮）；null = 不进编辑模式。 */
     onRemoveTrack: ((Track) -> Unit)? = null,
+    /**
+     * 每首曲目 → 写入歌单的条目类型（Folia 歌单详情墙混排本地/在线条目时用）。
+     * null = 按集合类型推断（在线集合查 OnlineCollectionViewModel，本地集合用本地引用）。
+     * 写回歌单（单曲/整批「收藏到歌单」）时用它保住在线条目的在线引用，不降级成本地 id。
+     */
+    playlistEntryTargetFor: ((Track) -> PlaylistAddTarget?)? = null,
+    /** 歌单加曲（Folia 歌单详情墙）；null = 信息面板不画「加入曲目」。 */
+    onAddTracks: (() -> Unit)? = null,
+    /** 管理曲目顺序（Folia 歌单详情墙的 PlaylistTrackEditorDialog）；null = 信息面板不画「调整顺序」。 */
+    onEditOrder: (() -> Unit)? = null,
+    /** 导出歌单（Folia 歌单详情墙）；null = 信息面板不画「导出歌单」。 */
+    onExportCollection: (() -> Unit)? = null,
     playerViewModel: PlayerViewModel = hiltViewModel(),
     playlistViewModel: PlaylistViewModel = hiltViewModel(),
     onlineCollectionViewModel: OnlineCollectionViewModel = hiltViewModel(),
@@ -182,6 +218,29 @@ fun CollectionScreen(
         val byId = tracks.associateBy { it.id }
         card.trackIds.mapNotNull { id -> byId[id] }
     }
+    // 集合内过滤（major `useCollectionView` + `matchTrackIndexes`）：过滤后的列表就是墙、信息面板、
+    // 曲目侧栏与「播放全部/随机/入队/收藏」的作用范围（contextActionTracks）。过滤词按集合记住，默认空。
+    var filterQuery by rememberSaveable(card.id) { mutableStateOf("") }
+    var filterOpen by rememberSaveable(card.id) { mutableStateOf(false) }
+    // 只有「进入本层后的第一次组合」跳过镜头复位（相机另有恢复记录，返回本层/旋转时不该被拉回 0）；
+    // 这个标记故意不 rememberSaveable：恢复时它回到 false，正好让首次运行只做初始化、不复位镜头。
+    var filterInitialized by remember(card.id) { mutableStateOf(false) }
+    val filterFocus = remember { FocusRequester() }
+    // 只有用户主动打开过滤时才请求焦点（恢复出的过滤浮层不自动弹键盘）。
+    var filterFocusPending by remember { mutableStateOf(false) }
+    val normalizedQuery = filterQuery.trim()
+    val visibleTracks = remember(resolved, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) {
+            resolved
+        } else {
+            // 与 major `getTrackSearchText` 同口径：歌名 / 歌手 / 专辑名（不匹配网格项的展示名）。
+            resolved.filter { track ->
+                track.title.contains(normalizedQuery, ignoreCase = true) ||
+                    track.artist.contains(normalizedQuery, ignoreCase = true) ||
+                    track.album.contains(normalizedQuery, ignoreCase = true)
+            }
+        }
+    }
     // 播放 / 当前曲 / 队列状态：宿主传了就认宿主的，没传就读同一台 PlayerViewModel（不另建状态）。
     val snapshot by playerViewModel.snapshot.collectAsStateWithLifecycle()
     val currentId = currentTrackId ?: snapshot.currentTrack?.id
@@ -195,7 +254,8 @@ fun CollectionScreen(
     } else {
         null
     }
-    val currentIndex = resolved.indexOfFirst { it.id == currentId }
+    // 当前曲在当前可见（过滤后）列表里的下标：定位按钮、当前描边与侧栏高亮都用它。
+    val currentIndex = visibleTracks.indexOfFirst { it.id == currentId }
 
     // 在线集合的重新拉取（与 CollectionSurfaceHost 同一个 OnlineCollectionViewModel 实例）。
     val providerId = card.providerId
@@ -222,21 +282,35 @@ fun CollectionScreen(
         if (hostSave != null) {
             hostSave(track)
         } else {
-            saveTarget = when {
+            // Folia 歌单混排本地/在线条目：宿主给了条目目标就按条目原类型写回（保住在线引用）；
+            // 否则按集合类型推断（在线集合查 OnlineCollectionViewModel，本地集合用本地引用）。
+            val entryTarget = playlistEntryTargetFor?.invoke(track)
+            saveTarget = entryTarget ?: when {
                 providerId != null -> onlineCollectionViewModel.songOf(track.id)?.let { PlaylistAddTarget.Online(it) }
                 else -> PlaylistAddTarget.Local(track)
             }
         }
     }
     // 整个集合收藏到歌单（信息面板）：宿主没接管时也走同一个 PlaylistPickerDialog / PlaylistViewModel。
+    // 作用范围 = 当前可见（过滤后）列表，与 major 的 contextActionTracks 一致。
     val addAllToPlaylist: (String) -> Unit = { playlistId ->
         if (isOnline) {
-            val refs = resolved.mapNotNull { track ->
+            val refs = visibleTracks.mapNotNull { track ->
                 onlineCollectionViewModel.songOf(track.id)?.let { song -> onlineEntryOf(song) }
             }
             if (refs.isNotEmpty()) playlistViewModel.addEntries(playlistId, refs)
+        } else if (playlistEntryTargetFor != null) {
+            val resolver = playlistEntryTargetFor
+            val refs = visibleTracks.mapNotNull { track ->
+                when (val target = resolver.invoke(track)) {
+                    is PlaylistAddTarget.Local -> PlaylistEntryRef.Local(target.track.id)
+                    is PlaylistAddTarget.Online -> onlineEntryOf(target.song)
+                    null -> null
+                }
+            }
+            if (refs.isNotEmpty()) playlistViewModel.addEntries(playlistId, refs)
         } else {
-            playlistViewModel.addLocalTracks(playlistId, resolved.map { it.id })
+            playlistViewModel.addLocalTracks(playlistId, visibleTracks.map { it.id })
         }
     }
     val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
@@ -255,17 +329,56 @@ fun CollectionScreen(
     var sidePanelOpen by remember(card.id) { mutableStateOf(false) }
     // 编辑模式：卡面/侧栏出现移除钮（需要 onRemoveTrack）。
     var editMode by remember(card.id) { mutableStateOf(false) }
-    // 定位正在播放 / 侧栏滚到聚焦行：序号递增触发（同一下标重复点也生效）。
-    var locateNonce by remember(card.id) { mutableIntStateOf(0) }
+    // 定位正在播放 / 过滤后复位 / 侧栏滚到聚焦行：序号递增触发（同一下标重复点也生效）。
+    // 过滤词变化与「定位」共用一条居中指令通道（HexGridView 的 locateIndex/locateNonce）。
+    var centerIndex by remember(card.id) { mutableIntStateOf(0) }
+    var centerNonce by remember(card.id) { mutableIntStateOf(0) }
     var revealNonce by remember(card.id) { mutableIntStateOf(0) }
     // 删除动作（确认框在页面层弹；null = 没有删除能力，面板不画删除钮）。
     val deleteAction = onDeleteCollection
 
-    // 返回阶梯：1) 曲目侧栏 → 2) 信息面板 → 3) 编辑模式 → 4) 退出（major Escape 阶梯 + 编辑模式）。
+    // 过滤词变化（首次进入/恢复除外）把镜头复位到下标 0（major `GridView.tsx:993-1005`：
+    // 过滤词变了就 centerOnIndex(0)）。清空过滤同样复位。
+    LaunchedEffect(normalizedQuery) {
+        if (!filterInitialized) {
+            filterInitialized = true
+        } else {
+            centerIndex = 0
+            centerNonce += 1
+            revealNonce += 1
+        }
+    }
+    // 搜索入口：打开/聚焦过滤浮层时收起两侧面板（浮层在顶部居中，窄视口会压住面板）。
+    val openFilter: () -> Unit = {
+        sidePanelOpen = false
+        infoOpen = false
+        if (filterOpen) {
+            runCatching { filterFocus.requestFocus() }
+        } else {
+            filterOpen = true
+            filterFocusPending = true
+        }
+    }
+    val openFilterLatest = rememberUpdatedState(openFilter)
+    // 浮层刚出现时输入框还没进组合，requestFocus 要等它挂上后再发（打开时聚焦；恢复时不抢焦点）。
+    LaunchedEffect(filterOpen, filterFocusPending) {
+        if (filterOpen && filterFocusPending) {
+            runCatching { filterFocus.requestFocus() }
+            filterFocusPending = false
+        }
+    }
+
+    // 返回阶梯：1) 过滤（先收过滤）→ 2) 曲目侧栏 → 3) 信息面板 → 4) 编辑模式 → 5) 退出
+    // （major Escape 阶梯 + 编辑模式；过滤在 major 里是最先被 Escape 清掉的一层）。
     // 系统返回键与左上 40dp 返回圆钮走同一条阶梯：major 的圆钮是 onDone（直接退出）、系统 Escape 才是
     // 阶梯；Android 上两条返回路径若行为不同会让人以为按钮坏了，这里统一成阶梯。
     val backLadder: () -> Unit = {
         when {
+            filterOpen || filterQuery.isNotEmpty() -> {
+                // 清掉过滤并关掉浮层：返回后回到完整墙，不留下看不见的过滤状态。
+                filterQuery = ""
+                filterOpen = false
+            }
             sidePanelOpen -> sidePanelOpen = false
             infoOpen -> infoOpen = false
             editMode -> editMode = false
@@ -286,7 +399,8 @@ fun CollectionScreen(
             val available = buildSet {
                 // 空集合不发布信息面板 / 随机播放：那一屏只有空态，命令点了不会有任何反应。
                 if (resolved.isNotEmpty()) add(GridAction.TOGGLE_INFO_PANEL)
-                if (resolved.size > 1) add(GridAction.SHUFFLE_PLAY)
+                // 过滤后列表即作用范围：只剩一首时随机没有意义（与 major contextTracks 一致）。
+                if (visibleTracks.size > 1) add(GridAction.SHUFFLE_PLAY)
                 if (supportsSort) {
                     add(GridAction.SORT_FILE_NAME)
                     add(GridAction.SORT_MODIFIED_DATE)
@@ -303,13 +417,13 @@ fun CollectionScreen(
                         settingsViewModel.set("local_track_sort_direction", sortDirection.reversed().id)
                     GridAction.TOGGLE_INFO_PANEL -> infoOpen = !infoOpen
                     GridAction.SHUFFLE_PLAY ->
-                        onPlayShuffled?.invoke(resolved) ?: onPlay(resolved.shuffled(), 0)
+                        onPlayShuffled?.invoke(visibleTracks) ?: onPlay(visibleTracks.shuffled(), 0)
                 }
             }
             gridScope.attach(
                 token = pageToken,
                 collectionName = card.name,
-                trackCount = resolved.size,
+                trackCount = visibleTracks.size,
                 available = available,
                 sortField = sortField,
                 sortDirection = sortDirection,
@@ -366,8 +480,9 @@ fun CollectionScreen(
                 )
             } else {
                 // 曲目 → feature 自有 UI 模型（§13.2 D2：feature 不依赖 state 层类型）。
-                val items = remember(resolved) {
-                    resolved.map { track ->
+                // 只塑形当前可见（过滤后）列表：过滤后的列表就是墙的作用范围（major contextActionTracks）。
+                val items = remember(visibleTracks) {
+                    visibleTracks.map { track ->
                         HexGridItemUi(
                             id = track.id,
                             name = track.title,
@@ -385,63 +500,78 @@ fun CollectionScreen(
                     { track: Track -> enqueue(listOf(track)) }
                 }
                 val shuffleAction: () -> Unit = {
-                    onPlayShuffled?.invoke(resolved) ?: onPlay(resolved.shuffled(), 0)
+                    onPlayShuffled?.invoke(visibleTracks) ?: onPlay(visibleTracks.shuffled(), 0)
                 }
+                // 过滤后一首都没有：墙换成空态（Chrome / 过滤浮层仍在；FAB 隐藏，符合 major
+                // `displayTracks.length > 0` 才画列表按钮）。
+                val filteredEmpty = visibleTracks.isEmpty()
 
                 // 移形换影的落点：把网格容器实测矩形交给飞行层（契约 18 号 §4.5 D9）。
                 val morph = LocalMorphFlight.current
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .onGloballyPositioned { morph?.land(it.boundsInRoot()) },
-                ) {
-                    HexGridView(
-                        items = items,
-                        camera = camera,
-                        loadCover = loadCover,
-                        onSelect = { index -> onPlay(resolved, index) },
-                        emptyMessage = "这个集合里还没有歌",
-                        currentId = currentId,
-                        onOpenArtist = onOpenArtist?.let { open ->
-                            { id ->
-                                resolved.firstOrNull { it.id == id }?.let { track ->
-                                    open(LocalCollections.artistOf(track, tracks))
-                                }
-                            }
-                        },
-                        onOpenAlbum = onOpenAlbum?.let { open ->
-                            { id ->
-                                resolved.firstOrNull { it.id == id }?.let { track ->
-                                    open(LocalCollections.albumOf(track, tracks))
-                                }
-                            }
-                        },
-                        layoutMode = layoutMode,
-                        minCardScale = minCardScale,
-                        minCardOpacity = minCardOpacity,
-                        squareCards = squareCards,
-                        // 当前曲暂停/继续（major useGridStayPlayback）：只有留在原处时播放键才变暂停/继续。
-                        isPlaying = playing,
-                        onTogglePlayback = togglePlayback,
-                        // 单曲入队 / 收进速记簿 / 收藏到歌单 / 编辑模式移除：缺回调的那一颗不画。
-                        onAddQueue = enqueueTrack?.let { enqueue ->
-                            { index -> resolved.getOrNull(index)?.let { enqueue(it) } }
-                        },
-                        onCollect = { index -> resolved.getOrNull(index)?.let(collectTrackAction) },
-                        onSaveToPlaylist = { index -> resolved.getOrNull(index)?.let(saveTrackAction) },
-                        isEditMode = editMode,
-                        onRemoveTrack = onRemoveTrack?.let { remove ->
-                            { index -> resolved.getOrNull(index)?.let { remove(it) } }
-                        },
-                        // 集合页按 major：点卡只居中，播放走右下播放钮（焦点卡点击不再直接起播）。
-                        openWhenFocusedOnCardClick = false,
-                        locateIndex = currentIndex.takeIf { it >= 0 },
-                        locateNonce = locateNonce,
+                if (filteredEmpty) {
+                    FoliaEmptyState(
+                        message = "没有匹配「$normalizedQuery」的曲目",
+                        actionLabel = "清除筛选",
+                        onAction = { filterQuery = "" },
+                        modifier = Modifier.fillMaxSize(),
                     )
+                } else {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .onGloballyPositioned { morph?.land(it.boundsInRoot()) },
+                    ) {
+                        HexGridView(
+                            items = items,
+                            camera = camera,
+                            loadCover = loadCover,
+                            onSelect = { index -> onPlay(visibleTracks, index) },
+                            emptyMessage = "这个集合里还没有歌",
+                            currentId = currentId,
+                            onOpenArtist = onOpenArtist?.let { open ->
+                                { id ->
+                                    visibleTracks.firstOrNull { it.id == id }?.let { track ->
+                                        open(LocalCollections.artistOf(track, tracks))
+                                    }
+                                }
+                            },
+                            onOpenAlbum = onOpenAlbum?.let { open ->
+                                { id ->
+                                    visibleTracks.firstOrNull { it.id == id }?.let { track ->
+                                        open(LocalCollections.albumOf(track, tracks))
+                                    }
+                                }
+                            },
+                            layoutMode = layoutMode,
+                            minCardScale = minCardScale,
+                            minCardOpacity = minCardOpacity,
+                            squareCards = squareCards,
+                            // 当前曲暂停/继续（major useGridStayPlayback）：只有留在原处时播放键才变暂停/继续。
+                            isPlaying = playing,
+                            onTogglePlayback = togglePlayback,
+                            // 单曲入队 / 收进速记簿 / 收藏到歌单 / 编辑模式移除：缺回调的那一颗不画。
+                            onAddQueue = enqueueTrack?.let { enqueue ->
+                                { index -> visibleTracks.getOrNull(index)?.let { enqueue(it) } }
+                            },
+                            onCollect = { index -> visibleTracks.getOrNull(index)?.let(collectTrackAction) },
+                            onSaveToPlaylist = { index -> visibleTracks.getOrNull(index)?.let(saveTrackAction) },
+                            isEditMode = editMode,
+                            onRemoveTrack = onRemoveTrack?.let { remove ->
+                                { index -> visibleTracks.getOrNull(index)?.let { remove(it) } }
+                            },
+                            // 集合页按 major：点卡只居中，播放走右下播放钮（焦点卡点击不再直接起播）。
+                            openWhenFocusedOnCardClick = false,
+                            // 过滤词变化 / 定位正在播放共用这条居中指令（过滤后复位到 0）。
+                            locateIndex = centerIndex,
+                            locateNonce = centerNonce,
+                        )
+                    }
                 }
 
                 HexGridChrome(
                     onTitleClick = {
+                        // 浮层与面板不叠：开信息面板先收起过滤浮层（过滤词保留，仍作用于当前墙）。
+                        if (filterOpen) filterOpen = false
                         // 放不下两个面板时信息面板与侧栏互斥；够宽时按 major 左右独立。
                         if (!infoOpen && panelsExclusive) sidePanelOpen = false
                         infoOpen = !infoOpen
@@ -449,8 +579,16 @@ fun CollectionScreen(
                     onTitleLongClick = onOpenCommands,
                     titlePanelOpen = infoOpen,
                     title = card.name,
-                    subtitle = card.description.takeIf { it.isNotBlank() && it != card.name }
-                        ?: sectionLabel(card),
+                    // 过滤中把匹配数写进副标题：过滤浮层被收起时仍能看出「现在看的是筛过的集合」。
+                    subtitle = buildString {
+                        append(
+                            card.description.takeIf { it.isNotBlank() && it != card.name }
+                                ?: sectionLabel(card),
+                        )
+                        if (normalizedQuery.isNotEmpty()) {
+                            append(" · 筛选 ${visibleTracks.size}/${resolved.size} 首")
+                        }
+                    },
                     onBack = backLadder,
                     // 右上角只有后台同步/重试胶囊（major 没有「歌手 / 播放全部」）：本端在线集合的
                     // 重新拉取在信息面板里触发，刷新期间这里显示禁用态的「同步中」。
@@ -480,44 +618,96 @@ fun CollectionScreen(
                     } else {
                         Color.White.copy(alpha = 0.70f)
                     }
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 16.dp, bottom = 80.dp),
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (currentIndex >= 0) {
-                            // 定位正在播放：当前曲在本页才亮（major isHere）；点了卡面居中 + 侧栏滚到那一行。
-                            FoliaCircleIconButton(
-                                icon = FoliaIcons.Crosshair,
-                                contentDescription = "定位正在播放",
-                                onClick = {
-                                    locateNonce += 1
-                                    revealNonce += 1
-                                },
-                                modifier = Modifier.shadow(8.dp, CircleShape),
-                                size = 40.dp,
-                                iconSize = 18.dp,
-                                tint = colors.accent,
-                                container = glassContainer,
-                            )
-                        }
-                        FoliaCircleIconButton(
-                            icon = FoliaIcons.List,
-                            contentDescription = "曲目列表",
-                            onClick = {
-                                if (!sidePanelOpen) {
-                                    if (panelsExclusive) infoOpen = false
-                                    sidePanelOpen = true
+                    // 右下：列表圆钮（48dp；左滑 = 打开过滤）+ 搜索圆钮（40dp，触屏对 major 左滑的显式入口）
+                    // + 上方定位正在播放（40dp）。位置在播放条上方 8dp（播放条 = 8 + 56 + 8 = 72，
+                    // safe 底已含导航条）。过滤后无命中时整组隐藏（major 列表按钮只在有曲目时画）。
+                    if (!filteredEmpty) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 16.dp, bottom = 80.dp),
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (currentIndex >= 0) {
+                                // 定位正在播放：当前曲在本页才亮（major isHere）；点了卡面居中 + 侧栏滚到那一行。
+                                FoliaCircleIconButton(
+                                    icon = FoliaIcons.Crosshair,
+                                    contentDescription = "定位正在播放",
+                                    onClick = {
+                                        centerIndex = currentIndex
+                                        centerNonce += 1
+                                        revealNonce += 1
+                                    },
+                                    modifier = Modifier.shadow(8.dp, CircleShape),
+                                    size = 40.dp,
+                                    iconSize = 18.dp,
+                                    tint = colors.accent,
+                                    container = glassContainer,
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FoliaCircleIconButton(
+                                    icon = FoliaIcons.Search,
+                                    contentDescription = "筛选当前集合",
+                                    onClick = openFilter,
+                                    modifier = Modifier.shadow(8.dp, CircleShape),
+                                    size = 40.dp,
+                                    iconSize = 18.dp,
+                                    tint = colors.primary,
+                                    container = glassContainer,
+                                )
+                                // 列表圆钮：左滑（水平拖动）打开过滤（major GridListSearchButton 的左滑动作）。
+                                // 在 Initial pass 识别并消费，按钮自己的点击不会同时触发。
+                                Box(
+                                    modifier = Modifier.pointerInput(Unit) {
+                                        val triggerPx = 36.dp.toPx()
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(
+                                                requireUnconsumed = false,
+                                                pass = PointerEventPass.Initial,
+                                            )
+                                            var triggered = false
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (!triggered && change.pressed) {
+                                                    val dx = change.position.x - down.position.x
+                                                    val dy = change.position.y - down.position.y
+                                                    if (dx <= -triggerPx && abs(dx) > abs(dy) * 1.2f) {
+                                                        triggered = true
+                                                        openFilterLatest.value()
+                                                    }
+                                                }
+                                                if (triggered) change.consume()
+                                                if (!change.pressed) break
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    FoliaCircleIconButton(
+                                        icon = FoliaIcons.List,
+                                        contentDescription = "曲目列表（左滑筛选）",
+                                        onClick = {
+                                            if (!sidePanelOpen) {
+                                                // 浮层与面板不叠：开侧栏先收起过滤浮层（过滤词保留）。
+                                                if (filterOpen) filterOpen = false
+                                                if (panelsExclusive) infoOpen = false
+                                                sidePanelOpen = true
+                                            }
+                                        },
+                                        modifier = Modifier.shadow(12.dp, CircleShape),
+                                        size = 48.dp,
+                                        iconSize = 20.dp,
+                                        tint = colors.primary,
+                                        container = glassContainer,
+                                    )
                                 }
-                            },
-                            modifier = Modifier.shadow(12.dp, CircleShape),
-                            size = 48.dp,
-                            iconSize = 20.dp,
-                            tint = colors.primary,
-                            container = glassContainer,
-                        )
+                            }
+                        }
                     }
 
                     // ---- Cut-in 信息面板：left-6 top-24 w-80，底部按播放条收底 ----
@@ -536,26 +726,31 @@ fun CollectionScreen(
                     ) {
                         CollectionInfoPanel(
                             card = card,
-                            tracks = resolved,
+                            // 过滤后列表即作用范围（major contextActionTracks）：面板计数、播放全部、
+                            // 随机、入队、收藏与专辑艺人都按可见列表算。
+                            tracks = visibleTracks,
                             loadCover = loadCover,
-                            onPlayAll = { onPlay(resolved, 0) },
+                            onPlayAll = { onPlay(visibleTracks, 0) },
                             onShuffleAll = shuffleAction,
-                            onEnqueue = onEnqueue?.let { enqueue -> { enqueue(resolved) } },
-                            onOpenArtist = if (card.type == HomeCardType.ALBUM && resolved.isNotEmpty()) {
+                            onEnqueue = onEnqueue?.let { enqueue -> { enqueue(visibleTracks) } },
+                            onOpenArtist = if (card.type == HomeCardType.ALBUM && visibleTracks.isNotEmpty()) {
                                 onOpenArtist?.let { open ->
-                                    { open(LocalCollections.artistOf(resolved.first(), tracks)) }
+                                    { open(LocalCollections.artistOf(visibleTracks.first(), tracks)) }
                                 }
                             } else {
                                 null
                             },
-                            onCollectAll = onCollectAll?.let { collectAll -> { collectAll(resolved) } },
+                            onCollectAll = onCollectAll?.let { collectAll -> { collectAll(visibleTracks) } },
                             // 收藏到歌单：宿主接管时交宿主；否则屏内走同一个歌单选择器（真实写入）。
                             onSaveAllToPlaylist = {
                                 val hostSave = onSaveAllToPlaylist
-                                if (hostSave != null) hostSave(resolved) else saveAllOpen = true
+                                if (hostSave != null) hostSave(visibleTracks) else saveAllOpen = true
                             },
                             onReload = reload,
                             reloading = reloading,
+                            onAddTracks = onAddTracks,
+                            onEditOrder = onEditOrder,
+                            onExportCollection = onExportCollection,
                             onRename = onRenameCollection,
                             onToggleEditMode = if (onRemoveTrack != null) {
                                 { editMode = !editMode }
@@ -577,17 +772,19 @@ fun CollectionScreen(
                         open = sidePanelOpen,
                         onClose = { sidePanelOpen = false },
                         title = card.name,
-                        tracks = resolved,
+                        // 侧栏与墙用同一份过滤后列表：过滤状态在墙与侧栏一致。
+                        tracks = visibleTracks,
                         loadCover = loadCover,
                         focusedIndex = camera.focusedIndex,
-                        onPlay = { index -> onPlay(resolved, index) },
+                        onPlay = { index -> onPlay(visibleTracks, index) },
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(end = sideInset, top = panelTop, bottom = 80.dp)
                             .width(panelWidth),
                         onLocate = if (currentIndex >= 0) {
                             {
-                                locateNonce += 1
+                                centerIndex = currentIndex
+                                centerNonce += 1
                                 revealNonce += 1
                             }
                         } else {
@@ -614,6 +811,63 @@ fun CollectionScreen(
                             null
                         },
                     )
+
+                    // ---- 集合内过滤浮层：顶部居中（major `top-24 left-1/2 w-[min(28rem,calc(100%-2rem))]`）----
+                    // 输入框走 kit 的 FoliaSearchField；右侧显示匹配数 + 清除（先清空、再关闭，与 major 一致）。
+                    // 放在面板/侧栏之后画：窄视口浮在面板顶部之上，不被面板盖住。
+                    AnimatedVisibility(
+                        visible = filterOpen,
+                        enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.96f),
+                        exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.96f),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = panelTop, start = 16.dp, end = 16.dp)
+                            .widthIn(max = 448.dp)
+                            .fillMaxWidth(),
+                    ) {
+                        FoliaSearchField(
+                            value = filterQuery,
+                            onValueChange = { filterQuery = it },
+                            // IME 搜索只收键盘，过滤词保留（清空 / 关闭由 trailing 的 X 与返回键负责）。
+                            onSubmit = {},
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .shadow(16.dp, RoundedCornerShape(percent = 50)),
+                            placeholder = "筛选当前集合（歌名 / 歌手 / 专辑）",
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (normalizedQuery.isNotEmpty()) {
+                                            "${visibleTracks.size} / ${resolved.size} 首"
+                                        } else {
+                                            "${resolved.size} 首"
+                                        },
+                                        color = colors.primary.copy(alpha = 0.5f),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(end = 2.dp),
+                                    )
+                                    FoliaCircleIconButton(
+                                        icon = FoliaIcons.Close,
+                                        contentDescription = if (normalizedQuery.isNotEmpty()) "清除筛选" else "关闭筛选",
+                                        onClick = {
+                                            // major：先清空、再关闭（两次点按）；返回键一步清掉并关闭。
+                                            if (normalizedQuery.isNotEmpty()) filterQuery = "" else filterOpen = false
+                                        },
+                                        size = 28.dp,
+                                        iconSize = 13.dp,
+                                        tint = colors.primary.copy(alpha = 0.6f),
+                                    )
+                                }
+                            },
+                            // 不自动聚焦：由上面的 filterFocusPending 在「用户打开」时请求（恢复出的浮层不弹键盘）。
+                            focusRequester = filterFocus,
+                            container = colors.background.copy(alpha = 0.85f),
+                            border = colors.primary.copy(alpha = 0.12f),
+                            focusedBorder = colors.accent.copy(alpha = 0.55f),
+                            contentDescription = "筛选当前集合",
+                        )
+                    }
                 }
             }
         }
@@ -649,7 +903,7 @@ fun CollectionScreen(
     // 整个集合「收藏到歌单」：同一个 PlaylistPickerDialog，写入本地 id 或在线引用。
     if (saveAllOpen) {
         PlaylistPickerDialog(
-            title = "「${card.name}」的 ${resolved.size} 首",
+            title = "「${card.name}」的 ${visibleTracks.size} 首",
             playlists = playlists,
             onAdd = { playlistId ->
                 addAllToPlaylist(playlistId)

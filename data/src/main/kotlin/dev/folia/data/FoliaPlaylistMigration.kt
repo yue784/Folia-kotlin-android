@@ -33,6 +33,9 @@ class FoliaPlaylistMigration(
             val dao = db.playlists()
             // 已经有歌单（用户先在新版里建过）时不覆盖：只补迁移过来的，避免把新数据冲掉。
             val now = System.currentTimeMillis()
+            // 迁移过来的歌单按旧列表里的先后排在已有歌单之后；位置显式写入，避免都落在 0
+            // 而打乱用户原来的顺序（新版本列表先后由 position 决定，不再看 updatedAt）。
+            var nextPosition = dao.maxPlaylistPosition() + 1
             legacy.forEach { old ->
                 if (old.trackIds.isEmpty() && old.name.isBlank()) return@forEach
                 val target = FoliaPlaylist(
@@ -54,8 +57,10 @@ class FoliaPlaylistMigration(
                         createdAt = target.createdAt,
                         updatedAt = target.updatedAt,
                         isFavorite = false,
+                        position = nextPosition,
                     ),
                 )
+                nextPosition += 1
                 val rows = target.entries.mapIndexed { index, entry ->
                     FoliaPlaylistEntryEntity(
                         playlistId = target.id,

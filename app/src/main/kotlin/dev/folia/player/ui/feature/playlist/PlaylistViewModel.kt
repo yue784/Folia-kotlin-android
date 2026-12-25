@@ -49,6 +49,18 @@ data class OnlineImportState(
     val error: String? = null,
 )
 
+/** 重排歌单的落库结果，[PlaylistViewModel.reorder] 的回调参数。 */
+enum class PlaylistReorderOutcome {
+    /** 已写入；摘要流随后给出新顺序。 */
+    Saved,
+
+    /** 歌单集合已变化（编辑期间有新建 / 删除 / 导入），仓储没有写入。 */
+    Stale,
+
+    /** 写入抛错，可以重试。 */
+    Failed,
+}
+
 /**
  * 歌单的唯一状态持有者。
  *
@@ -147,6 +159,29 @@ class PlaylistViewModel @Inject constructor(
             val deleted = repository.delete(id)
             _message.value = if (deleted) "歌单已删除" else "「我喜欢的音乐」不能删除"
             if (deleted) _detail.value = null
+        }
+    }
+
+    /**
+     * 调整歌单顺序：只排非收藏歌单，收藏歌单固定置顶（由仓储保证）。
+     *
+     * 和其它写操作一样不在这里维护副本：仓储写入后 `summaries` 流自己刷新，首页卡片随之生效。
+     * 结果提示走现有 [message]（界面消费后 [clearMessage]），不新增状态；[onResult] 供对话框
+     * 区分「已保存 / 集合已变化（冲突）/ 写入失败」后决定关闭或留在原地提示。
+     */
+    fun reorder(orderedIds: List<String>, onResult: (PlaylistReorderOutcome) -> Unit = {}) {
+        viewModelScope.launch {
+            val attempt = runCatching { repository.reorder(orderedIds) }
+            val outcome = attempt.fold(
+                onSuccess = { saved -> if (saved) PlaylistReorderOutcome.Saved else PlaylistReorderOutcome.Stale },
+                onFailure = { PlaylistReorderOutcome.Failed },
+            )
+            _message.value = when (outcome) {
+                PlaylistReorderOutcome.Saved -> "歌单顺序已更新"
+                PlaylistReorderOutcome.Stale -> "歌单有增减，请重新打开编辑器以载入最新顺序。"
+                PlaylistReorderOutcome.Failed -> "保存失败，请重试。"
+            }
+            onResult(outcome)
         }
     }
 

@@ -105,6 +105,7 @@ import com.composables.icons.lucide.ListX
 import com.composables.icons.lucide.MicVocal
 import com.composables.icons.lucide.DiscAlbum
 import com.composables.icons.lucide.ArrowUp
+import com.composables.icons.lucide.ArrowUpDown
 import com.composables.icons.lucide.CircleX
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.Undo2
@@ -256,6 +257,8 @@ object FoliaIcons {
     val DiscAlbum: ImageVector get() = Lucide.DiscAlbum
     val ArrowUp: ImageVector get() = Lucide.ArrowUp
     val ArrowDown: ImageVector get() = Lucide.ArrowDown
+    /** 调整歌单顺序（major `FoliaGrid3DView` 的 `ArrowUpDown`）。 */
+    val ArrowUpDown: ImageVector get() = Lucide.ArrowUpDown
     val CircleX: ImageVector get() = Lucide.CircleX
     val CircleCheck: ImageVector get() = Lucide.CircleCheck
     val ListMusicIcon: ImageVector get() = Lucide.ListMusic

@@ -103,7 +103,7 @@ import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.LibraryWallLookState
 import dev.folia.domain.model.LibraryWallLookRules
 import dev.folia.player.ui.gesture.WallPanMotion
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
@@ -1680,12 +1680,13 @@ private fun BravaisTileFace(
                             if (!tile.seeThrough) {
                                 FoliaCover(
                                     key = if (!card.coverUrl.isNullOrBlank()) card.coverUrl else card.coverAlbumId,
+                                    // URL/本地分支收进共享入口（D4）：CoverRepository 内部按来源分流
+                                    // 并命中同一份缓存（在线歌单只有远端地址、本地卡才有专辑 id）。
                                     load = {
-                                        when {
-                                            // 在线歌单只有远端地址；本地卡才有 MediaStore 专辑 id。
-                                            !card.coverUrl.isNullOrBlank() -> RemoteCoverLoader.load(card.coverUrl, 512)
-                                            card.coverAlbumId >= 0 -> loadCover(card.coverAlbumId, 512)
-                                            else -> null
+                                        if (card.coverAlbumId < 0 && card.coverUrl.isNullOrBlank()) {
+                                            null
+                                        } else {
+                                            CoverRepository.load(card.coverAlbumId, card.coverUrl, 512)
                                         }
                                     },
                                     modifier = Modifier.fillMaxSize(),

@@ -19,7 +19,9 @@ import java.util.UUID
  *  - 加歌在同一事务里「取最大 position → 逐条插入」，条目顺序即播放顺序；
  *  - 移动条目把整张歌单的 position 重写一遍（删除 + 重插），代价与条目数线性相关，
  *    但只在用户手动排序时发生，换来的是顺序永远不会有空洞或重复；
- *  - 别名（同 key 已在歌单里）由唯一索引兜底，不靠预读判断——并发加歌时预读会漏。
+ *  - 别名（同 key 已在歌单里）由唯一索引兜底，不靠预读判断——并发加歌时预读会漏；
+ *  - 歌单列表的先后由歌单头的 `position` 决定：收藏歌单固定置顶（不参与重排），
+ *    新建 / 导入排在非收藏列表末尾；[reorder] 在事务里核对当前集合后才改位置。
  */
 class RoomFoliaPlaylistRepository(
     private val db: FoliaPlaylistDatabase,
@@ -47,6 +49,7 @@ class RoomFoliaPlaylistRepository(
                         collectionType = row.originType ?: "playlist",
                     )
                 },
+                position = row.position,
             )
         }
     }
@@ -73,7 +76,8 @@ class RoomFoliaPlaylistRepository(
             createdAt = now,
             updatedAt = now,
         )
-        dao.insertPlaylist(playlist.toEntity())
+        // 新歌单排到最后（与 major 的 createPlaylistRows 取 max(rank)+1 一致）。
+        dao.insertPlaylist(playlist.toEntity(position = dao.maxPlaylistPosition() + 1))
         playlist
     }
 
@@ -144,6 +148,31 @@ class RoomFoliaPlaylistRepository(
         }
     }
 
+    /**
+     * 重排非收藏歌单。收藏歌单固定置顶：它们之间保持库里原来的先后（通常只有一张），
+     * 位置从 0 起；非收藏按 [orderedIds] 依次排在后面。
+     *
+     * 事务里先核对 [orderedIds] 恰好是当前全部非收藏歌单的一个排列：编辑期间歌单有增删
+     * （哪怕只是多了一张）就整批不写并返回 false，旧快照不会盖掉新列表。
+     */
+    override suspend fun reorder(orderedIds: List<String>): Boolean = db.withTransaction {
+        val rows = dao.allPlaylists()
+        val favorites = rows
+            .filter { it.isFavorite }
+            .sortedWith(compareBy<FoliaPlaylistEntity> { it.position }.thenByDescending { it.updatedAt }.thenBy { it.id })
+        val nonFavorites = rows.filter { !it.isFavorite }
+        val byId = nonFavorites.associateBy { it.id }
+        if (orderedIds.size != nonFavorites.size || orderedIds.toSet().size != orderedIds.size || orderedIds.any { it !in byId }) {
+            return@withTransaction false
+        }
+        val desired = favorites.map { it.id } + orderedIds
+        val positionById = rows.associate { it.id to it.position }
+        desired.forEachIndexed { index, id ->
+            if (positionById[id] != index) dao.setPlaylistPosition(id, index)
+        }
+        true
+    }
+
     override suspend fun import(playlist: FoliaPlaylist): FoliaPlaylist = db.withTransaction {
         val now = System.currentTimeMillis()
         val target = playlist.copy(
@@ -152,7 +181,7 @@ class RoomFoliaPlaylistRepository(
             createdAt = now,
             updatedAt = now,
         )
-        dao.insertPlaylist(target.toEntity())
+        dao.insertPlaylist(target.toEntity(position = dao.maxPlaylistPosition() + 1))
         val rows = target.entries.mapIndexed { index, entry ->
             entry.ref.toEntity(
                 playlistId = target.id,
@@ -167,7 +196,7 @@ class RoomFoliaPlaylistRepository(
 
     // ---------------- 映射 ----------------
 
-    private fun FoliaPlaylist.toEntity() = FoliaPlaylistEntity(
+    private fun FoliaPlaylist.toEntity(position: Int = 0) = FoliaPlaylistEntity(
         id = id,
         name = name,
         createdAt = createdAt,
@@ -178,6 +207,7 @@ class RoomFoliaPlaylistRepository(
         originName = origin?.name,
         originSavedAt = origin?.savedAt,
         originType = origin?.collectionType,
+        position = position,
     )
 
     private fun FoliaPlaylistEntity.toModel(entries: List<FoliaPlaylistEntry>): FoliaPlaylist = FoliaPlaylist(

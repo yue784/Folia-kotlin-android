@@ -108,6 +108,13 @@ data class FoliaPlaylistSummary(
     /** 第一条本地曲目 id：本地歌单没有远端封面，UI 按它去曲库取专辑封面。 */
     val coverLocalTrackId: String? = null,
     val origin: FoliaPlaylistOrigin? = null,
+    /**
+     * 列表里的自定义位置（从 0 起；越小越靠前）。
+     *
+     * 只有非收藏歌单参与用户重排；收藏歌单固定排在它们前面，不受这个值影响。
+     * 旧版本没有这一列，迁移时按原来的「收藏置顶、更新时间倒序」回填。
+     */
+    val position: Int = 0,
 ) {
     fun toPlaylist(): FoliaPlaylist = FoliaPlaylist(
         id = id,

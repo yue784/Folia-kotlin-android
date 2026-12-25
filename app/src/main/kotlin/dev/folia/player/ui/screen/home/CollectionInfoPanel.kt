@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Trash2
@@ -63,6 +64,7 @@ import dev.folia.player.ui.util.formatTime
  *
  * 按钮区按**回调能力**逐个显隐（缺回调就不画，不摆假按钮）：
  * 播放全部 + 随机 / 加入队列 / 收进速记簿（整个范围）/ 收藏到歌单 / 重新拉取 /
+ * 加入曲目 / 调整顺序 / 导出歌单（Folia 歌单详情墙：GridPlaylistScreen 传入）/
  * 管理曲目（编辑模式）/ 编辑信息 / 删除。封面上的收藏星标（订阅）本端没有订阅链路，不画。
  *
  * 横屏短视口：面板内容高度不够时（< 360dp）整张面板一起滚（major 外层 `overflow-y-auto` 的等价），
@@ -85,10 +87,16 @@ fun CollectionInfoPanel(
     onCollectAll: (() -> Unit)? = null,
     /** 整个范围收藏到歌单；null = 不画。 */
     onSaveAllToPlaylist: (() -> Unit)? = null,
-    /** 重新拉取（在线集合）；null = 不画。 */
+    /** 重新拉取（在线集合 / Folia 歌单重读）；null = 不画。 */
     onReload: (() -> Unit)? = null,
     /** 正在重新拉取：按钮禁用并显示「重新拉取中…」。 */
     reloading: Boolean = false,
+    /** 歌单加曲（Folia 歌单详情墙的 AddTracksDialog「添加曲目」）；null = 不画。 */
+    onAddTracks: (() -> Unit)? = null,
+    /** 调整曲目顺序（Folia 歌单详情墙的 PlaylistTrackEditorDialog）；null = 不画。 */
+    onEditOrder: (() -> Unit)? = null,
+    /** 导出歌单（.folia / M3U）；null = 不画。 */
+    onExportCollection: (() -> Unit)? = null,
     /** 改名：null = 标题不可编辑；非空时标题旁出铅笔，点开行内输入框。 */
     onRename: ((String) -> Unit)? = null,
     /** 切换编辑模式（卡面/侧栏出现移除钮）；null = 不画「管理曲目」。 */
@@ -340,6 +348,35 @@ fun CollectionInfoPanel(
                     enabled = !reloading,
                 )
             }
+            if (onAddTracks != null) {
+                // Folia 歌单详情墙：把曲库/在线歌曲加进这张歌单（AddTracksDialog）。
+                FoliaPillButton(
+                    text = "添加曲目",
+                    icon = FoliaIcons.PlaylistAdd,
+                    onClick = onAddTracks,
+                    modifier = Modifier.fillMaxWidth(),
+                    kind = FoliaPillKind.Glass,
+                )
+            }
+            if (onEditOrder != null) {
+                // Folia 歌单详情墙：调整顺序 / 移除（PlaylistTrackEditorDialog，与列表皮肤共用）。
+                FoliaPillButton(
+                    text = "调整顺序",
+                    icon = FoliaIcons.Tune,
+                    onClick = onEditOrder,
+                    modifier = Modifier.fillMaxWidth(),
+                    kind = FoliaPillKind.Glass,
+                )
+            }
+            if (onExportCollection != null) {
+                FoliaPillButton(
+                    text = "导出歌单",
+                    icon = Lucide.Download,
+                    onClick = onExportCollection,
+                    modifier = Modifier.fillMaxWidth(),
+                    kind = FoliaPillKind.Glass,
+                )
+            }
             if (onToggleEditMode != null) {
                 // 进入 / 退出「管理曲目」：开启后卡面与侧栏出现移除钮（major `isEditMode`）。
                 FoliaPillButton(
@@ -393,6 +430,9 @@ fun CollectionInfoPanel(
         onCollectAll,
         onSaveAllToPlaylist,
         onReload,
+        onAddTracks,
+        onEditOrder,
+        onExportCollection,
         onToggleEditMode,
         onEditCollection,
         onDelete,

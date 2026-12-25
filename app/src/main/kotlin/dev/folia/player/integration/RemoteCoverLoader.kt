@@ -2,39 +2,36 @@ package dev.folia.player.integration
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.util.LruCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 在线封面（远端 URL）的统一加载器 —— 全工程**唯一**一套远端取图实现。
+ * 在线封面（远端 URL）的下载实现 —— 全工程**唯一**一套远端取图/解码逻辑。
  *
- * 所有主题（网格 / 墙面 / 播放页 / 播放条 / 头像）都共用这一份内存 LRU，
- * 不允许各自再 new 一套下载逻辑。本地封面走 [MediaStoreCoverLoader]，
- * 二者由 [AppCoverLoader] 按 albumId / URL 统一分流。
- *
- * 失败一律返回 null（界面落回唱片占位图），不弹错：封面不是内容本身。
+ * D4 之后它**不再是缓存入口**：内存 LRU、in-flight 去重、失败集合都收口在 [CoverRepository]，
+ * 这里只保留 [fetch]（下载 + 按目标尺寸采样解码，失败返回 null、界面落回占位图）。
+ * [load] 为历史调用点保留，直接转发共享仓库 —— 即使还有未迁移的调用点，命中的也是同一份缓存，
+ * 不会再出现「各屏一套远端 LRU」。
  */
 object RemoteCoverLoader {
 
-    /**
-     * 按 URL 缓存解码后的位图。容量按**字节**算（24MB 上限）：
-     * 按张数算的话，一张 1000px 的封面就是 4MB，64 张直接把堆吃光。
-     */
-    private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
-    }
+    /** 兼容入口：等价于 [CoverRepository.loadUrl]（同一份缓存与 in-flight 去重）。 */
+    suspend fun load(url: String, sizePx: Int): Bitmap? = CoverRepository.loadUrl(url, sizePx)
 
-    suspend fun load(url: String, sizePx: Int): Bitmap? {
-        if (url.isBlank()) return null
-        val key = "$url@$sizePx"
-        cache.get(key)?.let { return it }
+    /** 下载并按目标尺寸采样解码；只由 [CoverRepository] 在缓存未命中时调用。 */
+    internal suspend fun fetch(url: String, sizePx: Int): Bitmap? {
+        if (url.isBlank() || sizePx <= 0) return null
         return withContext(Dispatchers.IO) {
-            val bitmap = runCatching { download(url, sizePx) }.getOrNull()
-            if (bitmap != null) cache.put(key, bitmap)
-            bitmap
+            try {
+                download(url, sizePx)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 

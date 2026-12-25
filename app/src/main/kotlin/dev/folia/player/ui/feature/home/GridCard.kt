@@ -1,7 +1,6 @@
 package dev.folia.player.ui.feature.home
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -18,27 +17,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import dev.folia.player.state.home.HomeCard
 import dev.folia.player.state.home.HomeCardType
 import dev.folia.player.state.home.homeDisplayName
 import dev.folia.player.state.home.homeSecondaryText
 import dev.folia.player.state.home.homeSummaryText
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
@@ -65,46 +60,40 @@ enum class GridCardStyle {
     }
 }
 
-/** 封面加载：远端 URL 优先，本地卡走曲库封面；都没有时显示 Disc 占位。 */
+/**
+ * 封面加载：统一走共享封面通道（D4）。远端 URL 兜底（在线歌单 / 在线专辑）直接调
+ * [CoverRepository.load]（与 `loadCover` 同一份缓存）；本地卡仍走 `loadCover` → AppCoverLoader。
+ * 不再逐卡 produceState 直连远端 loader，也没有第二套缓存；占位（底色 + 唱片图标）不变。
+ */
 @Composable
 private fun CardCover(
     card: HomeCard,
     loadCover: suspend (Long, Int) -> Bitmap?,
     modifier: Modifier = Modifier,
 ) {
-    val bitmap by produceState<Bitmap?>(
-        initialValue = null,
-        key1 = card.coverUrl,
-        key2 = card.coverAlbumId,
-    ) {
-        value = when {
-            // 在线歌单 / 在线专辑没有本地专辑：封面只有远端地址。
-            !card.coverUrl.isNullOrBlank() -> RemoteCoverLoader.load(card.coverUrl, COVER_LOAD_PX)
-            card.coverAlbumId >= 0 -> loadCover(card.coverAlbumId, COVER_LOAD_PX)
-            else -> null
-        }
-    }
-    Box(
-        modifier = modifier.background(FoliaTheme.colors.coverPlaceholder),
-        contentAlignment = Alignment.Center,
-    ) {
-        val bmp = bitmap
-        if (bmp != null) {
-            Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = card.name,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-            )
-        } else {
+    val colors = FoliaTheme.colors
+    FoliaCover(
+        key = card.coverUrl?.takeIf { it.isNotBlank() } ?: card.coverAlbumId,
+        load = {
+            when {
+                // 在线歌单 / 在线专辑没有本地专辑：封面只有远端地址，走共享入口（url@size key）。
+                !card.coverUrl.isNullOrBlank() -> CoverRepository.load(card.coverAlbumId, card.coverUrl, COVER_LOAD_PX)
+                card.coverAlbumId >= 0 -> loadCover(card.coverAlbumId, COVER_LOAD_PX)
+                else -> null
+            }
+        },
+        modifier = modifier.background(colors.coverPlaceholder),
+        contentDescription = card.name,
+        placeholder = colors.coverPlaceholder,
+        placeholderContent = {
             Icon(
                 imageVector = FoliaIcons.Album,
                 contentDescription = null,
-                tint = FoliaTheme.colors.primary.copy(alpha = 0.2f),
+                tint = colors.primary.copy(alpha = 0.2f),
                 modifier = Modifier.size(64.dp),
             )
-        }
-    }
+        },
+    )
 }
 
 /** 宽度固定为 [coverSize]（卡片与 image 样式同宽，滑轨的居中/间距都按它算）。 */

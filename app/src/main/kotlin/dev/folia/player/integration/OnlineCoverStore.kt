@@ -8,9 +8,11 @@ import kotlin.math.abs
  * 为什么需要：播放页 / 队列 / 胶囊 / 播放条 / 网格卡这些组件只收 `loadCover(albumId, px)`，
  * 拿不到 `Track.coverUrl`。而在线歌没有 MediaStore 专辑 id，于是用一个「抬到
  * MediaStore 够不到的范围」的合成 id 作桥：曲目入集合时登记 `albumId -> url`，
- * [AppCoverLoader] 命中合成 id 就改走远端封面。
+ * [CoverRepository]（以及 [AppCoverLoader]）命中合成 id 就改走远端封面。
  *
- * 合成 id 只由 URL 决定（同图同 id），多处登记不会打架。
+ * 合成 id 只由 URL 决定（同图同 id），多处登记不会打架；[CoverRepository] 解析合成 id 后
+ * 按 URL 作缓存 key（`url:<url>@<sizePx>`），所以同一张图不论经合成 id 还是直接传 URL 来取，
+ * 都会命中同一份缓存。
  */
 object OnlineCoverStore {
 

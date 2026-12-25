@@ -14,6 +14,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * Folia 歌单的 Room 存储。
@@ -22,8 +24,9 @@ import androidx.room.Update
  * 单独删一条；用「整份字符串重写」的 DataStore 做这些事，每次加一首歌都要序列化整张歌单，
  * 到几百首时已经能感觉到卡顿，而且并发写会互相覆盖。
  *
- * 两张表：歌单头（[FoliaPlaylistEntity]）+ 条目（[FoliaPlaylistEntryEntity]）。条目带
- * `position`，顺序即播放顺序；`entryKey` 在单张歌单内唯一，去重交给数据库兜底。
+ * 两张表：歌单头（[FoliaPlaylistEntity]）+ 条目（[FoliaPlaylistEntryEntity]）。歌单头带
+ * `position`（列表里的自定义先后，收藏歌单固定置顶）；条目也带 `position`，顺序即播放顺序；
+ * `entryKey` 在单张歌单内唯一，去重交给数据库兜底。
  */
 @Entity(tableName = "folia_playlists")
 data class FoliaPlaylistEntity(
@@ -37,6 +40,13 @@ data class FoliaPlaylistEntity(
     val originName: String? = null,
     val originSavedAt: Long? = null,
     val originType: String? = null,
+    /**
+     * 列表里的自定义位置（从 0 起；越小越靠前）。v2 新增。
+     *
+     * `DEFAULT 0` 让 1→2 的 `ALTER TABLE ADD COLUMN` 与实体声明一致；迁移随后按旧列表的
+     * 「收藏置顶、更新时间倒序」把位置回填成 0..N-1，旧行一条不丢。
+     */
+    @ColumnInfo(defaultValue = "0") val position: Int = 0,
 )
 
 @Entity(
@@ -90,6 +100,7 @@ data class FoliaPlaylistSummaryRow(
     val originName: String?,
     val originSavedAt: Long?,
     val originType: String?,
+    val position: Int,
 )
 
 @Dao
@@ -98,7 +109,7 @@ interface FoliaPlaylistDao {
     @Query(
         """
         SELECT p.id AS id, p.name AS name, p.createdAt AS createdAt, p.updatedAt AS updatedAt,
-               p.isFavorite AS isFavorite,
+               p.isFavorite AS isFavorite, p.position AS position,
                (SELECT COUNT(*) FROM folia_playlist_entries e WHERE e.playlistId = p.id) AS entryCount,
                (SELECT e.coverUrl FROM folia_playlist_entries e
                  WHERE e.playlistId = p.id AND e.coverUrl IS NOT NULL AND e.coverUrl != ''
@@ -109,13 +120,23 @@ interface FoliaPlaylistDao {
                p.originProviderId AS originProviderId, p.originCollectionId AS originCollectionId,
                p.originName AS originName, p.originSavedAt AS originSavedAt, p.originType AS originType
           FROM folia_playlists p
-         ORDER BY p.isFavorite DESC, p.updatedAt DESC
+         ORDER BY p.isFavorite DESC, p.position ASC, p.updatedAt DESC, p.id ASC
         """,
     )
     fun observeSummaries(): kotlinx.coroutines.flow.Flow<List<FoliaPlaylistSummaryRow>>
 
     @Query("SELECT * FROM folia_playlists WHERE id = :id")
     suspend fun playlist(id: String): FoliaPlaylistEntity?
+
+    /** 重排歌单先后时要看全部歌单行（不只摘要），在事务里校验当前集合。 */
+    @Query("SELECT * FROM folia_playlists")
+    suspend fun allPlaylists(): List<FoliaPlaylistEntity>
+
+    @Query("SELECT COALESCE(MAX(position), -1) FROM folia_playlists")
+    suspend fun maxPlaylistPosition(): Int
+
+    @Query("UPDATE folia_playlists SET position = :position WHERE id = :id")
+    suspend fun setPlaylistPosition(id: String, position: Int)
 
     @Query("SELECT * FROM folia_playlist_entries WHERE playlistId = :id ORDER BY position ASC")
     suspend fun entries(id: String): List<FoliaPlaylistEntryEntity>
@@ -149,7 +170,7 @@ interface FoliaPlaylistDao {
     @Update
     suspend fun updatePlaylist(entity: FoliaPlaylistEntity)
 
-    /** 只推进 `updatedAt`：加歌 / 删歌 / 排序后的列表重排依据，避免读-改-写覆盖并发字段。 */
+    /** 只推进 `updatedAt`：加歌 / 删歌后刷新更新时间；列表先后由 `position` 决定，不再按它排。 */
     @Query("UPDATE folia_playlists SET updatedAt = :updatedAt WHERE id = :id")
     suspend fun touchPlaylist(id: String, updatedAt: Long)
 
@@ -172,7 +193,7 @@ interface FoliaPlaylistDao {
 
 @Database(
     entities = [FoliaPlaylistEntity::class, FoliaPlaylistEntryEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class FoliaPlaylistDatabase : RoomDatabase() {
@@ -194,7 +215,35 @@ abstract class FoliaPlaylistDatabase : RoomDatabase() {
                 context.applicationContext,
                 FoliaPlaylistDatabase::class.java,
                 "folia_playlists.db",
-            ).build().also { instance = it }
+            )
+                .addMigrations(MIGRATION_1_2)
+                .build()
+                .also { instance = it }
+        }
+    }
+}
+
+/**
+ * 1 → 2：给歌单头加 `position`（列表自定义顺序）。
+ *
+ * 只做 `ALTER TABLE ADD COLUMN` + 回填：旧行原样保留、不建新表不删行，所以迁移中断也不会
+ * 丢歌单；回填按旧列表的排序键（收藏置顶 → 更新时间倒序 → id）读出 id 顺序，再逐个写
+ * 0..N-1，迁移后观感与旧版一致。不用窗口函数：旧系统自带的 SQLite 没有 `ROW_NUMBER()`。
+ */
+internal val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `folia_playlists` ADD COLUMN `position` INTEGER NOT NULL DEFAULT 0")
+        val orderedIds = ArrayList<String>()
+        db.query(
+            "SELECT `id` FROM `folia_playlists` ORDER BY `isFavorite` DESC, `updatedAt` DESC, `id` ASC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) orderedIds.add(cursor.getString(0))
+        }
+        orderedIds.forEachIndexed { index, id ->
+            db.execSQL(
+                "UPDATE `folia_playlists` SET `position` = ? WHERE `id` = ?",
+                arrayOf<Any>(index, id),
+            )
         }
     }
 }

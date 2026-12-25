@@ -55,7 +55,6 @@ import dev.folia.player.ui.feature.bravais.BravaisSeamFormUi
 import dev.folia.player.ui.feature.bravais.BravaisSeamPlaylistOption
 import dev.folia.player.ui.feature.bravais.BravaisStage
 import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
-import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
 import dev.folia.player.ui.feature.playlist.AddTracksDialog
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
 import dev.folia.player.ui.feature.playlist.PlaylistExportDialog
@@ -65,7 +64,6 @@ import dev.folia.player.ui.feature.playlist.QueueSnapshot
 import dev.folia.player.ui.feature.playlist.buildQueue
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaEmptyState
-import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.util.formatTime
@@ -81,9 +79,9 @@ import kotlinx.coroutines.launch
  * - 重命名 / 删除歌单 / 加入歌单走 **缝内表单**（major `BravaisSeamFormView`），不弹全屏或对话框；
  * - 移除歌曲是 **删除模式**（major `useBravaisDeleteMode`）：进入时打开列表面板，墙与列表上的 × 只记进草稿，
  *   面板模式栏里撤销 / 重做，完成或退出时整批写进歌单（[PlaylistViewModel.removeEntries]）；
- * - 聚焦卡右上角的「收藏到速记簿 / 收藏到歌单」复用应用现有 `ScratchpadSheet` / `PlaylistPickerDialog`。
+ * - 聚焦卡右上角的「收藏到速记簿 / 收藏到歌单」走共享 [CollectionActionDialogs]（与网格集合页同一份速记簿 Sheet / 歌单选择器）。
  *
- * 与 grid 的 `PlaylistDetailScreen` 并列：两者共享 `playlistId / tracks / onPlay` 这组参数与
+ * 与 grid 的 `GridPlaylistScreen` 并列：两者共享 `playlistId / tracks / onPlay` 这组参数与
  * `buildQueue`（队列构建属于数据语义，不属于皮肤），谁也不 import 谁的界面实现。
  */
 @Composable
@@ -107,9 +105,9 @@ fun BravaisPlaylistScreen(
     dynamicBackground: Boolean = true,
     reduceTransitionOverlay: Boolean =
         dev.folia.player.ui.theme.LocalReducedTransitionOverlay.current,
-    /** 「收藏到速记簿」：null = 屏幕内复用 ScratchpadSheet；上层可接管（主线程回调）。 */
+    /** 「收藏到速记簿」：null = 走共享 CollectionActionDialogs 的速记簿 Sheet；上层可接管（主线程回调）。 */
     onCollectTrack: ((Track) -> Unit)? = null,
-    /** 「收藏到歌单」：null = 屏幕内复用 PlaylistPickerDialog（按条目类型写入本地 / 在线引用）。 */
+    /** 「收藏到歌单」：null = 走共享 CollectionActionDialogs 的歌单选择器（按条目类型写入本地 / 在线引用）。 */
     onSaveToPlaylist: ((Track) -> Unit)? = null,
     viewModel: PlaylistViewModel = hiltViewModel(),
     playerViewModel: PlayerViewModel = hiltViewModel(),
@@ -120,8 +118,6 @@ fun BravaisPlaylistScreen(
     val message by viewModel.message.collectAsStateWithLifecycle()
     val onlineSearch by viewModel.onlineSearch.collectAsStateWithLifecycle()
     val playlists by viewModel.summaries.collectAsStateWithLifecycle()
-    val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
-    val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
     val favoriteIds by playerViewModel.favoriteIds.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current.density
@@ -818,37 +814,17 @@ fun BravaisPlaylistScreen(
         )
     }
 
-    // 「收藏到速记簿」：复用播放页同一个 Sheet 与存储，不另做一套输入框。
-    collectTrack?.let { track ->
-        ScratchpadSheet(
-            track = track,
-            tracks = tracks,
-            notes = scratchpadNotes,
-            noteFlow = playerViewModel::noteFlow,
-            onSave = playerViewModel::saveNote,
-            onDismiss = { collectTrack = null },
-            tagState = scratchpadTags,
-            onAddTag = playerViewModel::addTag,
-            onRemoveTag = playerViewModel::removeTag,
-        )
-    }
-
-    // 「收藏到歌单」：应用的歌单选择器（含新建歌单），写入走同一份 PlaylistViewModel。
-    saveTarget?.let { target ->
-        PlaylistPickerDialog(
-            title = target.title,
-            playlists = playlists,
-            onAdd = { playlistId ->
-                viewModel.add(playlistId, target)
-                saveTarget = null
-            },
-            onCreate = { name ->
-                viewModel.create(name) { id -> viewModel.add(id, target) }
-                saveTarget = null
-            },
-            onDismiss = { saveTarget = null },
-        )
-    }
+    // 「收藏到速记簿 / 收藏到歌单」：与网格集合页共用同一份弹窗宿主（速记簿横向 chips 用整库曲目，
+    // 写入走本屏同一个 viewModel（PlaylistViewModel）/ playerViewModel，结果 Toast 仍由上面的 message 一次性提示）。
+    CollectionActionDialogs(
+        collectTrack = collectTrack,
+        onDismissCollect = { collectTrack = null },
+        saveTarget = saveTarget,
+        onDismissSave = { saveTarget = null },
+        tracks = tracks,
+        playerViewModel = playerViewModel,
+        playlistViewModel = viewModel,
+    )
 }
 
 /** 曲目 → 磁贴：角标是时长，标题是曲名，副标题是歌手；聚焦卡右上角给「收藏到速记簿 / 收藏到歌单」。 */

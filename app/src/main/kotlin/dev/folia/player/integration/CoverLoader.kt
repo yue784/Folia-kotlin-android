@@ -7,7 +7,6 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import android.util.LruCache
 import android.util.Size
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,19 +14,33 @@ import kotlinx.coroutines.withContext
 /**
  * 封面加载契约（G4）。UI 只依赖这个函数类型拿图，不碰 ContentResolver。
  * 放 app 层 integration 而非 domain：domain 是纯 JVM 模块，不能出现 android.graphics.Bitmap。
+ *
+ * D4 之后：全工程的位图缓存、in-flight 去重、失败集合都在 [CoverRepository]；接口的两个
+ * `load` 只是它的两种调用形态（`load(albumId, size)` 给既有 UI 的 `loadCover` 参数用，
+ * `load(albumId, url, size)` 是带来源的统一语义）。
  */
 interface CoverLoader {
+    /** 专辑 id 通道：本地 MediaStore 专辑 id，或 [OnlineCoverStore] 的在线合成 id。 */
     suspend fun load(albumId: Long, sizePx: Int): Bitmap?
+
+    /**
+     * 统一封面读取语义：`url` 非空 → 远端；否则按 `albumId` 本地 / 合成分流。
+     * 与 [load] 共用同一份缓存。默认实现保证旧实现兼容（只认 albumId 的旧实现忽略 url）。
+     */
+    suspend fun load(albumId: Long, url: String?, sizePx: Int): Bitmap? = load(albumId, sizePx)
 }
 
 /**
- * 统一封面入口：全工程**唯一**的 [CoverLoader] 实现（由 DI 绑定）。
+ * 统一封面入口：全工程**唯一**的 [CoverLoader] 实现（由 DI 绑定，@Singleton）。
  *
- * - 合成专辑 id（在线歌）→ [OnlineCoverStore] 查远端 URL → [RemoteCoverLoader]；
- * - 其余（本地歌的 MediaStore 专辑 id）→ [MediaStoreCoverLoader]。
+ * 实际读取/缓存全部委托给进程级 [CoverRepository]（一份字节 LRU + in-flight 去重 + 失败集合），
+ * 本地/远端分流在它内部完成：
+ * - 合成专辑 id（在线歌）/ 传入的 URL → [OnlineCoverStore] 查远端 URL → 远端取图；
+ * - 其余（本地歌的 MediaStore 专辑 id）→ MediaStore → [LocalCoverStore] 识别回落。
  *
- * 播放页 / 首页 / 网格 / 墙面都只依赖 `CoverLoader` 接口，不再各自拼装
- * "在线优先 + 本地回落"的分支——这正是此前每个主题各写一套的原因。
+ * 构造时把本地通道装进 [CoverRepository]：之后即使某个 Composable 直接调
+ * `CoverRepository.load(...)`（头像 / 探索页 / 歌单选择器等只有 URL 的封面），命中的也是
+ * 同一份缓存，不会出现第二套请求/缓存。
  */
 class AppCoverLoader(
     context: Context,
@@ -36,37 +49,31 @@ class AppCoverLoader(
 
     private val local = MediaStoreCoverLoader(context)
 
-    override suspend fun load(albumId: Long, sizePx: Int): Bitmap? {
-        if (OnlineCoverStore.isSynthetic(albumId)) {
-            // 合成 id 只在远端正有效；未命中就返回 null，**不要**再丢给 MediaStore
-            // （那个 id 在 MediaStore 里根本不存在，查也是白查）。
-            val url = OnlineCoverStore.urlFor(albumId) ?: return null
-            return RemoteCoverLoader.load(url, sizePx)
+    init {
+        CoverRepository.installLocalSource { albumId, sizePx ->
+            local.load(albumId, sizePx) ?: localFallback.load(albumId, sizePx)
         }
-        // 本地歌：先走 MediaStore albumart；缺失时走本地封面识别（内嵌 / 同目录 / 在线匹配）。
-        return local.load(albumId, sizePx) ?: localFallback.load(albumId, sizePx)
     }
+
+    override suspend fun load(albumId: Long, sizePx: Int): Bitmap? =
+        CoverRepository.load(albumId, null, sizePx)
+
+    override suspend fun load(albumId: Long, url: String?, sizePx: Int): Bitmap? =
+        CoverRepository.load(albumId, url, sizePx)
 }
 
 /**
  * MediaStore 封面实现：API 29+ 优先用 albums 集合的 loadThumbnail（albumart 老通道在新系统上
  * 经常抛 FileNotFoundException），失败回退 albumart 流；26–28 只走 albumart。
- * 内存 LruCache 兜底，避免大列表反复取图。
+ *
+ * 内存缓存已收口到 [CoverRepository]（按字节 LRU），这里不再自己持有 LRU——否则从
+ * `loadCover` 进来的本地封面会和 `CoverRepository.load` 直读的封面各存一份。
  */
 class MediaStoreCoverLoader(private val context: Context) : CoverLoader {
 
-    // 按**字节**算容量，不按张数：一张 512px 封面就是 1MB，128 张能吃掉上百兆，
-    // 滑一会儿墙就 OOM（表现为"开着开着突然闪退"，堆栈尾巴全是 Bitmap）。
-    // 键里带尺寸：同一个专辑的小图缓存不该顶掉大图。
-    private val cache = object : LruCache<String, Bitmap>(cacheBudgetBytes()) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
-    }
-
     override suspend fun load(albumId: Long, sizePx: Int): Bitmap? = withContext(Dispatchers.IO) {
         if (albumId < 0) return@withContext null
-        val key = "$albumId@$sizePx"
-        cache.get(key)?.let { return@withContext it }
-        val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val size = Size(sizePx, sizePx)
             runCatching {
                 context.contentResolver.loadThumbnail(albumsUri(albumId), size, null)
@@ -85,8 +92,6 @@ class MediaStoreCoverLoader(private val context: Context) : CoverLoader {
                 }
             }.getOrNull()
         }
-        bitmap?.let { cache.put(key, it) }
-        bitmap
     }
 
     /** albums 集合里的专辑行（API 29+ 支持直接 loadThumbnail 出封面）。 */
@@ -97,12 +102,6 @@ class MediaStoreCoverLoader(private val context: Context) : CoverLoader {
 
     private companion object {
         val ALBUM_ART_URI: Uri = Uri.parse("content://media/external/audio/albumart")
-
-        /** 取堆的 1/8，夹在 8~40MB 之间：小内存机不撑爆，大内存机也不至于只留几张。 */
-        fun cacheBudgetBytes(): Int {
-            val eighth = Runtime.getRuntime().maxMemory() / 8
-            return eighth.coerceIn(8L * 1024 * 1024, 40L * 1024 * 1024).toInt()
-        }
 
         fun Uri.append(albumId: Long): Uri = ContentUris.withAppendedId(this, albumId)
     }

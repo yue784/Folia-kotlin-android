@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -39,9 +41,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -82,7 +87,9 @@ import dev.folia.player.ui.theme.FoliaType
  *
  * 与 major 的已知差异（见交付报告）：
  *  - 在线组按「每个有真实数据的平台」拆组（major 只画当前音源一组；本端没有「当前音源」可读）；
- *  - 「调整顺序」不做（共享 repository 没有歌单 order 字段 / 重排接口）；
+ *  - 「调整歌单顺序」的对话框用上移 / 下移（44dp 热区）代替 major 的桌面拖拽 + 暂存区 + 撤销重做；
+ *  - 动作行按 major 折行；横屏手机这类短视口（内容高 < 420）里四颗带字胶囊放不进居中页签右侧，
+ *    改图标胶囊（44dp 热区 + 读屏 label），避免折成两行把卡片区压到放不下；
  *  - 探索是跳现有 Explore 页（major 在首页内嵌 ExploreSurface，且按当前音源）；
  *  - 地图入口只挂在本地组，走现有 DirectoryScreen（major 每个面都内嵌 GridMap）；
  *  - 扫描只有 `scanning` 布尔（没有百分比 / 目录），用旋转指示 + 「扫描中」；
@@ -250,7 +257,7 @@ fun GridHomeScreen(
             // 页头 / 浮层 / 历史面板统一用 major 的 px-4 md:px-8：窄 16、宽 32。
             val pageInset = if (maxWidth < 768.dp) 16.dp else 32.dp
             PlaylistActionsHost(onCreated = onOpenPlaylist) { playlistActions ->
-                // Folia 动作（新建 / 导入 / 速记簿；调整顺序没有共享数据能力，不画假按钮）；
+                // Folia 动作（新建 / 调整顺序 / 导入 / 速记簿；顺序与文案对齐 major FoliaGrid3DView）；
                 // 标签页只留速记簿（major FoliaGrid3DView）。本地只有「刷新」（没有导入文件夹能力）；
                 // Navidrome 给刷新；其他在线组没有动作（major 在线 DesktopGrid3DSurface 不传 actions）。
                 val openScratchpad: () -> Unit = {
@@ -259,13 +266,20 @@ fun GridHomeScreen(
                 }
                 val scratchpadAction = GridHomeAction("folia-scratchpad", "打开速记簿", FoliaIcons.EditNote, onClick = openScratchpad)
                 val actions: List<GridHomeAction> = when {
-                    // major 的 Folia 动作文案：新建歌单 / 调整歌单顺序 / 导入歌单 / 打开速记簿；
-                    // 「调整歌单顺序」没有共享数据能力（无 order 字段 / 重排接口），按 lead 决定不做，不画假按钮。
+                    // major 的 Folia 动作文案与顺序：新建歌单 / 调整歌单顺序 / 导入歌单 / 打开速记簿；
+                    // 「调整歌单顺序」在非收藏歌单少于两张时禁用（major `resolveFoliaHomeActions`）。
                     activeGroup.kind == HomeGroupKind.Folia -> if (activeSectionKey == GridHomeKeys.FOLIA_TAGS) {
                         listOf(scratchpadAction)
                     } else {
                         listOf(
                             GridHomeAction("folia-new", "新建歌单", FoliaIcons.PlaylistAdd) { playlistActions.create() },
+                            GridHomeAction(
+                                id = "folia-reorder-playlists",
+                                label = "调整歌单顺序",
+                                icon = FoliaIcons.ArrowUpDown,
+                                enabled = playlistActions.reorderableCount >= 2,
+                                onClick = playlistActions.reorder,
+                            ),
                             GridHomeAction("folia-import", "导入歌单", FoliaIcons.QueueMusic) { playlistActions.importPlaylist() },
                             scratchpadAction,
                         )
@@ -349,24 +363,44 @@ fun GridHomeScreen(
                                             if (showDirectoryEntry && activeGroup.kind == HomeGroupKind.Local) onOpenDirectory else null
                                         // 窄屏：页签与动作放不下同一行时，动作换到页签下方右对齐。
                                         val stacked = maxWidth < 600.dp && hasTabs && actions.isNotEmpty()
-                                        // 极窄机（可用宽 < 320）：动作胶囊收紧内边距与字号，保证三颗 Folia 动作不溢出。
+                                        // 横屏手机这类短视口（内容高 < 420）：四颗带字胶囊放不进居中页签右侧，
+                                        // 折成两行又会把卡片区压到放不下；这里改图标胶囊（44dp 热区 + 读屏 label），
+                                        // 保持单行。高度够的宽屏仍带字（major 的 flex-wrap 折行）。
+                                        val iconOnlyActions = maxHeight < 420.dp && !stacked && actions.size > 3
+                                        // 极窄机（可用宽 < 320）：动作胶囊收紧内边距与字号，保证四颗 Folia 动作（含调整顺序）折行后不溢出。
                                         val denseActions = maxWidth - pageInset * 2 < 320.dp
                                         val rows = when {
                                             hasTabs && actions.isNotEmpty() -> if (stacked) 2 else 1
                                             hasTabs || actions.isNotEmpty() -> 1
                                             else -> 0
                                         }
-                                        val topInset = if (rows == 0) {
+                                        // 动作行允许折行（major 的 `flex-wrap`）：折行后真实高度靠 onSizeChanged 量；
+                                        // 首帧 / 换页先用按行数估的值，量到后替换，卡片不会压到动作上。
+                                        val density = LocalDensity.current
+                                        var overlayHeight by remember(
+                                            activeGroup.key,
+                                            activeSectionKey,
+                                            maxWidth,
+                                            sections.size,
+                                            actions.size,
+                                            stacked,
+                                            iconOnlyActions,
+                                        ) {
+                                            mutableStateOf<Dp?>(null)
+                                        }
+                                        val estimatedTopInset = if (rows == 0) {
                                             0.dp
                                         } else {
                                             4.dp + 44.dp * rows + if (stacked) 2.dp else 0.dp
                                         }
+                                        val topInset = if (rows == 0) 0.dp else (overlayHeight ?: estimatedTopInset)
 
                                         // 二级页签 + 动作行：浮在滑轨顶部（major DesktopGrid3DSurface 的 overlay 行）。
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.TopCenter)
                                                 .fillMaxWidth()
+                                                .onSizeChanged { if (rows > 0) overlayHeight = with(density) { it.height.toDp() } }
                                                 .padding(top = 4.dp, start = pageInset, end = pageInset),
                                         ) {
                                             if (stacked) {
@@ -389,7 +423,8 @@ fun GridHomeScreen(
                                                         dense = denseActions,
                                                     )
                                                 }
-                                            } else {
+                                            } else if (iconOnlyActions) {
+                                                // 短视口：页签仍居中，图标动作靠右单行（宽度在 600dp 以上放得下）。
                                                 Box(Modifier.fillMaxWidth()) {
                                                     if (hasTabs || mapEntry != null) {
                                                         Box(Modifier.align(Alignment.Center)) {
@@ -406,7 +441,37 @@ fun GridHomeScreen(
                                                         modifier = Modifier.align(Alignment.CenterEnd),
                                                         arrangeEnd = true,
                                                         dense = denseActions,
+                                                        showLabels = false,
                                                     )
+                                                }
+                                            } else {
+                                                // major 的 `[1fr_auto_1fr]`：页签在屏幕中线，动作只占右列并按需折行，
+                                                // 动作变多（新建 / 调整顺序 / 导入 / 速记簿）后不会压到中间的页签。
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Spacer(Modifier.weight(1f))
+                                                    if (hasTabs || mapEntry != null) {
+                                                        GridViewTabs(
+                                                            sections = sections,
+                                                            activeKey = activeSectionKey,
+                                                            onSelect = onSelectSection,
+                                                            onOpenMap = mapEntry,
+                                                        )
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier.weight(1f),
+                                                        contentAlignment = Alignment.CenterEnd,
+                                                    ) {
+                                                        HomeActionButtons(
+                                                            actions = actions,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            arrangeEnd = true,
+                                                            dense = denseActions,
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -528,29 +593,36 @@ private data class GridHomeAction(
     val onClick: () -> Unit,
 )
 
-/** 动作行：FoliaPillButton(compact) 右对齐；窄屏换行后仍右对齐；极窄机用 dense 收紧内边距与字号。 */
+/**
+ * 动作行：FoliaPillButton(compact) 右对齐；窄屏 / 放不下时按 major 的 `flex-wrap` 折行，
+ * 折行后仍右对齐；极窄机用 dense 收紧内边距与字号。折行高度由调用方 [onSizeChanged] 量。
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeActionButtons(
     actions: List<GridHomeAction>,
     modifier: Modifier = Modifier,
     arrangeEnd: Boolean = false,
     dense: Boolean = false,
+    /** false = 只画图标（短视口），label 交给读屏 / 长按语义。 */
+    showLabels: Boolean = true,
 ) {
     if (actions.isEmpty()) return
-    Row(
+    val gap = if (dense) 6.dp else 8.dp
+    FlowRow(
         modifier = modifier,
-        horizontalArrangement = if (arrangeEnd) Arrangement.End else Arrangement.Start,
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(gap, if (arrangeEnd) Alignment.End else Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(gap),
     ) {
-        actions.forEachIndexed { index, action ->
-            if (index > 0) Spacer(Modifier.width(if (dense) 6.dp else 8.dp))
+        actions.forEach { action ->
             FoliaPillButton(
-                text = action.label,
+                text = if (showLabels) action.label else null,
                 icon = action.icon,
                 onClick = action.onClick,
                 kind = FoliaPillKind.Glass,
                 compact = true,
                 enabled = action.enabled,
+                contentDescription = if (showLabels) null else action.label,
                 horizontalPadding = if (dense) 8.dp else 12.dp,
                 iconSize = if (dense) 13.dp else 14.dp,
                 fontSize = if (dense) 11.sp else 12.sp,

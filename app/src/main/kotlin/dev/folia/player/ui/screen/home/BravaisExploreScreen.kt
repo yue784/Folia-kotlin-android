@@ -74,13 +74,11 @@ import dev.folia.player.ui.feature.bravais.SeamPlayScope
 import dev.folia.player.ui.feature.bravais.VerticalText
 import dev.folia.player.ui.feature.explore.ExploreViewModel
 import dev.folia.player.ui.feature.explore.RecommendationPreferencesDialog
-import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaEmptyState
 import dev.folia.player.ui.kit.foliaClickable
-import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.util.formatTime
@@ -117,9 +115,9 @@ fun BravaisExploreScreen(
     dynamicBackground: Boolean = true,
     reduceTransitionOverlay: Boolean =
         dev.folia.player.ui.theme.LocalReducedTransitionOverlay.current,
-    /** 「收藏到速记簿」：null = 屏幕内复用 ScratchpadSheet；上层可接管（主线程回调）。 */
+    /** 「收藏到速记簿」：null = 走共享 CollectionActionDialogs 的速记簿 Sheet；上层可接管（主线程回调）。 */
     onCollectSong: ((OnlineSong) -> Unit)? = null,
-    /** 「收藏到歌单」：null = 屏幕内复用 PlaylistPickerDialog（写在线引用）。 */
+    /** 「收藏到歌单」：null = 走共享 CollectionActionDialogs 的歌单选择器（写在线引用）。 */
     onSaveToPlaylistSong: ((OnlineSong) -> Unit)? = null,
     viewModel: ExploreViewModel = hiltViewModel(),
     playerViewModel: PlayerViewModel = hiltViewModel(),
@@ -129,10 +127,7 @@ fun BravaisExploreScreen(
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
-    val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
-    val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
     val favoriteIds by playerViewModel.favoriteIds.collectAsStateWithLifecycle()
-    val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
     val playlistMessage by playlistViewModel.message.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current.density
@@ -388,40 +383,21 @@ fun BravaisExploreScreen(
         )
     }
 
-    // 「收藏到速记簿」：复用播放页同一个 Sheet 与存储（在线曲目按 `online:平台:媒体 id` 存，和播放中的曲子对得上）。
-    collectTrack?.let { track ->
-        val exploreTracks = remember(selected?.items) {
-            selected?.items?.mapNotNull { (it as? ExploreItem.Song)?.song?.toScratchpadTrack() }.orEmpty()
-        }
-        ScratchpadSheet(
-            track = track,
-            tracks = exploreTracks,
-            notes = scratchpadNotes,
-            noteFlow = playerViewModel::noteFlow,
-            onSave = playerViewModel::saveNote,
-            onDismiss = { collectTrack = null },
-            tagState = scratchpadTags,
-            onAddTag = playerViewModel::addTag,
-            onRemoveTag = playerViewModel::removeTag,
-        )
+    // 「收藏到速记簿 / 收藏到歌单」：与网格集合页共用同一份弹窗宿主。
+    // 速记簿横向 chips 仍是本分区（当前页签）的在线曲目（不扩到整库，保持本屏原有语义）；
+    // 曲目 id 按 `online:平台:媒体 id` 存，和播放中的曲子对得上。写入仍走同一个 playlistViewModel / playerViewModel。
+    val exploreTracks = remember(selected?.items) {
+        selected?.items?.mapNotNull { (it as? ExploreItem.Song)?.song?.toScratchpadTrack() }.orEmpty()
     }
-
-    // 「收藏到歌单」：应用的歌单选择器（含新建歌单）；探索里的歌是在线曲目，写在线引用。
-    saveTarget?.let { target ->
-        PlaylistPickerDialog(
-            title = target.title,
-            playlists = playlists,
-            onAdd = { playlistId ->
-                playlistViewModel.add(playlistId, target)
-                saveTarget = null
-            },
-            onCreate = { name ->
-                playlistViewModel.create(name) { id -> playlistViewModel.add(id, target) }
-                saveTarget = null
-            },
-            onDismiss = { saveTarget = null },
-        )
-    }
+    CollectionActionDialogs(
+        collectTrack = collectTrack,
+        onDismissCollect = { collectTrack = null },
+        saveTarget = saveTarget,
+        onDismissSave = { saveTarget = null },
+        tracks = exploreTracks,
+        playerViewModel = playerViewModel,
+        playlistViewModel = playlistViewModel,
+    )
 }
 
 /** 探索条目 → 磁贴：歌与集合用同一套卡，靠角标区分（时长 / 曲目数）。 */

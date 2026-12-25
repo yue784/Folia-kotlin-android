@@ -11,7 +11,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -89,20 +89,24 @@ fun rememberHexGridCamera(collectionKey: String): HexGridCameraState =
     }
 
 /**
- * hex 墙封面缓存（契约 §13.2 D5 的处置）：
+ * hex 墙封面预加载适配器（契约 §13.2 D5 的处置；D4 后**不再是独立缓存**）：
  * **按 renderedIndexes 预加载**，替代旧 GridCard 逐卡 produceState 的模式。
  *
- * 两条通道并存，都是同一份快照状态：
- * - [bitmaps]：按专辑 id（本地 MediaStore 或在线合成 id），走统一的 [load]；
- * - [urlBitmaps]：按远端 URL 直取（在线歌 `Track.coverUrl` 直传，绕开合成 id）。
+ * 真正的封面读取/缓存（字节 LRU、in-flight 去重、失败集合）都在进程级
+ * [dev.folia.player.integration.CoverRepository]；这里只保留「可见窗口 → 位图」的
+ * Compose 快照状态，供 PolaroidCard 等渲染用（同一张 Bitmap，不会再解码一份）：
+ * - [bitmaps]：本地专辑 id → 位图，走注入的 `loadCover`（同一份 CoverRepository）；
+ * - [urlBitmaps]：远端 URL → 位图，直接调 [CoverRepository.loadUrl]（url@size key），
+ *   所以和首页卡 / 详情页对同一 URL 的加载共享缓存与 in-flight。
  *
- * - 失败集合也进快照状态，失败后用固定占位色，不再无限重试；
- * - in-flight 去重保证同一 albumId / URL 只有一个加载协程。
+ * - [failed] / [urlFailed] 是 UI 状态：失败后显示固定占位并停止旋转图标，不再无限重试；
+ * - 调度表 preloading / preloadingUrls 只是避免同一可见窗口重复 launch，
+ *   真正的请求去重在 CoverRepository 里。
  */
 class HexCoverCache(private val load: suspend (Long, Int) -> Bitmap?) {
     private var scope: CoroutineScope? = null
-    private val inflight = mutableSetOf<Long>()
-    private val inflightUrls = mutableSetOf<String>()
+    private val preloading = mutableSetOf<Long>()
+    private val preloadingUrls = mutableSetOf<String>()
 
     /** 已就绪的封面（albumId → Bitmap），快照状态。 */
     val bitmaps: SnapshotStateMap<Long, Bitmap> = mutableStateMapOf()
@@ -125,8 +129,8 @@ class HexCoverCache(private val load: suspend (Long, Int) -> Bitmap?) {
     fun preload(albumIds: Collection<Long>, sizePx: Int) {
         val target = scope ?: return
         for (id in albumIds) {
-            if (id < 0 || bitmaps.containsKey(id) || inflight.contains(id) || failed.containsKey(id)) continue
-            inflight.add(id)
+            if (id < 0 || bitmaps.containsKey(id) || preloading.contains(id) || failed.containsKey(id)) continue
+            preloading.add(id)
             target.launch {
                 val bitmap = runCatching { load(id, sizePx) }.getOrNull()
                 if (bitmap != null) {
@@ -134,25 +138,29 @@ class HexCoverCache(private val load: suspend (Long, Int) -> Bitmap?) {
                 } else {
                     failed[id] = Unit
                 }
-                inflight.remove(id)
+                preloading.remove(id)
             }
         }
     }
 
-    /** 按远端 URL 批量预加载（在线歌直传封面地址的兜底通道）。 */
+    /**
+     * 按远端 URL 批量预加载（在线歌直传封面地址的通道）。
+     * 直接走共享 [CoverRepository]（缓存 key = `url:<url>@<sizePx>`），与首页卡 / 详情页
+     * 对同一 URL 的加载共用缓存与 in-flight；不再直连 RemoteCoverLoader。
+     */
     fun preloadUrls(urls: Collection<String>, sizePx: Int) {
         val target = scope ?: return
         for (url in urls) {
-            if (url.isBlank() || urlBitmaps.containsKey(url) || inflightUrls.contains(url) || urlFailed.containsKey(url)) continue
-            inflightUrls.add(url)
+            if (url.isBlank() || urlBitmaps.containsKey(url) || preloadingUrls.contains(url) || urlFailed.containsKey(url)) continue
+            preloadingUrls.add(url)
             target.launch {
-                val bitmap = runCatching { RemoteCoverLoader.load(url, sizePx) }.getOrNull()
+                val bitmap = runCatching { CoverRepository.loadUrl(url, sizePx) }.getOrNull()
                 if (bitmap != null) {
                     urlBitmaps[url] = bitmap
                 } else {
                     urlFailed[url] = Unit
                 }
-                inflightUrls.remove(url)
+                preloadingUrls.remove(url)
             }
         }
     }

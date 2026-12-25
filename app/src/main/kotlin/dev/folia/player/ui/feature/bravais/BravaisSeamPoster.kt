@@ -42,7 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.model.LibraryWallLookState
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.insets.LocalPhoneInsets
 import dev.folia.player.ui.kit.FoliaCover
@@ -453,11 +453,12 @@ private fun PosterCover(
         // 封面本体
         FoliaCover(
             key = coverUrl ?: poster.coverAlbumId,
+            // URL/本地分支收进共享入口（D4）：CoverRepository 内部按来源分流并命中同一份缓存。
             load = {
-                when {
-                    coverUrl != null -> RemoteCoverLoader.load(coverUrl, 512)
-                    poster.coverAlbumId >= 0 -> poster.loadCover(poster.coverAlbumId, 512)
-                    else -> null
+                if (poster.coverAlbumId < 0 && coverUrl == null) {
+                    null
+                } else {
+                    CoverRepository.load(poster.coverAlbumId, coverUrl, 512)
                 }
             },
             modifier = Modifier.fillMaxSize(),

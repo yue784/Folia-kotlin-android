@@ -8,7 +8,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -197,6 +199,66 @@ class FoliaPlaylistRepositoryTest {
         val stored = repository.playlist(saved.id)!!
         assertEquals(1, stored.entries.size)
         assertEquals(1_000, stored.entries.first().addedAt)
+    }
+
+    @Test
+    fun `新建歌单排在最后，收藏歌单始终置顶`() = runBlocking {
+        repository.ensureFavorite()
+        val first = repository.create("第一张")
+        val second = repository.create("第二张")
+
+        assertEquals(
+            listOf(FoliaPlaylist.FAVORITE_ID, first.id, second.id),
+            repository.summaries.first().map { it.id },
+        )
+    }
+
+    @Test
+    fun `导入的歌单排在非收藏列表末尾`() = runBlocking {
+        repository.ensureFavorite()
+        val first = repository.create("已有的")
+        val imported = repository.import(
+            FoliaPlaylist(id = "", name = "导入的", createdAt = 0, updatedAt = 0),
+        )
+
+        assertEquals(
+            listOf(FoliaPlaylist.FAVORITE_ID, first.id, imported.id),
+            repository.summaries.first().map { it.id },
+        )
+    }
+
+    @Test
+    fun `重排只改非收藏歌单，收藏歌单固定置顶`() = runBlocking {
+        repository.ensureFavorite()
+        val a = repository.create("A")
+        val b = repository.create("B")
+        val c = repository.create("C")
+
+        assertTrue(repository.reorder(listOf(c.id, a.id, b.id)))
+        assertEquals(
+            listOf(FoliaPlaylist.FAVORITE_ID, c.id, a.id, b.id),
+            repository.summaries.first().map { it.id },
+        )
+
+        // 重排之后再新建：新歌单仍排在非收藏列表末尾（major 的 max(rank)+1）。
+        val d = repository.create("D")
+        assertEquals(
+            listOf(FoliaPlaylist.FAVORITE_ID, c.id, a.id, b.id, d.id),
+            repository.summaries.first().map { it.id },
+        )
+    }
+
+    @Test
+    fun `歌单集合对不上时重排不写入`() = runBlocking {
+        val a = repository.create("A")
+        val b = repository.create("B")
+
+        assertFalse(repository.reorder(listOf(a.id))) // 少了一张
+        assertFalse(repository.reorder(listOf(a.id, a.id, b.id))) // 重复
+
+        val c = repository.create("C")
+        assertFalse(repository.reorder(listOf(b.id, a.id))) // 编辑期间多了一张
+        assertEquals(listOf(a.id, b.id, c.id), repository.summaries.first().map { it.id })
     }
 
     private suspend fun summaryOf(id: String) =

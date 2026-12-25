@@ -80,6 +80,7 @@ import dev.folia.player.ui.feature.morph.MorphFlightOverlay
 import dev.folia.player.ui.screen.home.CollectionSurfaceHost
 import dev.folia.player.ui.screen.home.BravaisExploreScreen
 import dev.folia.player.ui.screen.home.BravaisPlaylistScreen
+import dev.folia.player.ui.screen.home.GridPlaylistScreen
 import dev.folia.player.ui.screen.home.DirectoryScreen
 import dev.folia.player.ui.screen.command.CommandEntry
 import dev.folia.player.ui.screen.command.CommandPalette
@@ -115,7 +116,6 @@ import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
 import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.feature.explore.ExploreScreen
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
-import dev.folia.player.ui.feature.playlist.PlaylistDetailScreen
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.ponder.PonderHost
 import dev.folia.player.ui.feature.ponder.PonderViewModel
@@ -1400,11 +1400,15 @@ private fun AppNav(
                             onPlaySongs = { songs, index -> viewModel.playOnlineQueue(songs, index) },
                             onOpenPlayer = { navigate(Screen.Player) },
                             onOpenLogin = { accountViewModel.openLogin(null) },
+                            // 底部共享播放条的账户钮与首页/集合同源：传同一份登录态/头像。
+                            onOpenAccount = { accountViewModel.openLogin(null) },
+                            accountAvatarUrl = signedInAccount?.avatarUrl,
+                            accountSignedIn = signedInAccount != null,
                         )
                     }
                 }
 
-                // 歌单：皮肤不切换。墙面进详情仍是墙（collection 层），网格仍是列表。
+                // 歌单：墙面进详情是墙；网格进六边形歌单墙（GridPlaylistScreen，复用同一份 PlaylistViewModel/墙/弹窗）。
                 Screen.Playlist -> {
                     val id = selectedPlaylistId
                     if (id != null) {
@@ -1429,7 +1433,7 @@ private fun AppNav(
                                 reduceTransitionOverlay = reduceTransitionOverlay,
                             )
                         } else {
-                            PlaylistDetailScreen(
+                            GridPlaylistScreen(
                                 playlistId = id,
                                 tracks = tracks,
                                 loadCover = viewModel::loadCover,
@@ -1438,6 +1442,15 @@ private fun AppNav(
                                     viewModel.playQueue(list, index)
                                     navigateAfterPlay()
                                 },
+                                onEnqueue = viewModel::enqueue,
+                                onOpenPlayer = { navigate(Screen.Player) },
+                                currentTrackId = currentTrackId,
+                                isPlaying = bravaisPlaying,
+                                onTogglePlayback = viewModel::togglePlayback,
+                                onOpenCommands = { openPalette() },
+                                onOpenAccount = { accountViewModel.openLogin(null) },
+                                accountAvatarUrl = signedInAccount?.avatarUrl,
+                                accountSignedIn = signedInAccount != null,
                             )
                         }
                     }

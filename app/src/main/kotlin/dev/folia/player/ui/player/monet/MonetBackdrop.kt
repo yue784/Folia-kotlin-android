@@ -43,7 +43,7 @@ import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.Track
 import dev.folia.domain.visuals.MonetDrift
 import dev.folia.domain.visuals.MonetDriftPose
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.theme.FoliaColors
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.LocalReducedMotion
@@ -511,9 +511,10 @@ fun rememberMonetCover(
             null
         } else {
             withContext(Dispatchers.IO) {
-                val coverUrl = t.coverUrl
-                val bitmap = if (!coverUrl.isNullOrBlank()) {
-                    RemoteCoverLoader.load(coverUrl, sizePx)
+                // 远端 / 本地封面统一走共享入口（D4）：远端地址直接交给 CoverRepository（与其它屏
+                // 共享 url@size 缓存）；本地曲仍走 loadCover → AppCoverLoader → 同一份 CoverRepository。
+                val bitmap = if (!t.coverUrl.isNullOrBlank()) {
+                    CoverRepository.load(t.albumId, t.coverUrl, sizePx)
                 } else {
                     loadCover(t.albumId, sizePx)
                 }

@@ -45,7 +45,7 @@ import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.OnlineTrackUri
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.feature.bravais.BravaisWallLocateState
 import dev.folia.player.ui.feature.bravais.WallLocateButton
@@ -390,7 +390,8 @@ private fun AccountOrb(
 ) {
     val colors = FoliaTheme.colors
     val avatar by produceState<Bitmap?>(initialValue = null, key1 = avatarUrl) {
-        value = avatarUrl?.takeIf { it.isNotBlank() }?.let { RemoteCoverLoader.load(it, 128) }
+        // 头像只有远端 URL：直接走共享 CoverRepository（D4 同一份缓存/去重）。
+        value = avatarUrl?.takeIf { it.isNotBlank() }?.let { CoverRepository.loadUrl(it, 128) }
     }
     val glass = if (colors.isDark) {
         FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_DARK)

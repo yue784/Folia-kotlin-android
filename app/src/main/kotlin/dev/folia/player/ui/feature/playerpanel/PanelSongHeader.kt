@@ -24,7 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import dev.folia.domain.model.Track
-import dev.folia.player.integration.RemoteCoverLoader
+import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.FoliaIconButton
@@ -282,16 +282,18 @@ private fun SongActionButton(
     )
 }
 
-/** 在线曲优先走远端封面；本地曲读本地封面缓存（与旧 `PanelSongHeader` 同规则）。 */
+/**
+ * 在线曲/本地曲封面统一走共享入口（D4）：远端封面地址直接交给 [CoverRepository]（url@size key，
+ * 与其它屏共享缓存）；本地曲仍走 `loadCover` → AppCoverLoader → 同一份 CoverRepository。
+ */
 private suspend fun loadTrackCover(
     track: Track?,
     loadCover: suspend (Long, Int) -> Bitmap?,
     size: Int,
 ): Bitmap? {
     if (track == null) return null
-    val coverUrl = track.coverUrl
-    return if (!coverUrl.isNullOrBlank()) {
-        RemoteCoverLoader.load(coverUrl, size)
+    return if (!track.coverUrl.isNullOrBlank()) {
+        CoverRepository.load(track.albumId, track.coverUrl, size)
     } else {
         loadCover(track.albumId, size)
     }

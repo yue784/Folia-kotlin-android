@@ -61,13 +61,11 @@ import dev.folia.player.ui.feature.bravais.BravaisSeamFormUi
 import dev.folia.player.ui.feature.bravais.BravaisSeamPlaylistOption
 import dev.folia.player.ui.feature.bravais.BravaisStage
 import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
-import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaEmptyState
 import dev.folia.player.ui.kit.FoliaSelectOption
-import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaTheme
@@ -87,7 +85,7 @@ import kotlinx.coroutines.launch
  * 整列走，列表行与聚焦卡按原下标定位。
  *
  * 聚焦卡右上角的「收藏到速记簿 / 收藏到歌单」：集合里的曲目都能做（本地曲目写本地引用、在线曲目写在线引用）；
- * 未传上层回调时复用应用现有的 `ScratchpadSheet` / `PlaylistPickerDialog`，不另造弹窗。
+ * 未传上层回调时走共享 [CollectionActionDialogs]（与网格集合页同一份速记簿 Sheet / 歌单选择器），不另造弹窗。
  *
  * 与 grid 的 [CollectionScreen] 并列：两者只共享 `card / tracks / onBack / onPlay` 这组参数，
  * 谁也不 import 谁的内部实现。
@@ -121,9 +119,9 @@ fun BravaisCollectionScreen(
     onPopTo: (Int) -> Unit = {},
     /** 面包屑「…」展开。 */
     onExpandCrumbs: () -> Unit = {},
-    /** 「收藏到速记簿」：null = 屏幕内复用 ScratchpadSheet；上层可接管（主线程回调）。 */
+    /** 「收藏到速记簿」：null = 走共享 CollectionActionDialogs 的速记簿 Sheet；上层可接管（主线程回调）。 */
     onCollectTrack: ((Track) -> Unit)? = null,
-    /** 「收藏到歌单」：null = 屏幕内复用 PlaylistPickerDialog。 */
+    /** 「收藏到歌单」：null = 走共享 CollectionActionDialogs 的歌单选择器。 */
     onSaveToPlaylist: ((Track) -> Unit)? = null,
     /** 在线集合的重新拉取：null = 屏幕内调 OnlineCollectionViewModel.reload。 */
     onReload: (() -> Unit)? = null,
@@ -136,8 +134,6 @@ fun BravaisCollectionScreen(
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
     val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
     val playlistMessage by playlistViewModel.message.collectAsStateWithLifecycle()
-    val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
-    val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
     val favoriteIds by playerViewModel.favoriteIds.collectAsStateWithLifecycle()
     val onlineState by onlineCollectionViewModel.state.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
@@ -582,37 +578,17 @@ fun BravaisCollectionScreen(
         )
     }
 
-    // 「收藏到速记簿」：复用播放页同一个 Sheet 与存储，不另做一套输入框。
-    collectTrack?.let { track ->
-        ScratchpadSheet(
-            track = track,
-            tracks = tracks,
-            notes = scratchpadNotes,
-            noteFlow = playerViewModel::noteFlow,
-            onSave = playerViewModel::saveNote,
-            onDismiss = { collectTrack = null },
-            tagState = scratchpadTags,
-            onAddTag = playerViewModel::addTag,
-            onRemoveTag = playerViewModel::removeTag,
-        )
-    }
-
-    // 「收藏到歌单」：应用的歌单选择器（含新建歌单），写入走同一份 PlaylistViewModel。
-    saveTarget?.let { target ->
-        PlaylistPickerDialog(
-            title = target.title,
-            playlists = playlists,
-            onAdd = { playlistId ->
-                playlistViewModel.add(playlistId, target)
-                saveTarget = null
-            },
-            onCreate = { name ->
-                playlistViewModel.create(name) { id -> playlistViewModel.add(id, target) }
-                saveTarget = null
-            },
-            onDismiss = { saveTarget = null },
-        )
-    }
+    // 「收藏到速记簿 / 收藏到歌单」：与网格集合页共用同一份弹窗宿主（速记簿横向 chips 用整库曲目，
+    // 写入仍走同一个 playerViewModel / playlistViewModel，结果 Toast 仍由上面的 message 一次性提示）。
+    CollectionActionDialogs(
+        collectTrack = collectTrack,
+        onDismissCollect = { collectTrack = null },
+        saveTarget = saveTarget,
+        onDismissSave = { saveTarget = null },
+        tracks = tracks,
+        playerViewModel = playerViewModel,
+        playlistViewModel = playlistViewModel,
+    )
 }
 
 /**

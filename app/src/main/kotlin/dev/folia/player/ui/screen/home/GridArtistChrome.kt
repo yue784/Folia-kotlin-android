@@ -1,38 +1,24 @@
 package dev.folia.player.ui.screen.home
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import dev.folia.player.ui.feature.hexgrid.view.GridTitleCapsule
+import dev.folia.player.ui.feature.hexgrid.view.GridTitleCapsuleStyle
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaCircleIconButton
 import dev.folia.player.ui.kit.FoliaPillButton
 import dev.folia.player.ui.kit.FoliaPillKind
-import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaBreakpoint
 import dev.folia.player.ui.theme.FoliaTheme
 
@@ -48,7 +34,8 @@ import dev.folia.player.ui.theme.FoliaTheme
  * 手机竖屏放不下「左侧按钮排 + 居中标题」同一行（major 桌面稿在窄屏会互相压住），
  * 因此三段式：宽屏（≥ 960dp）标题与按钮同行居中；平板/横屏（600–959dp）按钮带字、标题
  * 落到第二行；竖屏（< 600dp）按钮只剩图标、标题落到第二行。按钮仍走 kit 的
- * [FoliaCircleIconButton] / [FoliaPillButton]（触控热区 ≥ 44dp），不自己画按钮。
+ * [FoliaCircleIconButton] / [FoliaPillButton]（触控热区 ≥ 44dp），不自己画按钮；
+ * 标题胶囊走共享 [GridTitleCapsule]（D15 去重），与集合/目录 Chrome 同一份实现。
  */
 @Composable
 internal fun GridArtistHeader(
@@ -130,15 +117,17 @@ internal fun GridArtistHeader(
         }
 
         // 宽屏与按钮同行居中；其余档位落在操作行下方（避免与左上按钮排/右上重试相压）。
-        ArtistTitleCapsule(
-            artistName = artistName,
+        GridTitleCapsule(
+            title = artistName,
+            subtitle = "歌手",
             panelOpen = showInfo,
-            onToggle = onToggleInfo,
+            onClick = onToggleInfo,
             onLongClick = onOpenCommands,
+            background = titleBackground,
+            style = GridTitleCapsuleStyle.Artist,
             // 同排档给左侧两胶囊（含「热门歌曲加入队列」8 字）留出宽度，标题名最多 160dp；
             // 第二行档位整行都是标题的，可到 240dp。
-            textMaxWidth = if (wide) 160.dp else 240.dp,
-            background = titleBackground,
+            titleMaxWidth = if (wide) 160.dp else 240.dp,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(
@@ -146,68 +135,6 @@ internal fun GridArtistHeader(
                     end = 16.dp,
                     top = if (wide) 4.dp else 52.dp,
                 ),
-        )
-    }
-}
-
-/** 居中标题胶囊（对应 major 的 `grid-title`：歌手名 + 开合箭头 + 「歌手」；长按开命令面板）。 */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun ArtistTitleCapsule(
-    artistName: String,
-    panelOpen: Boolean,
-    onToggle: () -> Unit,
-    onLongClick: (() -> Unit)?,
-    textMaxWidth: Dp,
-    background: Color,
-    modifier: Modifier = Modifier,
-) {
-    val colors = FoliaTheme.colors
-    val titleInteraction = remember { MutableInteractionSource() }
-    // 单击开合信息面板、长按开命令面板（与 `HexGridChrome` 的标题手势同一套，互不抢）。
-    val tapModifier = if (onLongClick != null) {
-        Modifier.combinedClickable(
-            interactionSource = titleInteraction,
-            indication = null,
-            onClick = onToggle,
-            onLongClick = onLongClick,
-        )
-    } else {
-        Modifier.foliaTap(onClick = onToggle)
-    }
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(background)
-            .then(tapModifier)
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = artistName,
-                color = colors.primary,
-                fontSize = 18.sp,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = textMaxWidth),
-            )
-            Icon(
-                imageVector = if (panelOpen) FoliaIcons.KeyboardArrowUp else FoliaIcons.KeyboardArrowDown,
-                contentDescription = if (panelOpen) "收起信息面板" else "展开信息面板",
-                tint = colors.primary.copy(alpha = 0.5f),
-                modifier = Modifier
-                    .padding(start = 4.dp)
-                    .size(18.dp),
-            )
-        }
-        Text(
-            text = "歌手",
-            color = colors.primary.copy(alpha = 0.5f),
-            fontSize = 12.sp,
-            modifier = Modifier.padding(top = 2.dp),
         )
     }
 }

@@ -1,15 +1,8 @@
 package dev.folia.player.ui.screen.home
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -17,22 +10,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.model.LibraryCollectionDescriptor
-import dev.folia.player.ui.icons.FoliaIcons
-import dev.folia.player.ui.kit.FoliaCircleIconButton
-import dev.folia.player.ui.kit.FoliaCover
-import dev.folia.player.ui.kit.FoliaListGroup
-import dev.folia.player.ui.kit.FoliaListRow
-import dev.folia.player.ui.kit.FoliaSearchField
 import dev.folia.player.ui.kit.FoliaSheet
 import dev.folia.player.ui.kit.FoliaSheetSize
-import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 
 /**
@@ -40,8 +24,9 @@ import dev.folia.player.ui.theme.FoliaTheme
  * 与 `CollectionListItem`）：右下按钮打开，按 major 的标题（`artistGrid.artistAlbums`，
  * 即「歌手专辑 / ALBUMS」）列出该歌手的专辑，顶部搜索框对应其 `searchAlbums`；点一行进专辑集合。
  *
- * 手机端把 major 的右侧侧栏换成 [FoliaSheet]（safeDrawing 内、竖屏横屏都不溢出），
- * 行用 kit 的 [FoliaListRow]（封面 + 名称 + 曲目数），不自己画列表行。
+ * 列表外壳与行渲染统一走共享 [CollectionListSheet]（D14 去重）：手机端把 major 的右侧侧栏换成
+ * `FoliaSheet`（safeDrawing 内、竖屏横屏都不溢出），行用 kit 的 `FoliaListRow`（封面 + 名称 + 曲目数）。
+ * 本函数只负责歌手侧的搜索状态（每次打开清空）、过滤与行投影（专辑名 / 首数 / 封面 key）。
  */
 @Composable
 internal fun GridArtistAlbumSheet(
@@ -51,7 +36,6 @@ internal fun GridArtistAlbumSheet(
     onDismiss: () -> Unit,
     onOpenAlbum: (LibraryCollectionDescriptor) -> Unit,
 ) {
-    val colors = FoliaTheme.colors
     var query by remember { mutableStateOf("") }
     // 每次打开都从空搜索开始（major 每次开侧栏也是一张干净列表）。
     LaunchedEffect(open) {
@@ -65,87 +49,32 @@ internal fun GridArtistAlbumSheet(
             albums.filter { it.name.contains(keyword, ignoreCase = true) }
         }
     }
-    val clearTrailing: (@Composable () -> Unit)? = if (query.isNotEmpty()) {
-        {
-            FoliaCircleIconButton(
-                icon = FoliaIcons.Close,
-                contentDescription = "清空搜索",
-                onClick = { query = "" },
-                size = 28.dp,
-                iconSize = 14.dp,
-                minTouchTarget = false,
-            )
-        }
-    } else {
-        null
-    }
 
-    FoliaSheet(
+    CollectionListSheet(
         open = open,
-        onDismissRequest = onDismiss,
         title = "歌手专辑 / ALBUMS",
         subtitle = if (albums.isEmpty()) "还没有专辑" else "${albums.size} 张专辑",
-        size = FoliaSheetSize.M,
-        fill = true,
-        autoFocus = false,
-        closeLabel = "关闭",
-    ) {
-        FoliaSearchField(
-            value = query,
-            onValueChange = { query = it },
-            onSubmit = {},
-            placeholder = "搜索专辑...",
-            autoFocus = true,
-            trailing = clearTrailing,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(FoliaSpacing.sm))
-        if (filtered.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (albums.isEmpty()) "这位歌手还没有专辑" else "没有匹配的专辑",
-                    color = colors.primary.copy(alpha = 0.45f),
-                    fontSize = 13.sp,
-                )
-            }
-        } else {
-            FoliaListGroup(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            ) {
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(filtered, key = { it.id }) { album ->
-                        val coverAlbumId =
-                            (album as? LibraryCollectionDescriptor.Local)?.coverAlbumId ?: -1L
-                        FoliaListRow(
-                            title = album.name,
-                            subtitle = "${album.trackCount ?: 0} 首",
-                            leading = {
-                                FoliaCover(
-                                    key = "artist-album-$coverAlbumId-${album.id}",
-                                    load = { if (coverAlbumId >= 0) loadCover(coverAlbumId, 96) else null },
-                                    contentDescription = album.name,
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(8.dp)),
-                                )
-                            },
-                            onClick = {
-                                onDismiss()
-                                onOpenAlbum(album)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
+        items = filtered,
+        query = query,
+        onQueryChange = { query = it },
+        searchPlaceholder = "搜索专辑...",
+        emptyText = if (albums.isEmpty()) "这位歌手还没有专辑" else "没有匹配的专辑",
+        row = { album ->
+            val coverAlbumId =
+                (album as? LibraryCollectionDescriptor.Local)?.coverAlbumId ?: -1L
+            CollectionListEntry(
+                key = album.id,
+                title = album.name,
+                subtitle = "${album.trackCount ?: 0} 首",
+                coverKey = "artist-album-$coverAlbumId-${album.id}",
+                coverAlbumId = coverAlbumId,
+            )
+        },
+        loadCover = loadCover,
+        onDismiss = onDismiss,
+        onOpen = onOpenAlbum,
+        clearContentDescription = "清空搜索",
+    )
 }
 
 /**

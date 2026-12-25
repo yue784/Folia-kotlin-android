@@ -265,6 +265,8 @@ fun HexGridView(
         }
 
         // ---- §13.2 D5 封面预加载：按可见下标批量预载（替代逐卡 produceState）----
+        // D4：HexCoverCache 已退化为 UI 预加载适配器（只保留下发到渲染的 Compose 快照状态），
+        // 真正的请求去重 / 字节 LRU / 失败集合都在共享的 CoverRepository。
         // loadCover 若是方法引用 / lambda，每次重组都是新对象；把它当 remember key 会让
         // 缓存实例反复重建、位图反复清空。这里固定缓存实例，内部转发到最新的 loadCover。
         val latestLoadCover = rememberUpdatedState(loadCover)
@@ -274,8 +276,9 @@ fun HexGridView(
         LaunchedEffect(cache, visibleIndexes) {
             cache.attach(this)
             val visibleItems = visibleIndexes.map { items[it] }
-            // 有远端 URL 的走 URL 直取通道；其余（本地专辑卡）走专辑 id 通道。
-            // 两条通道互斥，避免同一张封面被请求两次。
+            // 有远端 URL 的走 URL 通道（CoverRepository 的 url@size key）；其余（本地专辑卡）
+            // 走专辑 id 通道（loadCover → 同一份 CoverRepository）。两条通道互斥，避免同一张
+            // 封面被请求两次；两通道命中同一份共享缓存。
             cache.preload(
                 visibleItems.filter { it.coverUrl.isNullOrBlank() }
                     .map { it.coverAlbumId }.filter { it >= 0 },
