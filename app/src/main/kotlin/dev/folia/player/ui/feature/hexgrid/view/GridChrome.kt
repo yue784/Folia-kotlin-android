@@ -11,7 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -79,6 +84,8 @@ fun HexGridChrome(
         modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
+            // 横屏挖孔：标题与两端按钮让出左右挖孔安全区（竖屏 / 无挖孔为 0）。
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .padding(horizontal = FoliaHexGrid.chromeInsetX, vertical = FoliaHexGrid.chromeInsetY),
     ) {
         // 手机档（<600dp）：标题是绝对居中的，右上「歌手 + 播放全部」一挤就会压字。

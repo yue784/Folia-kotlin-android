@@ -11,10 +11,13 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.folia.data.DataStoreDeviceProfileRepository
 import dev.folia.data.DataStoreFavoritesRepository
+import dev.folia.data.DataStoreListeningHistoryRepository
+import dev.folia.data.DataStoreSongNotesRepository
 import dev.folia.data.DataStoreHudProjectionRepository
 import dev.folia.data.DataStoreLibrarySuiteRepository
 import dev.folia.data.DataStoreLibraryWallLookRepository
 import dev.folia.data.DataStorePlaybackRestoreStore
+import dev.folia.data.DataStorePlaybackSourceStore
 import dev.folia.data.DataStorePresetRepository
 import dev.folia.data.DataStorePonderRepository
 import dev.folia.data.FoliaPlaylistDatabase
@@ -81,11 +84,14 @@ import dev.folia.domain.repository.OnlineProviderRegistry
 import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.domain.repository.ResolvedAudio
 import dev.folia.domain.repository.PlaybackRestoreStore
+import dev.folia.domain.repository.PlaybackSourceStore
 import dev.folia.domain.repository.PlayerController
 import dev.folia.domain.repository.FoliaPlaylistRepository
 import dev.folia.domain.repository.PonderRepository
 import dev.folia.domain.repository.PresetRepository
 import dev.folia.domain.repository.QueueController
+import dev.folia.domain.repository.ListeningHistoryRepository
+import dev.folia.domain.repository.SongNotesRepository
 import dev.folia.domain.repository.ScratchpadRepository
 import dev.folia.domain.repository.SettingsRepository
 import dev.folia.domain.repository.ThemeRepository
@@ -332,6 +338,18 @@ object AppModule {
     fun provideFavoritesRepository(@ApplicationContext context: Context): FavoritesRepository =
         DataStoreFavoritesRepository(context)
 
+    /** 听歌档案：本机自己的播放 / 收听记录（速记簿的播放历史页与探索页最近播放共用）。 */
+    @Provides
+    @Singleton
+    fun provideListeningHistoryRepository(@ApplicationContext context: Context): ListeningHistoryRepository =
+        DataStoreListeningHistoryRepository(context)
+
+    /** 歌曲评论与时间轴注释（速记簿「时刻」页）。 */
+    @Provides
+    @Singleton
+    fun provideSongNotesRepository(@ApplicationContext context: Context): SongNotesRepository =
+        DataStoreSongNotesRepository(context)
+
     /** Folia 歌单库：与特征库分开一个文件，歌单的迁移节奏不跟着分析数据走。 */
     @Provides
     @Singleton
@@ -373,6 +391,12 @@ object AppModule {
     @Singleton
     fun providePlaybackRestoreStore(@ApplicationContext context: Context): PlaybackRestoreStore =
         DataStorePlaybackRestoreStore(context)
+
+    /** 「定位正在播放」的来源（队列从哪张集合页开始播）：与现场分开存，跨重启有效。 */
+    @Provides
+    @Singleton
+    fun providePlaybackSourceStore(@ApplicationContext context: Context): PlaybackSourceStore =
+        DataStorePlaybackSourceStore(context)
 
     @Provides
     @Singleton

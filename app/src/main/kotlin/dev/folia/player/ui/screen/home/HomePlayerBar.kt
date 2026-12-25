@@ -3,6 +3,7 @@ package dev.folia.player.ui.screen.home
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
@@ -34,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -47,8 +50,6 @@ import dev.folia.domain.model.Track
 import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.player.integration.RemoteCoverLoader
 import dev.folia.player.ui.PlayerViewModel
-import dev.folia.player.ui.feature.bravais.BravaisWallLocateState
-import dev.folia.player.ui.feature.bravais.WallLocateButton
 import dev.folia.player.ui.feature.chrome.LocalAppChrome
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.walltools.WallToolsButton
@@ -56,6 +57,8 @@ import dev.folia.player.ui.feature.walltools.WallToolsDock
 import dev.folia.player.ui.feature.walltools.WallToolsHelpRow
 import dev.folia.player.ui.feature.walltools.WallToolsStandaloneButton
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.GridLocateButton
+import dev.folia.player.ui.kit.GridLocateUi
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.player.FloatingPlayerControls
 import dev.folia.player.ui.settings.SettingsViewModel
@@ -77,7 +80,7 @@ import dev.folia.player.ui.theme.FoliaTheme
  * - [HomePlayerBarToolsMode.Embedded]（默认，网格首页 / 集合页 / Lattice）：工具按钮继续作为播放胶囊
  *   右端的 40dp 挂件（sonnet 紧凑档的 docked 形态）；面板锚在胶囊右上方。其它页面保持原样。
  * - [HomePlayerBarToolsMode.Standalone]（Bravais 墙）：右下角独立 48dp 圆形工具按钮（点按开面板、向左滑
- *   打开命令面板），其正上方 40dp 圆形定位按钮（有当前曲且这一层参与定位时由 [wallLocate] 决定显示/点亮）。
+ *   打开命令面板），其正上方 40dp 圆形定位按钮（[locate] 非空且独立形态时显示，由屏幕按全局定位器状态投影）。
  *   面板与浮岛整体让开定位按钮（底距 = 胶囊底 + 工具钮 48 + 间距 16 + 定位钮 40 + 12）。
  *
  * 取到的东西：
@@ -108,16 +111,15 @@ fun HomePlayerBar(
     /** 工具按钮形态：网格 / Lattice 用内嵌（默认）；Bravais 墙传 [HomePlayerBarToolsMode.Standalone]。 */
     wallToolsMode: HomePlayerBarToolsMode = HomePlayerBarToolsMode.Embedded,
     /**
-     * 定位正在播放的共享状态（仅 [HomePlayerBarToolsMode.Standalone] 用）：由屏幕创建后同时交给
-     * `BravaisStage` 与这里 —— Stage 写「当前曲在不在墙上」并把镜头定位过去，这里画工具按钮上方的定位钮。
-     * null = 不画定位按钮。
+     * 定位正在播放按钮的页面投影（仅 [HomePlayerBarToolsMode.Standalone] 用）：由屏幕按统一 locator 的
+     * 请求 / 当前曲状态算出，这里画在工具按钮上方。null = 不画定位按钮。
      */
-    wallLocate: BravaisWallLocateState? = null,
+    locate: GridLocateUi? = null,
     /**
      * 队列只读（外部舞台正在播放时只能点歌、不能编辑）：隐藏保存 / 清空 / 行动作 / 拖拽，浮岛头部挂锁。
      * 本端目前没有 major 的 `activePlaybackContext === 'stage'` 等价状态，保留给宿主接线；默认 false。
      */
-    queueReadOnly: Boolean = false,
+    queueReadOnly: Boolean = dev.folia.player.ui.LocalQueueReadOnly.current,
 ) {
     val chrome = LocalAppChrome.current
     val playerViewModel: PlayerViewModel = hiltViewModel()
@@ -151,7 +153,7 @@ fun HomePlayerBar(
         WindowInsets.displayCutout.getRight(density, layoutDirection).toDp()
     }
     // 独立模式下定位按钮是否真的画出来：Stage 写的 visible（当前曲存在且这一层参与定位）。
-    val locateShown = standalone && wallLocate?.visible == true
+    val locateShown = standalone && locate != null
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     // 面板底边到屏幕底边的距离：
     // - 内嵌：胶囊 56 + 底留白 8 + 间距 24 = 88（原有行为）；
@@ -176,17 +178,22 @@ fun HomePlayerBar(
         }
     }
 
+    // 同层 overlay 宿主（PR #67 B7）：工具面板 / 队列浮岛不再挂在 focusable Popup 里，
+    // 而是跟底部条同一个 Box 里分层：遮罩在条下面、面板在条上面，工具钮始终可点（点它即开 / 收）。
+    Box(Modifier.fillMaxSize()) {
+    if (toolsOpen) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) { detectTapGestures { toolsOpen = false } },
+        )
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            // 横屏挖孔：把左右安全区让出来（竖屏 / 无挖孔时为 0，不改变原布局）。
-            .then(
-                if (standalone) {
-                    Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                } else {
-                    Modifier
-                },
-            ),
+            // 横屏挖孔：把左右安全区让出来（竖屏 / 无挖孔时为 0，不改变原布局）；
+            // 内嵌形态（网格 / Lattice）同样要让，否则胶囊右端与工具钮会顶到刘海。
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
         // 底对齐：独立模式下工具钮与胶囊底边对齐（定位钮往上面长），内嵌模式等价于原来的居中。
         verticalAlignment = Alignment.Bottom,
     ) {
@@ -216,11 +223,8 @@ fun HomePlayerBar(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(LocateGap),
             ) {
-                wallLocate?.takeIf { locateShown }?.let { locate ->
-                    WallLocateButton(
-                        isHere = locate.isHere,
-                        onClick = { locate.locate() },
-                    )
+                locate?.takeIf { locateShown }?.let { ui ->
+                    GridLocateButton(ui = ui)
                 }
                 WallToolsStandaloneButton(
                     open = toolsOpen,
@@ -295,6 +299,7 @@ fun HomePlayerBar(
             },
             themeBusy = themeGeneration.generating,
             canGenerateTheme = hasCurrent,
+            themeError = themeGeneration.error,
             onGenerateTheme = { themeViewModel.generateCurrentSongTheme() },
             canSaveQueue = canSaveQueue,
             onSaveQueueAsPlaylist = if (canSaveQueue) saveQueueAsPlaylist else null,
@@ -304,6 +309,7 @@ fun HomePlayerBar(
             // 与独立形态工具的右缘对齐：默认 16 + 右侧挖孔安全区（Popup 是独立窗口，拿不到宿主 insets）。
             endInset = 16.dp + cutoutRightDp,
         )
+    }
     }
 }
 

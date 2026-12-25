@@ -13,7 +13,15 @@ import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.domain.model.RealtimeFeatureSource
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.RepeatMode
+import dev.folia.domain.model.PlayRecord
+import dev.folia.domain.model.SongNoteEntry
+import dev.folia.domain.model.SongNoteSort
+import dev.folia.domain.model.SongNotes
+import dev.folia.domain.model.RecentPlays
+import dev.folia.domain.model.ScratchpadAddResult
+import dev.folia.domain.model.ScratchpadEntry
 import dev.folia.domain.model.ScratchpadTagState
+import dev.folia.domain.model.ScratchpadTags
 import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.model.Track
 import dev.folia.player.integration.OnlineCoverStore
@@ -26,12 +34,17 @@ import dev.folia.domain.repository.QueueController
 import dev.folia.domain.repository.RestoreState
 import dev.folia.domain.repository.RestoreTrack
 import dev.folia.domain.repository.SettingsRepository
+import dev.folia.domain.repository.ListeningHistoryRepository
 import dev.folia.domain.repository.ScratchpadRepository
+import dev.folia.domain.repository.SongNotesRepository
 import dev.folia.player.integration.CoverLoader
 import dev.folia.player.integration.RunLog
 import dev.folia.domain.lyrics.beatfx.BeatEffectIds
 import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.player.integration.LibraryCatalog
+import dev.folia.player.state.locator.LocatorPlaybackSnapshot
+import dev.folia.player.state.locator.PlayingSongLocator
+import dev.folia.player.state.locator.QueueSource
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -71,6 +84,8 @@ class PlayerViewModel @Inject constructor(
     private val restore: PlaybackRestoreStore,
     private val coverLoader: CoverLoader,
     private val scratchpad: ScratchpadRepository,
+    private val history: ListeningHistoryRepository,
+    private val songNotes: SongNotesRepository,
     private val settings: SettingsRepository,
     /** 私人 FM 要按平台现要歌（推荐接口在数据层，由门面统一补封面 / 吞单平台失败）。 */
     private val online: OnlineMusicFacade,
@@ -80,6 +95,8 @@ class PlayerViewModel @Inject constructor(
     private val featureRepo: AudioFeatureRepository,
     /** 全应用统一的连续音频时钟：歌词逐字 / 换行过渡 / 拍点相位共用同一个时间源。 */
     private val audioClock: AudioClock,
+    /** 「定位正在播放」的全局服务：绑定播放现场并接收来源登记。 */
+    private val locator: PlayingSongLocator,
 ) : ViewModel() {
 
     val snapshot: StateFlow<PlaybackSnapshot> = player.snapshot
@@ -115,6 +132,14 @@ class PlayerViewModel @Inject constructor(
 
     /** 只读队列镜像（来自 QueueController）。 */
     val queue: StateFlow<List<Track>> = queueController.queue
+
+    /** 提供给 locator 的现场读取器（队列取同一个 List 实例，用于判定是否真的换过队列）。 */
+    private val locatorPlayback: () -> LocatorPlaybackSnapshot = {
+        LocatorPlaybackSnapshot(
+            currentSongId = snapshot.value.currentTrack?.id,
+            queue = queue.value,
+        )
+    }
 
     /**
      * 私人 FM 会话：非 null 表示「现在这条队列是电台」。
@@ -176,6 +201,21 @@ class PlayerViewModel @Inject constructor(
         viewModelScope, SharingStarted.WhileSubscribed(5000), ScratchpadTagState(),
     )
 
+    /** 速记簿里收进的歌（按收集先后；界面按来源分组）。 */
+    val scratchpadEntries: StateFlow<List<ScratchpadEntry>> = scratchpad.entries.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList(),
+    )
+
+    /** 听歌档案（作用域 key → 播放记录）：播放历史页 / 探索页最近播放共用。 */
+    val listeningHistory: StateFlow<Map<String, List<PlayRecord>>> = history.plays.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap(),
+    )
+
+    /** 歌曲评论（时刻）：trackId → 条目。 */
+    val comments: StateFlow<Map<String, SongNoteEntry>> = songNotes.entries.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap(),
+    )
+
     /** 设置快照：本 VM 只读三处开关（自动跳过 / 启动自动播 / 扫描），不需要 UI 层参与。 */
     private val settingsValues = settings.values.stateIn(
         viewModelScope, SharingStarted.Eagerly, emptyMap(),
@@ -192,6 +232,7 @@ class PlayerViewModel @Inject constructor(
 
 
     init {
+        startListeningRecorder()
         // 花火随拍 / 凝彩墨染 / 时计鼓面：当前曲目的拍点与鼓点落库后推给歌词层。
         // 用 flatMapLatest 语义的手动 collect，换歌时取消上一首的观察，避免旧档案覆盖新曲。
         // 注意这里必须用 [Track.stableId]：分析结果（Room 主键）按 stableId 写入
@@ -263,6 +304,18 @@ class PlayerViewModel @Inject constructor(
     }
 
     init {
+        // 「定位正在播放」：绑定现场读取器；当前曲 / 队列一变就把结果喂给 locator
+        // （含接管待登记的队列来源、作废换歌前的定位请求）。
+        locator.bindPlayback(locatorPlayback)
+        viewModelScope.launch {
+            combine(
+                queue,
+                snapshot.map { it.currentTrack?.id }.distinctUntilChanged(),
+            ) { _, _ -> Unit }.collect { locator.onPlaybackChanged() }
+        }
+    }
+
+    init {
         // 第一次播到某个平台的在线歌时，把那边的收藏拉一遍，把心点亮。
         // 放在「当前曲」上而不是启动时：没登录 / 没播过在线歌的用户不该为此多付一次请求。
         viewModelScope.launch {
@@ -287,17 +340,28 @@ class PlayerViewModel @Inject constructor(
     fun playAt(index: Int) {
         val list = _tracksSnapshot()
         if (index !in list.indices) return
+        noteSource(QueueSource.None, list)
         leaveFm()
         clearOnlinePreparing()
         player.setQueue(list, index)
     }
 
-    /** 播放指定队列（歌单 / 搜索结果等），从 [startIndex] 起。 */
-    fun playQueue(tracks: List<Track>, startIndex: Int = 0) {
+    /** 播放指定队列（歌单 / 搜索结果等），从 [startIndex] 起；[source] 决定是否登记定位来源。 */
+    fun playQueue(tracks: List<Track>, startIndex: Int = 0, source: QueueSource = QueueSource.Keep) {
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
+        noteSource(source, tracks)
         leaveFm()
         clearOnlinePreparing()
         player.setQueue(tracks, startIndex)
+    }
+
+    /** 真正换队列前把「想登记的来源」交给 locator；Keep 不动当前来源。 */
+    private fun noteSource(source: QueueSource, tracks: List<Track>) {
+        when (source) {
+            QueueSource.Keep -> Unit
+            QueueSource.None -> locator.noteQueueStarted(null, tracks)
+            is QueueSource.Collection -> locator.noteQueueStarted(source.collection, tracks)
+        }
     }
 
     /**
@@ -333,8 +397,12 @@ class PlayerViewModel @Inject constructor(
      * 不再预下载：队列里放 `folia-online://` 占位，引擎播到时才解析地址
      * （见 [OnlineAudioResolver] 与 [playOnlineQueue]）。
      */
-    fun playOnline(song: OnlineSong, onStarted: (() -> Unit)? = null) {
-        playOnlineQueue(listOf(song), 0)
+    fun playOnline(
+        song: OnlineSong,
+        onStarted: (() -> Unit)? = null,
+        source: QueueSource = QueueSource.None,
+    ) {
+        playOnlineQueue(listOf(song), 0, source = source)
         // 起播之后再交给上层决定去哪：解析要一两秒，先跳页会看到一页空白。
         onStarted?.invoke()
     }
@@ -345,11 +413,16 @@ class PlayerViewModel @Inject constructor(
      * 这是「一次只能播一首」的修复口：曲目不再逐首下载、也不再一首一队列，
      * 切歌 / 下一首 / 随机都由引擎在这条队列里走，每首播到时懒解析地址。
      */
-    fun playOnlineQueue(songs: List<OnlineSong>, startIndex: Int = 0) {
+    fun playOnlineQueue(
+        songs: List<OnlineSong>,
+        startIndex: Int = 0,
+        source: QueueSource = QueueSource.Keep,
+    ) {
         if (songs.isEmpty()) return
         leaveFm()
         val tracks = songs.map { it.toQueueTrack() }
         val index = startIndex.coerceIn(0, tracks.lastIndex)
+        noteSource(source, tracks)
         // 在线曲要现场取流（未命中缓存时还要等签名 / 重定向），这几百毫秒到两秒里
         // 界面给一个「准备中」，而不是让点击看起来没反应。出声、失败、超时都会清掉。
         val token = ++prepareToken
@@ -646,6 +719,173 @@ class PlayerViewModel @Inject constructor(
     /** 从一首歌移除标签。 */
     fun removeTag(trackId: String, tag: String) = viewModelScope.launch { scratchpad.removeTag(trackId, tag) }
 
+    // ---- 速记簿条目 / 听歌档案 ----
+
+    /** 收进速记簿（按曲目 id 去重）。回调给出本次收下 / 重复 / 拒绝计数。 */
+    fun collectToScratchpad(tracks: List<Track>, origin: String? = null, onResult: (ScratchpadAddResult) -> Unit = {}) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch { onResult(scratchpad.collect(tracks, origin)) }
+    }
+
+    fun collectToScratchpad(track: Track, origin: String? = null, onResult: (ScratchpadAddResult) -> Unit = {}) =
+        collectToScratchpad(listOf(track), origin, onResult)
+
+    fun removeScratchpadEntries(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        viewModelScope.launch { scratchpad.removeEntries(keys) }
+    }
+
+    fun moveScratchpadEntries(groupKey: String, movingKeys: List<String>, targetIndex: Int) {
+        viewModelScope.launch { scratchpad.moveWithinGroup(groupKey, movingKeys, targetIndex) }
+    }
+
+    fun clearScratchpadEntries() = viewModelScope.launch { scratchpad.clearEntries() }
+
+    // ---- 评论 / 标签（时刻页）----
+
+    /** 写一条评论（[atMs] 为挂的时刻，毫秒；空文本且没挂时刻时不写）。 */
+    fun writeComment(track: Track, text: String, atMs: Long? = null) {
+        viewModelScope.launch { songNotes.writeComment(track, text, atMs) }
+    }
+
+    fun rewriteComment(trackId: String, commentId: String, text: String) {
+        viewModelScope.launch { songNotes.rewriteComment(trackId, commentId, text) }
+    }
+
+    fun eraseComment(trackId: String, commentId: String) {
+        viewModelScope.launch { songNotes.eraseComment(trackId, commentId) }
+    }
+
+    /** 给一首歌打标签（同时把曲目快照记进评论库，时刻页才能显示歌名与封面）。 */
+    fun tagSong(track: Track, rawTag: String) {
+        viewModelScope.launch {
+            songNotes.ensureTrack(track)
+            scratchpad.addTag(track.id, rawTag)
+        }
+    }
+
+    fun untagSong(trackId: String, rawTag: String) = viewModelScope.launch { scratchpad.removeTag(trackId, rawTag) }
+
+    /** 别名：首页标签卡的标签筛选也要用。 */
+    fun renameTag(key: String, rawNewName: String) = viewModelScope.launch {
+        scratchpad.updateTags { ScratchpadTags.renameTag(it, key, rawNewName) }
+    }
+
+    fun deleteTag(key: String) = viewModelScope.launch {
+        scratchpad.updateTags { ScratchpadTags.deleteTag(it, key) }
+    }
+
+    fun moveTag(key: String, delta: Int) = viewModelScope.launch {
+        scratchpad.updateTags { ScratchpadTags.moveTag(it, key, delta) }
+    }
+
+    // ---- 队列整体顺序与速记簿播放动作 ----
+
+    /** 播放一首（已在队列里就跳过去；不在就接在队尾再跳过去，不换队）。 */
+    fun playNow(track: Track) {
+        val q = queue.value
+        val at = q.indexOfFirst { it.id == track.id }
+        if (at >= 0) playQueueAt(at) else playQueue(q + track, q.size)
+    }
+
+    /** 把队列整体换成 [order]（等长同集）：用逐次 reorder 落地，交给引擎维护当前曲下标。 */
+    fun setQueueOrder(order: List<Track>) {
+        val working = queue.value.toMutableList()
+        if (order.size != working.size) return
+        for (i in order.indices) {
+            val target = order[i]
+            var j = i
+            while (j < working.size && working[j].id != target.id) j++
+            if (j == working.size) return
+            if (j != i) {
+                queueController.reorder(j, i)
+                val moved = working.removeAt(j)
+                working.add(i, moved)
+            }
+        }
+    }
+
+    /** 移出队列里的若干位置（一次调用，按原下标降序删，避免错位）。 */
+    fun removeQueuePositions(indices: Collection<Int>) {
+        indices.distinct().sortedDescending().forEach { idx ->
+            if (idx in queue.value.indices) queueController.removeAt(idx)
+        }
+    }
+
+    /** 下一首播放：把指定曲目挪到当前曲之后（按目标顺序逐个重排，交给上层算好）。 */
+    fun moveQueuePositions(indices: Collection<Int>, target: Int) {
+        val working = queue.value.toMutableList()
+        if (working.isEmpty()) return
+        val items = indices.filter { it in working.indices }.sorted().map { working[it] }
+        if (items.isEmpty()) return
+        val rest = working.filterIndexed { i, _ -> i !in indices }
+        val at = target.coerceIn(0, rest.size)
+        val next = rest.take(at) + items + rest.drop(at)
+        if (next == working) return
+        setQueueOrder(next)
+    }
+
+    /** 从播放历史里删除这些歌（全部作用域一起忘掉）。 */
+    fun forgetPlays(songIds: Set<String>) {
+        if (songIds.isEmpty()) return
+        viewModelScope.launch { history.forget(songIds) }
+    }
+
+    /**
+     * 听歌记录器（对应 major `useRecentPlaysRecorder`）：
+     * 播满 5 秒记一次「播过」，听到一半（长歌最多 4 分钟）记一次「听过」，
+     * 之后每再满一个曲长记下一次；暂停与拖动不计入已听。
+     */
+    private fun startListeningRecorder() {
+        viewModelScope.launch {
+            var heardTrackId: String? = null
+            var heardMs = 0.0
+            var lastPosMs = 0L
+            var reports = 0
+            while (true) {
+                delay(250)
+                val snap = snapshot.value
+                val track = snap.currentTrack
+                val pos = snap.positionMs
+                if (track == null) {
+                    heardTrackId = null
+                    lastPosMs = pos
+                    continue
+                }
+                if (track.id != heardTrackId) {
+                    heardTrackId = track.id
+                    heardMs = 0.0
+                    reports = 0
+                    lastPosMs = pos
+                    continue
+                }
+                val sounding = snap.status == PlaybackStatus.PLAYING && snap.playWhenReady
+                val step = pos - lastPosMs
+                lastPosMs = pos
+                if (!sounding || step <= 0 || step > 2000) continue
+                heardMs += step
+                val lengthMs = run {
+                    val reported = snap.durationMs.takeIf { it > 0 }
+                    val catalogued = track.durationMs.takeIf { it > 0 }
+                    maxOf(reported ?: catalogued ?: 240_000L, 2 * RECENT_PLAY_SECONDS * 1000L)
+                }
+                val dueMs = if (reports == 0) {
+                    RECENT_PLAY_SECONDS * 1000.0
+                } else {
+                    minOf(lengthMs * 0.5, 240_000.0) + (reports - 1) * lengthMs
+                }
+                if (heardMs < dueMs) continue
+                val report = reports
+                reports++
+                if (report == 0) {
+                    history.notePlayed(track)
+                } else {
+                    history.noteListened(track, lengthMs, wentStraightOn = report > 1)
+                }
+            }
+        }
+    }
+
 
 
     /** 封面加载（G4）：统一走 [CoverLoader]（在线合成 id / 本地专辑 id 都由它分流）。 */
@@ -813,6 +1053,7 @@ class PlayerViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        locator.unbindPlayback(locatorPlayback)
         // 不释放 player：它是 Application 级单例，界面销毁不代表播放结束。
     }
 
@@ -837,3 +1078,6 @@ class PlayerViewModel @Inject constructor(
         const val PREPARE_TIMEOUT_MS = 15_000L
     }
 }
+
+/** 播满多少秒算「播过」（对应 major `RECENT_PLAY_SECONDS`）。 */
+private const val RECENT_PLAY_SECONDS = 5

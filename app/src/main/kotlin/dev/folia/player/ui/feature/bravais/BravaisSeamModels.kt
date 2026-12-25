@@ -207,4 +207,10 @@ data class BravaisListPanelModel(
     val emptyLabel: String = "这里还没有内容",
     val onClose: () -> Unit,
     val onPlay: (String) -> Unit,
+    /** 非 null 时单击定位（展开墙卡 + 居中），双击播放（PR #67 B10）。 */
+    val onLocate: ((String) -> Unit)? = null,
+    /** 列表行高亮 key（墙悬停联动：墙 ↔ 列表 hover，major `wallHoverKey ?? linkedKey`）。 */
+    val highlightKey: String? = null,
+    /** 鼠标进入 / 离开某一行（null = 离开列表）；触屏不触发。 */
+    val onHover: ((String?) -> Unit)? = null,
 )
