@@ -132,7 +132,10 @@ class ExploreViewModel @Inject constructor(
             id = mediaId,
             name = title,
             artists = listOf(OnlineArtist(name = artist)),
-            album = album.takeIf { it.isNotBlank() }?.let { OnlineAlbum(name = it, coverUrl = coverUrl) },
+            // 专辑名可能为空（本地文件多数没有专辑标签），但 coverUrl 仍然是这首歌的封面
+            album = if (album.isNotBlank() || !coverUrl.isNullOrBlank()) {
+                OnlineAlbum(name = album, coverUrl = coverUrl)
+            } else null,
             durationMs = durationMs,
             sourceRef = PlaybackSourceRef.Online(providerId = providerId, mediaId = mediaId),
         )

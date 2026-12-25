@@ -7,7 +7,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -58,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.Check
@@ -123,8 +127,6 @@ data class ScratchpadSide(
     val locateCurrent: Boolean = true,
 )
 
-private val CARD_FONT = FontFamily.SansSerif
-
 @Composable
 fun ScratchpadCanvas(
     groups: List<ScratchpadCanvasGroup>,
@@ -153,11 +155,12 @@ fun ScratchpadCanvas(
     val colors = ScratchpadTheme.colors
     val scrollState = rememberScrollState()
     val localDensity = LocalDensity.current
+    val layout = LocalScratchpadLayout.current
+    val cardSpacing = spacing.forLayout(layout)
+    val touch = LocalScratchpadTouch.current
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var marquee by remember { mutableStateOf<ScratchpadRect?>(null) }
     var marqueeStart by remember { mutableStateOf<ScratchpadPoint?>(null) }
-    var marqueeBase by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var marqueeCollapses by remember { mutableStateOf(false) }
     var draggingKey by remember { mutableStateOf<String?>(null) }
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
     var dragGroupKey by remember { mutableStateOf<String?>(null) }
@@ -176,16 +179,14 @@ fun ScratchpadCanvas(
         if (selected.any { it !in valid }) selected = selected.filter { it in valid }.toSet()
     }
 
-    val showSide = side != null && side.chunk != null || side != null
     BoxWithConstraints(modifier.fillMaxSize()) {
         val totalWidth = maxWidth.value
-        val narrow = totalWidth < 640f
-        val showSideColumn = side != null && !narrow
+        val showSideColumn = side != null && !layout.compact && !layout.short && totalWidth >= 640f
         val sideWidth = 124f
         val sideGap = 26f
         val canvasWidth = if (showSideColumn) totalWidth - sideWidth - sideGap else totalWidth
-        val contentWidth = (canvasWidth - spacing.edge * 2f).coerceAtLeast(1f)
-        val columns = columnsFor(contentWidth, spacing)
+        val contentWidth = (canvasWidth - cardSpacing.edge * 2f).coerceAtLeast(1f)
+        val columns = columnsFor(contentWidth, cardSpacing)
         val headerHeight = when {
             expanded && groups.any { it.isDay } -> 46f
             expanded -> 30f
@@ -195,7 +196,7 @@ fun ScratchpadCanvas(
         val gridTopMargin = if (expanded) 8f else 10f
         val groupBlocks = groups.map { group ->
             val headerH = if (group.isDay) (if (expanded) 46f else 44f) else headerHeight
-            val gridH = gridHeight(group.entries.size, columns, spacing)
+            val gridH = gridHeight(group.entries.size, columns, cardSpacing)
             headerH + gridTopMargin + gridH
         }
         val groupTops = ArrayList<Float>()
@@ -211,11 +212,11 @@ fun ScratchpadCanvas(
             val group = groups[groupIndex]
             val headerH = if (group.isDay) (if (expanded) 46f else 44f) else headerHeight
             val origin = ScratchpadPoint(
-                spacing.edge + slotPosition(entryIndex, columns, spacing).x,
-                topPadding.value + groupTops[groupIndex] + headerH + gridTopMargin + slotPosition(entryIndex, columns, spacing).y,
+                cardSpacing.edge + slotPosition(entryIndex, columns, cardSpacing).x,
+                topPadding.value + groupTops[groupIndex] + headerH + gridTopMargin + slotPosition(entryIndex, columns, cardSpacing).y,
             )
-            val pos = slotPosition(entryIndex, columns, spacing)
-            return ScratchpadRect(origin.x, origin.y, origin.x + spacing.cardW, origin.y + spacing.cardH)
+            val pos = slotPosition(entryIndex, columns, cardSpacing)
+            return ScratchpadRect(origin.x, origin.y, origin.x + cardSpacing.cardW, origin.y + cardSpacing.cardH)
         }
 
         fun hitsIn(area: ScratchpadRect): Set<String> {
@@ -249,19 +250,17 @@ fun ScratchpadCanvas(
                     Modifier
                         .fillMaxSize()
                         .verticalScroll(scrollState)
-                        .pointerInput(groups, columns, expanded, spacing) {
+                        .pointerInput(groups, columns, expanded, cardSpacing, touch) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val startLocal = ScratchpadPoint(down.position.x / localDensity.density, down.position.y / localDensity.density + scrollState.value / localDensity.density)
-                                val additive = false
-                                val base = if (additive) selected else emptySet()
-                                val collapses = !additive && selected.isEmpty()
-                                marqueeBase = base
-                                marqueeCollapses = collapses
+                                // 触摸端：长按（手指停住）后才进入框选；普通拖动交给列表滚动，
+                                // 否则每一下滑动都会同时滚动画布又拉出选框，松手还会误触「收起整页」。
+                                if (touch && awaitLongPressOrCancellation(down.id) == null) return@awaitEachGesture
+                                val collapses = selected.isEmpty()
                                 marqueeStart = startLocal
                                 var moved = false
                                 var pointer = down
-                                // 等抬手 / 拖动
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val change = event.changes.firstOrNull { it.id == pointer.id } ?: break
@@ -274,17 +273,18 @@ fun ScratchpadCanvas(
                                     if (moved) {
                                         val area = rectFromPoints(startLocal, local)
                                         marquee = area
-                                        selected = base + hitsIn(area)
+                                        selected = hitsIn(area)
+                                        change.consume()
+                                    } else if (touch) {
+                                        // 长按已成立：拦下这一指的移动，不要让底下的滚动再跟着动
                                         change.consume()
                                     }
                                 }
-                                if (moved) {
-                                    marquee = null
-                                    if (marqueeCollapses) Unit
-                                } else {
-                                    marquee = null
-                                    marqueeStart = null
-                                    if (collapses) onEscape() else if (!additive) selected = emptySet()
+                                marquee = null
+                                marqueeStart = null
+                                if (!moved) {
+                                    if (touch || collapses) selected = emptySet()
+                                    else onEscape()
                                 }
                             }
                         },
@@ -310,19 +310,17 @@ fun ScratchpadCanvas(
                             )
                             // 卡片
                             group.entries.forEachIndexed { entryIndex, entry ->
-                                val slot = slotPosition(entryIndex, columns, spacing)
+                                val slot = slotPosition(entryIndex, columns, cardSpacing)
                                 val isSelected = entry.key in selected
                                 val isDragging = draggingKey == entry.key
                                 val movingInDrag = draggingKey != null && dragGroupKey == group.key && entry.key in dragKeys
-                                val hideWhileDrag = draggingKey != null && dragGroupKey == group.key && !movingInDrag
-                                val x = spacing.edge + slot.x + (if (movingInDrag) dragDelta.x / localDensity.density else 0f)
+                                val x = cardSpacing.edge + slot.x + (if (movingInDrag) dragDelta.x / localDensity.density else 0f)
                                 val y = topPadding.value + groupTops[groupIndex] + headerH + gridTopMargin + slot.y + (if (movingInDrag) dragDelta.y / localDensity.density else 0f)
-                                if (!hideWhileDrag) {
-                                    ScratchpadCard(
+                                ScratchpadCard(
                                         entry = entry,
                                         variant = variant,
-                                        width = spacing.cardW,
-                                        height = spacing.cardH,
+                                        width = cardSpacing.cardW,
+                                        height = cardSpacing.cardH,
                                         expanded = expanded,
                                         selected = isSelected,
                                         fresh = entry.key in freshKeys,
@@ -331,9 +329,12 @@ fun ScratchpadCanvas(
                                         dimmed = draggingKey != null && !isDragging,
                                         currentLabel = currentLabel,
                                         playLabel = playLabel,
-                                        canDrag = onMove != null,
+                                        // 触屏上卡片拖拽排序会抢走列表滚动：移动 6dp 就隐藏其余卡片并单选一张，
+                                        // 所以只在有鼠标的桌面端启用拖拽排序；触屏普通拖动交给 verticalScroll，
+                                        // 长按由外层手势进入框选。
+                                        canDrag = onMove != null && !touch,
                                         canActivate = onActivate != null,
-                                        modifier = Modifier.offset { IntOffset((x * localDensity.density).roundToInt(), (y * localDensity.density).roundToInt()) },
+                                        modifier = Modifier.offset(x = x.dp, y = y.dp),
                                         onClick = { additive: Boolean ->
                                             if (onActivate != null && !additive && selected.isEmpty()) {
                                                 onActivate.invoke(entry)
@@ -377,7 +378,7 @@ fun ScratchpadCanvas(
                                                 ScratchpadPoint(dropX, dropY),
                                                 columns,
                                                 remaining,
-                                                spacing,
+                                                cardSpacing,
                                             )
                                             draggingKey = null
                                             dragGroupKey = null
@@ -387,7 +388,6 @@ fun ScratchpadCanvas(
                                             if (keys.isNotEmpty()) onMove?.invoke(group.key, keys, target)
                                         },
                                     )
-                                }
                             }
                         }
                         // 框选矩形
@@ -431,12 +431,12 @@ fun ScratchpadCanvas(
                     }
                 }
             }
-            if (showSideColumn && side != null) {
+            if (showSideColumn) {
                 ScratchpadCanvasSide(
                     side = side,
                     groups = groups,
                     columns = columns,
-                    spacing = spacing,
+                    spacing = cardSpacing,
                     expanded = expanded,
                     groupTops = groupTops,
                     totalWidth = canvasWidth,
@@ -606,10 +606,12 @@ internal fun ScratchpadCard(
         if (expanded) 0f else photoRotationFor(entry.key)
     } else 0f
 
-    val dim = if (expanded && hasSelection && !selected && !hovered && !dragging) 1f else 0f
+    // 上游 scratchpad.css:1732：展开页有选择时，非选中卡 opacity 0.4；拖拽时其余卡同样只变淡、不隐藏。
+    // 直接跟随上游的 0.4 数值，用最外层 alpha 对应 CSS opacity，不与 graphicsLayer 的旋转/平移混用，
+    // 避免安卓端多层 RenderNode 合成时把部分卡片整张丢掉。
+    val dim = (dimmed || (expanded && hasSelection && !selected)) && !hovered && !dragging
 
     val baseModifier = Modifier
-        .offset { IntOffset(0, 0) }
         .size(width.dp, height.dp)
         .graphicsLayer {
             val ty = when {
@@ -621,19 +623,15 @@ internal fun ScratchpadCard(
             }
             translationY = ty * cardDensity.density
             rotationZ = photoRotation
-            alpha = if (dragging) 1f else (if (dim > 0f) 0.4f else 1f)
         }
         .then(
             if (dragging) Modifier
                 .shadow(if (expanded) 16.dp else 18.dp, RoundedCornerShape(if (expanded) 0.dp else 14.dp), clip = false)
             else if (selected && expanded) Modifier.shadow(14.dp, RoundedCornerShape(0.dp), clip = false)
-            else if (variant == ScratchpadCardVariant.PHOTO || variant == ScratchpadCardVariant.CATALOG) Modifier
             else Modifier
         )
         .then(modifier)
-        .then(
-            if (dragging) Modifier.graphicsLayer { translationY = 0f } else Modifier
-        )
+        .alpha(if (dim) 0.4f else 1f)
 
     // 手势：点击 / 双击 / 拖动
     Box(
@@ -732,17 +730,21 @@ private fun CardPlayButton(
     }
 }
 
+private fun dpScaled(base: Float, k: Float): Dp = (base * k).dp
+
+private fun spScaled(base: Float, k: Float): TextUnit = (base * k).sp
+
 @Composable
-private fun NoteLineBadge(text: String, modifier: Modifier = Modifier) {
+private fun NoteLineBadge(text: String, modifier: Modifier = Modifier, scale: Float = 1f) {
     val colors = ScratchpadTheme.colors
     Box(
         modifier
             .background(colors.ink)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = maxOf(3f, 6f * scale).dp, vertical = maxOf(1f, 2f * scale).dp),
     ) {
         BasicText(
             text = text,
-            style = TextStyle(color = colors.paper, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 15.sp),
+            style = TextStyle(color = colors.paper, fontSize = maxOf(8f, 10.5f * scale).sp, fontWeight = FontWeight.ExtraBold, lineHeight = maxOf(11f, 15f * scale).sp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -762,17 +764,24 @@ private fun NoteCardBody(
     onComment: (() -> Unit)?,
 ) {
     val colors = ScratchpadTheme.colors
-    val coverHeight = if (expanded) 136f else 94f
-    val lineLeft = if (expanded) 18f else 14f
-    val textLeft = if (expanded) 30f else 24f
+    // 展开画布按卡宽相对 184 缩放；总览小卡按上游 104×102 的稿件同时受宽高约束
+    val k = if (expanded) cardScaleFor(ScratchpadCardVariant.NOTE, width)
+    else minOf(width / 104f, height / 102f).coerceIn(0.55f, 1.2f)
+    val coverHeight = (if (expanded) 136f else 54f) * k
+    val lineLeft = (if (expanded) 18f else 14f) * k
+    val textLeft = (if (expanded) 30f else 24f) * k
     Box(
         Modifier
             .fillMaxSize()
             .then(
                 if (expanded) Modifier
                 else Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .border(1.dp, if (selected) colors.mark else colors.white.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(dpScaled(14f, k)))
+                    .border(
+                        maxOf(0.5f, 1f * k).dp,
+                        if (selected) colors.mark else colors.white.copy(alpha = 0.08f),
+                        RoundedCornerShape(dpScaled(14f, k)),
+                    )
             )
             .background(
                 when {
@@ -786,7 +795,7 @@ private fun NoteCardBody(
         Box(
             Modifier
                 .offset(x = lineLeft.dp, y = coverHeight.dp)
-                .width(2.dp)
+                .width(maxOf(1f, 2f * k).dp)
                 .height((height - coverHeight).coerceAtLeast(0f).dp)
                 .background(colors.mark.copy(alpha = 0.55f)),
         )
@@ -799,24 +808,21 @@ private fun NoteCardBody(
             ) {
                 ScratchpadCover(
                     track = entry.song,
-                    sizePx = (coverHeight * 2).toInt(),
+                    sizePx = (coverHeight * 3f).toInt().coerceIn(96, 512),
                     modifier = Modifier.fillMaxSize(),
-                    placeholderSize = if (expanded) 30.dp else 22.dp,
+                    placeholderSize = dpScaled(if (expanded) 30f else 22f, k),
                 )
                 if (hovered || expanded) {
                     CardPlayButton(
                         expanded = expanded,
                         onClick = onPlay,
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
-                        size = if (expanded) 36.dp else 30.dp,
-                        iconSize = if (expanded) 15.dp else 13.dp,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(dpScaled(6f, k)),
+                        size = dpScaled(if (expanded) 36f else 30f, k),
+                        iconSize = dpScaled(if (expanded) 15f else 13f, k),
                     )
                 }
                 entry.noteLine?.takeIf { it.isNotBlank() }?.let { line ->
-                    NoteLineBadge(
-                        line,
-                        Modifier.align(Alignment.TopStart).padding(6.dp),
-                    )
+                    NoteLineBadge(line, Modifier.align(Alignment.TopStart).padding(dpScaled(6f, k)), scale = k)
                 }
             }
             BasicText(
@@ -824,32 +830,40 @@ private fun NoteCardBody(
                 style = TextStyle(
                     color = colors.noteInk,
                     fontFamily = FontFamily.SansSerif,
-                    fontSize = if (expanded) 15.5.sp else 13.5.sp,
+                    fontSize = spScaled(if (expanded) 15.5f else 13.5f, k),
                     fontWeight = FontWeight.ExtraBold,
-                    lineHeight = if (expanded) 20.sp else 18.sp,
+                    lineHeight = spScaled(if (expanded) 20f else 18f, k),
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .padding(start = textLeft.dp, end = if (expanded) 12.dp else 10.dp, top = if (expanded) 12.dp else 9.dp)
+                    .padding(
+                        start = textLeft.dp,
+                        end = dpScaled(if (expanded) 12f else 10f, k),
+                        top = dpScaled(if (expanded) 12f else 9f, k),
+                    )
                     .fillMaxWidth(),
             )
             Box(
                 Modifier
-                    .padding(start = textLeft.dp, end = if (expanded) 12.dp else 10.dp, top = if (expanded) 6.dp else 5.dp)
+                    .padding(
+                        start = textLeft.dp,
+                        end = dpScaled(if (expanded) 12f else 10f, k),
+                        top = dpScaled(if (expanded) 6f else 5f, k),
+                    )
                     .fillMaxWidth()
                     .border(0.5.dp, Color(0xFF4664AA).copy(alpha = 0.3f))
-                    .padding(top = if (expanded) 5.dp else 4.dp),
+                    .padding(top = dpScaled(if (expanded) 5f else 4f, k)),
             ) {
                 BasicText(
                     text = entry.meta,
                     style = TextStyle(
                         color = colors.noteMeta,
                         fontFamily = FontFamily.SansSerif,
-                        fontSize = if (expanded) 12.5.sp else 11.sp,
+                        fontSize = spScaled(if (expanded) 12.5f else 11f, k),
                         fontStyle = FontStyle.Italic,
                         fontWeight = FontWeight.SemiBold,
-                        lineHeight = if (expanded) 17.sp else 15.sp,
+                        lineHeight = spScaled(if (expanded) 17f else 15f, k),
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -873,15 +887,19 @@ private fun PhotoCardBody(
     onComment: (() -> Unit)?,
 ) {
     val colors = ScratchpadTheme.colors
-    val coverSize = if (expanded) 134f else 92f
+    val k = if (expanded) cardScaleFor(ScratchpadCardVariant.PHOTO, width)
+    else minOf(width / 92f, height / 102f).coerceIn(0.55f, 1.2f)
+    // 画布大卡是 134 方图；总览照片卡按上游是 82×70 的横封面
+    val coverW = (if (expanded) 134f else 82f) * k
+    val coverH = (if (expanded) 134f else 70f) * k
     Column(
         Modifier
             .fillMaxSize()
             .then(
                 if (expanded) Modifier
                 else Modifier
-                    .shadow(8.dp, RoundedCornerShape(0.dp), clip = false)
-                    .border(1.dp, if (selected) colors.mark else Color.Transparent)
+                    .shadow(dpScaled(8f, k), RoundedCornerShape(0.dp), clip = false)
+                    .border(maxOf(0.5f, 1f * k).dp, if (selected) colors.mark else Color.Transparent)
             )
             .background(
                 when {
@@ -891,23 +909,24 @@ private fun PhotoCardBody(
                 }
             )
             .padding(
-                start = if (expanded) 8.dp else 5.dp,
-                end = if (expanded) 8.dp else 5.dp,
-                top = if (expanded) 9.dp else 4.dp,
+                start = dpScaled(if (expanded) 8f else 5f, k),
+                end = dpScaled(if (expanded) 8f else 5f, k),
+                top = dpScaled(if (expanded) 9f else 4f, k),
             ),
     ) {
         Box(
             Modifier
-                .offset(x = if (expanded) 3.dp else 0.dp)
-                .size(coverSize.dp)
+                .offset(x = dpScaled(if (expanded) 3f else 0f, k))
+                .width(coverW.dp)
+                .height(coverH.dp)
                 .background(colors.ink.copy(alpha = 0.08f)),
         ) {
             ScratchpadCover(
                 track = entry.song,
-                sizePx = (coverSize * 2).toInt(),
+                sizePx = (coverW * 3f).toInt().coerceIn(96, 512),
                 modifier = Modifier.fillMaxSize(),
                 sepia = true,
-                placeholderSize = if (expanded) 26.dp else 18.dp,
+                placeholderSize = dpScaled(if (expanded) 26f else 18f, k),
             )
             // 暗角
             Box(
@@ -924,19 +943,23 @@ private fun PhotoCardBody(
                 CardPlayButton(
                     expanded = expanded,
                     onClick = onPlay,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
-                    size = if (expanded) 34.dp else 28.dp,
-                    iconSize = if (expanded) 14.dp else 12.dp,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(dpScaled(4f, k)),
+                    size = dpScaled(if (expanded) 34f else 28f, k),
+                    iconSize = dpScaled(if (expanded) 14f else 12f, k),
                 )
             }
             entry.noteLine?.takeIf { it.isNotBlank() }?.let { line ->
-                NoteLineBadge(line, Modifier.align(Alignment.TopStart).padding(4.dp))
+                NoteLineBadge(line, Modifier.align(Alignment.TopStart).padding(dpScaled(4f, k)), scale = k)
             }
         }
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = if (expanded) 2.dp else 3.dp, end = 2.dp, top = if (expanded) 8.dp else 4.dp),
+                .padding(
+                    start = dpScaled(if (expanded) 2f else 3f, k),
+                    end = dpScaled(2f, k),
+                    top = dpScaled(if (expanded) 8f else 4f, k),
+                ),
             verticalAlignment = Alignment.Bottom,
         ) {
             Column(Modifier.weight(1f)) {
@@ -944,9 +967,9 @@ private fun PhotoCardBody(
                     text = entry.song.title,
                     style = TextStyle(
                         color = colors.photoInk,
-                        fontSize = if (expanded) 13.sp else 11.sp,
+                        fontSize = spScaled(if (expanded) 13f else 11f, k),
                         fontWeight = FontWeight.ExtraBold,
-                        lineHeight = if (expanded) 16.sp else 14.sp,
+                        lineHeight = spScaled(if (expanded) 16f else 14f, k),
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -956,9 +979,9 @@ private fun PhotoCardBody(
                         text = entry.meta,
                         style = TextStyle(
                             color = colors.photoInk.copy(alpha = 0.75f),
-                            fontSize = if (expanded) 11.5.sp else 10.sp,
+                            fontSize = spScaled(if (expanded) 11.5f else 10f, k),
                             fontWeight = FontWeight.Bold,
-                            lineHeight = if (expanded) 15.sp else 12.sp,
+                            lineHeight = spScaled(if (expanded) 15f else 12f, k),
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -983,6 +1006,8 @@ private fun FilmCardBody(
     onComment: (() -> Unit)?,
 ) {
     val colors = ScratchpadTheme.colors
+    val k = if (expanded) cardScaleFor(ScratchpadCardVariant.FILM, width)
+    else minOf(width / 112f, height / 102f).coerceIn(0.55f, 1.2f)
     val filmBg = when {
         fresh -> colors.fresh
         hovered -> colors.filmRaise
@@ -994,36 +1019,45 @@ private fun FilmCardBody(
             .then(
                 if (expanded) Modifier
                 else Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .border(1.dp, if (selected) colors.mark else colors.white.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(dpScaled(14f, k)))
+                    .border(
+                        maxOf(0.5f, 1f * k).dp,
+                        if (selected) colors.mark else colors.white.copy(alpha = 0.08f),
+                        RoundedCornerShape(dpScaled(14f, k)),
+                    )
             )
             .background(filmBg),
     ) {
         // 上下齿孔
         Canvas(Modifier.fillMaxSize()) {
             val holeColor = colors.filmHole
-            val holeStep = 28.dp.toPx()
-            val holeWidth = 7.dp.toPx()
-            val holeHeight = 5.dp.toPx()
-            val pad = 3.dp.toPx()
-            var x = 3.dp.toPx()
+            val s = 28.dp.toPx() * k
+            val holeWidth = 7.dp.toPx() * k
+            val holeHeight = 5.dp.toPx() * k
+            val inset = 5.dp.toPx() * k
+            var x = 3.dp.toPx() * k
             while (x < size.width) {
-                drawRoundRect(holeColor, Offset(x, 5.dp.toPx()), Size(holeWidth, holeHeight), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
-                drawRoundRect(holeColor, Offset(x, size.height - 5.dp.toPx() - holeHeight), Size(holeWidth, holeHeight), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
-                x += holeStep
+                drawRoundRect(holeColor, Offset(x, inset), Size(holeWidth, holeHeight), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx() * k))
+                drawRoundRect(holeColor, Offset(x, size.height - inset - holeHeight), Size(holeWidth, holeHeight), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx() * k))
+                x += s
             }
         }
         // 封面
         Box(
             Modifier
-                .padding(start = 4.dp, end = 4.dp, top = 15.dp, bottom = 26.dp)
+                .padding(
+                    start = dpScaled(4f, k),
+                    end = dpScaled(4f, k),
+                    top = dpScaled(if (expanded) 15f else 13f, k),
+                    bottom = dpScaled(if (expanded) 26f else 23f, k),
+                )
                 .fillMaxSize(),
         ) {
             ScratchpadCover(
                 track = entry.song,
                 sizePx = 360,
                 modifier = Modifier.fillMaxSize(),
-                placeholderSize = 24.dp,
+                placeholderSize = dpScaled(24f, k),
             )
             Box(
                 Modifier
@@ -1036,29 +1070,37 @@ private fun FilmCardBody(
                     ),
             )
             if (entry.isCurrent) {
-                Box(Modifier.fillMaxSize().border(3.dp, colors.markDark))
+                Box(Modifier.fillMaxSize().border(maxOf(1f, 3f * k).dp, colors.markDark))
             }
         }
         BasicText(
             text = entry.song.title,
             style = TextStyle(
                 color = Color(0xFFF4F1EA),
-                fontSize = if (expanded) 15.sp else 13.sp,
+                fontSize = spScaled(if (expanded) 15f else 13f, k),
                 fontWeight = FontWeight.ExtraBold,
-                lineHeight = if (expanded) 19.sp else 17.sp,
+                lineHeight = spScaled(if (expanded) 19f else 17f, k),
             ),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = if (expanded) 12.dp else 10.dp, end = if (expanded) 12.dp else 10.dp, bottom = if (expanded) 33.dp else 31.dp),
+                .padding(
+                    start = dpScaled(if (expanded) 12f else 10f, k),
+                    end = dpScaled(if (expanded) 12f else 10f, k),
+                    bottom = dpScaled(if (expanded) 33f else 31f, k),
+                ),
         )
         // 底部边缘信息
         Row(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(start = if (expanded) 9.dp else 7.dp, end = if (expanded) 9.dp else 7.dp, bottom = 12.dp),
+                .padding(
+                    start = dpScaled(if (expanded) 9f else 7f, k),
+                    end = dpScaled(if (expanded) 9f else 7f, k),
+                    bottom = dpScaled(12f, k),
+                ),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             BasicText(
@@ -1066,7 +1108,7 @@ private fun FilmCardBody(
                 style = TextStyle(
                     color = if (entry.isCurrent) colors.markDark else colors.filmEdge,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = if (expanded) 11.sp else 10.sp,
+                    fontSize = spScaled(if (expanded) 11f else 10f, k),
                     letterSpacing = 0.08.em,
                 ),
                 maxLines = 1,
@@ -1076,7 +1118,7 @@ private fun FilmCardBody(
                 style = TextStyle(
                     color = if (entry.isCurrent) colors.markDark else colors.filmEdge,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = if (expanded) 11.sp else 10.sp,
+                    fontSize = spScaled(if (expanded) 11f else 10f, k),
                     letterSpacing = 0.08.em,
                 ),
                 maxLines = 1,
@@ -1086,13 +1128,17 @@ private fun FilmCardBody(
             CardPlayButton(
                 expanded = expanded,
                 onClick = onPlay,
-                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
-                size = if (expanded) 32.dp else 26.dp,
-                iconSize = if (expanded) 14.dp else 11.dp,
+                modifier = Modifier.align(Alignment.TopEnd).padding(dpScaled(6f, k)),
+                size = dpScaled(if (expanded) 32f else 26f, k),
+                iconSize = dpScaled(if (expanded) 14f else 11f, k),
             )
         }
         entry.noteLine?.takeIf { it.isNotBlank() }?.let { line ->
-            NoteLineBadge(line, Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 34.dp))
+            NoteLineBadge(
+                line,
+                Modifier.align(Alignment.BottomStart).padding(start = dpScaled(8f, k), bottom = dpScaled(34f, k)),
+                scale = k,
+            )
         }
     }
 }
@@ -1111,22 +1157,28 @@ private fun CatalogCardBody(
 ) {
     val colors = ScratchpadTheme.colors
     val textInk = Color(0xFF141414)
+    val k = if (expanded) cardScaleFor(ScratchpadCardVariant.CATALOG, width)
+    else minOf(width / 132f, height / 102f).coerceIn(0.55f, 1.2f)
+    val pad = (if (expanded) 10f else 8f) * k
+    val coverSize = (if (expanded) 42f else 28f) * k
+    val titleLeft = (if (expanded) 61f else 46f) * k
+    val ruleTop = (if (expanded) 80f else 50f) * k
+    val textWidth = (width - pad * 2f).coerceAtLeast(0f)
     Box(
         Modifier
             .fillMaxSize()
             .then(
                 if (expanded) Modifier
                 else Modifier
-                    .shadow(10.dp, RoundedCornerShape(0.dp), clip = false)
-                    .border(1.dp, if (selected) colors.mark else Color.Transparent)
+                    .shadow(dpScaled(10f, k), RoundedCornerShape(0.dp), clip = false)
+                    .border(maxOf(0.5f, 1f * k).dp, if (selected) colors.mark else Color.Transparent)
             )
-            .background(if (fresh) colors.fresh else if (hovered) colors.catalogHoverBg else colors.paper)
-            .padding(0.dp),
+            .background(if (fresh) colors.fresh else if (hovered) colors.catalogHoverBg else colors.paper),
     ) {
-        // 横格
-        Canvas(Modifier.fillMaxSize().padding(top = 112.dp)) {
+        // 横格（总览小卡从 50 起，画布大卡从 112 起）
+        Canvas(Modifier.fillMaxSize().padding(top = dpScaled(if (expanded) 112f else 50f, k))) {
             var y = 0f
-            val step = 18.dp.toPx()
+            val step = 18.dp.toPx() * k
             while (y < size.height) {
                 drawLine(Color(0xFF141414).copy(alpha = 0.09f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
                 y += step
@@ -1135,69 +1187,89 @@ private fun CatalogCardBody(
         // 封面
         Box(
             Modifier
-                .offset(x = 10.dp, y = 10.dp)
-                .size(42.dp)
+                .offset(x = pad.dp, y = pad.dp)
+                .size(coverSize.dp)
                 .background(colors.ink.copy(alpha = 0.08f)),
         ) {
-            ScratchpadCover(entry.song, 120, Modifier.fillMaxSize(), placeholderSize = 18.dp)
+            ScratchpadCover(entry.song, 120, Modifier.fillMaxSize(), placeholderSize = dpScaled(if (expanded) 18f else 14f, k))
             if (hovered || expanded) {
                 CardPlayButton(
                     expanded = expanded,
                     onClick = onPlay,
                     modifier = Modifier.align(Alignment.BottomEnd),
-                    size = 24.dp,
-                    iconSize = 11.dp,
+                    size = dpScaled(24f, k),
+                    iconSize = dpScaled(11f, k),
                 )
             }
         }
-        entry.catalogNumber?.let { number ->
-            BasicText(
-                text = number,
-                style = TextStyle(color = Color(0xFF141414).copy(alpha = 0.55f), fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.06.em),
-                modifier = Modifier.offset(x = 61.dp, y = 12.dp),
-                maxLines = 1,
-            )
+        // 总览小卡（上游 CSS）不显示编号
+        if (expanded) {
+            entry.catalogNumber?.let { number ->
+                BasicText(
+                    text = number,
+                    style = TextStyle(
+                        color = Color(0xFF141414).copy(alpha = 0.55f),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = spScaled(9.5f, k),
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.06.em,
+                    ),
+                    modifier = Modifier.offset(x = titleLeft.dp, y = dpScaled(12f, k)),
+                    maxLines = 1,
+                )
+            }
         }
         BasicText(
             text = entry.song.title,
             style = TextStyle(
                 color = textInk,
-                fontSize = 13.5.sp,
+                fontSize = spScaled(if (expanded) 13.5f else 12f, k),
                 fontWeight = FontWeight.Black,
-                lineHeight = 16.sp,
+                lineHeight = spScaled(if (expanded) 16f else 14f, k),
             ),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-                .offset(x = 61.dp, y = 25.dp)
-                .width((width - 71f).coerceAtLeast(0f).dp)
-                .padding(top = if (entry.catalogNumber == null) 6.dp else 0.dp),
+                .offset(x = titleLeft.dp, y = dpScaled(if (expanded) 25f else 10f, k))
+                .width((width - titleLeft).coerceAtLeast(0f).dp)
+                .padding(top = if (expanded && entry.catalogNumber == null) dpScaled(6f, k) else 0.dp),
         )
         BasicText(
             text = entry.meta,
-            style = TextStyle(color = Color(0xFF141414).copy(alpha = 0.7f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, lineHeight = 14.sp),
+            style = TextStyle(
+                color = Color(0xFF141414).copy(alpha = 0.7f),
+                fontSize = spScaled(if (expanded) 11f else 10f, k),
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = spScaled(if (expanded) 14f else 12f, k),
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-                .offset(x = 10.dp, y = 60.dp)
-                .width((width - 20f).coerceAtLeast(0f).dp),
+                .offset(x = pad.dp, y = dpScaled(if (expanded) 60f else 40f, k))
+                .width(textWidth.dp),
         )
         Box(
             Modifier
-                .offset(x = 0.dp, y = 80.dp)
+                .offset(x = 0.dp, y = ruleTop.dp)
                 .width(width.dp)
-                .height(2.dp)
+                .height(maxOf(1f, 2f * k).dp)
                 .background(colors.mark),
         )
         if (entry.tagLine.isNotBlank()) {
             BasicText(
                 text = entry.tagLine,
-                style = TextStyle(color = textInk, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.08.em, lineHeight = 14.sp),
+                style = TextStyle(
+                    color = textInk,
+                    fontSize = spScaled(if (expanded) 10.5f else 9.5f, k),
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.08.em,
+                    lineHeight = spScaled(if (expanded) 14f else 12f, k),
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .offset(x = 10.dp, y = 88.dp)
-                    .width((width - 20f).coerceAtLeast(0f).dp),
+                    .offset(x = pad.dp, y = dpScaled(if (expanded) 88f else 58f, k))
+                    .width(textWidth.dp),
             )
         }
         if (entry.quote.isNotBlank()) {
@@ -1205,30 +1277,36 @@ private fun CatalogCardBody(
                 text = entry.quote,
                 style = TextStyle(
                     color = Color(0xFF141414).copy(alpha = 0.82f),
-                    fontSize = 11.5.sp,
+                    fontSize = spScaled(if (expanded) 11.5f else 10f, k),
                     fontStyle = FontStyle.Italic,
-                    lineHeight = 18.sp,
+                    lineHeight = spScaled(if (expanded) 18f else 13f, k),
                 ),
-                maxLines = 3,
+                maxLines = if (expanded) 3 else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .offset(x = 10.dp, y = 112.dp)
-                    .width((width - 20f).coerceAtLeast(0f).dp),
+                    .offset(x = pad.dp, y = dpScaled(if (expanded) 112f else 70f, k))
+                    .width(textWidth.dp),
             )
         }
         Row(
             Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, bottom = 9.dp),
+                .padding(start = dpScaled(10f, k), end = dpScaled(10f, k), bottom = dpScaled(9f, k)),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (entry.isCurrent) {
-                Box(Modifier.background(colors.ink).padding(horizontal = 5.dp, vertical = 1.dp)) {
+                Box(Modifier.background(colors.ink).padding(horizontal = dpScaled(5f, k), vertical = dpScaled(1f, k))) {
                     BasicText(
                         text = ScratchpadStrings.nowPlaying,
-                        style = TextStyle(color = colors.paper, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.08.em),
+                        style = TextStyle(
+                            color = colors.paper,
+                            fontSize = spScaled(9.5f, k),
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.08.em,
+                        ),
+                        maxLines = 1,
                     )
                 }
             } else {
@@ -1236,12 +1314,12 @@ private fun CatalogCardBody(
             }
             BasicText(
                 text = entry.counts,
-                style = TextStyle(color = textInk, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold),
+                style = TextStyle(color = textInk, fontSize = spScaled(10.5f, k), fontWeight = FontWeight.ExtraBold),
                 maxLines = 1,
             )
         }
         if (entry.noteLine?.isNotBlank() == true) {
-            NoteLineBadge(entry.noteLine, Modifier.align(Alignment.TopEnd).padding(4.dp))
+            NoteLineBadge(entry.noteLine, Modifier.align(Alignment.TopEnd).padding(dpScaled(4f, k)), scale = k)
         }
     }
 }
@@ -1260,13 +1338,17 @@ private fun ScratchpadSelectionMenu(
     val colors = ScratchpadTheme.colors
     val menuHeight = if (expanded) 46f else 38f
     val menuWidthEstimate = 60f + actions.size * 92f + 44f
-    val clampedLeft = left.coerceIn(4f, (canvasWidth - menuWidthEstimate).coerceAtLeast(4f))
+    // 窄屏时菜单不超出画布，超出部分横向滑动看全
+    val maxMenuWidth = (canvasWidth - 8f).coerceAtLeast(120f)
+    val visibleWidth = menuWidthEstimate.coerceAtMost(maxMenuWidth)
+    val clampedLeft = left.coerceIn(4f, (canvasWidth - visibleWidth).coerceAtLeast(4f))
     fun below(): Boolean = top - 14f - menuHeight < 0f
     val placeBelow = below()
     val y = if (placeBelow) bottom + 14f else top - 14f - menuHeight
     Box(
         Modifier
             .offset(x = clampedLeft.dp, y = y.dp)
+            .widthIn(max = maxMenuWidth.dp)
             .then(
                 if (expanded) Modifier
                     .background(colors.ink)
@@ -1276,6 +1358,7 @@ private fun ScratchpadSelectionMenu(
                     .background(Color(0xFF1C1C1F), RoundedCornerShape(14.dp))
                     .border(1.dp, colors.white.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
             )
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = if (expanded) 10.dp else 4.dp, vertical = if (expanded) 8.dp else 4.dp),
     ) {
         androidx.compose.foundation.layout.Row(

@@ -12,7 +12,6 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
-import dev.folia.domain.model.FoliaPlaylistSummary
 import dev.folia.domain.model.PlayRecord
 import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.ScratchpadEntry
@@ -20,7 +19,6 @@ import dev.folia.domain.model.ScratchpadTagState
 import dev.folia.domain.model.SongNoteEntry
 import dev.folia.domain.model.Track
 import dev.folia.player.ui.PlayerViewModel
-import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
 
 sealed interface ScratchpadTagPopover {
@@ -38,7 +36,6 @@ class ScratchpadHostState {
     var showOverview by mutableStateOf(false)
     var overviewHelp by mutableStateOf(false)
     var focusTag by mutableStateOf<String?>(null)
-    var tagFocusNonce by mutableStateOf(0)
     var freshKeys by mutableStateOf<Set<String>>(emptySet())
     var pulsing by mutableStateOf(false)
     var handleHidden by mutableStateOf(false)
@@ -50,8 +47,6 @@ class ScratchpadHostState {
     var playlistAddTarget by mutableStateOf<PlaylistAddTarget?>(null)
     var playlistPickerTitle by mutableStateOf("加入歌单")
     var collectHandler: ((List<Track>, String?) -> Unit)? = null
-    /** 当前整页/面板里选中计数（供宿主键盘处理用，页内维护）。 */
-    var backRequest: (() -> Boolean)? = null
 
     fun open(tab: ScratchpadTab = ScratchpadTab.NOTES, expanded: Boolean = false) {
         this.tab = tab
@@ -66,20 +61,10 @@ class ScratchpadHostState {
         tab = ScratchpadTab.COMMENTS
         syncSlimOrder()
         focusTag = tag
-        tagFocusNonce++
         isOpen = true
         isExpanded = true
         showOverview = false
         overviewHelp = false
-    }
-
-    fun openComments(track: Track?) {
-        commentTrack = track
-        tab = ScratchpadTab.COMMENTS
-        syncSlimOrder()
-        isOpen = true
-        isExpanded = false
-        showOverview = false
     }
 
     fun collect(tracks: List<Track>, origin: String? = null) {
@@ -194,28 +179,20 @@ val LocalScratchpadHost = staticCompositionLocalOf<ScratchpadHostState?> { null 
 class ScratchpadEnv(
     val host: ScratchpadHostState,
     val player: PlayerViewModel,
-    val playlistViewModel: PlaylistViewModel,
-    val playlists: List<FoliaPlaylistSummary>,
     val colors: ScratchpadColors,
     val entries: List<ScratchpadEntry>,
     val tags: ScratchpadTagState,
     val comments: Map<String, SongNoteEntry>,
     val history: List<PlayRecord>,
-    val historyRaw: Map<String, List<PlayRecord>>,
     val queue: List<Track>,
     val currentTrack: Track?,
     val currentIndex: Int,
-    val isPlaying: Boolean,
     val positionMs: Long,
-    val durationMs: Long,
     val readOnlyQueue: Boolean,
     val now: Long,
 ) {
     val tagNames: Map<String, String>
         get() = tags.order.associate { it.key to it.name }
-
-    val tagOrder: List<String>
-        get() = tags.order.map { it.key }
 
     fun playNow(track: Track) = player.playNow(track)
 
@@ -247,14 +224,6 @@ class ScratchpadEnv(
 
     fun openPlaylistPicker(tracks: List<Track>, title: String = "加入歌单") {
         host.openPlaylistPicker(tracks.map { playlistRefOf(it) }, title)
-    }
-
-    fun addToPlaylistDirect(playlistId: String, tracks: List<Track>) {
-        playlistViewModel.addEntries(playlistId, tracks.map { playlistRefOf(it) })
-    }
-
-    fun createPlaylistWith(name: String, tracks: List<Track>) {
-        playlistViewModel.createWithEntries(name, tracks.map { playlistRefOf(it) })
     }
 
     fun tagSongs(tracks: List<Track>, rawTag: String) {

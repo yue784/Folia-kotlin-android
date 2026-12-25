@@ -4,6 +4,8 @@ import com.composables.icons.lucide.Lucide
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -77,6 +80,7 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 
 @Composable
@@ -87,52 +91,32 @@ fun ScratchpadFullSheet(
     onResetQueueDraft: () -> Unit,
     commentsQuery: String,
     onCommentsQuery: (String) -> Unit,
-    viewportWidth: Float,
-    viewportHeight: Float,
-    safeTopDp: Float = 0f,
-    safeBottomDp: Float = 0f,
-    safeLeftDp: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
+    val layout = LocalScratchpadLayout.current
     val colors = env.colors
     val host = env.host
-    val localDensity = LocalDensity.current
-    val calm = LocalScratchpadReducedMotion.current
-    val tilt = if (calm) 0f else 4f
-    val narrow = viewportWidth < 640f
-    val sheetW = viewportWidth + SHEET_BLEED_X * 2f
-    val sheetH = viewportHeight + SHEET_BLEED_Y * 2f
-    val cosRad = cos(Math.toRadians(tilt.toDouble())).toFloat()
-    val bodyBottomBase = 166f + safeBottomDp
-    fun liftFromRight(fromRight: Float): Float {
-        if (tilt == 0f) return 0f
-        val value = viewportHeight / 2f +
-            tiltDrop(sheetW / 2f - fromRight, tilt) +
-            (bodyBottomBase - sheetH / 2f) * cosRad -
-            (viewportHeight - SAFE_MARGIN)
-        return max(0f, ceil((value / cosRad).toDouble()).toFloat())
-    }
-    val safeCards = liftFromRight(CARDS_RIGHT)
-    val safeSide = liftFromRight(SIDE_RIGHT)
-    val bodyBottomSheet = bodyBottomBase + safeCards
-    val bodyTop = 362f + safeTopDp * 0.5f
-    val bodyLeft = 186f + safeLeftDp
-    val bodyRight = 184f
-    val bodyWidth = (sheetW - bodyLeft - bodyRight).coerceAtLeast(80f)
-    val bodyHeight = (sheetH - bodyBottomSheet - bodyTop).coerceAtLeast(120f)
-    val rowTops = remember(viewportHeight, sheetW, tilt) {
-        overviewRowTops(viewportHeight, overviewBottomInset(sheetW, tilt))
-    }
-
+    val tilt = layout.tilt
+    val sheetW = layout.sheetWidth
+    val sheetH = layout.sheetHeight
+    val compactChrome = layout.compact || layout.short
+    val tab = host.tab
+    val showActionStrip = !host.showOverview && !layout.bandActionsInline && tab != ScratchpadTab.HISTORY
+    val pageTop = layout.sheetBodyTop(showActionStrip)
+    val pageBottom = layout.sheetBodyBottom
+    val pageLeft = layout.sheetBodyLeft(pageTop, pageBottom)
+    val pageRight = layout.sheetBodyRight(pageTop, pageBottom)
+    val pageWidth = (pageRight - pageLeft).coerceAtLeast(80f)
+    val pageHeight = (pageBottom - pageTop).coerceAtLeast(120f)
     Box(modifier.fillMaxSize()) {
         // 纱 + 纸后大构图（不转）
         Box(Modifier.fillMaxSize().background(colors.scrim))
-        ScratchpadBackdrop(env, viewportWidth, viewportHeight)
+        ScratchpadBackdrop(env)
 
         // 倾斜的整张纸
         Box(
             Modifier
-                .offset(x = (-SHEET_BLEED_X).dp, y = (-SHEET_BLEED_Y).dp)
+                .offset(x = (-layout.sheetBleedX).dp, y = (-layout.sheetBleedY).dp)
                 .size(sheetW.dp, sheetH.dp)
                 .graphicsLayer { rotationZ = tilt }
                 .background(colors.paper)
@@ -145,43 +129,38 @@ fun ScratchpadFullSheet(
                     env = env,
                     queue = queue,
                     sheetWidth = sheetW,
-                    viewWidth = viewportWidth,
-                    rowTops = rowTops,
-                    onOpenPage = { tab ->
-                        host.selectTab(tab)
+                    onOpenPage = { target ->
+                        host.selectTab(target)
                         host.showOverview = false
                     },
                     onPlayQueueIndex = { index -> env.playQueueAt(index) },
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
-                val tab = host.tab
-                // 其它页的细纸带
+                // 其它页的细纸带（贴屏幕底边、让开系统手势区）
                 val otherTabs = host.slimOrder
                 otherTabs.forEachIndexed { order, other ->
-                    val fromBottom = SLIM_FROM_BOTTOM_FLAT.getOrElse(order) { 256f }
-                    val top = sheetH - fromBottom
                     ScratchpadSlimBand(
                         tab = other,
                         count = scratchpadCount(env, other),
                         showOpen = true,
                         onClick = { host.selectTab(other) },
-                        modifier = Modifier.offset(x = 0.dp, y = (top - safeBottomDp * 0.5f).dp),
-                        height = SLIM_HEIGHT,
-                        slimHeight = SLIM_HEIGHT,
+                        modifier = Modifier.offset(
+                            x = 0.dp,
+                            y = (layout.sheetBleedY + layout.sheetSlimTop(order)).dp,
+                        ),
+                        height = layout.sheetSlimHeight,
+                        slimHeight = layout.sheetSlimHeight,
                     )
                 }
                 // 当前页信息条
                 Box(
                     Modifier
-                        .offset(x = 0.dp, y = (FULL_BAND_TOP + safeTopDp * 0.5f).dp)
+                        .offset(x = 0.dp, y = (layout.sheetBleedY + layout.sheetBandTop).dp)
                         .width(sheetW.dp)
-                        .height(FULL_BAND_HEIGHT.dp)
+                        .height(layout.sheetBandHeight.dp)
                         .shadow(16.dp, clip = false)
-                        .background(colors.paper)
-                        .then(
-                            if (narrow) Modifier else Modifier
-                        ),
+                        .background(colors.paper),
                 ) {
                     ScratchpadBandFace(
                         tab = tab,
@@ -190,7 +169,7 @@ fun ScratchpadFullSheet(
                         count = scratchpadCount(env, tab),
                         variant = ScratchpadBandVariant.FULL,
                         link = "‹ ${ScratchpadStrings.overview}" to { host.showOverview = true },
-                        showActions = !narrow,
+                        showActions = layout.bandActionsInline,
                         actions = {
                             FullBandActions(
                                 env = env,
@@ -199,59 +178,83 @@ fun ScratchpadFullSheet(
                                 onResetQueueDraft = onResetQueueDraft,
                                 commentsQuery = commentsQuery,
                                 onCommentsQuery = onCommentsQuery,
-                                narrow = narrow,
+                                compact = false,
                             )
                         },
                     )
                 }
+                // 窄屏信息条里放不下操作按钮：挪到信息条下面一条横向操作条
+                if (showActionStrip) {
+                    Box(
+                        Modifier
+                            .offset(
+                                x = (layout.sheetBleedX + pageLeft).dp,
+                                y = (layout.sheetBleedY + layout.sheetBandBottom + 6f).dp,
+                            )
+                            .width(pageWidth.dp)
+                            .height(layout.actionStripHeight.dp),
+                    ) {
+                        FullBandActions(
+                            env = env,
+                            tab = tab,
+                            queue = queue,
+                            onResetQueueDraft = onResetQueueDraft,
+                            commentsQuery = commentsQuery,
+                            onCommentsQuery = onCommentsQuery,
+                            compact = true,
+                        )
+                    }
+                }
                 // 返回（收回面板）
                 Box(
                     Modifier
-                        .offset(x = (BACK_LEFT + safeLeftDp).dp, y = (FULL_BAND_TOP + safeTopDp * 0.5f + (FULL_BAND_HEIGHT - BACK_SIZE) / 2f).dp)
-                        .size(BACK_SIZE.dp)
+                        .offset(x = layout.backLeftPaper.dp, y = (layout.sheetBleedY + layout.backTop).dp)
+                        .size(layout.backSize.dp)
                         .shadow(6.dp, RoundedCornerShape(0.dp), clip = false)
                         .background(colors.ink)
                         .scratchClickable { host.collapse() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Lucide.ChevronLeft, contentDescription = ScratchpadStrings.collapseCanvas, tint = colors.paper, modifier = Modifier.size(26.dp))
+                    Icon(
+                        Lucide.ChevronLeft,
+                        contentDescription = ScratchpadStrings.collapseCanvas,
+                        tint = colors.paper,
+                        modifier = Modifier.size((layout.backSize * 0.54f).dp),
+                    )
                 }
                 // 主体
                 Box(
                     Modifier
-                        .offset(x = bodyLeft.dp, y = bodyTop.dp)
-                        .size(bodyWidth.dp, bodyHeight.dp),
+                        .offset(x = (layout.sheetBleedX + pageLeft).dp, y = (layout.sheetBleedY + pageTop).dp)
+                        .size(pageWidth.dp, pageHeight.dp),
                 ) {
                     when (tab) {
                         ScratchpadTab.NOTES -> ScratchpadNotesCanvas(
                             env = env,
-                            modifier = Modifier.fillMaxSize().padding(bottom = (safeSide * 0.4f).dp),
+                            modifier = Modifier.fillMaxSize(),
                         )
                         ScratchpadTab.HISTORY -> ScratchpadHistoryCanvas(
                             env = env,
-                            modifier = Modifier.fillMaxSize().padding(bottom = (safeSide * 0.4f).dp),
+                            modifier = Modifier.fillMaxSize(),
                         )
                         ScratchpadTab.QUEUE -> ScratchpadQueueCanvas(
                             env = env,
                             queue = queue,
                             onOrder = onQueueOrder,
-                            modifier = Modifier.fillMaxSize().padding(bottom = (safeSide * 0.4f).dp),
+                            modifier = Modifier.fillMaxSize(),
                         )
                         ScratchpadTab.COMMENTS -> ScratchpadCommentsSheet(
                             env = env,
                             searchQuery = commentsQuery,
                             focusTag = host.focusTag,
-                            focusNonce = host.tagFocusNonce,
-                            modifier = Modifier.fillMaxSize().padding(bottom = (safeSide * 0.4f).dp),
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }
             }
         }
 
-        // 右上角三角：问候 / 面包屑 / 总览问号
-        val triangleWidth = if (narrow) 320 else 440
-        val triangleHeight = if (narrow) 130 else 220
+        // 右上角三角：问候 / 面包屑 / 总览问号（不随纸转）
         val triangleClip = remember {
             GenericShape { size, _ ->
                 moveTo(0f, 0f)
@@ -263,47 +266,59 @@ fun ScratchpadFullSheet(
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .size(triangleWidth.dp, triangleHeight.dp)
+                .size(layout.triangleWidth.dp, layout.triangleHeight.dp)
                 .clip(triangleClip)
                 .background(colors.ink)
                 .padding(
-                    top = if (narrow) 40.dp else 42.dp,
-                    end = if (narrow) 14.dp else 18.dp,
+                    top = (layout.safeTop + when {
+                        layout.short -> 8f
+                        layout.compact -> 8f
+                        else -> 32f
+                    }).dp,
+                    end = if (compactChrome) 12.dp else 18.dp,
                 ),
         ) {
             Column(
                 Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.End,
             ) {
+                if (compactChrome) {
+                    BasicText(
+                        text = greetingText(long = false),
+                        style = TextStyle(
+                            color = colors.paper,
+                            fontSize = if (layout.short) 14.sp else 17.sp,
+                            fontWeight = FontWeight.Black,
+                            lineHeight = if (layout.short) 16.sp else 19.sp,
+                            textAlign = TextAlign.End,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    BasicText(
+                        text = greetingText(long = true),
+                        style = TextStyle(color = colors.paper, fontSize = 22.sp, fontWeight = FontWeight.Black, lineHeight = 25.3.sp, textAlign = TextAlign.End),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(Modifier.padding(top = 8.dp).width(36.dp).height(4.dp).background(colors.markWall))
+                }
                 if (host.showOverview) {
-                    if (!narrow) {
-                        BasicText(
-                            text = greetingText(long = true),
-                            style = TextStyle(color = colors.paper, fontSize = 22.sp, fontWeight = FontWeight.Black, lineHeight = 25.3.sp, textAlign = TextAlign.End),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Box(Modifier.padding(top = 8.dp).width(36.dp).height(4.dp).background(colors.markWall))
-                    } else {
-                        BasicText(
-                            text = greetingText(long = false),
-                            style = TextStyle(color = colors.paper, fontSize = 18.sp, fontWeight = FontWeight.Black, lineHeight = 20.7.sp, textAlign = TextAlign.End),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                     Row(
-                        Modifier.padding(top = if (narrow) 8.dp else 10.dp),
+                        Modifier.padding(top = if (compactChrome) 4.dp else 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BasicText(
-                            text = ScratchpadStrings.crumbOverview,
-                            style = TextStyle(color = colors.paper.copy(alpha = 0.7f), fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.2.em),
-                        )
+                        if (!compactChrome) {
+                            BasicText(
+                                text = ScratchpadStrings.crumbOverview,
+                                style = TextStyle(color = colors.paper.copy(alpha = 0.7f), fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.2.em),
+                            )
+                        }
                         Box(
                             Modifier
-                                .padding(start = 8.dp)
-                                .size(26.dp)
+                                .padding(start = if (compactChrome) 0.dp else 8.dp)
+                                .size(if (compactChrome) 24.dp else 26.dp)
                                 .background(colors.paper.copy(alpha = 0.12f))
                                 .scratchClickable { host.overviewHelp = !host.overviewHelp },
                             contentAlignment = Alignment.Center,
@@ -314,23 +329,7 @@ fun ScratchpadFullSheet(
                             )
                         }
                     }
-                } else {
-                    if (!narrow) {
-                        BasicText(
-                            text = greetingText(long = true),
-                            style = TextStyle(color = colors.paper, fontSize = 22.sp, fontWeight = FontWeight.Black, lineHeight = 25.3.sp, textAlign = TextAlign.End),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Box(Modifier.padding(top = 8.dp).width(36.dp).height(4.dp).background(colors.markWall))
-                    } else {
-                        BasicText(
-                            text = greetingText(long = false),
-                            style = TextStyle(color = colors.paper, fontSize = 18.sp, fontWeight = FontWeight.Black, lineHeight = 20.7.sp, textAlign = TextAlign.End),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                } else if (!compactChrome) {
                     BasicText(
                         text = ScratchpadStrings.crumb(host.tab.panelLabel),
                         style = TextStyle(color = colors.paper.copy(alpha = 0.7f), fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.2.em),
@@ -343,8 +342,11 @@ fun ScratchpadFullSheet(
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = if (narrow) 138.dp else 228.dp, end = if (narrow) 14.dp else 18.dp)
-                    .width(if (narrow) (viewportWidth - 28f).coerceAtLeast(120f).dp else 360.dp)
+                    .padding(
+                        top = (layout.triangleHeight + 8f).dp,
+                        end = if (compactChrome) 14.dp else 18.dp,
+                    )
+                    .width(if (compactChrome) (layout.viewportWidth - 28f).coerceAtLeast(120f).dp else 360.dp)
                     .background(colors.ink)
                     .shadow(12.dp, RoundedCornerShape(0.dp), clip = false)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -359,16 +361,18 @@ fun ScratchpadFullSheet(
 }
 
 @Composable
-private fun RowScope.FullBandActions(
+private fun FullBandActions(
     env: ScratchpadEnv,
     tab: ScratchpadTab,
     queue: List<Track>,
     onResetQueueDraft: () -> Unit,
     commentsQuery: String,
     onCommentsQuery: (String) -> Unit,
-    narrow: Boolean,
+    compact: Boolean,
 ) {
     val colors = ScratchpadTheme.colors
+    val pillHeight = if (compact) 28.dp else 32.dp
+    val pillFont = if (compact) 11.sp else 12.sp
     when (tab) {
         ScratchpadTab.NOTES -> {
             var confirming by remember { mutableStateOf(false) }
@@ -379,63 +383,88 @@ private fun RowScope.FullBandActions(
                 }
             }
             val tracks = env.entries.map { it.track }
-            ScratchpadPill(
-                text = ScratchpadStrings.enqueueAll,
-                onClick = { env.enqueue(tracks) },
-                icon = Lucide.ListPlus,
-                solid = true,
-                enabled = tracks.isNotEmpty(),
-            )
-            ScratchpadPill(
-                text = ScratchpadStrings.replaceQueue,
-                onClick = { env.replaceQueue(tracks) },
-                icon = Lucide.Play,
-                enabled = tracks.isNotEmpty(),
-            )
-            ScratchpadPill(
-                text = ScratchpadStrings.saveAllToPlaylist,
-                onClick = { env.openPlaylistPicker(tracks, ScratchpadStrings.saveAllToPlaylist) },
-                icon = Lucide.Star,
-                enabled = tracks.isNotEmpty() && env.playlistTargets(tracks),
-            )
-            Spacer(Modifier.weight(1f))
-            ScratchpadPill(
-                text = ScratchpadStrings.clear,
-                onClick = {
-                    if (confirming) {
-                        env.player.clearScratchpadEntries()
-                        confirming = false
-                    } else confirming = true
-                },
-                icon = Lucide.Trash2,
-                confirming = confirming,
-                confirmingText = ScratchpadStrings.confirmClear,
-                enabled = tracks.isNotEmpty(),
-            )
+            Row(
+                Modifier
+                    .then(if (compact) Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()) else Modifier)
+                    .height(if (compact) 28.dp else 32.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ScratchpadPill(
+                    text = ScratchpadStrings.enqueueAll,
+                    onClick = { env.enqueue(tracks) },
+                    icon = Lucide.ListPlus,
+                    solid = true,
+                    enabled = tracks.isNotEmpty(),
+                    height = pillHeight,
+                    fontSize = pillFont,
+                )
+                ScratchpadPill(
+                    text = ScratchpadStrings.replaceQueue,
+                    onClick = { env.replaceQueue(tracks) },
+                    icon = Lucide.Play,
+                    enabled = tracks.isNotEmpty(),
+                    height = pillHeight,
+                    fontSize = pillFont,
+                )
+                ScratchpadPill(
+                    text = ScratchpadStrings.saveAllToPlaylist,
+                    onClick = { env.openPlaylistPicker(tracks, ScratchpadStrings.saveAllToPlaylist) },
+                    icon = Lucide.Star,
+                    enabled = tracks.isNotEmpty() && env.playlistTargets(tracks),
+                    height = pillHeight,
+                    fontSize = pillFont,
+                )
+                ScratchpadPill(
+                    text = ScratchpadStrings.clear,
+                    onClick = {
+                        if (confirming) {
+                            env.player.clearScratchpadEntries()
+                            confirming = false
+                        } else confirming = true
+                    },
+                    icon = Lucide.Trash2,
+                    confirming = confirming,
+                    confirmingText = ScratchpadStrings.confirmClear,
+                    enabled = tracks.isNotEmpty(),
+                    height = pillHeight,
+                    fontSize = pillFont,
+                )
+            }
         }
         ScratchpadTab.HISTORY -> {
-            BasicText(
-                text = ScratchpadStrings.historyBandHint,
-                style = TextStyle(color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold),
-            )
+            if (!compact) {
+                BasicText(
+                    text = ScratchpadStrings.historyBandHint,
+                    style = TextStyle(color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold),
+                )
+            }
         }
         ScratchpadTab.QUEUE -> {
-            ScratchpadPill(
-                text = ScratchpadStrings.shuffleQueue,
-                onClick = {
-                    onResetQueueDraft()
-                    env.player.shuffle()
-                },
-                icon = Lucide.Shuffle,
-                solid = true,
-                enabled = !env.readOnlyQueue && queue.size >= 2,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ScratchpadPill(
+                    text = ScratchpadStrings.shuffleQueue,
+                    onClick = {
+                        onResetQueueDraft()
+                        env.player.shuffle()
+                    },
+                    icon = Lucide.Shuffle,
+                    solid = true,
+                    enabled = !env.readOnlyQueue && queue.size >= 2,
+                    height = pillHeight,
+                    fontSize = pillFont,
+                )
+            }
         }
         ScratchpadTab.COMMENTS -> {
             val rows = remember(env.comments, env.tags) { buildSongNoteRows(env.comments, env.tags) }
             val matches = if (commentsQuery.isBlank()) null else searchSongNoteKeys(rows, env.tagNames, commentsQuery)
             Row(
                 Modifier
+                    .then(if (compact) Modifier.fillMaxWidth() else Modifier)
                     .height(34.dp)
                     .background(Color.Transparent)
                     .border(2.dp, colors.text)
@@ -453,7 +482,7 @@ private fun RowScope.FullBandActions(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {}),
                     modifier = Modifier
-                        .width(if (narrow) 170.dp else 210.dp)
+                        .then(if (compact) Modifier.weight(1f) else Modifier.width(210.dp))
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
                                 if (commentsQuery.isNotEmpty()) {
@@ -492,10 +521,12 @@ private fun RowScope.FullBandActions(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun ScratchpadBackdrop(env: ScratchpadEnv, viewportWidth: Float, viewportHeight: Float) {
+private fun ScratchpadBackdrop(env: ScratchpadEnv, modifier: Modifier = Modifier) {
     val colors = env.colors
     val word = env.host.tab.panelLabel
-    Box(Modifier.fillMaxSize()) {
+    val layout = LocalScratchpadLayout.current
+    val textScale = min(layout.viewportWidth / 720f, layout.viewportHeight / 800f).coerceIn(0.42f, 1.1f)
+    Box(modifier.fillMaxSize()) {
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
@@ -509,63 +540,65 @@ private fun ScratchpadBackdrop(env: ScratchpadEnv, viewportWidth: Float, viewpor
                 close()
             }
             drawPath(wedge, colors.markWall.copy(alpha = 0.07f))
-            // 大线框几何体
-            val bigSize = 680f
+            // 纸后几何体按视口等比缩放（基准 1280×800dp）
+            val s = min(w / (1280f * density), h / (800f * density)).coerceIn(0.35f, 1.2f) * density
+            val bigSize = 680f * s
             val big = scratchpadShapePath(ScratchpadShapeKind.CIRCLE, bigSize)
             withTransform({
-                translate(left = -170f, top = 330f)
+                translate(left = -170f * s, top = 330f * s)
                 rotate(-8f, pivot = Offset(bigSize / 2f, bigSize / 2f))
             }) {
-                drawPath(big, colors.text.copy(alpha = 0.11f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f))
+                drawPath(big, colors.text.copy(alpha = 0.11f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f * density))
             }
-            val midSize = 250f
+            val midSize = 250f * s
             val mid = scratchpadShapePath(ScratchpadShapeKind.TRI, midSize)
             withTransform({
-                translate(left = 330f, top = 640f)
+                translate(left = 330f * s, top = 640f * s)
                 rotate(14f, pivot = Offset(midSize / 2f, midSize / 2f))
             }) {
-                drawPath(mid, colors.text.copy(alpha = 0.08f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f))
+                drawPath(mid, colors.text.copy(alpha = 0.08f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f * density))
             }
-            val tintSize = 320f
+            val tintSize = 320f * s
             val tint = scratchpadShapePath(ScratchpadShapeKind.CHEV, tintSize)
             withTransform({
-                translate(left = w - tintSize + 40f, top = 470f)
+                translate(left = w - tintSize + 40f * s, top = 470f * s)
                 rotate(12f, pivot = Offset(tintSize / 2f, tintSize / 2f))
             }) {
                 drawPath(tint, colors.markWall.copy(alpha = 0.09f))
             }
-            val smallSize = 46f
+            val smallSize = 46f * s
             val small = scratchpadShapePath(ScratchpadShapeKind.BRACKET, smallSize)
             withTransform({
-                translate(left = 640f, top = h - 48f - smallSize)
+                translate(left = 640f * s, top = h - 48f * s - smallSize)
                 rotate(-18f, pivot = Offset(smallSize / 2f, smallSize / 2f))
             }) {
                 drawPath(small, colors.text.copy(alpha = 0.12f))
             }
             // 两道斜发丝线
             withTransform({ rotate(-9f, pivot = Offset(w / 2f, h * 0.31f)) }) {
-                drawLine(colors.text.copy(alpha = 0.06f), Offset(-w * 0.1f, h * 0.31f), Offset(w * 1.1f, h * 0.31f), strokeWidth = 1f)
+                drawLine(colors.text.copy(alpha = 0.06f), Offset(-w * 0.1f, h * 0.31f), Offset(w * 1.1f, h * 0.31f), strokeWidth = 1f * density)
             }
             withTransform({ rotate(4f, pivot = Offset(w / 2f, h * 0.76f)) }) {
-                drawLine(colors.text.copy(alpha = 0.06f), Offset(-w * 0.1f, h * 0.76f), Offset(w * 1.1f, h * 0.76f), strokeWidth = 1f)
+                drawLine(colors.text.copy(alpha = 0.06f), Offset(-w * 0.1f, h * 0.76f), Offset(w * 1.1f, h * 0.76f), strokeWidth = 1f * density)
             }
             // 网线块
-            val hatchX = w - 40f - 72f
+            val hatchW = 72f * s
+            val hatchX = w - 40f * s - hatchW
             var x = 0f
-            while (x < 72f) {
+            while (x < hatchW) {
                 drawLine(
                     colors.text.copy(alpha = 0.14f),
-                    Offset(hatchX + x, 300f),
-                    Offset(hatchX + x - 72f, 372f),
-                    strokeWidth = 2f,
+                    Offset(hatchX + x, 300f * s),
+                    Offset(hatchX + x - hatchW, 372f * s),
+                    strokeWidth = 2f * s,
                 )
-                x += 9f
+                x += 9f * s
             }
         }
         // 竖排大字（当前页标题）
         Column(
             Modifier
-                .offset(x = 22.dp, y = 170.dp)
+                .offset(x = (22f * textScale).dp, y = (170f * textScale).dp)
                 .alpha(0.045f),
         ) {
             word.forEach { ch ->
@@ -573,10 +606,10 @@ private fun ScratchpadBackdrop(env: ScratchpadEnv, viewportWidth: Float, viewpor
                     text = ch.toString(),
                     style = TextStyle(
                         color = colors.text,
-                        fontSize = 150.sp,
+                        fontSize = (150f * textScale).sp,
                         fontWeight = FontWeight.Black,
-                        letterSpacing = (-3).sp,
-                        lineHeight = 150.sp,
+                        letterSpacing = (-3f * textScale).sp,
+                        lineHeight = (150f * textScale).sp,
                         fontFamily = FontFamily.SansSerif,
                     ),
                 )
@@ -594,7 +627,6 @@ private data class OverviewCard(
     val entry: ScratchpadCanvasEntry,
     val tab: ScratchpadTab,
     val variant: ScratchpadCardVariant,
-    val spacing: ScratchpadSpacing,
     val indexInTab: Int,
 )
 
@@ -603,36 +635,33 @@ private fun ScratchpadOverview(
     env: ScratchpadEnv,
     queue: List<Track>,
     sheetWidth: Float,
-    viewWidth: Float,
-    rowTops: List<Float>,
     onOpenPage: (ScratchpadTab) -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = env.colors
+    val layout = LocalScratchpadLayout.current
     val localDensity = LocalDensity.current
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var marquee by remember { mutableStateOf<ScratchpadRect?>(null) }
-    val draftQueueStart = env.currentIndex.coerceAtLeast(0)
 
-    val rowVariants = mapOf(
-        ScratchpadTab.NOTES to ScratchpadCardVariant.NOTE,
-        ScratchpadTab.HISTORY to ScratchpadCardVariant.PHOTO,
-        ScratchpadTab.QUEUE to ScratchpadCardVariant.FILM,
-        ScratchpadTab.COMMENTS to ScratchpadCardVariant.CATALOG,
-    )
-    val rowSpacings = mapOf(
-        ScratchpadTab.NOTES to NOTE_ROW_SPACING,
-        ScratchpadTab.HISTORY to PHOTO_ROW_SPACING,
-        ScratchpadTab.QUEUE to FILM_ROW_SPACING,
-        ScratchpadTab.COMMENTS to CATALOG_ROW_SPACING,
-    )
+    val rowSpacings = remember(layout) {
+        mapOf(
+            ScratchpadTab.NOTES to NOTE_ROW_SPACING.forLayout(layout),
+            ScratchpadTab.HISTORY to PHOTO_ROW_SPACING.forLayout(layout),
+            ScratchpadTab.QUEUE to FILM_ROW_SPACING.forLayout(layout),
+            ScratchpadTab.COMMENTS to CATALOG_ROW_SPACING.forLayout(layout),
+        )
+    }
     val rowCaps = mapOf(
         ScratchpadTab.NOTES to 10,
         ScratchpadTab.HISTORY to 8,
         ScratchpadTab.QUEUE to 10,
         ScratchpadTab.COMMENTS to 8,
     )
+    val rows = remember(layout) { layout.overviewRows() }
+    val cardHeight = layout.overviewCardHeight
+    val dense = layout.compact || layout.short
 
     val notesRows = remember(env.entries, env.comments) {
         notesGroups(env.entries).flatMap { group ->
@@ -646,7 +675,6 @@ private fun ScratchpadOverview(
                     ),
                     tab = ScratchpadTab.NOTES,
                     variant = ScratchpadCardVariant.NOTE,
-                    spacing = NOTE_ROW_SPACING,
                     indexInTab = 0,
                 )
             }
@@ -663,7 +691,6 @@ private fun ScratchpadOverview(
                 ),
                 tab = ScratchpadTab.HISTORY,
                 variant = ScratchpadCardVariant.PHOTO,
-                spacing = PHOTO_ROW_SPACING,
                 indexInTab = 0,
             )
         }
@@ -683,7 +710,6 @@ private fun ScratchpadOverview(
                 ),
                 tab = ScratchpadTab.QUEUE,
                 variant = ScratchpadCardVariant.FILM,
-                spacing = FILM_ROW_SPACING,
                 indexInTab = index,
             )
         }
@@ -706,7 +732,6 @@ private fun ScratchpadOverview(
                 ),
                 tab = ScratchpadTab.COMMENTS,
                 variant = ScratchpadCardVariant.CATALOG,
-                spacing = CATALOG_ROW_SPACING,
                 indexInTab = 0,
             )
         }
@@ -717,21 +742,32 @@ private fun ScratchpadOverview(
         ScratchpadTab.QUEUE to queueRows,
         ScratchpadTab.COMMENTS to commentRows,
     )
-    val allCards = SCRATCHPAD_TABS.flatMap { tab ->
+    val allCards = SCRATCHPAD_TABS.flatMapIndexed { order, tab ->
         val spacing = rowSpacings.getValue(tab)
-        val fit = max(1, minOf(rowCaps.getValue(tab), floor((viewWidth - OVERVIEW_CARDS_LEFT - OVERVIEW_RIGHT_ROOM) / (spacing.cardW + spacing.x)).toInt().coerceAtLeast(1)))
-        allByTab[tab].orEmpty().take(fit)
+        val row = rows[order]
+        val list = allByTab[tab].orEmpty()
+        val available = (row.cardRight - row.cardLeft).coerceAtLeast(1f)
+        val step = spacing.cardW + spacing.x
+        val fitRaw = floor(available / step).toInt().coerceAtLeast(1)
+        val fit = if (list.size > fitRaw) {
+            // 还要放「还有 N 首」块，先给它留出位置
+            val withMore = floor((available - layout.overviewMoreWidth - 6f) / step).toInt().coerceAtLeast(1)
+            max(1, minOf(rowCaps.getValue(tab), withMore))
+        } else {
+            max(1, minOf(rowCaps.getValue(tab), fitRaw))
+        }
+        list.take(fit)
     }
     val cardsByTab = allCards.groupBy { it.tab }
-    val cardRects = remember(allCards, rowTops) {
+    val cardRects = remember(allCards, rows, layout) {
         val map = HashMap<String, ScratchpadRect>()
         SCRATCHPAD_TABS.forEachIndexed { order, tab ->
             val spacing = rowSpacings.getValue(tab)
+            val row = rows[order]
             val cards = cardsByTab[tab].orEmpty()
-            val top = SHEET_BLEED_Y + rowTops.getOrElse(order) { 0f } + OVERVIEW_CARDS_BELOW_BAND
             cards.forEachIndexed { i, card ->
-                val left = OVERVIEW_CARDS_LEFT + i * (spacing.cardW + spacing.x)
-                map[card.key] = ScratchpadRect(left, top, left + spacing.cardW, top + spacing.cardH)
+                val left = row.cardLeft + i * (spacing.cardW + spacing.x)
+                map[card.key] = ScratchpadRect(left, row.cardTop, left + spacing.cardW, row.cardTop + cardHeight)
             }
         }
         map
@@ -763,12 +799,12 @@ private fun ScratchpadOverview(
     Box(
         modifier
             .fillMaxSize()
-            .pointerInput(allCards, rowTops) {
+            .pointerInput(allCards, rows) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    val consumedByCard = down.isConsumed
                     val start = ScratchpadPoint(down.position.x / localDensity.density, down.position.y / localDensity.density)
                     var moved = false
-                    val base = emptySet<String>()
                     var up = false
                     while (true) {
                         val event = awaitPointerEvent()
@@ -782,13 +818,14 @@ private fun ScratchpadOverview(
                         if (moved) {
                             val area = rectFromPoints(start, local)
                             marquee = area
-                            selected = base + cardRects.filterValues { rectsIntersect(area, it) }.keys
+                            selected = cardRects.filterValues { rectsIntersect(area, it) }.keys
                             change.consume()
                         }
                     }
                     if (moved) {
                         marquee = null
-                    } else if (up) {
+                    } else if (up && !consumedByCard) {
+                        // 点在空白处才收起 / 清选择；点在小卡上由卡片自己处理
                         if (selected.isEmpty()) env.host.collapse() else selected = emptySet()
                     }
                 }
@@ -796,13 +833,13 @@ private fun ScratchpadOverview(
     ) {
         // 四行信息条
         SCRATCHPAD_TABS.forEachIndexed { order, tab ->
-            val top = SHEET_BLEED_Y + rowTops.getOrElse(order) { 0f }
+            val row = rows[order]
             Box(
                 Modifier
-                    .offset(x = 0.dp, y = top.dp)
-                    .width(sheetWidth.dp)
-                    .height(ROW_BAND_HEIGHT.dp)
-                    .shadow(14.dp, clip = false)
+                    .offset(x = row.left.dp, y = row.top.dp)
+                    .width(row.width.dp)
+                    .height(layout.rowBandHeight.dp)
+                    .shadow(if (dense) 8.dp else 14.dp, clip = false)
                     .background(colors.paper),
             ) {
                 ScratchpadBandFace(
@@ -818,10 +855,9 @@ private fun ScratchpadOverview(
         // 每行卡片与「还有 N 首」
         SCRATCHPAD_TABS.forEachIndexed { order, tab ->
             val spacing = rowSpacings.getValue(tab)
+            val row = rows[order]
             val cards = cardsByTab[tab].orEmpty()
             val total = allByTab[tab].orEmpty().size
-            val bandTop = SHEET_BLEED_Y + rowTops.getOrElse(order) { 0f }
-            val cardTop = bandTop + OVERVIEW_CARDS_BELOW_BAND
             val step = spacing.cardW + spacing.x
             cards.forEachIndexed { i, card ->
                 val rect = cardRects[card.key] ?: return@forEachIndexed
@@ -829,7 +865,7 @@ private fun ScratchpadOverview(
                     entry = card.entry,
                     variant = card.variant,
                     width = spacing.cardW,
-                    height = spacing.cardH,
+                    height = cardHeight,
                     expanded = false,
                     selected = card.key in selected,
                     fresh = false,
@@ -854,29 +890,51 @@ private fun ScratchpadOverview(
             }
             val moreCount = total - cards.size
             if (moreCount > 0) {
-                val left = OVERVIEW_CARDS_LEFT + cards.size * step + 10f
-                val label = if (tab == ScratchpadTab.QUEUE) ScratchpadStrings.overviewQueueMore(moreCount) else ScratchpadStrings.overviewMore(moreCount)
-                Column(
-                    Modifier
-                        .offset(x = left.dp, y = cardTop.dp)
-                        .width(132.dp)
-                        .height(spacing.cardH.dp)
-                        .background(colors.rail)
-                        .scratchClickable { onOpenPage(tab) }
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    ScratchpadShapeIcon(tab.shapeKind(), 18.dp, colors.markWall)
-                    BasicText(
-                        text = label,
-                        style = TextStyle(color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 17.5.sp),
-                    )
-                    Column {
+                val moreLeft = row.cardLeft + cards.size * step + 6f
+                val moreWidth = min(layout.overviewMoreWidth, (row.cardRight - moreLeft).coerceAtLeast(0f))
+                if (moreWidth >= 64f) {
+                    val label = if (tab == ScratchpadTab.QUEUE) ScratchpadStrings.overviewQueueMore(moreCount) else ScratchpadStrings.overviewMore(moreCount)
+                    Column(
+                        Modifier
+                            .offset(x = moreLeft.dp, y = row.cardTop.dp)
+                            .width(moreWidth.dp)
+                            .height(cardHeight.dp)
+                            .background(colors.rail)
+                            .scratchClickable { onOpenPage(tab) }
+                            .padding(if (dense) 7.dp else 12.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        ScratchpadShapeIcon(tab.shapeKind(), if (dense) 14.dp else 18.dp, colors.markWall)
                         BasicText(
-                            text = "${ScratchpadStrings.expandPage} ›",
-                            style = TextStyle(color = colors.text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.12.em),
+                            text = label,
+                            style = TextStyle(
+                                color = colors.text,
+                                fontSize = if (dense) 11.sp else 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                lineHeight = if (dense) 13.5.sp else 17.5.sp,
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Box(Modifier.padding(top = 1.dp).width(60.dp).height(2.dp).background(colors.markWall))
+                        Column {
+                            BasicText(
+                                text = "${ScratchpadStrings.expandPage} ›",
+                                style = TextStyle(
+                                    color = colors.text,
+                                    fontSize = if (dense) 9.5.sp else 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.12.em,
+                                ),
+                                maxLines = 1,
+                            )
+                            Box(
+                                Modifier
+                                    .padding(top = 1.dp)
+                                    .width(if (dense) 36.dp else 60.dp)
+                                    .height(2.dp)
+                                    .background(colors.markWall),
+                            )
+                        }
                     }
                 }
             }
@@ -891,7 +949,7 @@ private fun ScratchpadOverview(
                     .border(1.dp, colors.markWall),
             )
         }
-        // 选中菜单
+        // 选中菜单（窄屏限制在纸宽内并可横向滚动）
         if (selectedCards.isNotEmpty() && marquee == null) {
             val rects = selectedCards.mapNotNull { cardRects[it.key] }
             if (rects.isNotEmpty()) {
@@ -899,10 +957,11 @@ private fun ScratchpadOverview(
                 val top = rects.minOf { it.top }
                 val bottom = rects.maxOf { it.bottom }
                 val lastRow = selectedCards.all { it.tab == ScratchpadTab.COMMENTS }
-                val menuHeight = 44f
-                val menuWidth = 520f
-                val clampedLeft = left.coerceIn(8f, (sheetWidth - menuWidth).coerceAtLeast(8f))
-                val menuTop = if (lastRow) bottom + 14f else top - 14f - menuHeight
+                val menuHeight = 46f
+                val menuWidth = min(520f, (sheetWidth - 16f).coerceAtLeast(160f))
+                val clampedLeft = left.coerceIn(8f, (sheetWidth - menuWidth - 8f).coerceAtLeast(8f))
+                val menuTop = (if (lastRow) bottom + 14f else top - 14f - menuHeight)
+                    .coerceIn(8f, (layout.sheetHeight - menuHeight - 8f).coerceAtLeast(8f))
                 val tabs = selectedCards.map { it.tab }.toSet()
                 val fromQueue = ScratchpadTab.QUEUE in tabs
                 val fromComments = ScratchpadTab.COMMENTS in tabs
@@ -912,8 +971,10 @@ private fun ScratchpadOverview(
                 Row(
                     Modifier
                         .offset(x = clampedLeft.dp, y = menuTop.dp)
+                        .widthIn(max = menuWidth.dp)
                         .shadow(18.dp, RoundedCornerShape(0.dp), clip = false)
                         .background(colors.ink)
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -922,6 +983,7 @@ private fun ScratchpadOverview(
                         text = ScratchpadStrings.selectedCount(selectedCards.size),
                         style = TextStyle(color = colors.markDark, fontSize = 13.sp, fontWeight = FontWeight.Black),
                         modifier = Modifier.padding(horizontal = 4.dp),
+                        maxLines = 1,
                     )
                     OverviewMenuButton("入队", enabled = true) { env.enqueue(songs) }
                     OverviewMenuButton(

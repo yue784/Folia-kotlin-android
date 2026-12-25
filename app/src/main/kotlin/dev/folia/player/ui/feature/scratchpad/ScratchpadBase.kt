@@ -264,82 +264,6 @@ fun ScratchpadCover(
     }
 }
 
-/** 播放钮（卡片封面上的米白圆钮 / 展开整页的方角纸钮）。 */
-@Composable
-fun ScratchpadPlayButton(
-    icon: ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    size: Dp = 30.dp,
-    iconSize: Dp = 13.dp,
-    background: Color = Color.White.copy(alpha = 0.92f),
-    tint: Color = Color.Black.copy(alpha = 0.85f),
-    corner: Dp = size / 2,
-) {
-    Box(
-        modifier
-            .size(size)
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(corner))
-            .background(background)
-            .scratchClickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 问候
-// ---------------------------------------------------------------------------
-
-@Composable
-fun ScratchpadGreeting(
-    long: Boolean,
-    headline: Boolean = false,
-    fontSize: Dp? = null,
-    modifier: Modifier = Modifier,
-) {
-    val colors = ScratchpadTheme.colors
-    val now = remember { System.currentTimeMillis() }
-    val hour = remember(now) {
-        Calendar.getInstance().apply { timeInMillis = now }.get(Calendar.HOUR_OF_DAY)
-    }
-    val slot = remember(now) { greetingSlotOf(hour) }
-    val variantSeed = remember(now) { Random().nextInt(1000) }
-    var text by remember(slot) {
-        val list = (if (long) ScratchpadStrings.greetingLong else ScratchpadStrings.greetingShort).getValue(slot)
-        mutableStateOf(list[variantSeed % list.size])
-    }
-    LaunchedEffect(slot) {
-        // 跨过时段换一句：下一个时段到点时重挑。
-        val delay = msUntilNextGreetingSlot(System.currentTimeMillis())
-        if (delay in 1..7_200_000L) {
-            kotlinx.coroutines.delay(delay)
-            val nextSlot = greetingSlotOf(Calendar.getInstance().let { it.timeInMillis = System.currentTimeMillis(); it.get(Calendar.HOUR_OF_DAY) })
-            val list = (if (long) ScratchpadStrings.greetingLong else ScratchpadStrings.greetingShort).getValue(nextSlot)
-            text = list[Random().nextInt(list.size)]
-        }
-    }
-    val fs = fontSize ?: if (headline) 24.dp else 13.dp
-    val style = TextStyle(
-        color = Color.Unspecified,
-        fontSize = fs.value.sp,
-        fontWeight = if (headline) FontWeight.Black else FontWeight.Medium,
-        letterSpacing = if (headline) (-0.01).em else 0.sp,
-        lineHeight = (fs.value * 1.15f).sp,
-    )
-    Box(modifier) {
-        BasicText(
-            text = text,
-            style = style.copy(color = colors.text),
-            maxLines = if (headline) 2 else 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.alpha(if (headline) 1f else 0.85f),
-        )
-    }
-}
-
-
 // ---------------------------------------------------------------------------
 // 信息条纹理
 // ---------------------------------------------------------------------------
@@ -425,50 +349,6 @@ fun BandTexture(
 // ---------------------------------------------------------------------------
 // 按钮
 // ---------------------------------------------------------------------------
-
-@Composable
-fun ScratchpadIconButton(
-    icon: ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    size: Dp = 32.dp,
-    iconSize: Dp = 15.dp,
-    tint: Color = Color.Unspecified,
-    confirming: Boolean = false,
-    confirmingText: String = "",
-) {
-    val colors = ScratchpadTheme.colors
-    val contentColor = if (tint == Color.Unspecified) colors.text else tint
-    val (source, hovered) = rememberHoverState()
-    val hover = hovered.value
-    if (confirming) {
-        Row(
-            modifier
-                .height(size)
-                .background(colors.markWall)
-                .scratchClickable(enabled, source, onClick)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(icon, contentDescription, tint = colors.sheet, modifier = Modifier.size(iconSize))
-            BasicText(confirmingText, style = TextStyle(color = colors.sheet, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold))
-        }
-        return
-    }
-    Box(
-        modifier
-            .size(size)
-            .background(if (hover && enabled) colors.press else Color.Transparent)
-            .scratchClickable(enabled, source, onClick)
-            .alpha(if (!enabled) 0.25f else if (hover) 1f else 0.86f),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription, tint = contentColor, modifier = Modifier.size(iconSize))
-    }
-}
 
 @Composable
 fun ScratchpadPill(
@@ -560,37 +440,50 @@ fun ScratchpadBandFace(
     modifier: Modifier = Modifier,
 ) {
     val colors = ScratchpadTheme.colors
+    val layout = LocalScratchpadLayout.current
     val full = variant == ScratchpadBandVariant.FULL
     val row = variant == ScratchpadBandVariant.ROW
     val wide = full || row
     val shape = tab.shapeKind()
+    val compactBand = layout.compact || layout.short
     BoxWithConstraints(modifier.fillMaxSize()) {
-    val bandWidth = maxWidth.value
-    val decos = remember(tab, variant, bandWidth) {
-        when (variant) {
-            ScratchpadBandVariant.PANEL -> SCRATCHPAD_PANEL_BAND_DECOS.getValue(tab)
-            else -> {
-                // 宽条的装饰按纸宽对齐（sheetWidth 取整到 40）
-                val snapped = kotlin.math.ceil(bandWidth / 40f) * 40f
-                scatterBandDecos(tab, snapped, row = row)
+        val bandWidth = maxWidth.value
+        val decos = remember(tab, variant, bandWidth) {
+            when (variant) {
+                ScratchpadBandVariant.PANEL -> SCRATCHPAD_PANEL_BAND_DECOS.getValue(tab)
+                    .filter { it.x < bandWidth - 8f }
+                else -> {
+                    // 宽条的装饰按纸宽对齐（sheetWidth 取整到 40）
+                    val snapped = kotlin.math.ceil(bandWidth / 40f) * 40f
+                    scatterBandDecos(tab, snapped, row = row)
+                }
             }
         }
-    }
-        // 纹理
+        // 纹理（窄屏按比例把遮罩往左收，手机上也能看到一点）
+        val maskScale = if (wide) (bandWidth / 1760f).coerceIn(0f, 1f) else 1f
+        val maskStart = when {
+            !wide -> 160f
+            full -> 720f * maskScale
+            else -> 630f * maskScale
+        }
+        val maskEnd = maskStart + when {
+            !wide -> 80f
+            full -> 150f * maskScale
+            else -> 150f * maskScale
+        }
         BandTexture(
             tab = tab,
             color = colors.ink,
             modifier = Modifier.matchParentSize(),
-            maskStartDp = if (wide) (if (full) 720f else 630f) else 160f,
-            maskEndDp = if (wide) (if (full) 870f else 780f) else 240f,
+            maskStartDp = maskStart,
+            maskEndDp = maskEnd,
         )
         // 墨色斜杠（宽条）
         if (wide) {
-            val bandHeight = if (full) BAND_HEIGHT_FULL else BAND_HEIGHT_ROW
             Canvas(Modifier.matchParentSize()) {
-                val h = bandHeight.dp.toPx()
+                val h = size.height
                 val slant = tan(Math.toRadians(14.0)).toFloat() * h
-                val left = 150.dp.toPx()
+                val left = layout.bandSkewLeft(variant).dp.toPx()
                 val w = 14.dp.toPx()
                 val path = Path().apply {
                     moveTo(left, 0f)
@@ -606,42 +499,30 @@ fun ScratchpadBandFace(
         if (decos.isNotEmpty()) {
             ScratchpadBandDecos(shape = shape, decos = decos, covers = LocalScratchpadUpcoming.current)
         }
-        // 标题区
-        val headLeft = when (variant) {
-            ScratchpadBandVariant.PANEL -> 56f
-            ScratchpadBandVariant.FULL -> 248f
-            ScratchpadBandVariant.ROW -> 248f
-        }
+        // 标题区（headLeft 相对信息条左沿，宽度按信息条实际宽度算）
+        val headLeft = layout.bandHeadLeft(variant)
+        val headingMax = when (variant) {
+            ScratchpadBandVariant.FULL -> minOf(460f, bandWidth - headLeft - 12f)
+            ScratchpadBandVariant.ROW -> minOf(380f, bandWidth - headLeft - 12f)
+            else -> 1000f
+        }.coerceAtLeast(80f)
         Row(
             modifier = Modifier
                 .offset(x = headLeft.dp, y = 0.dp)
-                .then(if (variant == ScratchpadBandVariant.PANEL) Modifier.height(57.dp) else Modifier.fillMaxHeight())
-                .padding(top = 0.dp),
+                .then(
+                    if (variant == ScratchpadBandVariant.PANEL) {
+                        Modifier.fillMaxHeight().padding(top = 4.dp, bottom = 3.dp)
+                    } else {
+                        Modifier.fillMaxHeight()
+                    }
+                ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(
-                when (variant) {
-                    ScratchpadBandVariant.PANEL -> 12.dp
-                    ScratchpadBandVariant.FULL -> 18.dp
-                    ScratchpadBandVariant.ROW -> 14.dp
-                }
-            ),
+            horizontalArrangement = Arrangement.spacedBy(layout.bandGap(variant).dp),
         ) {
             // 计数斜块
-            val countW = when (variant) {
-                ScratchpadBandVariant.PANEL -> 56f
-                ScratchpadBandVariant.FULL -> 96f
-                ScratchpadBandVariant.ROW -> 64f
-            }
-            val countH = when (variant) {
-                ScratchpadBandVariant.PANEL -> 40f
-                ScratchpadBandVariant.FULL -> 80f
-                ScratchpadBandVariant.ROW -> 52f
-            }
-            val countFont = when (variant) {
-                ScratchpadBandVariant.PANEL -> 22.sp
-                ScratchpadBandVariant.FULL -> 46.sp
-                ScratchpadBandVariant.ROW -> 30.sp
-            }
+            val countW = layout.bandCountWidth(variant)
+            val countH = layout.bandCountHeight(variant)
+            val countFont = layout.bandCountFont(variant).sp
             val countBg = if (tab == ScratchpadTab.NOTES) colors.mark else colors.ink
             Box(
                 Modifier
@@ -668,22 +549,18 @@ fun ScratchpadBandFace(
                 )
             }
             Column(
-                modifier = Modifier.widthIn(max = when (variant) {
-                    ScratchpadBandVariant.FULL -> 460.dp
-                    ScratchpadBandVariant.ROW -> 380.dp
-                    else -> 1000.dp
-                }),
-                verticalArrangement = Arrangement.spacedBy(if (full) 6.dp else 3.dp),
+                modifier = Modifier.widthIn(max = headingMax.dp),
+                verticalArrangement = Arrangement.spacedBy(if (full && !compactBand) 6.dp else 3.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compactBand) 8.dp else 10.dp),
                 ) {
                     BasicText(
                         text = index,
                         style = TextStyle(
                             color = colors.ink,
-                            fontSize = if (wide) 11.sp else 10.5.sp,
+                            fontSize = layout.bandIndexFont(variant).sp,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 0.22.em,
                             lineHeight = 11.sp,
@@ -697,7 +574,12 @@ fun ScratchpadBandFace(
                         ) {
                             BasicText(
                                 text = link.first,
-                                style = TextStyle(color = colors.ink, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.1.em),
+                                style = TextStyle(
+                                    color = colors.ink,
+                                    fontSize = if (compactBand) 10.5.sp else 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.1.em,
+                                ),
                                 maxLines = 1,
                             )
                             Box(
@@ -714,23 +596,15 @@ fun ScratchpadBandFace(
                     text = title,
                     style = TextStyle(
                         color = colors.ink,
-                        fontSize = when (variant) {
-                            ScratchpadBandVariant.PANEL -> 20.sp
-                            ScratchpadBandVariant.FULL -> 34.sp
-                            ScratchpadBandVariant.ROW -> 24.sp
-                        },
+                        fontSize = layout.bandTitleFont(variant).sp,
                         fontWeight = FontWeight.Black,
                         letterSpacing = (-0.02).em,
-                        lineHeight = when (variant) {
-                            ScratchpadBandVariant.PANEL -> 20.sp
-                            ScratchpadBandVariant.FULL -> 34.sp
-                            ScratchpadBandVariant.ROW -> 24.sp
-                        },
+                        lineHeight = layout.bandTitleFont(variant).sp,
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (wide && meta != null) {
+                if (wide && meta != null && !compactBand) {
                     BasicText(
                         text = meta,
                         style = TextStyle(
@@ -843,10 +717,18 @@ fun ScratchpadSlimFace(
     height: Float = 36f,
 ) {
     val colors = ScratchpadTheme.colors
+    val layout = LocalScratchpadLayout.current
     val shape = tab.shapeKind()
     val decos = remember(tab) { scatterSlimDecos(tab) }
     val (source, hovered) = rememberHoverState()
     val hover = hovered.value
+    // 面板里的细纸带由 slimShift 把内容左移；展开整页在窄屏也要左移，否则标题从 186 起、
+    // 装饰从 500 起，手机上整条都在屏幕外
+    val shifted = when {
+        slimShift > 0f -> slimShift
+        layout.compact || layout.short -> 172f
+        else -> 0f
+    }
     Box(
         modifier
             .fillMaxWidth()
@@ -857,16 +739,16 @@ fun ScratchpadSlimFace(
             tab = tab,
             color = colors.ink,
             modifier = Modifier.matchParentSize(),
-            maskStartDp = 470f - slimShift,
-            maskEndDp = 620f - slimShift,
+            maskStartDp = 470f - shifted,
+            maskEndDp = 620f - shifted,
         )
-        Box(Modifier.offset(x = (-slimShift).dp, y = 0.dp).fillMaxSize()) {
+        Box(Modifier.offset(x = (-shifted).dp, y = 0.dp).fillMaxSize()) {
             ScratchpadBandDecos(shape = shape, decos = decos, covers = emptyList())
         }
         Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(start = (186f - slimShift).dp),
+                .padding(start = (186f - shifted).dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {

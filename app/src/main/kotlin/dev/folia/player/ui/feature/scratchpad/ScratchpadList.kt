@@ -1,8 +1,6 @@
 package dev.folia.player.ui.feature.scratchpad
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +16,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Ellipsis
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,7 +35,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -196,30 +195,13 @@ fun ScratchpadListRow(
             .then(
                 if (notePaper) Modifier.padding() else Modifier
             )
-            .hoverSource(source)
-            .then(
-                if (revealTap) Modifier.pointerInput(row.key) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        var up = false
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                up = true
-                                break
-                            }
-                        }
-                        if (up && touch) revealed = !revealed
-                    }
-                } else Modifier
-            ),
+            .hoverSource(source),
     ) {
         // 行内容
         Row(
             Modifier
                 .fillMaxSize()
-                .padding(start = if (filmTable) 26.dp else 18.dp, end = if (filmTable) 16.dp else 8.dp, top = 0.dp, bottom = 0.dp),
+                .padding(start = if (filmTable) 26.dp else 18.dp, end = if (touch && revealTap && row.actions.isNotEmpty()) 36.dp else if (filmTable) 16.dp else 8.dp, top = 0.dp, bottom = 0.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (filmTable) 12.dp else if (photoCover) 12.dp else 14.dp),
         ) {
@@ -318,6 +300,23 @@ fun ScratchpadListRow(
                 modifier = Modifier.width(0.dp).height(0.dp),
             )
         }
+        // 触屏：行尾常驻一颗「更多」钮展开行内操作（悬停设备仍靠悬停）
+        if (touch && row.actions.isNotEmpty() && revealTap) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(34.dp)
+                    .scratchClickable { revealed = !revealed },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Lucide.Ellipsis,
+                    contentDescription = row.actions.joinToString(" / ") { it.label },
+                    tint = if (revealed) colors.markWall else colors.textSoft,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
         // 行尾按钮（悬停 / 触屏点开）
         if (row.actions.isNotEmpty() && showActions) {
             Row(
@@ -330,7 +329,7 @@ fun ScratchpadListRow(
                             1f to (if (filmTable) colors.film.copy(alpha = 0.96f) else colors.raise),
                         )
                     )
-                    .padding(start = 28.dp, end = if (filmTable) 0.dp else 8.dp),
+                    .padding(start = 24.dp, end = if (touch && revealTap) 34.dp else if (filmTable) 0.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -352,22 +351,6 @@ fun ScratchpadListRow(
                 }
             }
         }
-    }
-}
-
-/** 左缘 sec 分隔线（笔记列表的页边线）。 */
-@Composable
-fun NotesPaperBackground(content: @Composable () -> Unit) {
-    val colors = ScratchpadTheme.colors
-    Box(Modifier.fillMaxSize()) {
-        Box(
-            Modifier
-                .padding(start = 69.dp, top = 0.dp)
-                .width(2.dp)
-                .fillMaxHeight()
-                .background(colors.markWall.copy(alpha = 0.35f)),
-        )
-        content()
     }
 }
 

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,10 +34,13 @@ import androidx.compose.ui.unit.sp
 import dev.folia.player.ui.insets.LocalPhoneInsets
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.model.FoliaPlaylistSummary
+import dev.folia.domain.model.Track
+import dev.folia.player.integration.RemoteCoverLoader
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.search.PlaylistPickerDialog
+import dev.folia.player.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.delay
 
 @Composable
@@ -75,21 +79,15 @@ fun ScratchpadHostOverlay(
     val env = ScratchpadEnv(
         host = host,
         player = player,
-        playlistViewModel = playlistViewModel,
-        playlists = playlists,
         colors = colors,
         entries = entries,
         tags = tags,
         comments = comments,
         history = history,
-        historyRaw = historyRaw,
         queue = queue,
         currentTrack = snapshot.currentTrack,
         currentIndex = snapshot.queueIndex,
-        isPlaying = snapshot.status == dev.folia.domain.model.PlaybackStatus.PLAYING ||
-            snapshot.status == dev.folia.domain.model.PlaybackStatus.PREPARING,
         positionMs = snapshot.positionMs,
-        durationMs = snapshot.durationMs,
         readOnlyQueue = dev.folia.player.ui.LocalQueueReadOnly.current || fm != null,
         now = now,
     )
@@ -166,133 +164,158 @@ fun ScratchpadHostOverlay(
         val safeTopDp = insets.top / density.density
         val safeBottomDp = insets.bottom / density.density
         val safeLeftDp = insets.left / density.density
-        val edgeTopBasePx = maxOf(EDGE_TOP_PX, safeTopDp + 16f)
-        val edgeBottomGapPx = EDGE_BOTTOM_GAP_PX + safeBottomDp
-
-        if (!covered && !host.isOpen && showHandle && !host.handleHidden) {
-            val edgeHeight = edgeHeightFor(viewHeight)
-            val span = viewHeight - edgeTopBasePx - edgeBottomGapPx - edgeHeight
-            val top = edgeTopBasePx + handlePosition.coerceIn(0f, 1f) * span.coerceAtLeast(0f)
-            ScratchpadEdge(
-                colors = colors,
-                style = handleStyle,
-                position = handlePosition,
-                count = entries.size,
-                pulsing = host.pulsing,
-                edgeHeightDp = edgeHeight,
-                topDp = top,
-                onToggle = { host.toggle() },
-                onPositionCommit = { pos ->
-                    onSetting("scratchpad_handle_position", pos.toString())
-                },
-                viewportHeightPx = viewHeightPx,
-                topBasePx = edgeTopBasePx,
-                bottomGapPx = edgeBottomGapPx,
-                modifier = Modifier.align(Alignment.TopStart).offset(x = safeLeftDp.dp, y = top.dp),
+        val safeRightDp = insets.right / density.density
+        val reducedMotion = LocalReducedMotion.current
+        val layout = remember(
+            viewWidth, viewHeight, safeTopDp, safeBottomDp, safeLeftDp, safeRightDp, reducedMotion,
+        ) {
+            ScratchpadLayout(
+                viewportWidth = viewWidth,
+                viewportHeight = viewHeight,
+                safeTop = safeTopDp,
+                safeBottom = safeBottomDp,
+                safeLeft = safeLeftDp,
+                safeRight = safeRightDp,
+                tilt = if (reducedMotion) 0f else SCRATCHPAD_TILT_DEGREES,
             )
         }
+        val upcoming = remember(effectiveQueue, snapshot.queueIndex) {
+            val index = snapshot.queueIndex
+            if (index in effectiveQueue.indices) effectiveQueue.drop(index + 1).take(4) else effectiveQueue.take(4)
+        }
+        val coverLoader: suspend (Track, Int) -> android.graphics.Bitmap? = remember(player) {
+            { track, size ->
+                val url = track.coverUrl
+                if (!url.isNullOrBlank()) RemoteCoverLoader.load(url, size) else player.loadCover(track.albumId, size)
+            }
+        }
+        val edgeTopBaseDp = maxOf(EDGE_TOP_PX, safeTopDp + 16f)
+        val edgeBottomGapDp = EDGE_BOTTOM_GAP_PX + safeBottomDp
+        val edgeTopBasePx = with(density) { edgeTopBaseDp.dp.toPx() }
+        val edgeBottomGapPx = with(density) { edgeBottomGapDp.dp.toPx() }
 
-        if (!covered && host.isOpen) {
-            if (host.isExpanded) {
-                ScratchpadFullSheet(
-                    env = env,
-                    queue = effectiveQueue,
-                    onQueueOrder = onQueueOrder,
-                    onResetQueueDraft = { queueDraft = null },
-                    commentsQuery = commentsQuery,
-                    onCommentsQuery = { commentsQuery = it },
-                    viewportWidth = viewWidth,
-                    viewportHeight = viewHeight,
-                    safeTopDp = safeTopDp,
-                    safeBottomDp = safeBottomDp,
-                    safeLeftDp = safeLeftDp,
+        CompositionLocalProvider(
+            LocalScratchpadLayout provides layout,
+            LocalScratchpadCoverLoader provides coverLoader,
+            LocalScratchpadUpcoming provides upcoming,
+            LocalScratchpadTouch provides true,
+            LocalScratchpadReducedMotion provides reducedMotion,
+        ) {
+            if (!covered && !host.isOpen && showHandle && !host.handleHidden) {
+                val edgeHeight = edgeHeightFor(viewHeight)
+                val span = viewHeight - edgeTopBaseDp - edgeBottomGapDp - edgeHeight
+                val top = edgeTopBaseDp + handlePosition.coerceIn(0f, 1f) * span.coerceAtLeast(0f)
+                ScratchpadEdge(
+                    colors = colors,
+                    style = handleStyle,
+                    position = handlePosition,
+                    count = entries.size,
+                    pulsing = host.pulsing,
+                    edgeHeightDp = edgeHeight,
+                    topDp = top,
+                    onToggle = { host.toggle() },
+                    onPositionCommit = { pos ->
+                        onSetting("scratchpad_handle_position", pos.toString())
+                    },
+                    viewportHeightPx = viewHeightPx,
+                    topBasePx = edgeTopBasePx,
+                    bottomGapPx = edgeBottomGapPx,
+                    modifier = Modifier.align(Alignment.TopStart).offset(x = safeLeftDp.dp, y = top.dp),
                 )
-            } else {
-                // 点墙上空白收起
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures { host.close() }
-                        },
-                )
-                AnimatedVisibility(
-                    visible = true,
-                    enter = fadeIn(tween(200)) + slideInHorizontally(tween(200)) { -32 },
-                ) {
-                    ScratchpadPanel(
+            }
+
+            if (!covered && host.isOpen) {
+                if (host.isExpanded) {
+                    ScratchpadFullSheet(
                         env = env,
-                        panelWidthDp = panelWidthFor(viewWidth),
-                        viewportHeightDp = viewHeight,
                         queue = effectiveQueue,
                         onQueueOrder = onQueueOrder,
-                        safeBottomDp = safeBottomDp,
-                        safeLeftDp = safeLeftDp,
+                        onResetQueueDraft = { queueDraft = null },
+                        commentsQuery = commentsQuery,
+                        onCommentsQuery = { commentsQuery = it },
+                    )
+                } else {
+                    // 点墙上空白收起
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures { host.close() }
+                            },
+                    )
+                    AnimatedVisibility(
+                        visible = true,
+                        enter = fadeIn(tween(200)) + slideInHorizontally(tween(200)) { -32 },
+                    ) {
+                        ScratchpadPanel(
+                            env = env,
+                            queue = effectiveQueue,
+                            onQueueOrder = onQueueOrder,
+                        )
+                    }
+                }
+            }
+
+            if (!covered && host.tagPopover != null) {
+                ScratchpadTagPopovers(env)
+            }
+
+            if (!covered) host.playlistAddTarget?.let { target ->
+                PlaylistPickerDialog(
+                    title = target.title,
+                    playlists = playlists,
+                    onAdd = { playlistId ->
+                        playlistViewModel.add(playlistId, target)
+                        host.playlistAddTarget = null
+                    },
+                    onCreate = { name ->
+                        playlistViewModel.create(name) { id -> playlistViewModel.add(id, target) }
+                        host.playlistAddTarget = null
+                    },
+                    onDismiss = { host.playlistAddTarget = null },
+                )
+            }
+            if (!covered) host.playlistPicker?.let { refs ->
+                PlaylistPickerDialog(
+                    title = host.playlistPickerTitle,
+                    playlists = playlists,
+                    onAdd = { playlistId ->
+                        playlistViewModel.addEntries(playlistId, refs)
+                        host.playlistPicker = null
+                    },
+                    onCreate = { name ->
+                        playlistViewModel.createWithEntries(name, refs)
+                        host.playlistPicker = null
+                    },
+                    onDismiss = { host.playlistPicker = null },
+                )
+            }
+
+            // 状态提示（收进速记簿、从历史删除等），贴底居中显示 3 秒
+            host.statusNote?.let { note ->
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = (28f + safeBottomDp).dp, start = 16.dp, end = 16.dp)
+                        .widthIn(max = 360.dp)
+                        .shadow(8.dp, clip = false)
+                        .background(colors.paper)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    BasicText(
+                        text = note,
+                        style = TextStyle(color = colors.ink, fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
                     )
                 }
             }
-        }
 
-        if (!covered && host.tagPopover != null) {
-            ScratchpadTagPopovers(env)
-        }
-
-        if (!covered) host.playlistAddTarget?.let { target ->
-            PlaylistPickerDialog(
-                title = target.title,
-                playlists = playlists,
-                onAdd = { playlistId ->
-                    playlistViewModel.add(playlistId, target)
-                    host.playlistAddTarget = null
-                },
-                onCreate = { name ->
-                    playlistViewModel.create(name) { id -> playlistViewModel.add(id, target) }
-                    host.playlistAddTarget = null
-                },
-                onDismiss = { host.playlistAddTarget = null },
-            )
-        }
-        if (!covered) host.playlistPicker?.let { refs ->
-            PlaylistPickerDialog(
-                title = host.playlistPickerTitle,
-                playlists = playlists,
-                onAdd = { playlistId ->
-                    playlistViewModel.addEntries(playlistId, refs)
-                    host.playlistPicker = null
-                },
-                onCreate = { name ->
-                    playlistViewModel.createWithEntries(name, refs)
-                    host.playlistPicker = null
-                },
-                onDismiss = { host.playlistPicker = null },
-            )
-        }
-
-        // 状态提示（收进速记簿、从历史删除等），贴底居中显示 3 秒
-        host.statusNote?.let { note ->
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = (28f + safeBottomDp).dp, start = 16.dp, end = 16.dp)
-                    .widthIn(max = 360.dp)
-                    .shadow(8.dp, clip = false)
-                    .background(colors.paper)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                BasicText(
-                    text = note,
-                    style = TextStyle(color = colors.ink, fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
-                )
+            BackHandler(enabled = host.isOpen) {
+                when {
+                    host.tagPopover != null -> host.tagPopover = null
+                    host.isExpanded -> host.collapse()
+                    else -> host.close()
+                }
             }
         }
-
-        BackHandler(enabled = host.isOpen) {
-            when {
-                host.tagPopover != null -> host.tagPopover = null
-                host.isExpanded -> host.collapse()
-                else -> host.close()
-            }
-        }
-
     }
 }

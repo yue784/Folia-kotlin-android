@@ -234,18 +234,6 @@ fun dropIndexAt(topLeft: ScratchpadPoint, columns: Int, slotCount: Int, spacing:
     return min(slotCount, max(0, row * columns + column))
 }
 
-fun previewSlots(keys: List<String>, moving: Set<String>, dropIndex: Int): Map<String, Int> {
-    val slots = HashMap<String, Int>()
-    var index = 0
-    for (key in keys) {
-        if (key in moving) continue
-        if (index == dropIndex) index += moving.size
-        slots[key] = index
-        index++
-    }
-    return slots
-}
-
 const val OVERVIEW_ROW_BLOCK = 186f
 const val OVERVIEW_ROW_MIN_STEP = 200f
 const val OVERVIEW_ROW_TUCKED_STEP = 162f
@@ -259,17 +247,30 @@ fun tiltDrop(offset: Float, tilt: Float): Float =
 fun overviewBottomInset(sheetWidth: Float, tilt: Float): Float =
     max(0f, ceil(tiltDrop(sheetWidth / 2f - 200f, tilt)))
 
-fun overviewRowTops(viewHeight: Float, bottomInset: Float = 0f): List<Float> {
+/**
+ * 总览每一行信息条的顶边（视口坐标）。
+ *
+ * [rowBlock] / [minStep] / [tuckedStep] 默认取上游桌面值；窄屏或矮窗口由 [ScratchpadLayout] 换算后传入。
+ */
+fun overviewRowTops(
+    viewHeight: Float,
+    bottomInset: Float = 0f,
+    rowBlock: Float = OVERVIEW_ROW_BLOCK,
+    minStep: Float = OVERVIEW_ROW_MIN_STEP,
+    tuckedStep: Float = OVERVIEW_ROW_TUCKED_STEP,
+    topMin: Float = OVERVIEW_TOP_MIN,
+    bottomGap: Float = OVERVIEW_BOTTOM_GAP,
+): List<Float> {
     val tops = OVERVIEW_ROW_RATIOS.map { it * viewHeight }.toMutableList()
-    for (i in 1 until tops.size) tops[i] = max(tops[i], tops[i - 1] + OVERVIEW_ROW_MIN_STEP)
-    val room = viewHeight - OVERVIEW_BOTTOM_GAP - bottomInset
+    for (i in 1 until tops.size) tops[i] = max(tops[i], tops[i - 1] + minStep)
+    val room = viewHeight - bottomGap - bottomInset
     val last = tops.size - 1
-    val overflow = tops[last] + OVERVIEW_ROW_BLOCK - room
+    val overflow = tops[last] + rowBlock - room
     if (overflow <= 0f) return tops
-    val shift = min(overflow, max(0f, tops[0] - OVERVIEW_TOP_MIN))
+    val shift = min(overflow, max(0f, tops[0] - topMin))
     val shifted = tops.map { it - shift }
-    if (shifted[last] + OVERVIEW_ROW_BLOCK <= room) return shifted
-    val step = max(OVERVIEW_ROW_TUCKED_STEP, (room - OVERVIEW_ROW_BLOCK - shifted[0]) / last)
+    if (shifted[last] + rowBlock <= room) return shifted
+    val step = max(tuckedStep, (room - rowBlock - shifted[0]) / last)
     return shifted.mapIndexed { index, _ -> shifted[0] + index * step }
 }
 
@@ -279,11 +280,6 @@ fun rectFromPoints(a: ScratchpadPoint, b: ScratchpadPoint): ScratchpadRect = Scr
 
 fun rectsIntersect(a: ScratchpadRect, b: ScratchpadRect): Boolean =
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
-
-fun cardRect(origin: ScratchpadPoint, index: Int, columns: Int, spacing: ScratchpadSpacing): ScratchpadRect {
-    val pos = slotPosition(index, columns, spacing)
-    return ScratchpadRect(origin.x + pos.x, origin.y + pos.y, origin.x + pos.x + spacing.cardW, origin.y + pos.y + spacing.cardH)
-}
 
 // ---------------------------------------------------------------------------
 // 来源与提示
@@ -307,8 +303,6 @@ fun scratchpadSourceLabel(track: Track): String {
 }
 
 /** 一首歌的主键（播放记录、评论都按它）。 */
-fun scratchpadSongKey(track: Track): String = track.id
-
 data class ScratchpadTip(val key: String, val label: String)
 
 fun scratchpadTips(tab: ScratchpadTab, canReorder: Boolean = true): List<ScratchpadTip> {
@@ -410,21 +404,6 @@ fun greetingSlotOf(hour: Int): GreetingSlot = when {
     else -> GreetingSlot.LATE_NIGHT
 }
 
-fun msUntilNextGreetingSlot(now: Long, zone: TimeZone = TimeZone.getDefault()): Long {
-    val calendar = Calendar.getInstance(zone)
-    calendar.timeInMillis = now
-    val hour = calendar.get(Calendar.HOUR_OF_DAY)
-    val starts = intArrayOf(0, 5, 8, 11, 14, 18, 22)
-    val nextStart = starts.firstOrNull { it > hour } ?: 24
-    val next = Calendar.getInstance(zone)
-    next.timeInMillis = now
-    next.set(Calendar.HOUR_OF_DAY, nextStart)
-    next.set(Calendar.MINUTE, 0)
-    next.set(Calendar.SECOND, 0)
-    next.set(Calendar.MILLISECOND, 0)
-    return max(1000L, next.timeInMillis - now)
-}
-
 // ---------------------------------------------------------------------------
 // 歌曲的评论与标签（对应 major songNotesModel / commentCards）
 // ---------------------------------------------------------------------------
@@ -486,18 +465,6 @@ fun catalogCardFields(row: SongNoteRow, tagNames: Map<String, String>): CatalogC
         quote = quote,
         counts = if (row.commentCount > 0) commentCountsLabel(row.commentCount, row.timedCount) else "只有标签 · ${row.tags.size} 个",
     )
-}
-
-/** 卡片/行上的那一小行：前两个标签与评论数。 */
-fun songNoteChipLine(row: SongNoteRow?, tagNames: Map<String, String>): String {
-    if (row == null) return ""
-    val parts = ArrayList<String>()
-    row.tags.take(2).forEach { parts += "#${tagLabel(it, tagNames)}" }
-    if (row.tags.size > 2) parts += "+${row.tags.size - 2}"
-    val head = parts.joinToString(" ")
-    if (row.commentCount == 0) return head
-    val count = "${row.commentCount} 条"
-    return if (head.isNotEmpty()) "$head · $count" else count
 }
 
 data class TagGroup(val key: String, val tagKey: String?, val name: String, val rows: List<SongNoteRow>)

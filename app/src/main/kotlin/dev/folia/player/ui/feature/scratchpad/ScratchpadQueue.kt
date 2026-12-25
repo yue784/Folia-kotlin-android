@@ -91,6 +91,7 @@ fun ScratchpadQueuePanel(
     modifier: Modifier = Modifier,
 ) {
     val colors = env.colors
+    val short = LocalScratchpadLayout.current.short
     if (queue.isEmpty()) {
         CanvasEmpty(Lucide.ListMusic, ScratchpadStrings.queueEmpty, modifier)
         return
@@ -128,7 +129,7 @@ fun ScratchpadQueuePanel(
                             actions = queueRowActionList(env, queue, originalIndex, isCurrent, collected, onOrder),
                             primary = { env.playQueueAt(originalIndex) },
                         ),
-                        height = 56.dp,
+                        height = if (short) 48.dp else 56.dp,
                         filmTable = true,
                         edgeLabel = formatDurationMs(track.durationMs),
                         edgeAccent = isCurrent,

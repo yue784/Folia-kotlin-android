@@ -5,68 +5,26 @@ import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.OnlineTrackUri
 import java.util.Calendar
-import java.util.Locale
 import java.util.TimeZone
 
 // ---------------------------------------------------------------------------
-// 布局常量（对应 major scratchpad.css）
+// 收起态面板常量（其余随视口变化的尺寸见 ScratchpadLayout.kt）
 // ---------------------------------------------------------------------------
 
 const val SCRATCHPAD_PANEL_MAX = 368f
-const val PANEL_BAND_TOP = 40f
-const val PANEL_BAND_HEIGHT = 64f
 const val PANEL_PROTRUDE = 36f
-val PANEL_SLIM_FROM_BOTTOM = listOf(112f, 78f, 44f)
-const val PANEL_SLIM_ROOM = 112f
-const val SLIM_HEIGHT = 36f
+/** 面板里细纸带的文字与装饰相对展开整页往左挪这么多（上游 --scratchpad-slim-shift）。 */
 const val PANEL_SLIM_SHIFT = 160f
-const val PANEL_SLIM_INNER_HEIGHT = 28f
 
 const val EDGE_HEIGHT_MIN = 96f
 const val EDGE_TOP_PX = 72f
 const val EDGE_BOTTOM_GAP_PX = 24f
 
-const val SHEET_BLEED_X = 160f
-const val SHEET_BLEED_Y = 130f
-const val FULL_BAND_TOP = 230f
-const val FULL_BAND_HEIGHT = 120f
-const val ROW_BAND_HEIGHT = 72f
-val SLIM_FROM_BOTTOM_FLAT = listOf(256f, 214f, 172f)
-const val BODY_FROM_BOTTOM_FLAT = 262f
-const val SIDE_RIGHT = 184f
-const val CARDS_RIGHT = 334f
-const val BACK_LEFT = 174f
-const val BACK_SIZE = 48f
-const val SAFE_MARGIN = 20f
-
-const val OVERVIEW_CARDS_LEFT = 196f
-const val OVERVIEW_CARDS_BELOW_BAND = 84f
-const val OVERVIEW_RIGHT_ROOM = 354f
-
 const val CLEAR_CONFIRM_MS = 3000L
 const val FRESH_MS = 1400L
 
-fun panelWidthFor(viewportWidth: Float): Float =
-    minOf(SCRATCHPAD_PANEL_MAX, viewportWidth - 24f).coerceAtLeast(0f)
-
 fun edgeHeightFor(viewportHeight: Float): Float =
     (viewportHeight * 0.2f - 76f).coerceIn(EDGE_HEIGHT_MIN, 168f)
-
-fun positionFromPointerY(
-    clientY: Float,
-    viewportHeight: Float,
-    topPx: Float = EDGE_TOP_PX,
-    bottomGapPx: Float = EDGE_BOTTOM_GAP_PX,
-): Float {
-    val edgeHeight = edgeHeightFor(viewportHeight)
-    val span = viewportHeight - topPx - bottomGapPx - edgeHeight
-    if (span <= 0f) return 0.5f
-    return ((clientY - topPx - edgeHeight / 2f) / span).coerceIn(0f, 1f)
-}
-
-/** 展开整页倾斜时的下沉量（对应 major `tiltSink`）。 */
-fun tiltSink(tilt: Float): Float =
-    if (tilt == 0f) 0f else (54f * kotlin.math.sin(Math.toRadians(tilt.toDouble())).toFloat() / kotlin.math.sin(Math.toRadians(6.0)).toFloat()).toInt().toFloat()
 
 // ---------------------------------------------------------------------------
 // 文案与时间格式
@@ -167,25 +125,23 @@ enum class QueueBatchOp { NEXT, END, REMOVE }
 
 data class QueueBatchResult(
     val nextQueue: List<Track>,
-    val affectedCount: Int,
     val changed: Boolean,
 )
 
 fun applyQueueBatchOperation(queue: List<Track>, indices: Set<Int>, op: QueueBatchOp, currentIndex: Int): QueueBatchResult {
     val picked = indices.filter { it in queue.indices }.sorted()
-    if (picked.isEmpty()) return QueueBatchResult(queue, 0, false)
+    if (picked.isEmpty()) return QueueBatchResult(queue, false)
     val pickedSet = picked.toSet()
     val pickedTracks = picked.map { queue[it] }
     return when (op) {
         QueueBatchOp.REMOVE -> {
-            val count = if (currentIndex in pickedSet) picked.size - 1 else picked.size
             val next = queue.filterIndexed { i, _ -> i !in pickedSet }
-            QueueBatchResult(next, count, next != queue)
+            QueueBatchResult(next, next != queue)
         }
         QueueBatchOp.END -> {
             val rest = queue.filterIndexed { i, _ -> i !in pickedSet }
             val next = rest + pickedTracks
-            QueueBatchResult(next, picked.size, next != queue)
+            QueueBatchResult(next, next != queue)
         }
         QueueBatchOp.NEXT -> {
             val currentTrack = queue.getOrNull(currentIndex)
@@ -193,7 +149,7 @@ fun applyQueueBatchOperation(queue: List<Track>, indices: Set<Int>, op: QueueBat
             val at = if (currentTrack == null) 0 else rest.indexOfFirst { it.id == currentTrack.id } + 1
             val safeAt = at.coerceIn(0, rest.size)
             val next = rest.take(safeAt) + pickedTracks + rest.drop(safeAt)
-            QueueBatchResult(next, picked.size, next != queue)
+            QueueBatchResult(next, next != queue)
         }
     }
 }
@@ -221,8 +177,6 @@ enum class CommentsSort(val id: String, val label: String) {
 
 fun songNoteSortOf(sort: CommentsSort): dev.folia.domain.model.SongNoteSort =
     if (sort == CommentsSort.WRITTEN) dev.folia.domain.model.SongNoteSort.WRITTEN else dev.folia.domain.model.SongNoteSort.TIMELINE
-
-fun formatLocaleTime(at: Long): String = String.format(Locale.ROOT, "%02d:%02d", (at / 60000L) % 60, (at / 1000L) % 60)
 
 /** CSS 的 em 单位（Compose 没有现成的 Double 扩展属性）。 */
 val Double.em: androidx.compose.ui.unit.TextUnit

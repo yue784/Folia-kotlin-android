@@ -67,15 +67,15 @@ fun scratchpadTabIndexLabel(tab: ScratchpadTab): String {
 }
 
 @Composable
-fun ScratchpadIntro(modifier: Modifier = Modifier) {
+fun ScratchpadIntro(modifier: Modifier = Modifier, compact: Boolean = false) {
     val colors = ScratchpadTheme.colors
     Column(
-        modifier.padding(start = 18.dp, end = 14.dp, top = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier.padding(start = if (compact) 14.dp else 18.dp, end = 14.dp, top = if (compact) 14.dp else 20.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
     ) {
         BasicText(
             text = greetingText(long = false),
-            style = TextStyle(color = colors.text, fontSize = 24.sp, fontWeight = FontWeight.Black, lineHeight = 27.6.sp),
+            style = TextStyle(color = colors.text, fontSize = if (compact) 21.sp else 24.sp, fontWeight = FontWeight.Black, lineHeight = if (compact) 24.sp else 27.6.sp),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -84,12 +84,17 @@ fun ScratchpadIntro(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun ScratchpadHint(text: String, modifier: Modifier = Modifier) {
+fun ScratchpadHint(text: String, modifier: Modifier = Modifier, compact: Boolean = false) {
     val colors = ScratchpadTheme.colors
     BasicText(
         text = text,
-        style = TextStyle(color = colors.textSoft, fontSize = 12.sp, lineHeight = 19.2.sp),
-        modifier = modifier.padding(start = 18.dp, end = 14.dp, top = 8.dp, bottom = 14.dp),
+        style = TextStyle(color = colors.textSoft, fontSize = 12.sp, lineHeight = if (compact) 17.sp else 19.2.sp),
+        modifier = modifier.padding(
+            start = if (compact) 14.dp else 18.dp,
+            end = 14.dp,
+            top = if (compact) 6.dp else 8.dp,
+            bottom = if (compact) 8.dp else 14.dp,
+        ),
     )
 }
 
@@ -195,7 +200,11 @@ fun ScratchpadEdge(
                                 change.consume()
                             }
                             if (isDrag) {
-                                previewPosition = positionFromPointerY(clientY, viewportHeightPx, topBasePx, bottomGapPx)
+                                previewPosition = if (spanPx <= 0f) {
+                                    0.5f
+                                } else {
+                                    ((clientY - topBasePx - edgeHeightDp * density.density / 2f) / spanPx).coerceIn(0f, 1f)
+                                }
                                 change.consume()
                             }
                         }
@@ -346,22 +355,19 @@ private fun PanelBandButton(
 @Composable
 fun ScratchpadPanel(
     env: ScratchpadEnv,
-    panelWidthDp: Float,
-    viewportHeightDp: Float,
     queue: List<Track>,
     onQueueOrder: (List<Track>) -> Unit,
-    safeBottomDp: Float = 0f,
-    safeLeftDp: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val colors = env.colors
     val host = env.host
+    val layout = LocalScratchpadLayout.current
     val tab = host.tab
     val count = scratchpadCount(env, tab)
     val otherTabs = host.slimOrder
     Box(
         modifier
-            .width(panelWidthDp.dp)
+            .width(layout.panelWidth.dp)
             .fillMaxHeight()
             .background(colors.sheet)
             .shadow(24.dp, clip = false)
@@ -372,17 +378,19 @@ fun ScratchpadPanel(
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(top = 40.dp, bottom = (112f + safeBottomDp).dp),
+                .padding(top = (layout.panelBandTop + layout.panelBandHeight).dp, bottom = layout.panelBottomRoom.dp),
         ) {
             if (tab != ScratchpadTab.COMMENTS) {
-                ScratchpadIntro()
+                val narrowPanel = layout.panelWidth < 300f
+                // 横屏矮窗口省掉开场白，把高度留给列表
+                if (!layout.short) ScratchpadIntro(compact = narrowPanel)
                 val hint = when (tab) {
                     ScratchpadTab.NOTES -> ScratchpadStrings.hint
                     ScratchpadTab.HISTORY -> ScratchpadStrings.historyHint
                     ScratchpadTab.QUEUE -> ScratchpadStrings.queueHint
-                    else -> ScratchpadStrings.songNotesHint
+                    ScratchpadTab.COMMENTS -> ScratchpadStrings.songNotesHint
                 }
-                ScratchpadHint(hint)
+                ScratchpadHint(hint, compact = narrowPanel || layout.short)
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) {
@@ -406,12 +414,12 @@ fun ScratchpadPanel(
                 ScratchpadTab.COMMENTS -> Spacer(Modifier.height(0.dp))
             }
         }
-        // 顶部信息条
+        // 顶部信息条（探出面板右边一截，手机上贴到屏幕右边）
         Box(
             Modifier
-                .offset(x = safeLeftDp.dp, y = PANEL_BAND_TOP.dp)
-                .fillMaxWidth()
-                .height(PANEL_BAND_HEIGHT.dp),
+                .offset(x = layout.safeLeft.dp, y = layout.panelBandTop.dp)
+                .width(layout.panelBandWidth.dp)
+                .height(layout.panelBandHeight.dp),
         ) {
             Box(
                 Modifier
@@ -432,30 +440,31 @@ fun ScratchpadPanel(
                     variant = ScratchpadBandVariant.PANEL,
                 )
             }
+            val buttonY = (layout.panelBandHeight - 32f) / 2f
             PanelBandButton(
                 icon = Lucide.ChevronLeft,
                 label = ScratchpadStrings.close,
                 onClick = { host.close() },
-                modifier = Modifier.offset(x = 12.dp, y = 17.dp),
+                modifier = Modifier.offset(x = 12.dp, y = buttonY.dp),
             )
             PanelBandButton(
                 icon = Lucide.Maximize2,
                 label = ScratchpadStrings.expandCanvas,
                 onClick = { host.toggleExpanded() },
                 iconSize = 15.dp,
-                modifier = Modifier.align(Alignment.TopEnd).offset(x = (-18).dp, y = 17.dp),
-                enabled = !(tab == ScratchpadTab.NOTES && env.entries.isEmpty()),
+                modifier = Modifier.align(Alignment.TopEnd).offset(x = (-18).dp, y = buttonY.dp),
+                enabled = !(tab == ScratchpadTab.NOTES && env.entries.isEmpty())
             )
         }
-        // 精确摆放三条纸带（绝对位置）
+        // 三条细纸带（从底往上按次序排）
         otherTabs.forEachIndexed { order, other ->
-            val fromBottom = PANEL_SLIM_FROM_BOTTOM.getOrElse(order) { 112f }
+            val top = layout.panelSlimTop(order)
             Box(
                 Modifier
-                    .align(Alignment.BottomStart)
-                    .offset(y = (-(fromBottom + safeBottomDp)).dp)
-                    .fillMaxWidth()
-                    .height(28.dp),
+                    .align(Alignment.TopStart)
+                    .offset(y = top.dp)
+                    .width(layout.panelBandWidth.dp)
+                    .height(layout.panelSlimHeight.dp),
             ) {
                 ScratchpadSlimBand(
                     tab = other,
@@ -463,8 +472,9 @@ fun ScratchpadPanel(
                     showOpen = false,
                     onClick = { host.selectTab(other) },
                     modifier = Modifier.fillMaxSize(),
-                    height = 28f,
-                    slimHeight = 28f,
+                    height = layout.panelSlimHeight,
+                    slimHeight = layout.panelSlimHeight,
+                    slimShift = PANEL_SLIM_SHIFT,
                 )
             }
         }

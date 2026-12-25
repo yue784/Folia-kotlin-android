@@ -58,6 +58,14 @@ import kotlinx.coroutines.delay
 fun ScratchpadTagPopovers(env: ScratchpadEnv) {
     val popover = env.host.tagPopover ?: return
     val colors = env.colors
+    val layout = LocalScratchpadLayout.current
+    val compact = layout.compact || layout.short
+    // 浮层贴在顶部信息条下面：面板态让开面板信息条，展开态让开整页信息条与右上角三角
+    val top = if (!env.host.isExpanded) {
+        layout.panelBandTop + layout.panelBandHeight + 8f
+    } else {
+        maxOf(layout.sheetBandBottom, layout.triangleHeight) + 8f
+    }
     Box(
         Modifier
             .fillMaxSize()
@@ -68,8 +76,12 @@ fun ScratchpadTagPopovers(env: ScratchpadEnv) {
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 132.dp, end = 18.dp)
-                .widthIn(max = 340.dp)
+                .padding(
+                    top = top.dp,
+                    end = if (compact) 12.dp else 18.dp,
+                    start = if (compact) 12.dp else 0.dp,
+                )
+                .widthIn(max = if (compact) 460.dp else 340.dp)
                 .fillMaxWidth()
                 .background(colors.ink)
                 .pointerInput(Unit) { detectTapGestures { } }

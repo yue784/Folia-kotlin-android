@@ -1,9 +1,12 @@
 package dev.folia.player.ui.feature.scratchpad
 
 import com.composables.icons.lucide.Lucide
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -197,31 +200,32 @@ fun ScratchpadNotesFooter(env: ScratchpadEnv, panel: Boolean) {
         }
     }
     val tracks = env.entries.map { it.track }
-    ScratchpadFooterRow(
-        paddingBottom = if (panel) 16.dp else 22.dp,
-    ) {
-        ScratchpadPill(
-            text = ScratchpadStrings.enqueueAll,
-            onClick = { env.enqueue(tracks) },
-            icon = Lucide.ListPlus,
-            solid = true,
-            enabled = tracks.isNotEmpty(),
-        )
-        ScratchpadPill(
-            text = ScratchpadStrings.replaceQueue,
-            onClick = { env.replaceQueue(tracks) },
-            icon = Lucide.Play,
-            enabled = tracks.isNotEmpty(),
-        )
-        ScratchpadPill(
-            text = ScratchpadStrings.saveAllToPlaylist,
-            onClick = { env.openPlaylistPicker(tracks, ScratchpadStrings.saveAllToPlaylist) },
-            icon = Lucide.Star,
-            enabled = tracks.isNotEmpty() && env.playlistTargets(tracks),
-        )
-        // footer hint / status
-        Box(Modifier.weight(1f).padding(horizontal = 6.dp)) {
-            val status = env.host.statusNote
+    val layout = LocalScratchpadLayout.current
+    val compact = layout.compact || layout.panelWidth < 360f
+    val status = env.host.statusNote
+    val onClear = {
+        if (confirming) {
+            env.player.clearScratchpadEntries()
+            confirming = false
+        } else {
+            confirming = true
+        }
+    }
+    if (compact) {
+        // 窄屏：按钮换行排，不挤在一行里被裁掉
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = if (panel) 14.dp else 20.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            CompactFooterPills(
+                tracks = tracks,
+                env = env,
+                confirming = confirming,
+                onClear = onClear,
+                fontSize = 11.5.sp,
+            )
             if (status != null) {
                 androidx.compose.foundation.text.BasicText(
                     text = status,
@@ -230,20 +234,108 @@ fun ScratchpadNotesFooter(env: ScratchpadEnv, panel: Boolean) {
                 )
             }
         }
+    } else {
+        ScratchpadFooterRow(
+            paddingBottom = if (panel) 16.dp else 22.dp,
+        ) {
+            ScratchpadPill(
+                text = ScratchpadStrings.enqueueAll,
+                onClick = { env.enqueue(tracks) },
+                icon = Lucide.ListPlus,
+                solid = true,
+                enabled = tracks.isNotEmpty(),
+            )
+            ScratchpadPill(
+                text = ScratchpadStrings.replaceQueue,
+                onClick = { env.replaceQueue(tracks) },
+                icon = Lucide.Play,
+                enabled = tracks.isNotEmpty(),
+            )
+            ScratchpadPill(
+                text = ScratchpadStrings.saveAllToPlaylist,
+                onClick = { env.openPlaylistPicker(tracks, ScratchpadStrings.saveAllToPlaylist) },
+                icon = Lucide.Star,
+                enabled = tracks.isNotEmpty() && env.playlistTargets(tracks),
+            )
+            // footer hint / status
+            Box(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                if (status != null) {
+                    androidx.compose.foundation.text.BasicText(
+                        text = status,
+                        style = androidx.compose.ui.text.TextStyle(color = env.colors.textSoft, fontSize = 11.5.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                        maxLines = 1,
+                    )
+                }
+            }
+            ScratchpadPill(
+                text = if (confirming) "" else ScratchpadStrings.clear,
+                onClick = onClear,
+                icon = Lucide.Trash2,
+                confirming = confirming,
+                confirmingText = ScratchpadStrings.confirmClear,
+                enabled = tracks.isNotEmpty(),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompactFooterPills(
+    tracks: List<dev.folia.domain.model.Track>,
+    env: ScratchpadEnv,
+    confirming: Boolean,
+    onClear: () -> Unit,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+) {
+    val pills: @Composable () -> Unit = {
+        ScratchpadPill(
+            text = ScratchpadStrings.enqueueAll,
+            onClick = { env.enqueue(tracks) },
+            icon = Lucide.ListPlus,
+            solid = true,
+            enabled = tracks.isNotEmpty(),
+            height = 30.dp,
+            fontSize = fontSize,
+        )
+        ScratchpadPill(
+            text = ScratchpadStrings.replaceQueue,
+            onClick = { env.replaceQueue(tracks) },
+            icon = Lucide.Play,
+            enabled = tracks.isNotEmpty(),
+            height = 30.dp,
+            fontSize = fontSize,
+        )
+        ScratchpadPill(
+            text = ScratchpadStrings.saveAllToPlaylist,
+            onClick = { env.openPlaylistPicker(tracks, ScratchpadStrings.saveAllToPlaylist) },
+            icon = Lucide.Star,
+            enabled = tracks.isNotEmpty() && env.playlistTargets(tracks),
+            height = 30.dp,
+            fontSize = fontSize,
+        )
         ScratchpadPill(
             text = if (confirming) "" else ScratchpadStrings.clear,
-            onClick = {
-                if (confirming) {
-                    env.player.clearScratchpadEntries()
-                    confirming = false
-                } else {
-                    confirming = true
-                }
-            },
+            onClick = onClear,
             icon = Lucide.Trash2,
             confirming = confirming,
             confirmingText = ScratchpadStrings.confirmClear,
             enabled = tracks.isNotEmpty(),
+            height = 30.dp,
+            fontSize = fontSize,
         )
+    }
+    if (LocalScratchpadLayout.current.short) {
+        // 横屏矮窗口只留一行，按钮横向滑动，不给列表再挤掉高度
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) { pills() }
+    } else {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) { pills() }
     }
 }

@@ -5,6 +5,7 @@ import com.composables.icons.lucide.Tags
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -35,6 +36,7 @@ fun ScratchpadHistoryList(env: ScratchpadEnv, modifier: Modifier = Modifier) {
     }
     val days = remember(env.history, env.now) { groupPlaysByDay(env.history, env.now) }
     val collected = remember(env.entries) { env.entries.mapTo(HashSet()) { it.key } }
+    val short = LocalScratchpadLayout.current.short
     val scroll = rememberScrollState()
     Column(
         modifier
@@ -82,7 +84,7 @@ fun ScratchpadHistoryList(env: ScratchpadEnv, modifier: Modifier = Modifier) {
                         ),
                         primary = { env.playNow(track) },
                     ),
-                    height = 60.dp,
+                    height = if (short) 52.dp else 60.dp,
                     photoCover = true,
                     photoTilt = photoTilt(index),
                     revealTap = true,
@@ -199,10 +201,16 @@ fun ScratchpadHistoryCanvas(env: ScratchpadEnv, modifier: Modifier = Modifier) {
 @Composable
 fun ScratchpadHistoryFooter(env: ScratchpadEnv, panel: Boolean) {
     val colors = env.colors
+    val short = LocalScratchpadLayout.current.short
     androidx.compose.foundation.layout.Row(
         Modifier
-            .fillMaxSize()
-            .padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = if (panel) 16.dp else 22.dp),
+            .fillMaxWidth()
+            .padding(
+                start = 18.dp,
+                end = 14.dp,
+                top = if (short) 6.dp else 14.dp,
+                bottom = if (short) 8.dp else if (panel) 16.dp else 22.dp,
+            ),
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
         androidx.compose.foundation.text.BasicText(

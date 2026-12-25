@@ -18,7 +18,6 @@ fun ScratchpadCommentsSheet(
     env: ScratchpadEnv,
     searchQuery: String,
     focusTag: String?,
-    focusNonce: Int,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(env.comments, env.tags) { buildSongNoteRows(env.comments, env.tags) }
@@ -171,8 +170,6 @@ fun ScratchpadCommentsSheet(
         onEscape = { env.host.collapse() },
         bottomPadding = 24.dp,
     )
-    @Suppress("UNUSED_VARIABLE")
-    val unused = focusNonce
 }
 
 private fun groupEntryKey(groupKey: String, rowKey: String): String = "$groupKey\u0001$rowKey"

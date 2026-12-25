@@ -96,14 +96,20 @@ private fun CommentsIdle(env: ScratchpadEnv, modifier: Modifier = Modifier) {
         recentCommentedRows(all, 12)
     }
     val colors = env.colors
+    val short = LocalScratchpadLayout.current.short
     Column(modifier.fillMaxSize()) {
         Column(
-            Modifier.padding(start = 18.dp, end = 14.dp, top = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.padding(start = if (short) 14.dp else 18.dp, end = 14.dp, top = if (short) 8.dp else 20.dp),
+            verticalArrangement = Arrangement.spacedBy(if (short) 4.dp else 8.dp),
         ) {
             BasicText(
                 text = greetingText(long = false),
-                style = TextStyle(color = colors.text, fontSize = 24.sp, fontWeight = FontWeight.Black, lineHeight = 28.sp),
+                style = TextStyle(
+                    color = colors.text,
+                    fontSize = if (short) 18.sp else 24.sp,
+                    fontWeight = FontWeight.Black,
+                    lineHeight = if (short) 21.sp else 28.sp,
+                ),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -111,8 +117,13 @@ private fun CommentsIdle(env: ScratchpadEnv, modifier: Modifier = Modifier) {
         }
         BasicText(
             text = ScratchpadStrings.idleHint,
-            style = TextStyle(color = colors.textSoft, fontSize = 12.sp, lineHeight = 19.2.sp),
-            modifier = Modifier.padding(start = 18.dp, end = 14.dp, top = 8.dp, bottom = 14.dp),
+            style = TextStyle(color = colors.textSoft, fontSize = 12.sp, lineHeight = if (short) 16.sp else 19.2.sp),
+            modifier = Modifier.padding(
+                start = if (short) 14.dp else 18.dp,
+                end = 14.dp,
+                top = if (short) 4.dp else 8.dp,
+                bottom = if (short) 6.dp else 14.dp,
+            ),
         )
         if (rows.isEmpty()) {
             CanvasEmpty(Lucide.MessageSquareQuote, ScratchpadStrings.emptyComments)
@@ -181,6 +192,7 @@ private fun CommentsDetail(
     modifier: Modifier = Modifier,
 ) {
     val colors = env.colors
+    val short = LocalScratchpadLayout.current.short
     val detail = env.comments[target.id]
     val comments = detail?.comments.orEmpty()
     val isPlayingTarget = target.id == playing?.id
@@ -204,11 +216,11 @@ private fun CommentsDetail(
     Column(modifier.fillMaxSize()) {
         // 头部
         Column(
-            Modifier.padding(start = 18.dp, end = 14.dp, top = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.padding(start = 18.dp, end = 14.dp, top = if (short) 8.dp else 18.dp),
+            verticalArrangement = Arrangement.spacedBy(if (short) 6.dp else 10.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (short) 4.dp else 6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         BasicText(
                             text = if (isPlayingTarget) ScratchpadStrings.nowPlaying else ScratchpadStrings.viewing,
@@ -226,8 +238,14 @@ private fun CommentsDetail(
                     }
                     BasicText(
                         text = target.title,
-                        style = TextStyle(color = colors.text, fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.24).sp, lineHeight = 27.6.sp),
-                        maxLines = 2,
+                        style = TextStyle(
+                            color = colors.text,
+                            fontSize = if (short) 18.sp else 24.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = (-0.24).sp,
+                            lineHeight = if (short) 21.sp else 27.6.sp,
+                        ),
+                        maxLines = if (short) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Box(Modifier.width(36.dp).height(4.dp).background(colors.markWall))
@@ -240,11 +258,11 @@ private fun CommentsDetail(
                 }
                 Box(
                     Modifier
-                        .size(64.dp)
+                        .size(if (short) 44.dp else 64.dp)
                         .background(colors.rail),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ScratchpadCover(target, 160, Modifier.fillMaxSize(), placeholderSize = 22.dp)
+                    ScratchpadCover(target, 160, Modifier.fillMaxSize(), placeholderSize = if (short) 16.dp else 22.dp)
                 }
             }
             // 标签列表
@@ -391,7 +409,7 @@ private fun CommentsDetail(
         // 排序行
         Row(
             Modifier
-                .padding(start = 18.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)
+                .padding(start = 18.dp, end = 14.dp, top = if (short) 6.dp else 12.dp, bottom = if (short) 3.dp else 6.dp)
                 .fillMaxWidth()
                 .drawBehind {
                     drawRect(colors.raise, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
@@ -474,8 +492,8 @@ private fun CommentsDetail(
             Modifier
                 .fillMaxWidth()
                 .background(colors.rail)
-                .padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(start = 18.dp, end = 14.dp, top = if (short) 6.dp else 10.dp, bottom = if (short) 8.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (short) 6.dp else 8.dp),
         ) {
             val text = drafts[target.id].orEmpty()
             val pinActive = pinned && isPlayingTarget
@@ -484,8 +502,8 @@ private fun CommentsDetail(
                 onValueChange = { drafts[target.id] = it.take(SongNotes.MAX_TEXT) },
                 textStyle = TextStyle(color = colors.text, fontSize = 13.sp, lineHeight = 19.5.sp),
                 cursorBrush = SolidColor(colors.markWall),
-                maxLines = 5,
-                minLines = 2,
+                maxLines = if (short) 3 else 5,
+                minLines = if (short) 1 else 2,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.sheet)
