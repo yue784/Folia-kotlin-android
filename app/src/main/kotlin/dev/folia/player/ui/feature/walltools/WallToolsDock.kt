@@ -18,7 +18,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -67,6 +66,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -91,11 +91,15 @@ import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.Track
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.insets.LocalPhoneInsets
+import dev.folia.player.ui.kit.FoliaBackdrop
 import dev.folia.player.ui.kit.FoliaButton
 import dev.folia.player.ui.kit.FoliaButtonVariant
+import dev.folia.player.ui.kit.FoliaGlassBox
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaTextField
 import dev.folia.player.ui.kit.foliaTap
+import dev.folia.player.ui.kit.rememberWindowBlurBehind
+import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.delay
@@ -190,15 +194,34 @@ fun WallToolsDock(
     // 顶部保留：major 写死 48（标题栏 32 + 16）；本端没有 Electron 标题栏，至少留 48，并让开状态栏。
     val topReserve = maxOf(48f, safeTopDp.value + 12f).dp
     val rootFocus = remember { FocusRequester() }
+    // Popup 是独立窗口：宿主窗口的 FoliaBackdrop 图层跨不过来，改用 Android 12+ 的 blur-behind
+    //（上游 `backdrop-filter: blur(24px)` 的等价物）。窗口紧贴面板 / 浮岛，只会糊到它们背后的内容。
+    val windowBlur = rememberWindowBlurBehind(FoliaPanelColors.WALL_BLUR_DP.dp)
+    val configuration = LocalConfiguration.current
+    val screenWidth = configuration.screenWidthDp.dp
+    val screenHeight = configuration.screenHeightDp.dp
 
     Popup(
         alignment = Alignment.BottomEnd,
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        BoxWithConstraints(
+        val stackMax = (screenHeight - bottomInset - topReserve).coerceAtLeast(0.dp)
+        // 浮岛开着时先给面板留出浮岛的最小高度（112）+ 间距；总高不够时面板内部滚动。
+        val panelMaxHeight = if (queueOpen) {
+            (stackMax - IslandMinHeight - StackGap).coerceAtLeast(0.dp)
+        } else {
+            stackMax
+        }
+        val dockWidth = minOf(PanelWidth, (screenWidth - DockEndInset - endInset).coerceAtLeast(0.dp))
+        // Popup 窗口紧贴内容才能让 blur-behind 只糊面板背后的界面；左侧 / 顶部留一点边给投影（不超出屏幕）。
+        val shadowStart = (screenWidth - endInset - dockWidth - DockEndInset).coerceIn(0.dp, ShadowRoom)
+        Column(
             modifier = Modifier
-                .fillMaxSize()
+                .padding(start = shadowStart, top = ShadowTopRoom, end = endInset, bottom = bottomInset)
+                .width(dockWidth)
+                // 高度上限：面板与浮岛一起不出视口；内容自己按需滚动 / 压缩。
+                .heightIn(max = stackMax)
                 .focusRequester(rootFocus)
                 .onKeyEvent { event ->
                     // 浮岛里没被用掉的 Esc 到这里：收起面板（与 major 的 document 冒泡监听一致）。
@@ -209,100 +232,78 @@ fun WallToolsDock(
                         false
                     }
                 }
-                .focusable(),
+                .focusable()
+                // 点面板 / 浮岛的空底不当作点外部（只消费指针，不加点击语义、不进焦点顺序）。
+                .pointerInput(Unit) { detectTapGestures { } },
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(StackGap, Alignment.Bottom),
         ) {
             LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
-            val stackMax = (maxHeight - bottomInset - topReserve).coerceAtLeast(0.dp)
-            // 浮岛开着时先给面板留出浮岛的最小高度（112）+ 间距；总高不够时面板内部滚动。
-            val panelMaxHeight = if (queueOpen) {
-                (stackMax - IslandMinHeight - StackGap).coerceAtLeast(0.dp)
-            } else {
-                stackMax
-            }
-            val dockWidth = minOf(PanelWidth, (maxWidth - DockEndInset - endInset).coerceAtLeast(0.dp))
-            // 点外部关闭：sonnet 在 document 上听 pointerdown，落在 rootRef 之外就收起。
-            // 用 pointerInput 而不是 clickable：遮罩不进 Tab 焦点顺序（键盘用户第一下 Tab 落在面板按钮上）。
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) { detectTapGestures { onDismiss() } },
-            )
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = endInset, bottom = bottomInset)
-                    .width(dockWidth)
-                    // 高度上限：面板与浮岛一起不出视口；内容自己按需滚动 / 压缩。
-                    .heightIn(max = stackMax)
-                    // 点面板 / 浮岛的空底不当作点外部（只消费指针，不加点击语义、不进焦点顺序）。
-                    .pointerInput(Unit) { detectTapGestures { } },
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(StackGap, Alignment.Bottom),
-            ) {
-                if (queueOpen) {
-                    // 浮岛在面板上方；weight(fill=false) 让它在本列剩余空间里收缩，
-                    // 面板先按自己的高度量（外部有 panelMaxHeight 上限），剩下的才给浮岛。
-                    Box(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.BottomEnd,
-                    ) {
-                        WallToolsQueueIsland(
-                            queue = queue,
-                            currentIndex = currentIndex,
-                            onPlayAt = onPlayAt,
-                            onMoveToNext = onMoveToNext,
-                            onMoveToEnd = onMoveToEnd,
-                            onRemoveAt = onRemoveAt,
-                            onMove = onMove,
-                            onClear = onClearQueue,
-                            readOnly = queueReadOnly,
-                            canSave = canSaveQueue,
-                            onSaveAsPlaylist = onSaveQueueAsPlaylist,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                AnimatedVisibility(
-                    visible = true,
-                    enter = fadeIn(tween(200)) + scaleIn(
-                        tween(200),
-                        initialScale = 0.9f,
-                        transformOrigin = TransformOrigin(1f, 1f),
-                    ),
-                    exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.9f),
+            if (queueOpen) {
+                // 浮岛在面板上方；weight(fill=false) 让它在本列剩余空间里收缩，
+                // 面板先按自己的高度量（外部有 panelMaxHeight 上限），剩下的才给浮岛。
+                Box(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.BottomEnd,
                 ) {
-                    WallToolsPanel(
-                        look = look,
-                        showWallLook = showWallLook,
-                        posterTint = posterTint,
-                        volume = volume,
-                        muted = muted,
-                        queueOpen = queueOpen,
-                        canShuffle = canShuffle,
-                        hasCurrent = hasCurrent,
-                        onShuffle = onShuffle,
-                        onToggleQueue = { onQueueOpenChange(!queueOpen) },
-                        // 收起面板由面板自己按 keepOpen 决定：洗牌 / 主题 / 透光 / 队列留下，其余动作点了收起。
-                        onOpenQueue = onOpenQueue,
-                        onOpenPlayer = onOpenPlayer,
-                        onOpenSettings = onOpenSettings,
-                        onCycleLook = onCycleLook,
-                        onTogglePosterTint = onTogglePosterTint,
-                        onVolumePreview = onVolumePreview,
-                        onVolumeCommit = onVolumeCommit,
-                        onToggleMute = onToggleMute,
-                        lightsOn = lightsOn,
-                        onToggleLights = onToggleLights,
-                        helpRows = helpRows,
-                        themeBusy = themeBusy,
-                        canGenerateTheme = canGenerateTheme,
-                        onGenerateTheme = onGenerateTheme,
-                        onDismiss = onDismiss,
-                        maxHeight = panelMaxHeight,
+                    WallToolsQueueIsland(
+                        queue = queue,
+                        currentIndex = currentIndex,
+                        onPlayAt = onPlayAt,
+                        onMoveToNext = onMoveToNext,
+                        onMoveToEnd = onMoveToEnd,
+                        onRemoveAt = onRemoveAt,
+                        onMove = onMove,
+                        onClear = onClearQueue,
+                        readOnly = queueReadOnly,
+                        canSave = canSaveQueue,
+                        onSaveAsPlaylist = onSaveQueueAsPlaylist,
+                        windowBlur = windowBlur,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
+            }
+            AnimatedVisibility(
+                visible = true,
+                enter = fadeIn(tween(200)) + scaleIn(
+                    tween(200),
+                    initialScale = 0.9f,
+                    transformOrigin = TransformOrigin(1f, 1f),
+                ),
+                exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.9f),
+            ) {
+                WallToolsPanel(
+                    look = look,
+                    showWallLook = showWallLook,
+                    posterTint = posterTint,
+                    volume = volume,
+                    muted = muted,
+                    queueOpen = queueOpen,
+                    canShuffle = canShuffle,
+                    hasCurrent = hasCurrent,
+                    onShuffle = onShuffle,
+                    onToggleQueue = { onQueueOpenChange(!queueOpen) },
+                    // 收起面板由面板自己按 keepOpen 决定：洗牌 / 主题 / 透光 / 队列留下，其余动作点了收起。
+                    onOpenQueue = onOpenQueue,
+                    onOpenPlayer = onOpenPlayer,
+                    onOpenSettings = onOpenSettings,
+                    onCycleLook = onCycleLook,
+                    onTogglePosterTint = onTogglePosterTint,
+                    onVolumePreview = onVolumePreview,
+                    onVolumeCommit = onVolumeCommit,
+                    onToggleMute = onToggleMute,
+                    lightsOn = lightsOn,
+                    onToggleLights = onToggleLights,
+                    helpRows = helpRows,
+                    themeBusy = themeBusy,
+                    canGenerateTheme = canGenerateTheme,
+                    onGenerateTheme = onGenerateTheme,
+                    onDismiss = onDismiss,
+                    maxHeight = panelMaxHeight,
+                    windowBlur = windowBlur,
+                )
             }
         }
     }
@@ -348,6 +349,8 @@ fun WallToolsQueueIsland(
     readOnly: Boolean = false,
     canSave: Boolean = false,
     onSaveAsPlaylist: ((String) -> Unit)? = null,
+    /** 所在窗口是否启用 blur-behind（Popup 独立窗口）。 */
+    windowBlur: Boolean = false,
 ) {
     val colors = FoliaTheme.colors
     val dark = colors.isDark
@@ -544,25 +547,35 @@ fun WallToolsQueueIsland(
 
     // 拖拽中每行的位移：被拖的那行跟手指，其余行按落点让位（对齐 major queueRowShift）。
     val visibleOffsets = listState.layoutInfo.visibleItemsInfo.associate { it.index to it.offset }
+    val islandFill = if (dark) {
+        FoliaPanelColors.wallFillDark.copy(alpha = FoliaPanelColors.WALL_FILL_ALPHA_DARK)
+    } else {
+        FoliaPanelColors.wallFillLight.copy(alpha = FoliaPanelColors.WALL_FILL_ALPHA_LIGHT)
+    }
+    val islandFallback = when {
+        windowBlur -> islandFill
+        dark -> FoliaPanelColors.wallFillDark.copy(alpha = FoliaPanelColors.WALL_FALLBACK_ALPHA_DARK)
+        else -> FoliaPanelColors.wallFillLight.copy(alpha = FoliaPanelColors.WALL_FALLBACK_ALPHA_LIGHT)
+    }
 
-    Column(
+    FoliaGlassBox(
+        backdrop = null,
+        blurRadius = FoliaPanelColors.WALL_BLUR_DP.dp,
+        fill = islandFill,
+        fallbackFill = islandFallback,
+        shape = IslandShape,
+        borderColor = if (dark) FoliaPanelColors.wallEdgeDark else FoliaPanelColors.wallEdgeLight,
+        borderWidth = 1.dp,
+        shadowElevation = 24.dp,
+        shadowColor = if (dark) Color.Black.copy(alpha = 0.42f) else Color(0xFF2A231B).copy(alpha = 0.18f),
         modifier = modifier
             .fillMaxWidth()
-            .height(islandHeight)
-            .shadow(
-                elevation = 24.dp,
-                shape = IslandShape,
-                ambientColor = Color.Black.copy(alpha = 0.30f),
-                spotColor = Color.Black.copy(alpha = 0.30f),
-            )
-            .clip(IslandShape)
-            .background(if (dark) PanelFillDark else PanelFillLight)
-            .border(
-                1.dp,
-                if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f),
-                IslandShape,
-            )
-            .onPreviewKeyEvent { event ->
+            .height(islandHeight),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || event.key != Key.Escape) return@onPreviewKeyEvent false
                 when {
                     drag != null -> {
@@ -586,7 +599,7 @@ fun WallToolsQueueIsland(
                     else -> false
                 }
             },
-    ) {
+        ) {
         // ---- 头部 ----
         Row(
             modifier = Modifier
@@ -778,6 +791,7 @@ fun WallToolsQueueIsland(
                 fontSize = 1.sp,
                 maxLines = 1,
             )
+        }
         }
     }
 }
@@ -978,6 +992,7 @@ fun WallToolsStandaloneButton(
     onClick: () -> Unit,
     onSlide: () -> Unit,
     modifier: Modifier = Modifier,
+    backdrop: FoliaBackdrop? = null,
 ) {
     val colors = FoliaTheme.colors
     val dark = colors.isDark
@@ -1064,30 +1079,41 @@ fun WallToolsStandaloneButton(
                     }
                 },
         ) {
-            FoliaIconButton(
-                icon = if (open) FoliaIcons.Close else FoliaIcons.Settings2,
-                contentDescription = if (open) "收起墙面工具面板" else "墙面工具",
-                onClick = {
-                    if (suppressClick) {
-                        suppressClick = false
-                    } else {
-                        onClick()
-                    }
-                },
-                modifier = Modifier.shadow(
-                    elevation = 10.dp,
-                    shape = CircleShape,
-                    clip = false,
-                    ambientColor = Color.Black.copy(alpha = 0.24f),
-                    spotColor = Color.Black.copy(alpha = 0.24f),
-                ),
-                size = ToolButtonSize,
-                iconSize = 20.dp,
-                tint = colors.primary.copy(alpha = 0.92f),
-                container = if (dark) Color.Black.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.70f),
-                circular = true,
-                minTouchTarget = false,
-            )
+            // 上游 `SlideActionButton` 非 docked：`shadow-lg backdrop-blur-md bg-black/40`（日光 `bg-white/70`）。
+            val fill = if (dark) Color.Black.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.70f)
+            val fallback = if (dark) {
+                Color.Black.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK)
+            } else {
+                Color.White.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT)
+            }
+            FoliaGlassBox(
+                backdrop = backdrop,
+                blurRadius = 12.dp,
+                fill = fill,
+                fallbackFill = fallback,
+                shape = CircleShape,
+                shadowElevation = 10.dp,
+                shadowColor = Color.Black.copy(alpha = 0.24f),
+                modifier = Modifier.size(ToolButtonSize),
+            ) {
+                FoliaIconButton(
+                    icon = if (open) FoliaIcons.Close else FoliaIcons.Settings2,
+                    contentDescription = if (open) "收起墙面工具面板" else "墙面工具",
+                    onClick = {
+                        if (suppressClick) {
+                            suppressClick = false
+                        } else {
+                            onClick()
+                        }
+                    },
+                    size = ToolButtonSize,
+                    iconSize = 20.dp,
+                    tint = colors.primary.copy(alpha = 0.92f),
+                    container = Color.Transparent,
+                    circular = true,
+                    minTouchTarget = false,
+                )
+            }
         }
     }
 }
@@ -1148,3 +1174,7 @@ private val StackGap = 8.dp
 
 /** 面板与屏幕右 / 下的留白（`@media (max-width: 640px) { right: 16px; bottom: 16px }`）。 */
 internal val DockEndInset = 16.dp
+
+/** Popup 紧窗时给投影留的左侧 / 顶部余量（不改变面板相对屏幕的位置）。 */
+private val ShadowRoom = 28.dp
+private val ShadowTopRoom = 28.dp

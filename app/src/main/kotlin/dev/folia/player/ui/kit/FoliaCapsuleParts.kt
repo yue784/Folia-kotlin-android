@@ -6,17 +6,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -40,12 +35,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,31 +58,62 @@ import kotlinx.coroutines.launch
 // `src/components/FloatingPlayerControls.tsx`。页面不再手写胶囊按钮 / 快捷栏 / 标题导航 / 玻璃底。
 
 /** 上游 `FloatingPlayerControls` 的 glassBgExpanded / glassBgCollapsed（capsuleGlass.ts 同分档）。 */
-data class CapsuleSurface(val fill: Color, val edge: Color)
+data class CapsuleSurface(
+    val fill: Color,
+    val edge: Color,
+    /** 无模糊（API < 31 / 无背景源）时的兜底底色：比上游底色更实，保证文字可读。 */
+    val fallbackFill: Color,
+)
 
 /** 胶囊自身材质（展开：bg-black/40 或 bg-white/60；收起：bg-black/20 或 bg-white/40）。 */
 fun capsuleSurface(isDark: Boolean, expanded: Boolean): CapsuleSurface =
     if (isDark) {
         CapsuleSurface(
-            fill = Color.Black.copy(alpha = if (expanded) 0.40f else 0.20f),
+            fill = FoliaPanelColors.capsuleDark.copy(
+                alpha = if (expanded) {
+                    FoliaPanelColors.CAPSULE_ALPHA_DARK
+                } else {
+                    FoliaPanelColors.CAPSULE_ALPHA_DARK_REST
+                },
+            ),
             edge = Color.White.copy(alpha = 0.05f),
+            fallbackFill = FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK),
         )
     } else {
         CapsuleSurface(
-            fill = Color.White.copy(alpha = if (expanded) 0.60f else 0.40f),
+            fill = FoliaPanelColors.capsuleLight.copy(
+                alpha = if (expanded) {
+                    FoliaPanelColors.CAPSULE_ALPHA_LIGHT
+                } else {
+                    FoliaPanelColors.CAPSULE_ALPHA_LIGHT_REST
+                },
+            ),
             edge = Color.White.copy(alpha = 0.20f),
+            fallbackFill = FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT),
         )
     }
 
 /** 浮层玻璃（`capsuleGlass.ts`）：和展开胶囊同一档底、边沿用面板 1px 线、投影 `0 25px 50px -12px rgba(0,0,0,.25)`。 */
 fun capsuleGlassSurface(isDark: Boolean): CapsuleSurface =
     CapsuleSurface(
-        fill = if (isDark) Color.Black.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.60f),
+        fill = if (isDark) {
+            FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_DARK)
+        } else {
+            FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_LIGHT)
+        },
         edge = if (isDark) FoliaPanelColors.edgeDark else FoliaPanelColors.edgeLight,
+        fallbackFill = if (isDark) {
+            FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK)
+        } else {
+            FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT)
+        },
     )
 
 /** 胶囊 / 浮层投影档（上游 `shadow-2xl` = 0 25px 50px -12px rgba(0,0,0,.25)）。 */
 val CapsuleShadowElevation: Dp = 16.dp
+
+/** 胶囊 / 浮层背景模糊档（上游 `backdrop-blur-xl` = 24px）。 */
+val CapsuleBlurRadius: Dp = FoliaPanelColors.CAPSULE_BLUR_DP.dp
 
 /** 紧凑胶囊圆角（`COMPACT_CAPSULE_RADIUS_PX`）。 */
 val CompactCapsuleRadius: Dp = 28.dp
@@ -339,6 +363,8 @@ fun CapsuleQuickActions(
     inline: Boolean = false,
     touch: Boolean = false,
     enabled: Boolean = true,
+    /** 背景录制句柄：非内联（独立浮岛）时按上游 `backdrop-blur-xl` 画真实背景模糊。 */
+    backdrop: FoliaBackdrop? = null,
 ) {
     val colors = FoliaTheme.colors
     val padding = if (touch) 12.dp else 8.dp
@@ -409,23 +435,31 @@ fun CapsuleQuickActions(
             }
         }
     } else {
-        Row(
-            modifier = modifier
-                .shadow(CapsuleShadowElevation, CircleShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
-                .clip(CircleShape)
-                .background(surface.fill)
-                .border(1.dp, surface.edge, CircleShape)
-                .padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        FoliaGlassBox(
+            backdrop = backdrop,
+            blurRadius = CapsuleBlurRadius,
+            fill = surface.fill,
+            fallbackFill = surface.fallbackFill,
+            shape = CircleShape,
+            borderColor = surface.edge,
+            borderWidth = 1.dp,
+            shadowElevation = CapsuleShadowElevation,
+            shadowColor = Color.Black.copy(alpha = 0.25f),
+            modifier = modifier,
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                QuickActionButtons(actions, onActivate, padding, iconSize, enabled)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    QuickActionButtons(actions, onActivate, padding, iconSize, enabled)
+                }
+                if (actions.isNotEmpty()) divider()
+                commandButton()
             }
-            if (actions.isNotEmpty()) divider()
-            commandButton()
         }
     }
 }

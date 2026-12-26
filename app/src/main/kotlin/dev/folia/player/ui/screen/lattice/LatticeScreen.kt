@@ -4,7 +4,6 @@ package dev.folia.player.ui.screen.lattice
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -32,11 +31,9 @@ import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.MoreVert
@@ -87,13 +84,14 @@ import dev.folia.domain.model.RadioWall
 import dev.folia.domain.model.LatticeWallForm
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.RepeatMode
-import dev.folia.domain.model.TimedLine
 import dev.folia.domain.model.Track
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
 import dev.folia.player.ui.feature.bravais.BravaisStage
 import dev.folia.player.ui.kit.FoliaCover
+import dev.folia.player.ui.kit.foliaBackdropSource
 import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.kit.rememberFoliaBackdrop
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.screen.home.HomePlayerBar
 import dev.folia.player.ui.settings.SettingsViewModel
@@ -185,11 +183,13 @@ fun LatticeScreen(
         lyricsViewModel.load(currentTrack)
     }
 
+    val backdrop = rememberFoliaBackdrop()
     Box(
         Modifier
             .fillMaxSize()
             .background(FoliaTheme.colors.background),
     ) {
+        Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
         if (queue.isEmpty()) {
             LatticeEmpty(onBack = onBack)
         } else {
@@ -332,11 +332,13 @@ fun LatticeScreen(
             }
         }
 
+        }
         if (queue.isNotEmpty()) {
             // 全应用同一套底部胶囊（含右端的墙面工具面板）。这里已经在队列页上，
             // 所以面板里不画「去队列拼贴」那一格。
             HomePlayerBar(
                 onOpenPlayer = onOpenPlayer,
+                backdrop = backdrop,
                 showQueueDestination = false,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

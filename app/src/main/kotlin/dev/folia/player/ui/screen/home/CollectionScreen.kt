@@ -87,6 +87,8 @@ import dev.folia.player.ui.kit.FoliaConfirmDialog
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.FoliaEmptyState
 import dev.folia.player.ui.kit.FoliaSearchField
+import dev.folia.player.ui.kit.foliaBackdropSource
+import dev.folia.player.ui.kit.rememberFoliaBackdrop
 import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.screen.command.GridAction
 import dev.folia.player.ui.screen.command.LocalGridSurface
@@ -457,11 +459,13 @@ fun CollectionScreen(
         ?: resolved.firstOrNull()?.albumId?.takeIf { it >= 0 }
         ?: -1
 
+    val backdrop = rememberFoliaBackdrop()
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
+        Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
         // ---- 背景：集合封面的重度模糊（major `GridView.tsx:1650-1659`：scale-110 blur-[30px]，日 0.18 / 夜 0.12）----
         if (bgAlbumId >= 0) {
             FoliaCover(
@@ -924,10 +928,12 @@ fun CollectionScreen(
             }
         }
 
+        }
         // 底部播放条：与首页 / 墙面主题同一个组件（设计稿那条「时间 · 细线 · 白圆键」）。
         if (resolved.isNotEmpty()) {
             HomePlayerBar(
                 onOpenPlayer = onOpenPlayer,
+                backdrop = backdrop,
                 // 网格集合页同样没有墙。
                 showWallLook = false,
                 onOpenAccount = onOpenAccount,

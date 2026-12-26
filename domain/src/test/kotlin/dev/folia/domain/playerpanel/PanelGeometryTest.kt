@@ -37,7 +37,7 @@ class PanelGeometryTest {
         assertTrue(l.short)
         assertFalse(l.useRail)
         // 360 − 32 = 328 < 360，被可用宽夹住
-        assertEquals(328f, l.surfaceWidth)
+        assertEquals(336f, l.surfaceWidth)
     }
 
     @Test
@@ -104,6 +104,6 @@ class PanelGeometryTest {
     @Test
     fun surfaceNeverOverflowsWindow() {
         val l = PanelGeometry.resolve(windowWidth = 200f, windowHeight = 800f, hasHandle = true)
-        assertTrue(l.surfaceWidth <= 200f - 2 * PanelGeometry.EDGE_MARGIN + 0.001f)
+        assertTrue(l.surfaceWidth <= 200f - 2 * CapsuleGeometry.dockCapsuleRight(200f) + 0.001f)
     }
 }

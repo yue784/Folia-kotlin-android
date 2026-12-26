@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -34,7 +35,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaBackdrop
+import dev.folia.player.ui.kit.FoliaGlassBox
 import dev.folia.player.ui.kit.FoliaIconButton
+import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.player.ui.theme.FoliaTheme
 
 // 墙面 Chrome 的共享类型与空墙说明（对应 major BravaisStageChrome / BravaisWallHint / WallBackButton）。
@@ -121,28 +125,40 @@ fun WallLocateButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    backdrop: FoliaBackdrop? = null,
 ) {
     val colors = FoliaTheme.colors
     val label = if (enabled) "定位正在播放" else "当前没有可定位的播放歌曲"
-    FoliaIconButton(
-        icon = FoliaIcons.Crosshair,
-        contentDescription = label,
-        onClick = onClick,
-        modifier = modifier.shadow(
-            elevation = 10.dp,
-            shape = CircleShape,
-            clip = false,
-            ambientColor = Color.Black.copy(alpha = 0.24f),
-            spotColor = Color.Black.copy(alpha = 0.24f),
-        ),
-        enabled = enabled,
-        size = 40.dp,
-        iconSize = 18.dp,
-        tint = if (isHere) colors.accent else colors.primary.copy(alpha = 0.72f),
-        container = if (colors.isDark) Color.Black.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.70f),
-        circular = true,
-        minTouchTarget = false,
-    )
+    // 上游与 SlideActionButton 同形：`shadow-lg backdrop-blur-md bg-black/40`（日光 `bg-white/70`）。
+    val fill = if (colors.isDark) Color.Black.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.70f)
+    val fallback = if (colors.isDark) {
+        Color.Black.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK)
+    } else {
+        Color.White.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT)
+    }
+    FoliaGlassBox(
+        backdrop = backdrop,
+        blurRadius = 12.dp,
+        fill = fill,
+        fallbackFill = fallback,
+        shape = CircleShape,
+        shadowElevation = 10.dp,
+        shadowColor = Color.Black.copy(alpha = 0.24f),
+        modifier = modifier.size(40.dp),
+    ) {
+        FoliaIconButton(
+            icon = FoliaIcons.Crosshair,
+            contentDescription = label,
+            onClick = onClick,
+            enabled = enabled,
+            size = 40.dp,
+            iconSize = 18.dp,
+            tint = if (isHere) colors.accent else colors.primary.copy(alpha = 0.72f),
+            container = Color.Transparent,
+            circular = true,
+            minTouchTarget = false,
+        )
+    }
 }
 
 /**

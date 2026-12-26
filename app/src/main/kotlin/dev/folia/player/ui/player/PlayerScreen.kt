@@ -3,29 +3,18 @@ package dev.folia.player.ui.player
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -39,7 +28,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -47,7 +35,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -62,22 +49,19 @@ import dev.folia.domain.model.MonetKeys
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.PlayerControlSlotAction
-import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.ThemeMode
-import dev.folia.domain.model.ThemeSource
-import dev.folia.domain.model.Track
 import dev.folia.domain.model.forMode
-import dev.folia.domain.playerpanel.CapsuleForm
 import dev.folia.domain.playerpanel.CapsuleGeometry
 import dev.folia.domain.playerpanel.PanelGeometry
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.account.AccountViewModel
 import dev.folia.player.ui.feature.capsule.PlayerCapsule
 import dev.folia.player.ui.kit.FoliaSlotPicker
+import dev.folia.player.ui.kit.foliaBackdropSource
+import dev.folia.player.ui.kit.rememberFoliaBackdrop
 import dev.folia.player.ui.feature.playerpanel.AudioConsoleSheet
 import dev.folia.player.ui.feature.playerpanel.PanelAccountTab
 import dev.folia.player.ui.feature.playerpanel.PanelControlsTab
-import dev.folia.player.ui.feature.playerpanel.PanelCoverTab
 import dev.folia.player.ui.feature.playerpanel.PanelHandle
 import dev.folia.player.ui.feature.playerpanel.PanelLocalTab
 import dev.folia.player.ui.feature.playerpanel.LyricSettingsSheet
@@ -91,11 +75,8 @@ import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
 import dev.folia.player.ui.feature.playerpanel.UnifiedPanel
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.insets.safePadding
-import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.FoliaIconButton
-import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
-import dev.folia.player.ui.kit.sampleCoverFor
 import dev.folia.player.ui.player.lyric.LyricStage
 import dev.folia.player.ui.player.lyric.NextSong
 import dev.folia.player.ui.player.monet.MonetBackdrop
@@ -108,11 +89,9 @@ import dev.folia.player.ui.screen.command.PanelAction
 import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.settings.ThemeViewModel
 import dev.folia.player.ui.themepark.ThemeQuickEditorSheet
-import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSize
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
-import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.resolveTheme
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -414,6 +393,8 @@ fun PlayerScreen(
         if (saved != null && bottomOffset == 0f) bottomOffset = saved
     }
 
+    // 面板 / 胶囊 / 槽位浮层的背景录制：视觉层（背景 + 歌词）画完后录进图层，玻璃表面据此画真实模糊。
+    val backdrop = rememberFoliaBackdrop()
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val windowBackground = FoliaTheme.colors.background
@@ -430,8 +411,6 @@ fun PlayerScreen(
     }
 
     val surfaceColor = if (transparentBackground) Color.Transparent else FoliaTheme.colors.background
-    // 展开态胶囊高度（无快捷栏 = 148dp；对齐 CompactExpandedView 的 pt/pb/gap 常量）。
-    val capsuleHeightDp = 148f
     // 胶囊外层上限 544（含左右内边距：紧凑 12 / 桌面 16），在整窗底部居中。
     val capsuleSidePad = CapsuleGeometry.capsuleSidePad(compactTier)
     val capsuleMaxWidthDp = minOf(CapsuleGeometry.CAPSULE_OUTER_MAX, widthDp)
@@ -448,7 +427,7 @@ fun PlayerScreen(
         ) {
             // ---- z-0 视觉层：背景与歌词始终铺满整屏（面板只是盖在上面的浮层）----
             val monetCover = rememberMonetCover(track, viewModel::loadCover)
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
                 if (!transparentBackground && lyricStyle != LyricVisualStyle.STILL &&
                     lyricStyle != LyricVisualStyle.TUNE
                 ) {
@@ -654,8 +633,10 @@ fun PlayerScreen(
                 }
             }
 
+            // 紧凑档：上游 `.dock-companion--panel-surface.is-docked` 的底边 = 胶囊基线 + under(60) + 10，
+            // 即面板底在胶囊顶上方 14（胶囊高 56）。之前按展开高 148 算，面板被顶到半空。
             val panelBottom = if (compactTier) {
-                baseBottomDp + capsuleHeightDp + PanelGeometry.DOCK_SURFACE_ABOVE_CAPSULE
+                baseBottomDp + PanelGeometry.HAND_ROOM + PanelGeometry.DOCK_SURFACE_ABOVE_CAPSULE
             } else {
                 baseBottomDp + if (layout.short) PanelGeometry.SHORT_HAND_ROOM else PanelGeometry.HAND_ROOM
             }
@@ -677,6 +658,7 @@ fun PlayerScreen(
                     .padding(end = panelEnd.dp, bottom = panelBottom.dp),
                 header = panelHeader,
                 content = panelContent,
+                backdrop = backdrop,
             )
 
             // ---- 底部整窗：胶囊居中 + 面板外圆钮（紧凑档挂胶囊右端）----
@@ -715,6 +697,7 @@ fun PlayerScreen(
                         capsuleBounds.bounds = it
                         if (pickerSide != null) pickerAnchor = it
                     },
+                    backdrop = backdrop,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .safePadding(bottom = true)
@@ -757,6 +740,7 @@ fun PlayerScreen(
                         onToggle = { panelOpen = !panelOpen },
                         onOpenCommandPalette = onOpenCommands,
                         docked = docked,
+                        backdrop = backdrop,
                         modifier = handleModifier,
                     )
                 }

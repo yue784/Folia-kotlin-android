@@ -2,8 +2,6 @@ package dev.folia.player.ui.screen.home
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
@@ -34,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
@@ -47,7 +47,6 @@ import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.PlaylistEntryRef
-import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.player.integration.CoverRepository
@@ -62,6 +61,8 @@ import dev.folia.player.ui.feature.walltools.WallToolsDock
 import dev.folia.player.ui.feature.walltools.WallToolsHelpRow
 import dev.folia.player.ui.feature.walltools.WallToolsStandaloneButton
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaBackdrop
+import dev.folia.player.ui.kit.FoliaGlassBox
 import dev.folia.player.ui.kit.FoliaSlotPicker
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.player.CapsuleBoundsHolder
@@ -133,6 +134,8 @@ fun HomePlayerBar(
      * 本端目前没有 major 的 `activePlaybackContext === 'stage'` 等价状态，保留给宿主接线；默认 false。
      */
     queueReadOnly: Boolean = false,
+    /** 宿主窗口的背景录制句柄（玻璃胶囊 / 账户钮据此画真实模糊）；null = 退回兜底底色。 */
+    backdrop: FoliaBackdrop? = null,
 ) {
     val chrome = LocalAppChrome.current
     val playerViewModel: PlayerViewModel = hiltViewModel()
@@ -292,6 +295,7 @@ fun HomePlayerBar(
                 if (pickerSide != null) pickerAnchor = it
             },
             companion = embeddedTrailing,
+            backdrop = backdrop,
             modifier = Modifier.weight(1f),
         )
         if (onOpenAccount != null) {
@@ -300,6 +304,7 @@ fun HomePlayerBar(
                 avatarUrl = accountAvatarUrl,
                 signedIn = accountSignedIn,
                 onClick = onOpenAccount,
+                backdrop = backdrop,
                 // 40dp 圆钮在 56dp 胶囊里竖直居中（底对齐 + 上移 8），行高变高（独立模式带定位钮）时仍跟着胶囊。
                 modifier = Modifier.offset(y = (-8).dp),
             )
@@ -315,11 +320,13 @@ fun HomePlayerBar(
                     WallLocateButton(
                         isHere = locate.isHere,
                         onClick = { locate.locate() },
+                        backdrop = backdrop,
                     )
                 }
                 WallToolsStandaloneButton(
                     open = toolsOpen,
                     onClick = { toolsOpen = !toolsOpen },
+                    backdrop = backdrop,
                     onSlide = {
                         // 向左滑：收起面板、打开命令面板（major `openCommandPalette`）。
                         toolsOpen = false
@@ -446,6 +453,7 @@ private fun HomePlayerBarPlayback(
     onBoundsChange: (Rect) -> Unit,
     modifier: Modifier = Modifier,
     companion: (@Composable () -> Unit)? = null,
+    backdrop: FoliaBackdrop? = null,
 ) {
     var offset by remember { mutableStateOf(settings["player_bottom_bar_offset"]?.toFloatOrNull() ?: 0f) }
     PlayerCapsule(
@@ -473,6 +481,7 @@ private fun HomePlayerBarPlayback(
         initialOffsetDp = offset,
         onOffsetSettled = { offset = it },
         onBoundsChange = onBoundsChange,
+        backdrop = backdrop,
         modifier = modifier,
     )
 }
@@ -557,48 +566,55 @@ private fun AccountOrb(
     signedIn: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    backdrop: FoliaBackdrop? = null,
 ) {
     val colors = FoliaTheme.colors
     val avatar by produceState<Bitmap?>(initialValue = null, key1 = avatarUrl) {
         // 头像只有远端 URL：直接走共享 CoverRepository（D4 同一份缓存/去重）。
         value = avatarUrl?.takeIf { it.isNotBlank() }?.let { CoverRepository.loadUrl(it, 128) }
     }
+    // 与胶囊同一套玻璃：上游 `bg-black/40`（日光 `bg-white/60`）+ backdrop-blur-xl + 1px 边 + shadow-2xl。
     val glass = if (colors.isDark) {
         FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_DARK)
     } else {
         FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_LIGHT)
     }
-    Box(
-        modifier = modifier
-            .size(ORB_SIZE)
-            .shadow(8.dp, CircleShape, clip = false)
-            .clip(CircleShape)
-            .background(glass)
-            .border(
-                1.dp,
-                if (signedIn) colors.accent.copy(alpha = 0.55f) else {
-                    if (colors.isDark) FoliaPanelColors.edgeDark else FoliaPanelColors.edgeLight
-                },
-                CircleShape,
-            )
-            .foliaClickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+    val fallback = if (colors.isDark) {
+        FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK)
+    } else {
+        FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT)
+    }
+    FoliaGlassBox(
+        backdrop = backdrop,
+        blurRadius = FoliaPanelColors.CAPSULE_BLUR_DP.dp,
+        fill = glass,
+        fallbackFill = fallback,
+        shape = CircleShape,
+        borderColor = if (signedIn) colors.accent.copy(alpha = 0.55f) else {
+            if (colors.isDark) FoliaPanelColors.edgeDark else FoliaPanelColors.edgeLight
+        },
+        borderWidth = 1.dp,
+        shadowElevation = 8.dp,
+        shadowColor = Color.Black.copy(alpha = 0.25f),
+        modifier = modifier.size(ORB_SIZE).foliaClickable(onClick = onClick),
     ) {
-        val bitmap = avatar
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = "账户",
-                modifier = Modifier.size(ORB_SIZE).clip(CircleShape),
-                contentScale = ContentScale.Crop,
-            )
-        } else {
-            Icon(
-                imageVector = FoliaIcons.Person,
-                contentDescription = "账户",
-                tint = colors.primary.copy(alpha = 0.72f),
-                modifier = Modifier.size(20.dp),
-            )
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val bitmap = avatar
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "账户",
+                    modifier = Modifier.size(ORB_SIZE).clip(CircleShape),
+                    contentScale = ContentScale.Crop,
+                )
+            } else {
+                Icon(
+                    imageVector = FoliaIcons.Person,
+                    contentDescription = "账户",
+                    tint = colors.primary.copy(alpha = 0.72f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import dev.folia.domain.playerpanel.CapsuleGeometry
 import dev.folia.domain.playerpanel.PanelGeometry
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaBackdrop
+import dev.folia.player.ui.kit.FoliaGlassBox
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.player.ui.theme.FoliaSize
@@ -50,6 +53,8 @@ fun PanelHandle(
     modifier: Modifier = Modifier,
     onOpenCommandPalette: (() -> Unit)? = null,
     docked: Boolean = false,
+    /** 背景录制句柄：给出时关闭态圆钮按上游 `backdrop-blur-md`（12dp）画真实背景模糊。 */
+    backdrop: FoliaBackdrop? = null,
 ) {
     val colors = FoliaTheme.colors
     val skin = PanelSkins.of(colors.isDark)
@@ -94,7 +99,8 @@ fun PanelHandle(
             isOpen -> colors.primary
             docked -> Color.Transparent
             colors.isDark -> FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_DARK)
-            else -> FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_LIGHT)
+            // 上游 `isDaylight ? 'bg-white/70' : 'bg-black/40'`，闭合态日光用 70%。
+            else -> FoliaPanelColors.capsuleLight.copy(alpha = 0.70f)
         }
         val iconTint = when {
             isOpen -> colors.background
@@ -105,54 +111,85 @@ fun PanelHandle(
         val slideClampDp = PanelMetrics.HandleSlideClamp.value
         val slideTriggerDp = PanelMetrics.HandleSlideTrigger.value
 
-        Box(
-            modifier = Modifier
-                .size(PanelMetrics.HandleSize)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                    translationX = dragX * densityScale
-                }
-                .clip(buttonShape)
-                .background(buttonFill)
-                .then(
-                    if (!docked) Modifier.border(FoliaSize.panelLine, skin.edge, buttonShape) else Modifier,
-                )
-                .foliaClickable(onClick = onToggle)
-                .then(
-                    if (canSlide) {
-                        Modifier.pointerInput(canSlide, onOpenCommandPalette) {
-                            detectDragGestures(
-                                onDragStart = { dragging = true },
-                                onDragEnd = {
-                                    val triggered = dragX <= -slideTriggerDp
-                                    dragging = false
-                                    dragX = 0f
-                                    if (triggered) onOpenCommandPalette?.invoke()
-                                },
-                                onDragCancel = {
-                                    dragging = false
-                                    dragX = 0f
-                                },
-                            ) { change, dragAmount ->
-                                change.consume()
-                                dragX = (dragX + dragAmount.x / densityScale)
-                                    .coerceIn(-slideClampDp, 0f)
-                            }
+        val interaction = Modifier
+            .foliaClickable(onClick = onToggle)
+            .then(
+                if (canSlide) {
+                    Modifier.pointerInput(canSlide, onOpenCommandPalette) {
+                        detectDragGestures(
+                            onDragStart = { dragging = true },
+                            onDragEnd = {
+                                val triggered = dragX <= -slideTriggerDp
+                                dragging = false
+                                dragX = 0f
+                                if (triggered) onOpenCommandPalette?.invoke()
+                            },
+                            onDragCancel = {
+                                dragging = false
+                                dragX = 0f
+                            },
+                        ) { change, dragAmount ->
+                            change.consume()
+                            dragX = (dragX + dragAmount.x / densityScale)
+                                .coerceIn(-slideClampDp, 0f)
                         }
-                    } else {
-                        Modifier
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (isOpen) FoliaIcons.Close else FoliaIcons.Settings2,
-                contentDescription = if (isOpen) "收起面板" else "打开面板（左滑命令）",
-                tint = iconTint,
-                modifier = Modifier.size(FoliaSize.handleIcon),
+                    }
+                } else {
+                    Modifier
+                },
             )
+        val motion = Modifier
+            .size(PanelMetrics.HandleSize)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                translationX = dragX * densityScale
+            }
+
+        if (docked) {
+            // 紧凑档挂在胶囊右端：没有自己的底色、描边与投影，只画图标。
+            Box(
+                modifier = motion.clip(buttonShape).then(interaction),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isOpen) FoliaIcons.Close else FoliaIcons.Settings2,
+                    contentDescription = if (isOpen) "收起面板" else "打开面板（左滑命令）",
+                    tint = iconTint,
+                    modifier = Modifier.size(FoliaSize.handleIcon),
+                )
+            }
+        } else {
+            // 关闭态上游：`shadow-lg backdrop-blur-md bg-black/40`（日光 `bg-white/70`）；打开态是实心主色圆钮。
+            val fallback = if (isOpen) {
+                buttonFill
+            } else if (colors.isDark) {
+                FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK)
+            } else {
+                FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT)
+            }
+            FoliaGlassBox(
+                backdrop = if (isOpen) null else backdrop,
+                blurRadius = 12.dp,
+                fill = buttonFill,
+                fallbackFill = fallback,
+                shape = buttonShape,
+                borderColor = skin.edge,
+                borderWidth = FoliaSize.panelLine,
+                shadowElevation = 10.dp,
+                shadowColor = Color.Black.copy(alpha = 0.24f),
+                modifier = motion.then(interaction),
+            ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isOpen) FoliaIcons.Close else FoliaIcons.Settings2,
+                        tint = iconTint,
+                        contentDescription = if (isOpen) "收起面板" else "打开面板（左滑命令）",
+                        modifier = Modifier.size(FoliaSize.handleIcon),
+                    )
+                }
+            }
         }
     }
 }

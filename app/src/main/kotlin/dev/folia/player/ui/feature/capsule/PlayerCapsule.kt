@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,11 +32,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -49,11 +46,14 @@ import androidx.compose.ui.unit.sp
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.Track
+import dev.folia.player.ui.kit.CapsuleBlurRadius
 import dev.folia.player.ui.kit.CapsuleCover
 import dev.folia.player.ui.kit.CapsulePlayButton
 import dev.folia.player.ui.kit.CapsuleQuickActions
 import dev.folia.player.ui.kit.CapsuleSlotButton
 import dev.folia.player.ui.kit.CompactCapsuleRadius
+import dev.folia.player.ui.kit.FoliaBackdrop
+import dev.folia.player.ui.kit.FoliaGlassBox
 import dev.folia.player.ui.kit.FoliaProgressBar
 import dev.folia.player.ui.kit.FoliaProgressVariant
 import dev.folia.player.ui.kit.TrackTitleNavigator
@@ -138,6 +138,8 @@ fun PlayerCapsule(
     onOffsetSettled: (Float) -> Unit = {},
     /** 胶囊在窗口里的真实矩形（含拖动位移与展开/快捷高度），宿主用它把槽位浮层锚在胶囊正上方。 */
     onBoundsChange: ((Rect) -> Unit)? = null,
+    /** 背景录制句柄（宿主把胶囊后方的视觉层录进来）：给出时按上游 `backdrop-blur-xl` 画真实背景模糊。 */
+    backdrop: FoliaBackdrop? = null,
 ) {
     val colors = FoliaTheme.colors
     val playing = snapshot.status == PlaybackStatus.PLAYING
@@ -258,20 +260,22 @@ fun PlayerCapsule(
                 }
             },
     ) {
-        // 外层：高度补间 + 裁切（形状跟随胶囊，裁切不重排内部）
-        Box(
+        // 外层：高度补间 + 裁切（形状跟随胶囊，裁切不重排内部）。
+        // 材质照上游：`backdrop-blur-xl` + `bg-black/40`(收起 20) + 1dp `white/5` 边 + `shadow-2xl`。
+        val capsuleShape = RoundedCornerShape(CompactCapsuleRadius)
+        FoliaGlassBox(
+            backdrop = backdrop,
+            blurRadius = CapsuleBlurRadius,
+            fill = surface.fill,
+            fallbackFill = surface.fallbackFill,
+            shape = capsuleShape,
+            borderColor = surface.edge,
+            borderWidth = 1.dp,
+            shadowElevation = 16.dp,
+            shadowColor = Color.Black.copy(alpha = 0.25f),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(animatedHeight)
-                .shadow(
-                    elevation = 16.dp,
-                    shape = RoundedCornerShape(CompactCapsuleRadius),
-                    ambientColor = Color.Black.copy(alpha = 0.25f),
-                    spotColor = Color.Black.copy(alpha = 0.25f),
-                )
-                .clip(RoundedCornerShape(CompactCapsuleRadius))
-                .background(surface.fill)
-                .border(1.dp, surface.edge, RoundedCornerShape(CompactCapsuleRadius))
                 .onGloballyPositioned { onBoundsChange?.invoke(it.boundsInWindow()) }
                 .foliaTap(enabled = controlsEnabled, onClick = handleCapsuleTap),
         ) {

@@ -45,6 +45,8 @@ import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.FoliaPillButton
 import dev.folia.player.ui.kit.FoliaPillKind
+import dev.folia.player.ui.kit.foliaBackdropSource
+import dev.folia.player.ui.kit.rememberFoliaBackdrop
 import dev.folia.player.ui.screen.command.ArtistAction
 import dev.folia.player.ui.screen.command.LocalArtistSurface
 import dev.folia.player.ui.theme.FoliaHexGrid
@@ -183,13 +185,15 @@ fun ArtistCollectionScreen(
         )
     }
 
+    val backdrop = rememberFoliaBackdrop()
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
-        val viewportWidthDp = maxWidth.value
-        val viewportHeightDp = maxHeight.value
+        Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
+        val viewportWidthDp = this@BoxWithConstraints.maxWidth.value
+        val viewportHeightDp = this@BoxWithConstraints.maxHeight.value
         val tier = resolveGridArtistHeaderTier(viewportWidthDp)
         // major：方卡只在全出血封面下生效（`gridViewSquareCards && fullBleedCover`）。
         val useSquareCards = squareCards && layoutMode == PolaroidLayout.FULL_BLEED
@@ -395,7 +399,7 @@ fun ArtistCollectionScreen(
         )
 
         // ---- 左侧切入信息面板：窄屏按「视口宽 − 32」收窄；顶部让位给标题胶囊 ----
-        val panelWidth = (maxWidth - 32.dp).coerceAtLeast(0.dp).coerceAtMost(320.dp)
+        val panelWidth = (this@BoxWithConstraints.maxWidth - 32.dp).coerceAtLeast(0.dp).coerceAtMost(320.dp)
         GridArtistInfoPanel(
             visible = showInfo,
             artistName = descriptor.name,
@@ -429,9 +433,11 @@ fun ArtistCollectionScreen(
             )
         }
 
+        }
         // 底部共享播放条（major 的应用级浮动播放器）：与首页/集合同一个组件，不另造。
         HomePlayerBar(
             onOpenPlayer = onOpenPlayer,
+            backdrop = backdrop,
             showWallLook = false,
             onOpenAccount = onOpenAccount,
             accountAvatarUrl = accountAvatarUrl,

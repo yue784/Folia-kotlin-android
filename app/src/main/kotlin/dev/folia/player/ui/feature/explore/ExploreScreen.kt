@@ -65,6 +65,8 @@ import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaPillButton
 import dev.folia.player.ui.kit.FoliaPillKind
 import dev.folia.player.ui.kit.FoliaSpinner
+import dev.folia.player.ui.kit.foliaBackdropSource
+import dev.folia.player.ui.kit.rememberFoliaBackdrop
 import dev.folia.player.ui.screen.home.HomePlayerBar
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
@@ -140,6 +142,7 @@ fun ExploreScreen(
         }
     }
 
+    val backdrop = rememberFoliaBackdrop()
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -159,6 +162,7 @@ fun ExploreScreen(
             // major 首段的 lg:flex-row 断点按视口 1024px；列表两列按列表容器 704dp（在 ExploreSections 里判）。
             val wideViewport = viewportWidth >= 1024.dp
 
+            Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
             Column(Modifier.fillMaxSize()) {
                 ExploreTopBar(
                     providerOptions = state.providers,
@@ -265,12 +269,14 @@ fun ExploreScreen(
                     }
                 }
             }
+            }
 
             // 底部共享播放条（与首页 / 集合 / 目录同一个 HomePlayerBar；网格没有墙，showWallLook=false）。
             // 列表已用 navigationBarsPadding + 96dp 底部留白，滚动内容不会停在胶囊底下。
             if (hasSections) {
                 HomePlayerBar(
                     onOpenPlayer = onOpenPlayer,
+                    backdrop = backdrop,
                     showWallLook = false,
                     onOpenAccount = onOpenAccount ?: onOpenLogin,
                     accountAvatarUrl = accountAvatarUrl,
