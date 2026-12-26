@@ -276,6 +276,28 @@ object SettingsSchema {
         ),
     )
 
+    // ---- 界面 / 控制栏（底部胶囊的两个槽位与快捷栏；布局编辑器由 PlayerControlLayoutSection 画）----
+    private val controlbar = SettingsPage(
+        id = "controlbar", group = "界面", title = "控制栏",
+        specs = listOf(
+            select(
+                PlayerControlSlotAction.KEY_PRIMARY, "左侧按钮", PlayerControlSlotAction.DEFAULT_PRIMARY.key,
+                PlayerControlSlotAction.entries.map { SettingOption(it.key, it.label) },
+                subtitle = "展开胶囊最下一行、播放键左边的按钮；也可以在胶囊上长按槽位原地更换",
+            ),
+            select(
+                PlayerControlSlotAction.KEY_SECONDARY, "右侧按钮", PlayerControlSlotAction.DEFAULT_SECONDARY.key,
+                PlayerControlSlotAction.entries.map { SettingOption(it.key, it.label) },
+                subtitle = "展开胶囊最下一行、播放键右边的按钮",
+            ),
+            select(
+                PlayerControlSlotAction.KEY_ISLAND, "快捷栏", "",
+                PlayerControlSlotAction.entries.map { SettingOption(it.key, it.label) },
+                subtitle = "播放页点开胶囊（或暂停时）浮出的那一排，最多 8 个；触屏不放音量",
+            ),
+        ),
+    )
+
     // ---- 音乐 / 播放控制 ----
     private val playback = SettingsPage(
         id = "playback", group = "音乐", title = "播放控制",
@@ -348,17 +370,6 @@ object SettingsSchema {
             toggle(
                 "mix_with_other_audio", "与其他音源同时播放", true,
                 subtitle = "别的应用出声（导航、短视频、游戏）时不停音乐；关闭则按系统默认，对方一出声就暂停",
-            ),
-            // 胶囊右侧两个可定制槽位（契约 20 号 §4.1）：和长按槽位打开的浮层读写同一组键。
-            select(
-                PlayerControlSlotAction.KEY_PRIMARY, "胶囊主槽位",
-                PlayerControlSlotAction.DEFAULT_PRIMARY.key,
-                PlayerControlSlotAction.entries.map { SettingOption(it.key, it.label) },
-            ),
-            select(
-                PlayerControlSlotAction.KEY_SECONDARY, "胶囊副槽位",
-                PlayerControlSlotAction.DEFAULT_SECONDARY.key,
-                PlayerControlSlotAction.entries.map { SettingOption(it.key, it.label) },
             ),
             seg("queue_default_behavior", "入队行为", "append", opts("append" to "追加", "next" to "下一首")),
             toggle("auto_skip_unplayable", "自动跳过不可播", false),
@@ -519,7 +530,7 @@ object SettingsSchema {
     val groups: List<String> = listOf("界面", "音乐", "连接", "应用", "高级", "帮助")
 
     val pages: List<SettingsPage> = listOf(
-        appearance, player, home, graphics, playback, lyrics, integration, lxSources, general, interaction, storage, mods, developer, help,
+        appearance, player, home, controlbar, graphics, playback, lyrics, integration, lxSources, general, interaction, storage, mods, developer, help,
     )
 
     fun pagesOf(group: String): List<SettingsPage> = pages.filter { it.group == group }

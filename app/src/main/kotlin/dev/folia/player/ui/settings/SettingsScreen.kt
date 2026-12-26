@@ -268,6 +268,13 @@ fun SettingsScreen(
                                     SpecList(page, values, settingsViewModel::set, firstGroup = false)
                                 }
 
+                                "controlbar" -> {
+                                    PlayerControlLayoutSection(
+                                        settings = values,
+                                        onSet = settingsViewModel::set,
+                                    )
+                                }
+
                                 "integration" -> {
                                     dev.folia.player.ui.account.NavidromeSettingsSection(
                                         accountViewModel = hiltViewModel(),

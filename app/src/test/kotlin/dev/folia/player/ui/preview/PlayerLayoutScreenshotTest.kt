@@ -206,20 +206,17 @@ class PlayerLayoutScreenshotTest {
 
                 Box(Modifier.fillMaxSize()) {
                     PlayerCapsule(
-                        form = dev.folia.domain.playerpanel.CapsuleForm.REST,
                         track = track,
                         snapshot = sampleSnapshot(),
                         loadCover = { _, _ -> null },
-                        onTapForm = {},
                         onPlayPause = {},
                         onNext = {},
                         onPrevious = {},
                         onSeek = {},
-                        onCycleRepeat = {},
-                        onShuffle = {},
-                        onOpenPanel = {},
+                        onOpenCommands = {},
+                        onTapCapsule = {},
+                        isPlayerScreen = true,
                         reducedMotion = true,
-                        hidePanelButton = true,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .widthIn(max = capsuleMaxWidthDp.dp)
