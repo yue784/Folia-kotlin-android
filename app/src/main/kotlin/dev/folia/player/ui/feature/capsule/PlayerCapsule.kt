@@ -1,16 +1,13 @@
 package dev.folia.player.ui.feature.capsule
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,9 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,149 +28,215 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.folia.domain.model.PlaybackSnapshot
-import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.Track
-import dev.folia.domain.playerpanel.CapsuleForm
-import dev.folia.domain.playerpanel.CapsuleGeometry
-import dev.folia.domain.playerpanel.CapsuleMachinery
-import dev.folia.player.ui.feature.playerpanel.PanelMetrics
-import dev.folia.player.ui.feature.playerpanel.PanelSkins
-import dev.folia.player.ui.icons.FoliaIcons
-import dev.folia.player.ui.kit.FoliaCover
-import dev.folia.player.ui.kit.FoliaIconButton
+import dev.folia.player.ui.kit.CapsuleCover
+import dev.folia.player.ui.kit.CapsulePlayButton
+import dev.folia.player.ui.kit.CapsuleQuickActions
+import dev.folia.player.ui.kit.CapsuleSlotButton
+import dev.folia.player.ui.kit.CompactCapsuleRadius
 import dev.folia.player.ui.kit.FoliaProgressBar
+import dev.folia.player.ui.kit.FoliaProgressVariant
+import dev.folia.player.ui.kit.TrackTitleNavigator
+import dev.folia.player.ui.kit.capsuleSurface
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
-import dev.folia.player.ui.kit.sampleCoverFor
 import dev.folia.player.ui.player.ControlSlotUi
 import dev.folia.player.ui.player.PlayerControlSlotSide
+import dev.folia.player.ui.player.controlSlotLabel
 import dev.folia.player.ui.theme.FoliaEase
-import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.player.ui.theme.FoliaSize
-import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
-import dev.folia.player.ui.theme.FoliaType
-import dev.folia.player.ui.util.formatTime
+import kotlinx.coroutines.delay
 
 /**
- * 底部播放胶囊三形态（契约 20 号 §三 / 17 号 §1，结构对齐 major
- * `FloatingPlayerControls.tsx` + `floating-player/compact/CompactCapsuleViews.tsx`）：
+ * 底部播放胶囊（compact 档，对齐上游 FloatingPlayerControls.tsx 与 floating-player/compact 目录）：
+ * **全应用唯一一套底部控制栏**——播放页、首页、集合页、Lattice 等都共用本组件。
  *
- * - 收起：56dp 一行（封面 + 歌名·歌手 + 3px 进度线 + 播放键 + 右端挂件位）；
- * - 展开：向上长出标题行（两侧切歌箭头）和进度行（时间 + 进度条），最下一行保持收起样；
- * - 快捷：再向上长出 53dp 快捷行（两个槽位 + 分隔线 + 命令面板）。
+ * 三种形态（由内部触摸/暂停/picker 状态驱动，外部可强制展开）：
+ * - 收起 `rest`（56）：`[封面][歌名 · 歌手 / 3px 进度线][播放键][挂件位]`；无曲目时左半边换成
+ *   `[时间 进度条 时长]`；
+ * - 展开 `expanded`（148）：最下一行与收起同构（封面 + 歌手/专辑 + 两个槽位 + 播放键 + 挂件位），
+ *   向上长出标题行（`TrackTitleNavigator`：两侧切歌箭头）与进度行（时间 + 进度条）；
+ * - 快捷 `quick`（216）：展开态最上面再长出 53dp 快捷栏（`CapsuleQuickActions` inline）。
  *
- * 外壳高度补间，内部内容固定完整高度并底对齐，切换时只动外层高度、最下一行离底边恒定；
- * 展开内容比裁切晚 40ms 淡入并上浮 8dp；收起时内容先淡出再裁切。支持垂直拖拽改基线。
+ * 触摸交互（上游触屏路径，没有悬停）：
+ * - 播放页点胶囊：快捷栏与展开一起浮出，4 秒没碰自动收回；快捷栏已浮出时再点胶囊 → 打开命令面板；
+ * - 非播放页点胶囊：交给 [onTapCapsule]（去播放页）；暂停时自动展开（对齐上游 `canAutoExpand`）；
+ * - 长按槽位 500ms → [onSlotLongPress]（宿主打开原地更换浮层，期间用 [forceExpanded] 保持展开）；
+ * - 可垂直拖动改基线（[initialOffsetDp] / [onOffsetSettled]）。
+ *
+ * 材质：展开 `bg-black/40` 或 `bg-white/60`、收起 `bg-black/20` 或 `bg-white/40`，1dp 边
+ * `white/5`（暗）或 `white/20`（日），投影 `0 25px 50px -12px rgba(0,0,0,.25)`，圆角 28。
  */
 @Composable
 fun PlayerCapsule(
-    form: CapsuleForm,
     track: Track?,
     snapshot: PlaybackSnapshot,
     loadCover: suspend (Long, Int) -> Bitmap?,
-    onTapForm: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onSeek: (Long) -> Unit,
-    onCycleRepeat: () -> Unit,
-    onShuffle: () -> Unit,
-    onOpenPanel: () -> Unit,
-    /** 快捷行最右的命令入口（sonnet `open-command-palette` 按钮）。 */
-    onOpenCommands: () -> Unit = {},
-    reducedMotion: Boolean,
+    onOpenCommands: () -> Unit,
+    /** 非播放页点胶囊（去播放页 / 定位等）。播放页不走它（走快捷栏/命令面板）。 */
+    onTapCapsule: () -> Unit,
+    /** 当前是播放页。 */
+    isPlayerScreen: Boolean,
     modifier: Modifier = Modifier,
-    initialOffsetDp: Float = 0f,
-    onOffsetSettled: (Float) -> Unit = {},
-    /** 主 / 副槽位（契约 20 号 §4.1）。null = 旧的四键快捷行。 */
+    /** 暂停时自动展开（上游 `currentView !== 'home'`）。 */
+    autoExpandOnPause: Boolean = isPlayerScreen,
+    reducedMotion: Boolean = false,
+    initialExpanded: Boolean = false,
+    initialQuickVisible: Boolean = false,
+    /** 外部强制保持展开（槽位更换浮层打开 / 定位模式）。 */
+    forceExpanded: Boolean = false,
+    /** 主 / 副槽位；null = 展开态不画槽位位。 */
     primarySlot: ControlSlotUi? = null,
     secondarySlot: ControlSlotUi? = null,
+    /** 快捷栏（浮岛）动作，已按 [dev.folia.domain.model.PlayerControlSlotAction.resolveIsland] 选好。 */
+    quickActions: List<ControlSlotUi> = emptyList(),
+    onQuickAction: (ControlSlotUi) -> Unit = {},
     onSlotLongPress: (PlayerControlSlotSide) -> Unit = {},
-    /** `hide_player_progress_bar`：收起态 3dp 细线与展开态进度行一起隐藏。 */
+    /** `hide_player_progress_bar`：收起态 3px 线与展开态进度行一起隐藏。 */
     hideProgress: Boolean = false,
-    /** `hide_player_right_panel_button`：收起态右端的挂件按钮。 */
-    hidePanelButton: Boolean = false,
     /** `always_show_track_switch_buttons`：没有上/下一首时也保持可用外观（仍按队列实际判断点击）。 */
     alwaysShowSwitchButtons: Boolean = false,
+    /** 右端挂件位（面板手柄 / 墙面工具按钮）占 40dp。 */
+    reserveCompanion: Boolean = false,
+    /** 右端挂件内容（墙面工具按钮）；给出时自动占位。播放页面板手柄由宿主自己叠放，用 [reserveCompanion]。 */
+    companion: (@Composable () -> Unit)? = null,
+    /** 收起/展开态封面右下角是否挂定位角标（墙面上定位当前歌；上游 `compactLocate`）。 */
+    locateBadge: Boolean = false,
+    /** 点封面定位（仅 [locateBadge] 时生效；上游点封面即定位）。 */
+    onLocateClick: (() -> Unit)? = null,
     /**
-     * 实时播放进度。传入时 [snapshot] 可以只是结构快照（positionMs 清零），进度条只在这里
-     * 读取并在绘制阶段生效，不推动整页或胶囊重组；测试 / 预览不传时仍读 snapshot.positionMs。
+     * 实时播放进度。传入时 [snapshot] 可以只是结构快照（positionMs 清零），进度条只在这里读取并
+     * 在绘制阶段生效，不推动整页重组；不传时读 `snapshot.positionMs`。
      */
     positionState: State<Long>? = null,
-    /**
-     * 紧凑档面板圆钮挂在胶囊右端（sonnet `CompactCapsuleViews` 的 `hasCompanion`）：
-     * 最下一行在播放键右侧加分隔线 + 40dp 占位槽，避免圆钮压住播放 / 暂停按钮。
-     */
-    reserveCompanion: Boolean = false,
+    initialOffsetDp: Float = 0f,
+    onOffsetSettled: (Float) -> Unit = {},
+    /** 胶囊在窗口里的真实矩形（含拖动位移与展开/快捷高度），宿主用它把槽位浮层锚在胶囊正上方。 */
+    onBoundsChange: ((Rect) -> Unit)? = null,
 ) {
     val colors = FoliaTheme.colors
-    val skin = PanelSkins.of(colors.isDark)
-    // 胶囊是浅玻璃（bg-black/40 / bg-white/60），与面板厚玻璃分档。
-    val capsuleFill = if (colors.isDark) {
-        FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_DARK)
-    } else {
-        FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_LIGHT)
+    val playing = snapshot.status == PlaybackStatus.PLAYING
+
+    var expanded by remember { mutableStateOf(initialExpanded) }
+    var quickVisible by remember { mutableStateOf(initialQuickVisible) }
+    var positioning by remember { mutableStateOf(false) }
+    var dragShift by remember { mutableFloatStateOf(initialOffsetDp) }
+    val controlsEnabled = !positioning
+
+    val effectiveExpanded = expanded || forceExpanded || positioning
+    val effectiveQuick = quickVisible && effectiveExpanded
+    val toRest = !effectiveExpanded
+
+    // 快捷栏浮出后 4 秒没碰就收起（连同胶囊一起收回）。
+    LaunchedEffect(quickVisible) {
+        if (quickVisible) {
+            delay(QUICK_REVEAL_MS)
+            if (!forceExpanded) {
+                quickVisible = false
+                expanded = false
+            }
+        }
     }
 
-    val expanded = CapsuleGeometry.expandedHeight(HEADER_ROW.value, PROGRESS_ROW.value)
-    val fullHeight = CapsuleGeometry.contentHeight(form, expanded)
+    // 一暂停就自动展开（只认 播放→暂停 那一下，进入页面时本来就停着不算）。
+    var prevStatus by remember { mutableStateOf(snapshot.status) }
+    LaunchedEffect(snapshot.status) {
+        val wasPlaying = prevStatus == PlaybackStatus.PLAYING
+        prevStatus = snapshot.status
+        if (wasPlaying && snapshot.status == PlaybackStatus.PAUSED && autoExpandOnPause && !forceExpanded) {
+            expanded = true
+        }
+    }
 
-    // 时长取决于「从哪来 → 到哪去」，所以记得上一形态。
-    var lastForm by remember { mutableStateOf(form) }
-    val from = lastForm
-    LaunchedEffect(form) { lastForm = form }
+    val restHeight = CapsuleHeights.rest
+    val progressRowHeight = if (hideProgress) 0.dp else CapsuleHeights.progressRow
+    val progressGap = if (hideProgress) 0.dp else CapsuleHeights.itemGap
+    val expandedHeight = CapsuleHeights.expandedTopPad + CapsuleHeights.titleRow + CapsuleHeights.itemGap +
+        progressRowHeight + progressGap + CapsuleHeights.lastRow + CapsuleHeights.bottomPad
+    val quickExtra = CapsuleHeights.quickRow + CapsuleHeights.quickBottomPad + 1.dp + CapsuleHeights.itemGap
+    val fullHeight = if (effectiveQuick) expandedHeight + quickExtra else expandedHeight
+    val targetHeight = when {
+        effectiveQuick -> fullHeight
+        effectiveExpanded -> expandedHeight
+        else -> restHeight
+    }
 
-    val toRest = form == CapsuleForm.REST
-    val duration = if (reducedMotion) 0 else CapsuleMachinery.durationMs(from, form)
-    val heightDelay = if (toRest && !reducedMotion) CapsuleGeometry.CONCEAL_MS else 0
-
+    val durationMs = if (reducedMotion) {
+        0
+    } else if (toRest) {
+        CapsuleAnim.closeMs
+    } else if (quickVisible) {
+        CapsuleAnim.growMs
+    } else {
+        CapsuleAnim.openMs
+    }
+    val heightEasing: CubicBezierEasing = if (toRest) CapsuleEase.inOut else CapsuleEase.out
     val animatedHeight by animateDpAsState(
-        targetValue = fullHeight.dp,
-        animationSpec = tween(durationMillis = duration, delayMillis = heightDelay, easing = FoliaEase.out),
+        targetValue = targetHeight,
+        animationSpec = tween(durationMillis = durationMs, easing = heightEasing),
         label = "capsuleHeight",
     )
-
-    val reveal = if (toRest) 0f else 1f
     val revealAlpha by animateFloatAsState(
-        targetValue = reveal,
+        targetValue = if (toRest) 0f else 1f,
         animationSpec = tween(
-            durationMillis = if (reducedMotion) 0 else CapsuleGeometry.REVEAL_MS,
-            delayMillis = if (reducedMotion) 0 else CapsuleGeometry.REVEAL_DELAY_MS,
-            easing = FoliaEase.out,
+            durationMillis = if (reducedMotion) 0 else if (toRest) CapsuleAnim.concealMs else CapsuleAnim.revealMs,
+            delayMillis = if (reducedMotion || toRest) 0 else CapsuleAnim.revealDelayMs,
+            easing = CapsuleEase.out,
         ),
         label = "capsuleRevealAlpha",
     )
     val revealRise by animateDpAsState(
-        targetValue = if (toRest) CapsuleGeometry.REVEAL_RISE.dp else 0.dp,
+        targetValue = if (toRest) 8.dp else 0.dp,
         animationSpec = tween(
-            durationMillis = if (reducedMotion) 0 else CapsuleGeometry.REVEAL_MS,
-            delayMillis = if (reducedMotion) 0 else CapsuleGeometry.REVEAL_DELAY_MS,
-            easing = FoliaEase.out,
+            durationMillis = if (reducedMotion) 0 else if (toRest) CapsuleAnim.concealMs else CapsuleAnim.revealMs,
+            delayMillis = if (reducedMotion || toRest) 0 else CapsuleAnim.revealDelayMs,
+            easing = CapsuleEase.out,
         ),
         label = "capsuleRevealRise",
     )
 
-    var positioning by remember { mutableStateOf(false) }
-    var dragShift by remember { mutableFloatStateOf(initialOffsetDp) }
-    val controlsEnabled = !positioning
+    val currentQuickVisible by rememberUpdatedState(quickVisible)
+
+    // 点胶囊：播放页 → 快捷栏 / 命令面板；其它页 → 宿主（去播放页）。
+    val handleCapsuleTap: () -> Unit = {
+        if (isPlayerScreen) {
+            if (currentQuickVisible) {
+                onOpenCommands()
+            } else {
+                quickVisible = true
+                expanded = true
+            }
+        } else {
+            onTapCapsule()
+        }
+    }
+
+    val surface = capsuleSurface(colors.isDark, expanded = effectiveExpanded || effectiveQuick)
 
     Box(
         modifier = modifier
@@ -197,524 +258,419 @@ fun PlayerCapsule(
                 }
             },
     ) {
-        // 外层：高度补间 + 裁切（不重排内部）
+        // 外层：高度补间 + 裁切（形状跟随胶囊，裁切不重排内部）
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(animatedHeight)
                 .shadow(
-                    elevation = FoliaSize.panelElevation - FoliaSpacing.sm,
-                    shape = RoundedCornerShape(CapsuleGeometry.RADIUS.dp),
+                    elevation = 16.dp,
+                    shape = RoundedCornerShape(CompactCapsuleRadius),
                     ambientColor = Color.Black.copy(alpha = 0.25f),
                     spotColor = Color.Black.copy(alpha = 0.25f),
                 )
-                .clip(RoundedCornerShape(CapsuleGeometry.RADIUS.dp))
-                .background(capsuleFill)
-                .border(FoliaSize.panelLine, skin.edge, RoundedCornerShape(CapsuleGeometry.RADIUS.dp)),
+                .clip(RoundedCornerShape(CompactCapsuleRadius))
+                .background(surface.fill)
+                .border(1.dp, surface.edge, RoundedCornerShape(CompactCapsuleRadius))
+                .onGloballyPositioned { onBoundsChange?.invoke(it.boundsInWindow()) }
+                .foliaTap(enabled = controlsEnabled, onClick = handleCapsuleTap),
         ) {
-            // 内部：固定完整高度，底对齐
+            // 内部：固定完整高度，底对齐；切换形态只动外层高度，最下一行离底恒定。
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(fullHeight.dp)
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = FoliaSpacing.sm),
+                    .height(fullHeight)
+                    .align(Alignment.BottomCenter),
                 verticalArrangement = Arrangement.Bottom,
             ) {
-                if (CapsuleMachinery.showsQuick(form)) {
-                    QuickActionsRow(
-                        enabled = controlsEnabled,
-                        primarySlot = primarySlot,
-                        secondarySlot = secondarySlot,
-                        onSlotLongPress = onSlotLongPress,
-                        onShuffle = onShuffle,
-                        onCycleRepeat = onCycleRepeat,
-                        onOpenCommands = onOpenCommands,
-                    )
-                }
-
-                if (fullHeight > CapsuleGeometry.REST_HEIGHT) {
-                    TitleRow(
-                        title = track?.title ?: "未在播放",
-                        alpha = revealAlpha,
-                        rise = revealRise,
-                        enabled = controlsEnabled,
-                        hasPrevious = snapshot.hasPrevious || alwaysShowSwitchButtons,
-                        hasNext = snapshot.hasNext || alwaysShowSwitchButtons,
-                        onPrevious = onPrevious,
-                        onNext = onNext,
-                    )
-                    if (!hideProgress) {
-                        ProgressRow(
-                            snapshot = snapshot,
-                            positionState = positionState,
-                            alpha = revealAlpha,
-                            rise = revealRise,
-                            onSeek = onSeek,
-                            enabled = controlsEnabled,
+                if (effectiveQuick) {
+                    // 快捷栏（53）：inline，占满胶囊宽度，底部发丝线分隔。
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(revealAlpha)
+                            .offset(y = revealRise),
+                    ) {
+                        Box(modifier = Modifier.padding(horizontal = 4.dp).padding(bottom = 8.dp)) {
+                            CapsuleQuickActions(
+                                actions = quickActions,
+                                onActivate = onQuickAction,
+                                onOpenCommands = onOpenCommands,
+                                inline = true,
+                                touch = true,
+                                enabled = controlsEnabled,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(colors.primary.copy(alpha = 0.10f)),
                         )
                     }
                 }
 
-                MainRow(
-                    form = form,
+                if (effectiveExpanded) {
+                    // 标题行（30）：两侧切歌箭头 + 居中歌名，按住箭头预览目标曲名。
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(CapsuleHeights.titleRow)
+                            .padding(horizontal = 8.dp)
+                            .alpha(revealAlpha)
+                            .offset(y = revealRise),
+                    ) {
+                        TrackTitleNavigator(
+                            title = track?.title ?: "未在播放",
+                            canPrev = snapshot.hasPrevious || alwaysShowSwitchButtons,
+                            canNext = snapshot.hasNext || alwaysShowSwitchButtons,
+                            onPrev = onPrevious,
+                            onNext = onNext,
+                            disabled = !controlsEnabled,
+                            alwaysShowArrows = true,
+                        )
+                    }
+                    Spacer(Modifier.height(CapsuleHeights.itemGap))
+                    if (!hideProgress) {
+                        // 进度行：时间 + 6dp 轨道进度条（上游 ProgressBar default，圆点不可见）。
+                        val livePosition = positionState?.value ?: snapshot.positionMs
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(CapsuleHeights.progressRow)
+                                .padding(horizontal = 12.dp)
+                                .alpha(revealAlpha)
+                                .offset(y = revealRise),
+                        ) {
+                            FoliaProgressBar(
+                                progress = if (snapshot.durationMs > 0) {
+                                    (livePosition.toFloat() / snapshot.durationMs).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                },
+                                onSeekFraction = { fraction ->
+                                    if (snapshot.durationMs > 0) onSeek((fraction * snapshot.durationMs).toLong())
+                                },
+                                enabled = controlsEnabled && snapshot.durationMs > 0,
+                                variant = FoliaProgressVariant.Default,
+                                showTimes = true,
+                                positionMs = livePosition,
+                                durationMs = snapshot.durationMs,
+                                showThumb = false,
+                                textColor = colors.textSecondary,
+                            )
+                        }
+                        Spacer(Modifier.height(CapsuleHeights.itemGap))
+                    }
+                }
+
+                // 最下一行（48；收起态帧高 56 由外层给，内边距补足 4+48+4）：收起 / 展开同构。
+                CapsuleLastRow(
+                    expanded = effectiveExpanded,
                     track = track,
                     snapshot = snapshot,
                     positionState = positionState,
                     loadCover = loadCover,
-                    enabled = controlsEnabled,
-                    onTapForm = onTapForm,
+                    playing = playing,
+                    controlsEnabled = controlsEnabled,
                     onPlayPause = onPlayPause,
-                    onOpenPanel = onOpenPanel,
+                    onSeek = onSeek,
                     hideProgress = hideProgress,
-                    hidePanelButton = hidePanelButton,
                     primarySlot = primarySlot,
                     secondarySlot = secondarySlot,
                     onSlotLongPress = onSlotLongPress,
-                    controlsEnabled = controlsEnabled,
                     reserveCompanion = reserveCompanion,
+                    companion = companion,
+                    locateBadge = locateBadge,
+                    onLocateClick = onLocateClick,
+                    revealAlpha = revealAlpha,
+                    revealRise = revealRise,
                 )
             }
         }
     }
 }
 
-/**
- * 最下一行（收起 56 / 展开 56 同高同构）：
- * - 收起：封面 + 歌名 · 歌手 + 3px 进度线；
- * - 展开：封面 + 歌手 / 专辑 + 两个槽位；
- * 右侧播放键与挂件位在两种形态里位置完全一致（切换不挪动）。
- */
+/** 最下一行：收起 48 高（外层 56 内上下各 4）；展开 48 高。封面与右侧播放键 / 挂件位不挪。 */
 @Composable
-private fun MainRow(
-    form: CapsuleForm,
+private fun CapsuleLastRow(
+    expanded: Boolean,
     track: Track?,
     snapshot: PlaybackSnapshot,
     positionState: State<Long>?,
     loadCover: suspend (Long, Int) -> Bitmap?,
-    enabled: Boolean,
-    onTapForm: () -> Unit,
+    playing: Boolean,
+    controlsEnabled: Boolean,
     onPlayPause: () -> Unit,
-    onOpenPanel: () -> Unit,
+    onSeek: (Long) -> Unit,
     hideProgress: Boolean,
-    hidePanelButton: Boolean,
     primarySlot: ControlSlotUi?,
     secondarySlot: ControlSlotUi?,
     onSlotLongPress: (PlayerControlSlotSide) -> Unit,
-    controlsEnabled: Boolean,
-    reserveCompanion: Boolean = false,
+    reserveCompanion: Boolean,
+    companion: (@Composable () -> Unit)?,
+    locateBadge: Boolean,
+    onLocateClick: (() -> Unit)?,
+    revealAlpha: Float,
+    revealRise: Dp,
 ) {
     val colors = FoliaTheme.colors
-    val playing = snapshot.status == PlaybackStatus.PLAYING
-    val expanded = form != CapsuleForm.REST
+    val livePosition = positionState?.value ?: snapshot.positionMs
+    val progress = if (snapshot.durationMs > 0) {
+        (livePosition.toFloat() / snapshot.durationMs).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(CapsuleGeometry.REST_HEIGHT.dp),
+            .height(CapsuleHeights.lastRow)
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .height(CapsuleGeometry.REST_HEIGHT.dp)
-                .foliaTap(enabled = enabled, onClick = onTapForm),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FoliaCover(
-                key = track?.albumId,
-                load = { if (track != null) loadCover(track.albumId, 80) else null },
+        val cover: @Composable () -> Unit = {
+            if (track != null || expanded) {
+                val face: @Composable () -> Unit = {
+                    CapsuleCover(
+                        key = track?.albumId,
+                        load = { if (track != null) loadCover(track.albumId, 80) else null },
+                        locateBadge = locateBadge,
+                    )
+                }
+                if (locateBadge && onLocateClick != null) {
+                    Box(modifier = Modifier.foliaClickable(onClick = onLocateClick)) { face() }
+                } else {
+                    face()
+                }
+            }
+        }
+
+        if (!expanded) {
+            // 收起态：左半边（封面 + 歌名·歌手 + 3px 线），无曲目时换成带时间的进度条。
+            if (track != null) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    cover()
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = track.title.ifBlank { "未在播放" },
+                                color = colors.primary,
+                                fontSize = 13.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (track.displaySubtitle.isNotBlank()) {
+                                Text(
+                                    text = track.displaySubtitle,
+                                    color = colors.primary.copy(alpha = 0.60f),
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                        }
+                        if (!hideProgress) {
+                            CollapsedProgressLine(
+                                progress = progress,
+                                durationMs = snapshot.durationMs,
+                                enabled = controlsEnabled && snapshot.durationMs > 0,
+                                onSeek = onSeek,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(CapsuleHeights.lastRow),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    ProgressLineFull(
+                        progress = progress,
+                        positionMs = livePosition,
+                        durationMs = snapshot.durationMs,
+                        enabled = false,
+                        onSeek = onSeek,
+                    )
+                }
+            }
+        } else {
+            // 展开态最下一行：封面 + 歌手/专辑 + 两个槽位靠在播放键左侧。
+            cover()
+            Column(
                 modifier = Modifier
-                    .size(CapsuleGeometry.COVER.dp)
-                    .clip(CircleShape),
-                contentDescription = track?.title,
-                placeholder = sampleCoverFor(track?.albumId),
-            )
-            Spacer(Modifier.width(FoliaSpacing.sm))
-            Column(modifier = Modifier.weight(1f)) {
-                if (expanded) {
-                    // 展开态：歌手 / 专辑（歌名在上一行标题导航里）。
+                    .weight(1f)
+                    .alpha(revealAlpha)
+                    .offset(y = revealRise),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                val artist = track?.artist?.ifBlank { null } ?: track?.displaySubtitle
+                val album = track?.album?.ifBlank { null }
+                if (artist != null) {
                     Text(
-                        text = track?.let { t -> t.artist.ifBlank { t.displaySubtitle } } ?: "未在播放",
+                        text = artist,
                         color = colors.primary,
-                        fontSize = FoliaType.capsuleTitle,
-                        lineHeight = FoliaType.capsuleTitleLineHeight,
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!track?.album.isNullOrBlank()) {
+                    if (album != null) {
                         Text(
-                            text = track?.album.orEmpty(),
-                            color = colors.textSecondary.copy(alpha = 0.6f),
-                            fontSize = FoliaType.tag,
+                            text = album,
+                            color = colors.primary.copy(alpha = 0.60f),
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            text = track?.title ?: "未在播放",
-                            color = colors.primary,
-                            fontSize = FoliaType.capsuleTitle,
-                            lineHeight = FoliaType.capsuleTitleLineHeight,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (!track?.displaySubtitle.isNullOrBlank()) {
-                            Spacer(Modifier.width(FoliaSpacing.xs))
-                            Text(
-                                text = track?.displaySubtitle.orEmpty(),
-                                color = colors.textSecondary.copy(alpha = 0.6f),
-                                fontSize = FoliaType.hint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (!hideProgress) {
-                        Spacer(Modifier.height(FoliaSpacing.xs))
-                        CollapsedProgressLine(
-                            snapshot = snapshot,
-                            positionState = positionState,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                } else if (album != null) {
+                    Text(
+                        text = album,
+                        color = colors.primary,
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
+            }
+            primarySlot?.let { slot ->
+                CapsuleSlotButton(
+                    slot = slot,
+                    controlsDisabled = !controlsEnabled,
+                    onClick = { if (slot.enabled) slot.onClick() },
+                    onCustomize = { onSlotLongPress(PlayerControlSlotSide.PRIMARY) },
+                    label = controlSlotLabel(slot.action, snapshot.repeatMode),
+                    minTouchTarget = false,
+                )
+            }
+            secondarySlot?.let { slot ->
+                CapsuleSlotButton(
+                    slot = slot,
+                    controlsDisabled = !controlsEnabled,
+                    onClick = { if (slot.enabled) slot.onClick() },
+                    onCustomize = { onSlotLongPress(PlayerControlSlotSide.SECONDARY) },
+                    label = controlSlotLabel(slot.action, snapshot.repeatMode),
+                    minTouchTarget = false,
+                )
             }
         }
 
-        if (expanded) {
-            // 展开态的两个可定制槽位靠在播放键左侧（sonnet CompactExpandedView）。
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
-                modifier = Modifier.padding(start = FoliaSpacing.xs),
-            ) {
-                if (primarySlot != null) {
-                    SlotActionButton(primarySlot, controlsEnabled) {
-                        onSlotLongPress(PlayerControlSlotSide.PRIMARY)
-                    }
-                }
-                if (secondarySlot != null) {
-                    SlotActionButton(secondarySlot, controlsEnabled) {
-                        onSlotLongPress(PlayerControlSlotSide.SECONDARY)
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.width(FoliaSpacing.xs))
-
-        FoliaIconButton(
-            icon = if (playing) FoliaIcons.Pause else FoliaIcons.PlayArrow,
-            contentDescription = if (playing) "暂停" else "播放",
+        CapsulePlayButton(
+            playing = playing,
+            enabled = controlsEnabled && track != null,
             onClick = onPlayPause,
-            enabled = enabled && track != null,
-            size = FoliaSize.playButtonCompact,
-            iconSize = FoliaSize.quickTileIcon,
-            circular = true,
-            tint = colors.onAccent,
-            container = colors.accent,
         )
 
-        if (!hidePanelButton) {
-            FoliaIconButton(
-                icon = FoliaIcons.Tune,
-                contentDescription = "打开面板",
-                onClick = onOpenPanel,
-                enabled = enabled,
-                size = CapsuleGeometry.WIDGET_ROOM.dp,
-                iconSize = FoliaSize.quickTileIcon,
-                tint = colors.textSecondary,
-            )
-        }
-
-        // 紧凑档挂件位（sonnet `CompactCapsuleViews` hasCompanion）：分隔线 + 40dp 槽位，
-        // 位置正好是 PanelHandle 贴在胶囊右内边 8dp 处缩放后的 40dp 圆，两者不重叠。
-        if (reserveCompanion) {
-            Spacer(Modifier.width(FoliaSpacing.sm))
+        if (reserveCompanion || companion != null) {
             Box(
                 modifier = Modifier
-                    .width(FoliaSize.panelLine)
-                    .height(FoliaSpacing.xl)
+                    .width(1.dp)
+                    .height(24.dp)
                     .background(colors.primary.copy(alpha = 0.15f)),
             )
-            Spacer(Modifier.width(FoliaSpacing.sm))
-            Spacer(Modifier.width(CapsuleGeometry.WIDGET_ROOM.dp))
+            Box(
+                modifier = Modifier.size(40.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                companion?.invoke()
+            }
         }
     }
 }
 
-/** 收起态 3px 进度线：只写 `graphicsLayer.scaleX`（绘制阶段读 State）。 */
+/** 收起态 3px 进度线（画在歌名下，无时间、圆点不可见，整条可拖）。 */
 @Composable
 private fun CollapsedProgressLine(
-    snapshot: PlaybackSnapshot,
-    positionState: State<Long>?,
-    modifier: Modifier = Modifier,
-) {
-    val colors = FoliaTheme.colors
-    val durationMs = snapshot.durationMs
-    Box(
-        modifier = modifier
-            .height(FoliaSize.capsuleProgressLine)
-            .clip(RoundedCornerShape(CapsuleLineCorner))
-            .background(colors.track),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(FoliaSize.capsuleProgressLine)
-                .graphicsLayer {
-                    val fraction = if (positionState != null && durationMs > 0) {
-                        (positionState.value.toFloat() / durationMs).coerceIn(0f, 1f)
-                    } else {
-                        snapshot.progress.coerceIn(0f, 1f)
-                    }
-                    transformOrigin = TransformOrigin(0f, 0.5f)
-                    scaleX = fraction
-                }
-                .background(colors.accent),
-        )
-    }
-}
-
-/** 展开态标题行（30）：两侧切歌箭头 + 居中歌名（sonnet `TrackTitleNavigator`）。 */
-@Composable
-private fun TitleRow(
-    title: String,
-    alpha: Float,
-    rise: Dp,
-    enabled: Boolean,
-    hasPrevious: Boolean,
-    hasNext: Boolean,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(HEADER_ROW)
-            .offset(y = rise),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FoliaIconButton(
-            icon = FoliaIcons.ChevronLeft,
-            contentDescription = "上一首",
-            onClick = onPrevious,
-            enabled = enabled && hasPrevious,
-            size = FoliaSize.iconButton,
-            iconSize = FoliaSize.panelTabIcon,
-            tint = colors.textSecondary.copy(alpha = alpha),
-        )
-        Text(
-            text = title,
-            color = colors.primary.copy(alpha = alpha),
-            fontSize = FoliaType.rowEmphasis,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f),
-        )
-        FoliaIconButton(
-            icon = FoliaIcons.ChevronRight,
-            contentDescription = "下一首",
-            onClick = onNext,
-            enabled = enabled && hasNext,
-            size = FoliaSize.iconButton,
-            iconSize = FoliaSize.panelTabIcon,
-            tint = colors.textSecondary.copy(alpha = alpha),
-        )
-    }
-}
-
-/** 展开态进度行（22）：时间 + 6dp 轨道 / 3dp 线 / 12dp 圆点的进度条。 */
-@Composable
-private fun ProgressRow(
-    snapshot: PlaybackSnapshot,
-    positionState: State<Long>?,
-    alpha: Float,
-    rise: Dp,
+    progress: Float,
+    durationMs: Long,
     enabled: Boolean,
     onSeek: (Long) -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    var scrubFraction by remember { mutableStateOf<Float?>(null) }
-    val livePositionMs = positionState?.value ?: snapshot.positionMs
-    val shownPositionMs = scrubFraction?.let { (it * snapshot.durationMs).toLong() } ?: livePositionMs
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(PROGRESS_ROW)
-            .offset(y = rise),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = formatTime(shownPositionMs),
-            color = colors.textSecondary.copy(alpha = alpha),
-            fontSize = FoliaType.tag,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.width(TimeWidth),
-        )
-        FoliaProgressBar(
-            progress = if (snapshot.durationMs > 0) {
-                (livePositionMs.toFloat() / snapshot.durationMs).coerceIn(0f, 1f)
-            } else {
-                0f
-            },
-            onSeekFraction = { fraction ->
-                if (snapshot.durationMs > 0) onSeek((fraction * snapshot.durationMs).toLong())
-            },
-            onScrubFraction = { scrubFraction = it },
-            enabled = enabled && snapshot.durationMs > 0,
-            trackHeight = FoliaSize.capsuleProgressLine,
-            thumbDiameter = FoliaSize.progressThumb,
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = FoliaSpacing.sm),
-        )
-        Text(
-            text = formatTime(snapshot.durationMs),
-            color = colors.textSecondary.copy(alpha = alpha),
-            fontSize = FoliaType.tag,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(TimeWidth),
-        )
-    }
-}
-
-/** 快捷行（53）：两个槽位 + 发丝线 + 命令面板（sonnet `CapsuleQuickActions inline`）。 */
-@Composable
-private fun QuickActionsRow(
-    enabled: Boolean,
-    primarySlot: ControlSlotUi?,
-    secondarySlot: ControlSlotUi?,
-    onSlotLongPress: (PlayerControlSlotSide) -> Unit,
-    onShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
-    onOpenCommands: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = FoliaTheme.colors
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(CapsuleGeometry.QUICK_EXTRA.dp)
-            .padding(horizontal = FoliaSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (primarySlot != null) {
-                SlotActionButton(primarySlot, enabled) {
-                    onSlotLongPress(PlayerControlSlotSide.PRIMARY)
-                }
-            } else {
-                QuickAction(FoliaIcons.Shuffle, "随机", enabled, onShuffle)
-            }
-            if (secondarySlot != null) {
-                SlotActionButton(secondarySlot, enabled) {
-                    onSlotLongPress(PlayerControlSlotSide.SECONDARY)
-                }
-            } else {
-                QuickAction(FoliaIcons.Repeat, "循环", enabled, onCycleRepeat)
-            }
-        }
-        Box(
-            modifier = Modifier
-                .padding(horizontal = FoliaSpacing.xs)
-                .width(FoliaSize.panelLine)
-                .height(FoliaSpacing.lg)
-                .background(colors.primary.copy(alpha = 0.15f)),
-        )
-        QuickAction(FoliaIcons.Command, "命令面板", enabled, onOpenCommands)
-    }
-}
-
-/**
- * 可定制槽位按钮：短按执行当前动作，长按（500ms）交给宿主打开原地更换浮层。
- * 参数照 `PlayerControlSlotButton.tsx`：`rounded-full p-2` + 图标 20；激活档深色 `bg-white/20`、
- * 浅色 `bg-black/10`，其余 `opacity-40`。
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun SlotActionButton(
-    slot: ControlSlotUi,
-    controlsEnabled: Boolean,
-    onLongPress: () -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.88f else 1f,
-        animationSpec = tween(durationMillis = if (pressed) 360 else 180),
-        label = "slotPress",
-    )
-    val tint = when {
-        !slot.enabled -> colors.textSecondary.copy(alpha = 0.2f)
-        slot.active -> colors.primary
-        else -> colors.primary.copy(alpha = 0.4f)
-    }
-    Box(
-        modifier = Modifier
-            .size(FoliaSize.panelAction)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(CircleShape)
-            .background(
-                when {
-                    !slot.enabled -> Color.Transparent
-                    slot.active && colors.isDark -> Color.White.copy(alpha = 0.20f)
-                    slot.active -> Color.Black.copy(alpha = 0.10f)
-                    else -> Color.Transparent
-                },
-            )
-            .combinedClickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = controlsEnabled,
-                onLongClick = onLongPress,
-                onClick = { if (slot.enabled) slot.onClick() },
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = slot.icon,
-            contentDescription = "${slot.action.label}（长按更换）",
-            tint = tint,
-            modifier = Modifier.size(FoliaSize.slotIcon),
-        )
-    }
-}
-
-@Composable
-private fun QuickAction(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
-    val colors = FoliaTheme.colors
-    FoliaIconButton(
-        icon = icon,
-        contentDescription = label,
-        onClick = onClick,
+    FoliaProgressBar(
+        progress = progress,
+        onSeekFraction = { fraction -> if (durationMs > 0) onSeek((fraction * durationMs).toLong()) },
         enabled = enabled,
-        size = FoliaSize.panelAction,
-        iconSize = FoliaSize.panelTabIcon,
-        tint = colors.primary.copy(alpha = 0.72f),
+        variant = FoliaProgressVariant.Line,
+        showTimes = false,
+        showThumb = false,
+        modifier = modifier.fillMaxWidth(),
     )
 }
 
-private val REST_ROW = CapsuleGeometry.REST_HEIGHT.dp
-private val HEADER_ROW = FoliaSize.capsuleTitleRow
-private val PROGRESS_ROW = FoliaSize.capsuleProgressRow
-private val QUICK_ROW = CapsuleGeometry.QUICK_EXTRA.dp
-private val TimeWidth = FoliaSize.capsuleTimeWidth
-private val CapsuleLineCorner = FoliaSize.capsuleLineRadius
+/** 无曲目（进度态）收起胶囊里的带时间进度条。 */
+@Composable
+private fun ProgressLineFull(
+    progress: Float,
+    positionMs: Long,
+    durationMs: Long,
+    enabled: Boolean,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FoliaProgressBar(
+        progress = progress,
+        onSeekFraction = { fraction -> if (durationMs > 0) onSeek((fraction * durationMs).toLong()) },
+        enabled = enabled,
+        variant = FoliaProgressVariant.Default,
+        showTimes = true,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        showThumb = false,
+        modifier = modifier.fillMaxWidth(),
+    )
+}
+
+/** 紧凑档胶囊几何（对齐 `CompactCapsuleViews.tsx` / `bottomDock.css`）。 */
+object CapsuleHeights {
+    val rest = 56.dp
+    val lastRow = 48.dp
+    val expandedTopPad = 14.dp
+    val quickRow = 53.dp
+    val quickBottomPad = 8.dp
+    val itemGap = 12.dp
+    val titleRow = 30.dp
+    val progressRow = 28.dp
+    val bottomPad = 4.dp
+}
+
+/** 动效时长（`bottomDock.css`）。 */
+private object CapsuleAnim {
+    const val openMs = 420
+    const val growMs = 340
+    const val closeMs = 280
+    const val revealDelayMs = 40
+    const val revealMs = 360
+    const val concealMs = 180
+}
+
+private object CapsuleEase {
+    val out = FoliaEase.out
+    val inOut = FoliaEase.inOut
+}
+
+/** 手指浮出的那排命令（连同它撑开的胶囊）这么久没碰就收起。 */
+private const val QUICK_REVEAL_MS = 4000L

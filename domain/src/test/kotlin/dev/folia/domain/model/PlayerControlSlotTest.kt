@@ -43,12 +43,50 @@ class PlayerControlSlotTest {
     }
 
     @Test
-    fun `11 个动作键唯一且全部可反查`() {
+    fun `15 个动作键唯一且全部可反查`() {
         val actions = PlayerControlSlotAction.entries
-        assertEquals(11, actions.size)
+        assertEquals(15, actions.size)
         assertEquals(actions.size, actions.map { it.key }.toSet().size)
         actions.forEach { assertEquals(it, PlayerControlSlotAction.fromKey(it.key)) }
         assertTrue(actions.any { it.key == "song-wall" })
         assertTrue(actions.any { it.key == "sleep-timer" })
+        assertTrue(actions.any { it.key == "mark-moment" })
+        assertTrue(actions.any { it.key == "lyric-style" })
+    }
+
+    @Test
+    fun `快捷栏默认清单与上游一致`() {
+        assertEquals(
+            listOf("volume", "like", "add-to-playlist", "shuffle", "subtitles", "mark-moment", "lyric-style"),
+            PlayerControlSlotAction.DEFAULT_ISLAND.map { it.key },
+        )
+        assertEquals("player_capsule_island", PlayerControlSlotAction.KEY_ISLAND)
+        assertEquals(8, PlayerControlSlotAction.CAPSULE_ISLAND_MAX)
+    }
+
+    @Test
+    fun `快捷栏解析去掉非法重复与槽位占用`() {
+        val island = PlayerControlSlotAction.normalizeIsland(
+            "volume,loop,bogus,like,volume,subtitles",
+            primary = PlayerControlSlotAction.LOOP,
+            secondary = PlayerControlSlotAction.LYRICS_TIMELINE,
+        )
+        assertEquals(
+            listOf(PlayerControlSlotAction.VOLUME, PlayerControlSlotAction.LIKE, PlayerControlSlotAction.SUBTITLES),
+            island,
+        )
+        assertEquals(
+            "volume,like,subtitles",
+            PlayerControlSlotAction.encodeIsland(island),
+        )
+        // 空串回退默认清单。
+        assertEquals(
+            PlayerControlSlotAction.DEFAULT_ISLAND,
+            PlayerControlSlotAction.normalizeIsland(
+                "",
+                PlayerControlSlotAction.LOOP,
+                PlayerControlSlotAction.LYRICS_TIMELINE,
+            ),
+        )
     }
 }

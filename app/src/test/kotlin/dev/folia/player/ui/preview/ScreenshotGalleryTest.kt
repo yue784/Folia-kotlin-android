@@ -21,7 +21,6 @@ import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
-import dev.folia.domain.playerpanel.CapsuleForm
 import dev.folia.player.ui.feature.capsule.PlayerCapsule
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.player.ControlSlotUi
@@ -164,18 +163,16 @@ class ScreenshotGalleryTest {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                     Box(Modifier.fillMaxWidth().padding(12.dp)) {
                         PlayerCapsule(
-                            form = CapsuleForm.REST,
                             track = sampleTrack(),
                             snapshot = sampleSnapshot(),
                             loadCover = { _, _ -> null },
-                            onTapForm = {},
                             onPlayPause = {},
                             onNext = {},
                             onPrevious = {},
                             onSeek = {},
-                            onCycleRepeat = {},
-                            onShuffle = {},
-                            onOpenPanel = {},
+                            onOpenCommands = {},
+                            onTapCapsule = {},
+                            isPlayerScreen = true,
                             reducedMotion = true,
                             primarySlot = slot(PlayerControlSlotAction.LOOP),
                             secondarySlot = slot(PlayerControlSlotAction.LIKE),
@@ -193,18 +190,17 @@ class ScreenshotGalleryTest {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                     Box(Modifier.fillMaxWidth().padding(12.dp)) {
                         PlayerCapsule(
-                            form = CapsuleForm.EXPANDED,
                             track = sampleTrack(),
                             snapshot = sampleSnapshot(),
                             loadCover = { _, _ -> null },
-                            onTapForm = {},
                             onPlayPause = {},
                             onNext = {},
                             onPrevious = {},
                             onSeek = {},
-                            onCycleRepeat = {},
-                            onShuffle = {},
-                            onOpenPanel = {},
+                            onOpenCommands = {},
+                            onTapCapsule = {},
+                            isPlayerScreen = true,
+                            initialExpanded = true,
                             reducedMotion = true,
                             primarySlot = slot(PlayerControlSlotAction.LOOP),
                             secondarySlot = slot(PlayerControlSlotAction.LIKE),
@@ -222,21 +218,28 @@ class ScreenshotGalleryTest {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                     Box(Modifier.fillMaxWidth().padding(12.dp)) {
                         PlayerCapsule(
-                            form = CapsuleForm.QUICK,
                             track = sampleTrack(),
                             snapshot = sampleSnapshot(),
                             loadCover = { _, _ -> null },
-                            onTapForm = {},
                             onPlayPause = {},
                             onNext = {},
                             onPrevious = {},
                             onSeek = {},
-                            onCycleRepeat = {},
-                            onShuffle = {},
-                            onOpenPanel = {},
+                            onOpenCommands = {},
+                            onTapCapsule = {},
+                            isPlayerScreen = true,
+                            initialExpanded = true,
+                            initialQuickVisible = true,
                             reducedMotion = true,
                             primarySlot = slot(PlayerControlSlotAction.LOOP),
                             secondarySlot = slot(PlayerControlSlotAction.LIKE),
+                            quickActions = listOf(
+                                slot(PlayerControlSlotAction.LIKE),
+                                slot(PlayerControlSlotAction.SHUFFLE),
+                                slot(PlayerControlSlotAction.ADD_TO_PLAYLIST),
+                                slot(PlayerControlSlotAction.SUBTITLES),
+                                slot(PlayerControlSlotAction.LYRIC_STYLE),
+                            ),
                         )
                     }
                 }

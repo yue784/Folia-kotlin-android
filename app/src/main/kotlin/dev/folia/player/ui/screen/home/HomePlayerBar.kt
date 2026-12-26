@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -34,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -42,13 +44,17 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.model.LibraryWallLook
+import dev.folia.domain.model.PlaybackSnapshot
+import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.PlaylistEntryRef
+import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.feature.bravais.BravaisWallLocateState
 import dev.folia.player.ui.feature.bravais.WallLocateButton
+import dev.folia.player.ui.feature.capsule.PlayerCapsule
 import dev.folia.player.ui.feature.chrome.LocalAppChrome
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.walltools.WallToolsButton
@@ -56,8 +62,15 @@ import dev.folia.player.ui.feature.walltools.WallToolsDock
 import dev.folia.player.ui.feature.walltools.WallToolsHelpRow
 import dev.folia.player.ui.feature.walltools.WallToolsStandaloneButton
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaSlotPicker
 import dev.folia.player.ui.kit.foliaClickable
-import dev.folia.player.ui.player.FloatingPlayerControls
+import dev.folia.player.ui.player.CapsuleBoundsHolder
+import dev.folia.player.ui.player.CapsuleSlotActions
+import dev.folia.player.ui.player.CapsuleSlots
+import dev.folia.player.ui.player.PlayerControlSlotSide
+import dev.folia.player.ui.player.buildCapsuleSlots
+import dev.folia.player.ui.player.controlSlotIcon
+import dev.folia.player.ui.player.swapOrAssignSlot
 import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.settings.ThemeViewModel
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
@@ -142,14 +155,76 @@ fun HomePlayerBar(
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
     val themeGeneration by themeViewModel.generation.collectAsStateWithLifecycle()
 
+    // 结构快照（清零进度）+ 独立进度 State：进度每 50ms 只推动胶囊里的进度条，不重组本栏与面板。
+    val snapshotState = playerViewModel.snapshot.collectAsStateWithLifecycle()
+    val snapshot by remember {
+        derivedStateOf {
+            val live = snapshotState.value
+            if (live.positionMs == 0L && live.bufferedPositionMs == 0L) {
+                live
+            } else {
+                live.copy(positionMs = 0L, bufferedPositionMs = 0L)
+            }
+        }
+    }
+    val positionState = remember { derivedStateOf { snapshotState.value.positionMs } }
+    val favoriteIds by playerViewModel.favoriteIds.collectAsStateWithLifecycle()
+
     // 面板与队列浮岛的开合都提到这里：Dock 只在面板打开时进组合，状态放它里面会在关闭时丢掉。
     // 队列开合对应 major 的 `wallToolsQueueIslandOpen` 偏好——关掉面板再打开，浮岛仍随面板一起出现。
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
+    var pickerSide by remember { mutableStateOf<PlayerControlSlotSide?>(null) }
+    val capsuleBounds = remember { CapsuleBoundsHolder() }
+    var pickerAnchor by remember { mutableStateOf(Rect.Zero) }
     val posterTint = settings[POSTER_TINT_KEY] != "false"
     // 墙面灯光（`lattice_lights_on`，默认开）：与 MainActivity 放进 LocalWallLights 的是同一个键。
     val lightsOn = settings[WALL_LIGHTS_KEY] != "false"
     val hasCurrent = currentTrack != null
+
+    // 胶囊槽位 / 快捷栏（与播放页共用同一套解析）。
+    val primaryAction = PlayerControlSlotAction.resolve(
+        settings[PlayerControlSlotAction.KEY_PRIMARY],
+        PlayerControlSlotAction.DEFAULT_PRIMARY,
+    )
+    val secondaryAction = PlayerControlSlotAction.resolve(
+        settings[PlayerControlSlotAction.KEY_SECONDARY],
+        PlayerControlSlotAction.DEFAULT_SECONDARY,
+    )
+    val openCommands: () -> Unit = { chrome?.openSearch?.invoke() }
+    val openSettings: () -> Unit = { chrome?.openSettings?.invoke() }
+    val openQueue: () -> Unit = { chrome?.openQueue?.invoke() }
+    val slotActions = CapsuleSlotActions(
+        onToggleLoop = playerViewModel::cycleRepeatMode,
+        onPrevious = playerViewModel::previous,
+        onNext = playerViewModel::next,
+        onShuffle = playerViewModel::shuffle,
+        canShuffle = queue.size > 1 && !queueReadOnly,
+        onLike = { track -> playerViewModel.toggleFavorite(track.id) },
+        canLike = playerViewModel::canLike,
+        // 非播放页的「打开界面」动作统一交给命令面板（对齐上游把槽位动作转成 invokeCommandById）。
+        onOpenVolume = openCommands,
+        onOpenQueue = openCommands,
+        onOpenSongWall = openQueue,
+        songWallEnabled = showQueueDestination,
+        onOpenSleepTimer = openCommands,
+        onLocate = {},
+        locateEnabled = false,
+        onToggleTimeline = {},
+        hasLyrics = false,
+        onMarkMoment = {},
+        canMarkMoment = false,
+        onAddToPlaylist = openCommands,
+        onOpenSubtitles = openCommands,
+        onOpenLyricStyle = openCommands,
+    )
+    val capsuleSlots: CapsuleSlots = buildCapsuleSlots(
+        snapshot = snapshot,
+        favoriteIds = favoriteIds,
+        settings = settings,
+        actions = slotActions,
+        touch = true,
+    )
 
     val standalone = wallToolsMode == HomePlayerBarToolsMode.Standalone
     // 横屏挖孔安全区：独立形态下按钮列在胶囊右边，这里把屏宽两侧的 displayCutout 让出来
@@ -201,9 +276,23 @@ fun HomePlayerBar(
     ) {
         HomePlayerBarPlayback(
             playerViewModel = playerViewModel,
+            snapshot = snapshot,
+            positionState = positionState,
+            slots = capsuleSlots,
+            settings = settings,
             onOpenPlayer = onOpenPlayer,
+            onOpenCommands = openCommands,
+            onSlotLongPress = {
+                pickerAnchor = capsuleBounds.bounds
+                pickerSide = it
+            },
+            forceExpanded = pickerSide != null,
+            onBoundsChange = {
+                capsuleBounds.bounds = it
+                if (pickerSide != null) pickerAnchor = it
+            },
+            companion = embeddedTrailing,
             modifier = Modifier.weight(1f),
-            trailing = embeddedTrailing,
         )
         if (onOpenAccount != null) {
             Spacer(Modifier.width(10.dp))
@@ -239,6 +328,32 @@ fun HomePlayerBar(
                 )
             }
         }
+    }
+
+    pickerSide?.let { side ->
+        FoliaSlotPicker(
+            title = if (side == PlayerControlSlotSide.PRIMARY) "左侧按钮" else "右侧按钮",
+            current = if (side == PlayerControlSlotSide.PRIMARY) primaryAction else secondaryAction,
+            other = if (side == PlayerControlSlotSide.PRIMARY) secondaryAction else primaryAction,
+            iconFor = { action ->
+                controlSlotIcon(
+                    action,
+                    snapshot.repeatMode,
+                    liked = snapshot.currentTrack?.id?.let { favoriteIds.contains(it) } == true,
+                )
+            },
+            labelFor = { it.label },
+            onSelect = { action ->
+                swapOrAssignSlot(side, action, primaryAction, secondaryAction, settingsViewModel::set)
+                pickerSide = null
+            },
+            onOpenSettings = {
+                pickerSide = null
+                openSettings()
+            },
+            onDismiss = { pickerSide = null },
+            anchorBounds = pickerAnchor,
+        )
     }
 
     if (toolsOpen) {
@@ -314,25 +429,51 @@ fun HomePlayerBar(
 }
 
 /**
- * 播放条本体：只有这一小块订阅整份快照（时间 / 进度每 50ms 更新），
- * 外层 [HomePlayerBar] 的工具区 / 面板不跟着进度跳动重组。
+ * 播放条本体：全应用统一的一套底部胶囊（与播放页同一个 [PlayerCapsule]，非播放页路径）。
+ * 进度只由 [positionState] 推进，结构快照 [snapshot] 已清零进度；外层工具区 / 面板不跟着重组。
  */
 @Composable
 private fun HomePlayerBarPlayback(
     playerViewModel: PlayerViewModel,
+    snapshot: PlaybackSnapshot,
+    positionState: androidx.compose.runtime.State<Long>,
+    slots: CapsuleSlots,
+    settings: Map<String, String>,
     onOpenPlayer: () -> Unit,
+    onOpenCommands: () -> Unit,
+    onSlotLongPress: (PlayerControlSlotSide) -> Unit,
+    forceExpanded: Boolean,
+    onBoundsChange: (Rect) -> Unit,
     modifier: Modifier = Modifier,
-    trailing: (@Composable () -> Unit)? = null,
+    companion: (@Composable () -> Unit)? = null,
 ) {
-    val snapshot by playerViewModel.snapshot.collectAsStateWithLifecycle()
-    FloatingPlayerControls(
+    var offset by remember { mutableStateOf(settings["player_bottom_bar_offset"]?.toFloatOrNull() ?: 0f) }
+    PlayerCapsule(
         track = snapshot.currentTrack,
         snapshot = snapshot,
-        onToggle = { playerViewModel.togglePlayback() },
-        onSeek = { playerViewModel.seekTo(it) },
-        onOpenPlayer = onOpenPlayer,
+        positionState = positionState,
+        loadCover = playerViewModel::loadCover,
+        onPlayPause = playerViewModel::togglePlayback,
+        onNext = playerViewModel::next,
+        onPrevious = playerViewModel::previous,
+        onSeek = playerViewModel::seekTo,
+        onOpenCommands = onOpenCommands,
+        onTapCapsule = onOpenPlayer,
+        isPlayerScreen = false,
+        autoExpandOnPause = false,
+        forceExpanded = forceExpanded,
+        primarySlot = slots.primary,
+        secondarySlot = slots.secondary,
+        quickActions = slots.quickActions,
+        onQuickAction = { slot -> if (slot.enabled) slot.onClick() },
+        onSlotLongPress = onSlotLongPress,
+        hideProgress = settings["hide_player_progress_bar"] == "true",
+        alwaysShowSwitchButtons = settings["always_show_track_switch_buttons"] == "true",
+        companion = companion,
+        initialOffsetDp = offset,
+        onOffsetSettled = { offset = it },
+        onBoundsChange = onBoundsChange,
         modifier = modifier,
-        trailing = trailing,
     )
 }
 

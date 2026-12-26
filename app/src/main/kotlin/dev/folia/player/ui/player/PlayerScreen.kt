@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -72,6 +73,7 @@ import dev.folia.domain.playerpanel.PanelGeometry
 import dev.folia.player.ui.PlayerViewModel
 import dev.folia.player.ui.account.AccountViewModel
 import dev.folia.player.ui.feature.capsule.PlayerCapsule
+import dev.folia.player.ui.kit.FoliaSlotPicker
 import dev.folia.player.ui.feature.playerpanel.AudioConsoleSheet
 import dev.folia.player.ui.feature.playerpanel.PanelAccountTab
 import dev.folia.player.ui.feature.playerpanel.PanelControlsTab
@@ -214,9 +216,10 @@ fun PlayerScreen(
 
     var panelOpen by rememberSaveable { mutableStateOf(false) }
     var tabName by rememberSaveable { mutableStateOf(PanelTab.COVER.name) }
-    var formName by rememberSaveable { mutableStateOf(CapsuleForm.REST.name) }
     var bottomOffset by rememberSaveable { mutableStateOf(0f) }
     var pickerSide by remember { mutableStateOf<PlayerControlSlotSide?>(null) }
+    val capsuleBounds = remember { CapsuleBoundsHolder() }
+    var pickerAnchor by remember { mutableStateOf(Rect.Zero) }
     val primaryAction = PlayerControlSlotAction.resolve(
         settings[PlayerControlSlotAction.KEY_PRIMARY],
         PlayerControlSlotAction.DEFAULT_PRIMARY,
@@ -248,61 +251,45 @@ fun PlayerScreen(
         onDispose { scratchpadHost?.handleHidden = false }
     }
 
-    fun assignSlot(side: PlayerControlSlotSide, action: PlayerControlSlotAction) {
-        val current = if (side == PlayerControlSlotSide.PRIMARY) primaryAction else secondaryAction
-        if (action == current) return
-        if (side == PlayerControlSlotSide.PRIMARY) {
-            if (action == secondaryAction) {
-                settingsViewModel.set(PlayerControlSlotAction.KEY_SECONDARY, primaryAction.key)
-            }
-            settingsViewModel.set(PlayerControlSlotAction.KEY_PRIMARY, action.key)
-        } else {
-            if (action == primaryAction) {
-                settingsViewModel.set(PlayerControlSlotAction.KEY_PRIMARY, secondaryAction.key)
-            }
-            settingsViewModel.set(PlayerControlSlotAction.KEY_SECONDARY, action.key)
-        }
+    fun openTab(tab: PanelTab) {
+        tabName = tab.name
+        panelOpen = true
     }
 
-    fun slotUi(action: PlayerControlSlotAction): ControlSlotUi {
-        fun openTab(tab: PanelTab) {
-            tabName = tab.name
-            panelOpen = true
-        }
-        val (enabled, active, onClick) = when (action) {
-            PlayerControlSlotAction.LOOP -> Triple(
-                true,
-                snapshot.repeatMode != RepeatMode.OFF,
-                { viewModel.cycleRepeatMode() },
-            )
-            PlayerControlSlotAction.PREV -> Triple(snapshot.hasPrevious, false, { viewModel.previous() })
-            PlayerControlSlotAction.NEXT -> Triple(snapshot.hasNext, false, { viewModel.next() })
-            PlayerControlSlotAction.SHUFFLE -> Triple(true, false, { viewModel.shuffle() })
-            PlayerControlSlotAction.VOLUME -> Triple(true, false, { openTab(PanelTab.CONTROLS) })
-            PlayerControlSlotAction.QUEUE -> Triple(true, false, { openTab(PanelTab.QUEUE) })
-            PlayerControlSlotAction.SONG_WALL -> Triple(true, false, onOpenWall)
-            PlayerControlSlotAction.LIKE -> Triple(
-                viewModel.canLike(snapshot.currentTrack),
-                snapshot.currentTrack?.id?.let { favoriteIds.contains(it) } == true,
-                {
-                    val id = snapshot.currentTrack?.id
-                    if (id != null) viewModel.toggleFavorite(id)
-                },
-            )
-            PlayerControlSlotAction.SLEEP_TIMER -> Triple(true, false, { openTab(PanelTab.CONTROLS) })
-            PlayerControlSlotAction.LOCATE -> Triple(true, false, { openTab(PanelTab.QUEUE) })
-            PlayerControlSlotAction.LYRICS_TIMELINE -> Triple(false, false, {})
-        }
-        val liked = action == PlayerControlSlotAction.LIKE &&
-            snapshot.currentTrack?.id?.let { favoriteIds.contains(it) } == true
-        return ControlSlotUi(
-            action = action,
-            icon = controlSlotIcon(action, snapshot.repeatMode, liked = liked),
-            active = active,
-            enabled = enabled,
-            onClick = onClick,
-        )
+    fun assignSlot(side: PlayerControlSlotSide, action: PlayerControlSlotAction) {
+        swapOrAssignSlot(side, action, primaryAction, secondaryAction, settingsViewModel::set)
     }
+
+    val slotActions = CapsuleSlotActions(
+        onToggleLoop = viewModel::cycleRepeatMode,
+        onPrevious = viewModel::previous,
+        onNext = viewModel::next,
+        onShuffle = viewModel::shuffle,
+        canShuffle = queue.size > 1,
+        onLike = { track -> viewModel.toggleFavorite(track.id) },
+        canLike = viewModel::canLike,
+        onOpenVolume = { openTab(PanelTab.CONTROLS) },
+        onOpenQueue = { openTab(PanelTab.QUEUE) },
+        onOpenSongWall = onOpenWall,
+        onOpenSleepTimer = { openTab(PanelTab.CONTROLS) },
+        onLocate = { openTab(PanelTab.QUEUE) },
+        locateEnabled = true,
+        onToggleTimeline = {},
+        hasLyrics = false,
+        onMarkMoment = {},
+        canMarkMoment = false,
+        onAddToPlaylist = onOpenCommands,
+        onOpenSubtitles = { openTab(PanelTab.CONTROLS) },
+        onOpenLyricStyle = { openTab(PanelTab.CONTROLS) },
+    )
+    // 快捷栏（浮岛）：和两个槽位共用控件池；触屏去掉纯鼠标动作（音量），不可用项不占位，最多 8 条。
+    val capsuleSlots = buildCapsuleSlots(
+        snapshot = snapshot,
+        favoriteIds = favoriteIds,
+        settings = settings,
+        actions = slotActions,
+        touch = true,
+    )
 
     val track = snapshot.currentTrack
     val monetLyricsViewModel: MonetLyricsViewModel = hiltViewModel()
@@ -352,8 +339,6 @@ fun PlayerScreen(
             },
         )
     }
-
-    val form = runCatching { CapsuleForm.valueOf(formName) }.getOrDefault(CapsuleForm.REST)
 
     // ---- 屏幕几何（横竖屏 / 紧凑档 / 分栏）----
     val configuration = LocalConfiguration.current
@@ -445,11 +430,8 @@ fun PlayerScreen(
     }
 
     val surfaceColor = if (transparentBackground) Color.Transparent else FoliaTheme.colors.background
-    val capsuleExpandedHeight = CapsuleGeometry.expandedHeight(
-        CapsuleGeometry.HEADER_ROW,
-        CapsuleGeometry.PROGRESS_ROW,
-    )
-    val capsuleHeightDp = CapsuleGeometry.contentHeight(form, capsuleExpandedHeight)
+    // 展开态胶囊高度（无快捷栏 = 148dp；对齐 CompactExpandedView 的 pt/pb/gap 常量）。
+    val capsuleHeightDp = 148f
     // 胶囊外层上限 544（含左右内边距：紧凑 12 / 桌面 16），在整窗底部居中。
     val capsuleSidePad = CapsuleGeometry.capsuleSidePad(compactTier)
     val capsuleMaxWidthDp = minOf(CapsuleGeometry.CAPSULE_OUTER_MAX, widthDp)
@@ -700,39 +682,39 @@ fun PlayerScreen(
             // ---- 底部整窗：胶囊居中 + 面板外圆钮（紧凑档挂胶囊右端）----
             Box(modifier = Modifier.fillMaxSize()) {
                 PlayerCapsule(
-                    form = form,
                     track = track,
                     snapshot = snapshot,
                     positionState = playerPositionState,
                     loadCover = viewModel::loadCover,
-                    onTapForm = {
-                        formName = if (form == CapsuleForm.REST) {
-                            CapsuleForm.EXPANDED.name
-                        } else {
-                            CapsuleForm.REST.name
-                        }
-                    },
                     onPlayPause = viewModel::togglePlayback,
                     onNext = viewModel::next,
                     onPrevious = viewModel::previous,
                     onSeek = viewModel::seekTo,
-                    onCycleRepeat = viewModel::cycleRepeatMode,
-                    onShuffle = viewModel::shuffle,
-                    onOpenPanel = { panelOpen = true },
                     onOpenCommands = onOpenCommands,
+                    onTapCapsule = {},
+                    isPlayerScreen = true,
                     reducedMotion = reducedMotion,
+                    forceExpanded = pickerSide != null,
+                    primarySlot = capsuleSlots.primary,
+                    secondarySlot = capsuleSlots.secondary,
+                    quickActions = capsuleSlots.quickActions,
+                    onQuickAction = { slot -> if (slot.enabled) slot.onClick() },
+                    onSlotLongPress = {
+                        pickerAnchor = capsuleBounds.bounds
+                        pickerSide = it
+                    },
+                    hideProgress = hideProgress,
+                    reserveCompanion = reserveCompanion,
+                    alwaysShowSwitchButtons = alwaysShowSwitch,
                     initialOffsetDp = bottomOffset,
                     onOffsetSettled = { value ->
                         bottomOffset = value
                         settingsViewModel.set("player_bottom_bar_offset", value.toString())
                     },
-                    primarySlot = slotUi(primaryAction),
-                    secondarySlot = slotUi(secondaryAction),
-                    onSlotLongPress = { pickerSide = it },
-                    hideProgress = hideProgress,
-                    hidePanelButton = true,
-                    reserveCompanion = reserveCompanion,
-                    alwaysShowSwitchButtons = alwaysShowSwitch,
+                    onBoundsChange = {
+                        capsuleBounds.bounds = it
+                        if (pickerSide != null) pickerAnchor = it
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .safePadding(bottom = true)
@@ -809,12 +791,12 @@ fun PlayerScreen(
             }
 
             pickerSide?.let { side ->
-                PlayerControlSlotPicker(
-                    side = side,
+                FoliaSlotPicker(
+                    title = if (side == PlayerControlSlotSide.PRIMARY) "左侧按钮" else "右侧按钮",
                     current = if (side == PlayerControlSlotSide.PRIMARY) primaryAction else secondaryAction,
                     other = if (side == PlayerControlSlotSide.PRIMARY) secondaryAction else primaryAction,
-                    repeatMode = snapshot.repeatMode,
-                    bottomPadding = (capsuleHeightDp + baseBottomDp + FoliaSpacing.sm.value + bottomOffset).dp,
+                    iconFor = { controlSlotIcon(it, snapshot.repeatMode, liked = false) },
+                    labelFor = { it.label },
                     onSelect = { action ->
                         assignSlot(side, action)
                         pickerSide = null
@@ -824,6 +806,7 @@ fun PlayerScreen(
                         onOpenSettings()
                     },
                     onDismiss = { pickerSide = null },
+                    anchorBounds = pickerAnchor,
                 )
             }
         }

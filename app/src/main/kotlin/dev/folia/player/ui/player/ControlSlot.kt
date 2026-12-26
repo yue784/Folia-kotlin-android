@@ -1,19 +1,5 @@
 package dev.folia.player.ui.player
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.RepeatOne
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.Timer
 import androidx.compose.ui.graphics.vector.ImageVector
 import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.RepeatMode
@@ -24,17 +10,19 @@ enum class PlayerControlSlotSide { PRIMARY, SECONDARY }
 
 /**
  * 一个槽位当前解析成的按钮：图标、是否高亮、是否可用、点下去做什么。
- * 由 [PlayerScreen] 组装（它才拿得到播放状态与面板回调），胶囊只负责画。
+ * 由 [PlayerScreen] / [dev.folia.player.ui.screen.home.HomePlayerBar] 组装（只有那里拿得到播放状态与面板回调），
+ * 胶囊与快捷操作栏只负责画。
  */
 data class ControlSlotUi(
     val action: PlayerControlSlotAction,
     val icon: ImageVector,
     val active: Boolean = false,
     val enabled: Boolean = true,
+    val filled: Boolean = false,
     val onClick: () -> Unit = {},
 )
 
-/** 动作 → 图标（循环随模式换三态图标，喜爱按状态换实心）。 */
+/** 动作 → 图标（循环随模式换三态图标，喜爱按状态换实心）。对齐上游 `playerControlSlotActions.ts`。 */
 fun controlSlotIcon(action: PlayerControlSlotAction, repeatMode: RepeatMode, liked: Boolean): ImageVector =
     when (action) {
         PlayerControlSlotAction.LOOP ->
@@ -47,7 +35,23 @@ fun controlSlotIcon(action: PlayerControlSlotAction, repeatMode: RepeatMode, lik
         PlayerControlSlotAction.LYRICS_TIMELINE -> FoliaIcons.Subtitles
         PlayerControlSlotAction.VOLUME -> FoliaIcons.VolumeUp
         PlayerControlSlotAction.QUEUE -> FoliaIcons.QueueMusic
-        PlayerControlSlotAction.SONG_WALL -> FoliaIcons.GridView
+        PlayerControlSlotAction.SONG_WALL -> FoliaIcons.PanelsTopLeft
         PlayerControlSlotAction.SLEEP_TIMER -> FoliaIcons.Timer
-        PlayerControlSlotAction.LOCATE -> FoliaIcons.MyLocation
+        PlayerControlSlotAction.LOCATE -> FoliaIcons.Crosshair
+        PlayerControlSlotAction.MARK_MOMENT -> FoliaIcons.BookmarkAdd
+        PlayerControlSlotAction.ADD_TO_PLAYLIST -> FoliaIcons.Star
+        PlayerControlSlotAction.SUBTITLES -> FoliaIcons.Subtitles
+        PlayerControlSlotAction.LYRIC_STYLE -> FoliaIcons.GridView
+    }
+
+/** 槽位 / 快捷栏按钮的提示文案（循环按钮随当前模式，对齐上游 labelKey 随 loopMode 变）。 */
+fun controlSlotLabel(action: PlayerControlSlotAction, repeatMode: RepeatMode): String =
+    if (action == PlayerControlSlotAction.LOOP) {
+        when (repeatMode) {
+            RepeatMode.OFF -> "循环：关"
+            RepeatMode.ALL -> "循环：列表"
+            RepeatMode.ONE -> "循环：单曲"
+        }
+    } else {
+        action.label
     }
