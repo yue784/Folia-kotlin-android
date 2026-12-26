@@ -98,4 +98,34 @@ class ScratchpadTagsTest {
         assertEquals(ScratchpadTags.MAX_TAGS_PER_TRACK, state.tagsOf("a").size)
         assertEquals(ScratchpadTags.MAX_TAGS_PER_TRACK, state.order.size)
     }
+
+    @Test
+    fun `改名同 key 只更新写法，撞名则合并到已有标签`() {
+        var state = ScratchpadTagState()
+        state = ScratchpadTags.addTag(state, "a", "Rock")
+        state = ScratchpadTags.addTag(state, "b", "Jazz")
+        state = ScratchpadTags.addTag(state, "c", "Rock")
+        val cased = ScratchpadTags.renameTag(state, "rock", "ROCK")
+        assertEquals("ROCK", cased.order.first().name)
+        assertEquals(listOf("a", "c"), ScratchpadTags.tracksWithTag(cased, "rock"))
+
+        val merged = ScratchpadTags.renameTag(cased, "jazz", "rock")
+        assertEquals(listOf("ROCK"), merged.order.map { it.name })
+        assertEquals(listOf("a", "c", "b"), ScratchpadTags.tracksWithTag(merged, "rock"))
+    }
+
+    @Test
+    fun `删除标签只清标签不删评论，挪动只改顺序`() {
+        var state = ScratchpadTagState()
+        state = ScratchpadTags.addTag(state, "a", "One")
+        state = ScratchpadTags.addTag(state, "b", "Two")
+        state = ScratchpadTags.addTag(state, "c", "Three")
+        state = ScratchpadTags.moveTag(state, "three", -1)
+        assertEquals(listOf("One", "Three", "Two"), state.order.map { it.name })
+        assertEquals(state, ScratchpadTags.moveTag(state, "one", -1))
+        state = ScratchpadTags.deleteTag(state, "three")
+        assertEquals(listOf("One", "Two"), state.order.map { it.name })
+        assertEquals(emptyList<String>(), ScratchpadTags.tracksWithTag(state, "three"))
+        assertTrue(state.tagsOf("c").isEmpty())
+    }
 }

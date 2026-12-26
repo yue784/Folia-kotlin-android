@@ -59,7 +59,7 @@ import dev.folia.player.state.home.LocalSection
 import dev.folia.player.state.home.buildHomeTagCards
 import dev.folia.player.state.home.toHomeCard
 import dev.folia.player.ui.PlayerViewModel
-import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
+import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
 import dev.folia.player.ui.feature.playlist.PlaylistActionsHost
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaPillButton
@@ -81,7 +81,7 @@ import kotlinx.coroutines.flow.map
  *  - 主体：一级组（Folia / 各在线平台 / 本地 / Navidrome）→ 二级页胶囊 + 右侧动作行（浮在滑轨顶部）
  *    → [GridSlider]；本地空库走空态面板；
  *  - 搜索历史面板贴在页头下方（数据是共享的 `search_history`，与搜索页同一份）；
- *  - Folia 标签页的卡片、打开速记簿、标签卡点开都复用 Bravais 同一份速记簿数据与 `ScratchpadSheet`；
+ *  - Folia 标签页的卡片、打开速记簿、标签卡点开都走全局 `LocalScratchpadHost`；
  *  - 底部仍是全应用唯一的 [HomePlayerBar]（含账户入口；不叠加 SwitcherPill）。
  *
  * 数据全部来自共享的 [HomeViewModel] / [PlayerViewModel] / [SettingsViewModel]；
@@ -133,7 +133,6 @@ fun GridHomeScreen(
     }.collectAsStateWithLifecycle(initialValue = playerViewModel.snapshot.value.currentTrack)
     val queue by playerViewModel.queue.collectAsStateWithLifecycle()
     val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
-    val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
 
     val ready = content as? HomeContent.Ready
     val loading = content == HomeContent.Loading
@@ -192,8 +191,7 @@ fun GridHomeScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var compactSearchOpen by rememberSaveable { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
-    var scratchpadOpen by rememberSaveable { mutableStateOf(false) }
-    var scratchpadTag by rememberSaveable { mutableStateOf<String?>(null) }
+    val scratchpadHost = LocalScratchpadHost.current
     val historyVisible = searchFocused && searchHistory.isNotEmpty()
     val placeholder = when {
         activeGroup.kind == HomeGroupKind.Local -> "搜索本地歌曲..."
@@ -265,10 +263,7 @@ fun GridHomeScreen(
                 // Folia 动作（新建 / 调整顺序 / 导入 / 速记簿；顺序与文案对齐 major FoliaGrid3DView）；
                 // 标签页只留速记簿（major FoliaGrid3DView）。本地只有「刷新」（没有导入文件夹能力）；
                 // Navidrome 给刷新；其他在线组没有动作（major 在线 DesktopGrid3DSurface 不传 actions）。
-                val openScratchpad: () -> Unit = {
-                    scratchpadTag = null
-                    scratchpadOpen = true
-                }
+                val openScratchpad: () -> Unit = { scratchpadHost?.open() }
                 val scratchpadAction = GridHomeAction("folia-scratchpad", "打开速记簿", FoliaIcons.EditNote, onClick = openScratchpad)
                 val actions: List<GridHomeAction> = when {
                     // major 的 Folia 动作文案与顺序：新建歌单 / 调整歌单顺序 / 导入歌单 / 打开速记簿；
@@ -494,8 +489,7 @@ fun GridHomeScreen(
                                                 onSelect = { card, _ ->
                                                     when {
                                                         GridHomeKeys.isTagCard(card) -> {
-                                                            scratchpadTag = card.id.removePrefix(HOME_TAG_CARD_ID_PREFIX)
-                                                            scratchpadOpen = true
+                                                            scratchpadHost?.openTag(card.id.removePrefix(HOME_TAG_CARD_ID_PREFIX))
                                                         }
 
                                                         card.playlistId != null -> onOpenPlaylist(card.playlistId)
@@ -566,24 +560,6 @@ fun GridHomeScreen(
                     )
                 }
 
-                // 速记簿：全应用同一个 Sheet 与同一份便签 / 标签数据（标签卡点开带 initialTag）。
-                if (scratchpadOpen) {
-                    ScratchpadSheet(
-                        track = currentTrack,
-                        tracks = (libraryTracks + queue).distinctBy { it.id },
-                        notes = scratchpadNotes,
-                        noteFlow = playerViewModel::noteFlow,
-                        onSave = playerViewModel::saveNote,
-                        onDismiss = {
-                            scratchpadOpen = false
-                            scratchpadTag = null
-                        },
-                        tagState = scratchpadTags,
-                        onAddTag = playerViewModel::addTag,
-                        onRemoveTag = playerViewModel::removeTag,
-                        initialTag = scratchpadTag,
-                    )
-                }
             }
         }
     }
