@@ -39,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -50,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.model.LibraryWallLook
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.kit.FoliaGlassBox
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaSegmented
 import dev.folia.player.ui.kit.FoliaSegmentedVariant
@@ -58,6 +58,7 @@ import dev.folia.player.ui.kit.FoliaSliderVariant
 import dev.folia.player.ui.kit.FoliaToggle
 import dev.folia.player.ui.kit.FoliaToggleSize
 import dev.folia.player.ui.kit.foliaTap
+import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.player.ui.theme.FoliaTheme
 
 /**
@@ -122,6 +123,8 @@ fun WallToolsPanel(
     onGenerateTheme: () -> Unit = {},
     /** 面板最大高度（横屏 / 小窗口）：超出时面板内部滚动；null = 不限制。 */
     maxHeight: Dp? = null,
+    /** 所在窗口是否已启用系统 blur-behind（独立窗口 Popup）：启用时直接用上游 40%/62% 底色，不再叠兜底。 */
+    windowBlur: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
@@ -130,24 +133,38 @@ fun WallToolsPanel(
     var helpOpen by remember { mutableStateOf(false) }
     // 面板高度受限时自己滚动（帮助展开、横屏矮窗口都不把面板顶出视口）。
     val scrollState = rememberScrollState()
+    val fill = if (dark) {
+        FoliaPanelColors.wallFillDark.copy(alpha = FoliaPanelColors.WALL_FILL_ALPHA_DARK)
+    } else {
+        FoliaPanelColors.wallFillLight.copy(alpha = FoliaPanelColors.WALL_FILL_ALPHA_LIGHT)
+    }
+    val fallbackFill = when {
+        windowBlur -> fill
+        dark -> FoliaPanelColors.wallFillDark.copy(alpha = FoliaPanelColors.WALL_FALLBACK_ALPHA_DARK)
+        else -> FoliaPanelColors.wallFillLight.copy(alpha = FoliaPanelColors.WALL_FALLBACK_ALPHA_LIGHT)
+    }
 
-    Column(
+    FoliaGlassBox(
+        backdrop = null,
+        blurRadius = FoliaPanelColors.WALL_BLUR_DP.dp,
+        fill = fill,
+        fallbackFill = fallbackFill,
+        shape = PanelShape,
+        borderColor = if (dark) FoliaPanelColors.wallEdgeDark else FoliaPanelColors.wallEdgeLight,
+        borderWidth = 1.dp,
+        shadowElevation = 24.dp,
+        shadowColor = if (dark) Color.Black.copy(alpha = 0.42f) else Color(0xFF2A231B).copy(alpha = 0.18f),
         modifier = modifier
             .fillMaxWidth()
-            .then(if (maxHeight != null) Modifier.heightIn(max = maxHeight) else Modifier)
-            .shadow(
-                elevation = 24.dp,
-                shape = PanelShape,
-                ambientColor = Color.Black.copy(alpha = 0.30f),
-                spotColor = Color.Black.copy(alpha = 0.30f),
-            )
-            .clip(PanelShape)
-            .background(if (dark) PanelFillDark else PanelFillLight)
-            .border(1.dp, if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f), PanelShape)
-            .verticalScroll(scrollState)
-            .padding(PanelPadding),
-        verticalArrangement = Arrangement.spacedBy(RowGap),
+            .then(if (maxHeight != null) Modifier.heightIn(max = maxHeight) else Modifier),
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+                .padding(PanelPadding),
+            verticalArrangement = Arrangement.spacedBy(RowGap),
+        ) {
         QuickRow(
             dark = dark,
             queueOpen = queueOpen,
@@ -205,6 +222,7 @@ fun WallToolsPanel(
                 onToggleHelp = { helpOpen = !helpOpen },
                 helpRows = helpRows,
             )
+        }
     }
 }
 
@@ -630,9 +648,6 @@ private val PanelPadding = 10.dp
 private val RowGap = 2.dp
 private val PanelShape = RoundedCornerShape(24.dp)
 private val RowShape = RoundedCornerShape(12.dp)
-
-internal val PanelFillDark = Color.Black.copy(alpha = 0.40f)
-internal val PanelFillLight = Color.White.copy(alpha = 0.62f)
 
 /** `.lattice-tools-action { min-height: 38px }`。 */
 private val RowHeight = 38.dp

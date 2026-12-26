@@ -67,6 +67,8 @@ import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaEmptyState
 import dev.folia.player.ui.kit.FoliaSelectOption
+import dev.folia.player.ui.kit.foliaBackdropSource
+import dev.folia.player.ui.kit.rememberFoliaBackdrop
 import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaTheme
@@ -240,11 +242,13 @@ fun BravaisCollectionScreen(
         }
     }
 
+    val backdrop = rememberFoliaBackdrop()
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(FoliaTheme.colors.background),
     ) {
+        Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
         if (resolved.isEmpty()) {
             FoliaEmptyState(
                 message = "这个歌单还没有曲目",
@@ -567,8 +571,10 @@ fun BravaisCollectionScreen(
             }
         }
 
+        }
         HomePlayerBar(
             onOpenPlayer = onOpenPlayer,
+            backdrop = backdrop,
             // Bravais 墙：右下独立 48dp 工具钮 + 上方 40dp 定位钮（major 墙面布局）。
             wallToolsMode = HomePlayerBarToolsMode.Standalone,
             wallLocate = wallLocate,

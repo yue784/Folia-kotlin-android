@@ -31,10 +31,12 @@ class CapsuleTokenContractTest {
 
     @Test
     fun `面板玻璃与胶囊玻璃必须不同档`() {
-        // 面板是厚玻璃（暗 0.92 / 亮 0.95），胶囊是浅玻璃。两者混用就是回归。
-        assertEquals(0.92f, FoliaPanelColors.GLASS_ALPHA_DARK, 0.0001f)
-        assertEquals(0.95f, FoliaPanelColors.GLASS_ALPHA_LIGHT, 0.0001f)
+        // 上游 panelTheme.ts：`--pn-glass` 暗/日都是 .8（配 40px backdrop-blur）；胶囊展开是 .4/.6，
+        // 面板底比胶囊更实，不能混用同一档。
+        assertEquals(0.80f, FoliaPanelColors.GLASS_ALPHA_DARK, 0.0001f)
+        assertEquals(0.80f, FoliaPanelColors.GLASS_ALPHA_LIGHT, 0.0001f)
         assert(FoliaPanelColors.GLASS_ALPHA_DARK > FoliaPanelColors.CAPSULE_ALPHA_DARK)
+        assert(FoliaPanelColors.GLASS_ALPHA_LIGHT > FoliaPanelColors.CAPSULE_ALPHA_LIGHT)
     }
 
     @Test

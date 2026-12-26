@@ -1,7 +1,6 @@
 package dev.folia.player.ui.kit
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -50,7 +48,6 @@ import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.theme.FoliaTheme
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -185,23 +182,30 @@ fun FoliaSlotPicker(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        Column(
+        // 独立窗口（Popup）拿不到宿主窗口的录制图层，按 API 31+ 的窗口背景模糊（blur-behind）还原
+        // 上游 `backdrop-blur-xl`；拿不到时退回更实的底色。
+        val windowBlur = rememberWindowBlurBehind(CapsuleBlurRadius)
+        val shape = RoundedCornerShape(24.dp)
+        FoliaGlassBox(
+            backdrop = null,
+            blurRadius = CapsuleBlurRadius,
+            fill = surface.fill,
+            fallbackFill = if (windowBlur) surface.fill else surface.fallbackFill,
+            shape = shape,
+            borderColor = surface.edge,
+            borderWidth = 1.dp,
+            shadowElevation = CapsuleShadowElevation,
+            shadowColor = Color.Black.copy(alpha = 0.25f),
             modifier = Modifier
                 .width(widthDp.dp)
-                .heightIn(max = maxHeightDp)
-                .shadow(
-                    CapsuleShadowElevation,
-                    RoundedCornerShape(24.dp),
-                    clip = false,
-                    ambientColor = Color.Black.copy(alpha = 0.25f),
-                    spotColor = Color.Black.copy(alpha = 0.25f),
-                )
-                .clip(RoundedCornerShape(24.dp))
-                .background(surface.fill)
-                .border(1.dp, surface.edge, RoundedCornerShape(24.dp))
-                .verticalScroll(rememberScrollState())
-                .padding(8.dp),
+                .heightIn(max = maxHeightDp),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(8.dp),
+            ) {
             Text(
                 text = title,
                 color = ink.copy(alpha = 0.55f),
@@ -260,6 +264,7 @@ fun FoliaSlotPicker(
                     color = ink,
                     fontSize = 12.sp,
                 )
+            }
             }
         }
     }

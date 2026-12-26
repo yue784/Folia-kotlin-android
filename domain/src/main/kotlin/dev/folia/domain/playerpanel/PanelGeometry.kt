@@ -181,7 +181,13 @@ object PanelGeometry {
             useRail -> WIDE_SURFACE
             else -> SURFACE
         }
-        val available = (windowWidth - 2 * EDGE_MARGIN).coerceAtLeast(160f)
+        // 上游：桌面档 `max-w-[calc(100vw-2rem)]`；紧凑档覆写为 `max-width: calc(100vw - 2 * --dock-capsule-right)`
+        //（`bottomDock.css`，面板左右与胶囊外沿对齐）。
+        val available = if (docked) {
+            (windowWidth - 2 * CapsuleGeometry.dockCapsuleRight(windowWidth)).coerceAtLeast(160f)
+        } else {
+            (windowWidth - 2 * EDGE_MARGIN).coerceAtLeast(160f)
+        }
         return PanelLayout(
             surfaceWidth = minOf(desired, available),
             handleRoom = if (short) SHORT_HAND_ROOM else HAND_ROOM,

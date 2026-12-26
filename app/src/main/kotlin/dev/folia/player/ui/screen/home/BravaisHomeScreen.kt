@@ -8,9 +8,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +51,8 @@ import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.playlist.PlaylistActionsHost
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaLoadingState
+import dev.folia.player.ui.kit.foliaBackdropSource
+import dev.folia.player.ui.kit.rememberFoliaBackdrop
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
@@ -155,11 +155,13 @@ fun BravaisHomeScreen(
         )
     }
 
+    val backdrop = rememberFoliaBackdrop()
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(FoliaTheme.colors.background),
     ) {
+        Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
         PlaylistActionsHost(onCreated = onOpenPlaylist) { playlistActions ->
             val groups = buildGroups(
                 ready = projectedReady,
@@ -235,10 +237,12 @@ fun BravaisHomeScreen(
             )
         }
 
+        }
         // 底部胶囊 + 墙面工具面板是全应用同一套组件，内部自己取播放器 / 墙面外观 / 叠色与导航动作。
         // Bravais 墙用独立工具钮（右下 48dp + 上方 40dp 定位钮），不再塞进胶囊右端。
         HomePlayerBar(
             onOpenPlayer = openPlayerAction,
+            backdrop = backdrop,
             wallToolsMode = HomePlayerBarToolsMode.Standalone,
             wallLocate = wallLocate,
             modifier = Modifier

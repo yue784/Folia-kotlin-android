@@ -64,7 +64,9 @@ import dev.folia.player.ui.feature.playlist.PlaylistActionsHost
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaPillButton
 import dev.folia.player.ui.kit.FoliaPillKind
+import dev.folia.player.ui.kit.foliaBackdropSource
 import dev.folia.player.ui.kit.foliaTap
+import dev.folia.player.ui.kit.rememberFoliaBackdrop
 import dev.folia.player.ui.screen.home.HomePlayerBar
 import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.theme.FoliaSpacing
@@ -249,6 +251,7 @@ fun GridHomeScreen(
         }
     }
 
+    val backdrop = rememberFoliaBackdrop()
     Box(modifier = modifier.fillMaxSize().background(colors.background)) {
         BoxWithConstraints(
             modifier = Modifier
@@ -303,6 +306,8 @@ fun GridHomeScreen(
                 }
 
                 Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f).foliaBackdropSource(backdrop)) {
+                    Column(Modifier.fillMaxSize()) {
                     HomeHeader(
                         groups = groups,
                         activeGroupKey = activeGroup.key,
@@ -546,10 +551,13 @@ fun GridHomeScreen(
                             )
                         }
                     }
+                    }
+                    }
 
                     // 底部胶囊 + 墙面工具面板（全应用唯一一套）；账户入口在胶囊右端，不另叠 SwitcherPill。
                     HomePlayerBar(
                         onOpenPlayer = onOpenPlayer,
+                        backdrop = backdrop,
                         showWallLook = false,
                         onOpenAccount = onOpenLogin,
                         accountAvatarUrl = accountAvatarUrl,

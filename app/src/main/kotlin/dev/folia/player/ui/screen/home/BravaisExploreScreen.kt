@@ -79,6 +79,8 @@ import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaEmptyState
+import dev.folia.player.ui.kit.foliaBackdropSource
+import dev.folia.player.ui.kit.rememberFoliaBackdrop
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaTheme
@@ -189,11 +191,13 @@ fun BravaisExploreScreen(
         }
     }
 
+    val backdrop = rememberFoliaBackdrop()
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(FoliaTheme.colors.background),
     ) {
+        Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
         when {
             state.loading -> FoliaEmptyState(
                 message = "正在挑选…",
@@ -361,9 +365,11 @@ fun BravaisExploreScreen(
             }
         }
 
+        }
         if (state.sections.isNotEmpty()) {
             HomePlayerBar(
                 onOpenPlayer = onOpenPlayer,
+                backdrop = backdrop,
                 // Bravais 墙：右下独立 48dp 工具钮 + 上方 40dp 定位钮（major 墙面布局）。
                 wallToolsMode = HomePlayerBarToolsMode.Standalone,
                 wallLocate = wallLocate,

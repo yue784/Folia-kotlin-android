@@ -7,8 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -32,16 +30,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.playerpanel.PanelLayout
+import dev.folia.player.ui.kit.FoliaBackdrop
+import dev.folia.player.ui.kit.FoliaGlassBox
 import dev.folia.player.ui.theme.FoliaEase
 import dev.folia.player.ui.theme.FoliaMotion
 import dev.folia.player.ui.theme.FoliaSize
@@ -76,6 +73,8 @@ fun UnifiedPanel(
     modifier: Modifier = Modifier,
     header: @Composable (isBig: Boolean, coverRoom: Dp, surfaceWidth: Dp) -> Unit,
     content: @Composable ColumnScope.(PanelTab) -> Unit,
+    /** 背景录制句柄（播放页视觉层）：给出时面板按上游 `backdrop-blur-[40px]` 画真实背景模糊。 */
+    backdrop: FoliaBackdrop? = null,
 ) {
     val colors = FoliaTheme.colors
     val skin = PanelSkins.of(colors.isDark)
@@ -102,57 +101,57 @@ fun UnifiedPanel(
             ),
         modifier = modifier,
     ) {
-        Column(
+        FoliaGlassBox(
+            backdrop = backdrop,
+            blurRadius = skin.blur,
+            fill = skin.glassFill,
+            fallbackFill = skin.fallbackFill,
+            shape = panelShape,
+            borderColor = skin.edge,
+            borderWidth = FoliaSize.panelLine,
+            shadowElevation = FoliaSize.panelElevation,
+            shadowColor = skin.shadowColor,
             modifier = Modifier
                 .width(surfaceWidth)
                 .heightIn(max = maxHeight)
-                .shadow(
-                    elevation = FoliaSize.panelElevation,
-                    shape = panelShape,
-                    clip = false,
-                    ambientColor = Color.Black.copy(alpha = 0.30f),
-                    spotColor = Color.Black.copy(alpha = 0.42f),
-                )
-                .clip(panelShape)
-                .background(skin.glassFill)
-                .border(FoliaSize.panelLine, skin.edge, panelShape)
                 .animateContentSize()
-                .onGloballyPositioned { panelBounds = it.boundsInWindow() }
-                .padding(PanelMetrics.Padding),
+                .onGloballyPositioned { panelBounds = it.boundsInWindow() },
         ) {
-            CompositionLocalProvider(LocalPanelSurfaceBounds provides panelBounds.takeIf { it.width > 0f }) {
-            if (layout.useRail && !isCover) {
-                // 矮而宽（非分栏）：内容区在左、页签竖轨在右，竖轨贴底。
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        header(false, coverRoom, surfaceWidth)
-                        Spacer(Modifier.height(PanelMetrics.BodyGap))
-                        PanelBodyDivider()
-                        TabBody(selected = selected, maxHeight = bodyRoom, content = content)
+            Column(modifier = Modifier.fillMaxWidth().padding(PanelMetrics.Padding)) {
+                CompositionLocalProvider(LocalPanelSurfaceBounds provides panelBounds.takeIf { it.width > 0f }) {
+                    if (layout.useRail && !isCover) {
+                        // 矮而宽（非分栏）：内容区在左、页签竖轨在右，竖轨贴底。
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                header(false, coverRoom, surfaceWidth)
+                                Spacer(Modifier.height(PanelMetrics.BodyGap))
+                                PanelBodyDivider()
+                                TabBody(selected = selected, maxHeight = bodyRoom, content = content)
+                            }
+                            Spacer(Modifier.width(PanelMetrics.Padding))
+                            PanelTabDock(
+                                tabs = tabs,
+                                selected = selected,
+                                onSelect = onSelect,
+                                rail = true,
+                            )
+                        }
+                    } else {
+                        header(isCover, coverRoom, surfaceWidth)
+                        if (!isCover) {
+                            Spacer(Modifier.height(PanelMetrics.BodyGap))
+                            PanelBodyDivider()
+                            TabBody(selected = selected, maxHeight = bodyRoom, content = content)
+                        }
+                        Spacer(Modifier.height(PanelMetrics.DockGap))
+                        PanelTabDock(
+                            tabs = tabs,
+                            selected = selected,
+                            onSelect = onSelect,
+                            rail = false,
+                        )
                     }
-                    Spacer(Modifier.width(PanelMetrics.Padding))
-                    PanelTabDock(
-                        tabs = tabs,
-                        selected = selected,
-                        onSelect = onSelect,
-                        rail = true,
-                    )
                 }
-            } else {
-                header(isCover, coverRoom, surfaceWidth)
-                if (!isCover) {
-                    Spacer(Modifier.height(PanelMetrics.BodyGap))
-                    PanelBodyDivider()
-                    TabBody(selected = selected, maxHeight = bodyRoom, content = content)
-                }
-                Spacer(Modifier.height(PanelMetrics.DockGap))
-                PanelTabDock(
-                    tabs = tabs,
-                    selected = selected,
-                    onSelect = onSelect,
-                    rail = false,
-                )
-            }
             }
         }
     }

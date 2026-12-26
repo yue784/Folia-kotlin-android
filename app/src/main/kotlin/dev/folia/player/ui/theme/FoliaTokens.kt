@@ -533,11 +533,12 @@ object FoliaControl {
 }
 
 /**
- * 播放页玻璃面板专用色（契约 20 号 §2.1）。
+ * 播放页 / 墙面工具面板 / 底部胶囊的玻璃材质色（上游 `panelTheme.ts`、`WallToolsButton.css`、
+ * `FloatingPlayerControls.tsx`）。
  *
- * 放在 token 文件里，UI 代码因此不需要出现裸色值。
- * 注意：Android 无 CSS `backdrop-blur`，玻璃底以高不透明度近似（见偏差登记 D9），
- * 所以这里的 alpha 比 sonnet 的 `.8` 略高，保证叠在封面上仍能读清文字。
+ * 上游的材质是「底色 + backdrop-filter: blur + 1px 边 + 投影」；安卓端用
+ * `ui/kit/FoliaGlass.kt` 的 [FoliaGlassBox] 做真实背景模糊，这里只放上游的数值真源。
+ * 低版本（API < 31）没有 RenderEffect，按 [FALLBACK_ALPHA_*] 提高不透明度兜底。
  */
 object FoliaPanelColors {
     /** 暗色玻璃底（rgba(28,28,31,.8) 的基色）。 */
@@ -561,20 +562,50 @@ object FoliaPanelColors {
     /** 面板内抬升层（--st-raise 覆写，暗）。 */
     val raiseDark = Color(0x2EFFFFFF)
 
-    /** 面板玻璃底不透明度：暗色无模糊需略高。 */
-    const val GLASS_ALPHA_DARK = 0.92f
+    /** 面板玻璃底不透明度（上游 `--pn-glass` 的 `.8`）。 */
+    const val GLASS_ALPHA_DARK = 0.80f
 
-    /** 面板玻璃底不透明度：日光。 */
-    const val GLASS_ALPHA_LIGHT = 0.95f
+    /** 面板玻璃底不透明度（上游 `--pn-glass` 的 `.8`）。 */
+    const val GLASS_ALPHA_LIGHT = 0.80f
+
+    /** 无模糊（API < 31）时的兜底不透明度：略高于上游，保证叠在封面上可读。 */
+    const val GLASS_FALLBACK_ALPHA_DARK = 0.93f
+    const val GLASS_FALLBACK_ALPHA_LIGHT = 0.95f
+
+    /** 上游面板 / 胶囊的 backdrop blur 半径（dp）。 */
+    const val PANEL_BLUR_DP = 40f
+    const val WALL_BLUR_DP = 24f
+    const val CAPSULE_BLUR_DP = 24f
 
     /**
-     * 播放胶囊玻璃底色（capsuleGlass.ts:11-13）：
+     * 播放胶囊玻璃底色（`capsuleGlass.ts:11-13`）：
      * 深色 `bg-black/40`、浅色 `bg-white/60`。
      */
     val capsuleDark = Color(0xFF000000)
     val capsuleLight = Color(0xFFFFFFFF)
 
-    /** 胶囊底色不透明度：sonnet 靠 backdrop-blur 呈现，Android 无该效果（见契约 §9/§12.6）。 */
+    /** 胶囊底色不透明度：展开 `bg-black/40`（日光 `bg-white/60`）、收起 `bg-black/20`（日光 `bg-white/40`）。 */
     const val CAPSULE_ALPHA_DARK = 0.40f
     const val CAPSULE_ALPHA_LIGHT = 0.60f
+    const val CAPSULE_ALPHA_DARK_REST = 0.20f
+    const val CAPSULE_ALPHA_LIGHT_REST = 0.40f
+
+    /** 无模糊兜底（胶囊收起 / 展开）。 */
+    const val CAPSULE_FALLBACK_DARK = 0.66f
+    const val CAPSULE_FALLBACK_LIGHT = 0.78f
+
+    /**
+     * 墙面工具面板 / 队列浮岛（`WallToolsButton.css` / `WallToolsQueueIsland.css`）：
+     * 暗 `rgb(0 0 0 / 40%)`、日光 `rgb(255 255 255 / 62%)`；描边暗 `rgb(255 255 255 / 8%)`、日光 `rgb(0 0 0 / 7%)`。
+     */
+    val wallFillDark = Color(0xFF000000)
+    val wallFillLight = Color(0xFFFFFFFF)
+    const val WALL_FILL_ALPHA_DARK = 0.40f
+    const val WALL_FILL_ALPHA_LIGHT = 0.62f
+    val wallEdgeDark = Color(0x14FFFFFF)
+    val wallEdgeLight = Color(0x12000000)
+
+    /** 墙面工具面板无模糊兜底：上游 `@media` 之外没有其它叠层，这里提高到底色足够挡字。 */
+    const val WALL_FALLBACK_ALPHA_DARK = 0.76f
+    const val WALL_FALLBACK_ALPHA_LIGHT = 0.84f
 }
