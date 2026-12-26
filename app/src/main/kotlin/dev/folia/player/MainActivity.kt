@@ -1597,14 +1597,14 @@ private fun panelTabEntries(
     }.toTypedArray()
 }
 
-/** 页签顺序与面板页签栏一致（封面 / 文件夹 / 在线 / 控制 / 播放列表 / 账户）。 */
+/** 页签顺序与面板页签栏一致（封面 / 歌词 / 在线 / 控制 / 播放列表 / 音质）。 */
 private val PANEL_TABS: List<Triple<PanelAction, String, List<String>>> = listOf(
     Triple(PanelAction.TAB_COVER, "封面", listOf("cover", "封面")),
-    Triple(PanelAction.TAB_LOCAL, "文件夹", listOf("local", "folder", "文件夹")),
+    Triple(PanelAction.TAB_LYRICS, "歌词", listOf("lyrics", "lyric", "歌词")),
     Triple(PanelAction.TAB_NAVI, "在线", listOf("navi", "navidrome", "在线", "服务器")),
     Triple(PanelAction.TAB_CONTROLS, "控制", listOf("controls", "控制", "音量")),
     Triple(PanelAction.TAB_QUEUE, "播放列表", listOf("queue", "playlist", "播放列表", "队列")),
-    Triple(PanelAction.TAB_ACCOUNT, "账户", listOf("account", "账户", "登录")),
+    Triple(PanelAction.TAB_ACCOUNT, "音质", listOf("account", "音质", "账户", "登录")),
 )
 
 /** 墙面灯光偏好键（sonnet `LATTICE_LIGHTS_ON_KEY`，默认开）。 */

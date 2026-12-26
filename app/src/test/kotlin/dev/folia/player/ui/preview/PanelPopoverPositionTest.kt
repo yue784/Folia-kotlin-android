@@ -16,8 +16,12 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.model.FoliaTheme as DomainFoliaTheme
+import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
+import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RepeatMode
+import dev.folia.domain.model.ThemeSource
 import dev.folia.domain.playerpanel.PanelGeometry
 import dev.folia.player.ui.feature.playerpanel.PanelControlsTab
 import dev.folia.player.ui.feature.playerpanel.PanelMetrics
@@ -87,12 +91,36 @@ class PanelPopoverPositionTest {
                                     PanelControlsTab(
                                         volume = 0.6f,
                                         onVolume = {},
+                                        muted = false,
+                                        onToggleMute = {},
                                         repeatMode = RepeatMode.ALL,
-                                        onRepeatMode = {},
+                                        onToggleLoop = {},
+                                        automixEnabled = false,
+                                        onToggleAutomix = {},
+                                        audioEffectsOn = false,
                                         onOpenConsole = {},
+                                        transparentBackground = false,
+                                        onToggleTransparentBackground = {},
+                                        lyricStyle = LyricVisualStyle.MONET,
                                         onSelectLyricStyle = { picked = it },
+                                        lyricStyleSettings = LyricStyleSettings(),
+                                        monetVisuals = MonetVisuals(),
+                                        onSetting = { _, _ -> },
+                                        animationIntensity = AnimationIntensity.NORMAL,
+                                        onCycleAnimationIntensity = {},
+                                        onSelectBackgroundLayout = {},
                                         onOpenLyricStyleSettings = { moreClicks += 1 },
                                         onOpenBackgroundSettings = {},
+                                        themeSource = ThemeSource.DEFAULT,
+                                        hasCustomTheme = false,
+                                        onSelectThemeSource = {},
+                                        onOpenThemeEditor = {},
+                                        themeName = "午夜墨染",
+                                        isDaylight = false,
+                                        onSelectDaylight = {},
+                                        onGenerateTheme = {},
+                                        isGeneratingTheme = false,
+                                        canGenerateTheme = false,
                                     )
                                 }
                             }
