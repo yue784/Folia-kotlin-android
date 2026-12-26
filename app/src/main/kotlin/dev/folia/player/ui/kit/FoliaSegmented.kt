@@ -162,10 +162,11 @@ fun <T> FoliaSegmented(
                             onClick = { if (!active) onSelect(option) },
                         )
                         .padding(
-                            horizontal = if (fill) {
-                                FoliaControl.segmentItemPaddingHFill
-                            } else {
-                                FoliaControl.segmentItemPaddingH
+                            horizontal = when {
+                                // 纯图标（亮暗两枚）：收紧到 30dp 宽，对齐 major `Segments` iconOnly。
+                                iconOnly && !fill -> 7.dp
+                                fill -> FoliaControl.segmentItemPaddingHFill
+                                else -> FoliaControl.segmentItemPaddingH
                             },
                         ),
                     contentAlignment = Alignment.Center,

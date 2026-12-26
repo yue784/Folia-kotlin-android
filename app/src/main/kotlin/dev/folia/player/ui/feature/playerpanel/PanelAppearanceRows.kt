@@ -107,11 +107,11 @@ fun BackgroundLayoutStepper(
         },
         label = { value ->
             when (value) {
-                MonetBackgroundLayout.FULL_OVERLAY -> "整幅"
-                MonetBackgroundLayout.HALF_PANE_GRADIENT -> "半屏"
+                MonetBackgroundLayout.FULL_OVERLAY -> "全屏叠色"
+                MonetBackgroundLayout.HALF_PANE_GRADIENT -> "半屏渐变"
             }
         },
-        caption = "背景",
+        caption = "背景类型",
         modifier = modifier,
         glyph = { value ->
             Icon(
