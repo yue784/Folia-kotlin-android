@@ -132,12 +132,6 @@ object FoliaSize {
     val panelGroupLineGap: Dp = 8.dp
     val panelNavIcon: Dp = 17.dp
     val topChromeMargin: Dp = 6.dp
-    val scratchpadWidth: Dp = 24.dp
-    val scratchpadHeight: Dp = 48.dp
-    val scratchpadLine: Dp = 2.dp
-    val scratchpadStripWidth: Dp = 26.dp
-    /** 便签把手位置（0..1）的纵向映射行程（±一半）。 */
-    val scratchpadTravel: Dp = 240.dp
 
     /** 40dp 队列行（浮岛） */
     val queueRow: Dp = 40.dp

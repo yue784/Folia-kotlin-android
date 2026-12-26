@@ -47,7 +47,7 @@ import dev.folia.player.ui.feature.bravais.BravaisMenuItem
 import dev.folia.player.ui.feature.bravais.BravaisWallHint
 import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
 import dev.folia.player.ui.feature.chrome.LocalAppChrome
-import dev.folia.player.ui.feature.playerpanel.ScratchpadSheet
+import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
 import dev.folia.player.ui.feature.playlist.PlaylistActions
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.playlist.PlaylistActionsHost
@@ -111,7 +111,6 @@ fun BravaisHomeScreen(
     }.collectAsStateWithLifecycle(initialValue = null)
     val hasCurrentSong = currentTrack != null
     val scratchpadTags by playerViewModel.scratchpadTags.collectAsStateWithLifecycle()
-    val scratchpadNotes by playerViewModel.scratchpadNotes.collectAsStateWithLifecycle()
     val libraryTracks by homeViewModel.tracks.collectAsStateWithLifecycle()
     val queue by playerViewModel.queue.collectAsStateWithLifecycle()
     // 标签卡（Folia「标签」页）：一个标签一张；模型来自共享投影（grid 首页的标签卡同源）。
@@ -130,7 +129,7 @@ fun BravaisHomeScreen(
             )
         }
     }
-    var openedTag by rememberSaveable { mutableStateOf<String?>(null) }
+    val scratchpadHost = LocalScratchpadHost.current
     // 首页内批量：把选中的本地集合卡（文件夹 / 专辑 / 歌手）解析成真实曲目后播放 / 入队 / 建歌单。
     val homeCardsById = remember(ready) { ready?.allHomeCards()?.associateBy { it.id }.orEmpty() }
     val tracksById = remember(libraryTracks) { libraryTracks.associateBy { it.id } }
@@ -180,7 +179,7 @@ fun BravaisHomeScreen(
                 onSelectCard = { selected ->
                     if (selected.id.startsWith(HOME_TAG_CARD_ID_PREFIX)) {
                         // 标签卡不进本地集合：直接打开速记簿的标签视图（该标签下的曲目）。
-                        openedTag = selected.id.removePrefix(HOME_TAG_CARD_ID_PREFIX)
+                        scratchpadHost?.openTag(selected.id.removePrefix(HOME_TAG_CARD_ID_PREFIX))
                     } else {
                         val card = ready?.allHomeCards()?.firstOrNull { it.id == selected.id }
                         // 歌单卡不是本地集合：它没有 trackIds（详情页现拉），进集合会是一片空。
@@ -249,21 +248,6 @@ fun BravaisHomeScreen(
         )
     }
 
-    // 标签卡打开的速记簿标签视图（Dialog）：复用播放页同一个 Sheet 与标签存储。
-    openedTag?.let { tag ->
-        ScratchpadSheet(
-            track = currentTrack,
-            tracks = (libraryTracks + queue).distinctBy { it.id },
-            notes = scratchpadNotes,
-            noteFlow = playerViewModel::noteFlow,
-            onSave = playerViewModel::saveNote,
-            onDismiss = { openedTag = null },
-            tagState = scratchpadTags,
-            onAddTag = playerViewModel::addTag,
-            onRemoveTag = playerViewModel::removeTag,
-            initialTag = tag,
-        )
-    }
 }
 
 /** 数据投影：state 层的 HomeCard → feature 的 BravaisHomeGroup / BravaisCardUi。 */

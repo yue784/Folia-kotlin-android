@@ -76,6 +76,7 @@ import dev.folia.player.ui.feature.explore.ExploreViewModel
 import dev.folia.player.ui.feature.explore.RecommendationPreferencesDialog
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
+import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaEmptyState
 import dev.folia.player.ui.kit.foliaClickable
@@ -115,7 +116,7 @@ fun BravaisExploreScreen(
     dynamicBackground: Boolean = true,
     reduceTransitionOverlay: Boolean =
         dev.folia.player.ui.theme.LocalReducedTransitionOverlay.current,
-    /** 「收藏到速记簿」：null = 走共享 CollectionActionDialogs 的速记簿 Sheet；上层可接管（主线程回调）。 */
+    /** 「收藏到速记簿」：null = 直接写入全局速记簿宿主；上层可接管（主线程回调）。 */
     onCollectSong: ((OnlineSong) -> Unit)? = null,
     /** 「收藏到歌单」：null = 走共享 CollectionActionDialogs 的歌单选择器（写在线引用）。 */
     onSaveToPlaylistSong: ((OnlineSong) -> Unit)? = null,
@@ -141,8 +142,8 @@ fun BravaisExploreScreen(
 
     var sectionId by rememberSaveable { mutableStateOf<String?>(null) }
     var levelOverride by rememberSaveable { mutableStateOf(-1) }
-    // 收藏到速记簿 / 收藏到歌单（屏幕内兜底时用）。
-    var collectTrack by remember { mutableStateOf<Track?>(null) }
+    // 收藏到歌单（屏幕内兜底时用）；收藏到速记簿直接写入全局宿主。
+    val scratchpadHost = LocalScratchpadHost.current
     var saveTarget by remember { mutableStateOf<PlaylistAddTarget?>(null) }
 
     // 分区换了一批（换音源 / 换一批）后，尽量停在同名分区上；它没了就回第一个。
@@ -320,7 +321,7 @@ fun BravaisExploreScreen(
                     onCollectItem = { card ->
                         val song = (cards.firstOrNull { it.first.id == card.id }?.second as? ExploreItem.Song)?.song
                         if (song != null) {
-                            if (onCollectSong != null) onCollectSong.invoke(song) else collectTrack = song.toScratchpadTrack()
+                            if (onCollectSong != null) onCollectSong.invoke(song) else scratchpadHost?.collect(listOf(song.toScratchpadTrack()))
                         }
                     },
                     onSaveToPlaylistItem = { card ->
@@ -383,19 +384,10 @@ fun BravaisExploreScreen(
         )
     }
 
-    // 「收藏到速记簿 / 收藏到歌单」：与网格集合页共用同一份弹窗宿主。
-    // 速记簿横向 chips 仍是本分区（当前页签）的在线曲目（不扩到整库，保持本屏原有语义）；
-    // 曲目 id 按 `online:平台:媒体 id` 存，和播放中的曲子对得上。写入仍走同一个 playlistViewModel / playerViewModel。
-    val exploreTracks = remember(selected?.items) {
-        selected?.items?.mapNotNull { (it as? ExploreItem.Song)?.song?.toScratchpadTrack() }.orEmpty()
-    }
+    // 「收藏到歌单」：与网格集合页共用同一份歌单选择器。
     CollectionActionDialogs(
-        collectTrack = collectTrack,
-        onDismissCollect = { collectTrack = null },
         saveTarget = saveTarget,
         onDismissSave = { saveTarget = null },
-        tracks = exploreTracks,
-        playerViewModel = playerViewModel,
         playlistViewModel = playlistViewModel,
     )
 }

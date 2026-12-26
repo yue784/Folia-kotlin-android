@@ -61,6 +61,7 @@ import dev.folia.player.ui.feature.playlist.PlaylistExportDialog
 import dev.folia.player.ui.feature.playlist.PlaylistTrackEditorDialog
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.playlist.QueueSnapshot
+import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
 import dev.folia.player.ui.feature.playlist.buildQueue
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaEmptyState
@@ -105,7 +106,7 @@ fun BravaisPlaylistScreen(
     dynamicBackground: Boolean = true,
     reduceTransitionOverlay: Boolean =
         dev.folia.player.ui.theme.LocalReducedTransitionOverlay.current,
-    /** 「收藏到速记簿」：null = 走共享 CollectionActionDialogs 的速记簿 Sheet；上层可接管（主线程回调）。 */
+    /** 「收藏到速记簿」：null = 直接写入全局速记簿宿主；上层可接管（主线程回调）。 */
     onCollectTrack: ((Track) -> Unit)? = null,
     /** 「收藏到歌单」：null = 走共享 CollectionActionDialogs 的歌单选择器（按条目类型写入本地 / 在线引用）。 */
     onSaveToPlaylist: ((Track) -> Unit)? = null,
@@ -137,8 +138,8 @@ fun BravaisPlaylistScreen(
     var undoneKeys by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     // 已经退出、写入还没回来的那一批：继续在墙与列表上藏着，写入回来才放开。
     var committingKeys by remember { mutableStateOf(arrayListOf<String>()) }
-    // 收藏到速记簿 / 收藏到歌单（屏幕内兜底时用）。
-    var collectTrack by remember { mutableStateOf<Track?>(null) }
+    // 收藏到歌单（屏幕内兜底时用）；收藏到速记簿直接写入全局宿主。
+    val scratchpadHost = LocalScratchpadHost.current
     var saveTarget by remember { mutableStateOf<PlaylistAddTarget?>(null) }
     // -1 = 跟随视口默认（<900 书脊 / 宽屏完整信息条）；HIDDEN = 折叠到侧边。
     var levelOverride by rememberSaveable { mutableStateOf(-1) }
@@ -660,7 +661,7 @@ fun BravaisPlaylistScreen(
                     }
                 }
                 val collect: (Track) -> Unit = { track ->
-                    if (onCollectTrack != null) onCollectTrack.invoke(track) else collectTrack = track
+                    if (onCollectTrack != null) onCollectTrack.invoke(track) else scratchpadHost?.collect(listOf(track))
                 }
 
                 // 内容身份：层（歌单 id）+ 形态；过滤词 / 条目数变化不翻。
@@ -814,15 +815,10 @@ fun BravaisPlaylistScreen(
         )
     }
 
-    // 「收藏到速记簿 / 收藏到歌单」：与网格集合页共用同一份弹窗宿主（速记簿横向 chips 用整库曲目，
-    // 写入走本屏同一个 viewModel（PlaylistViewModel）/ playerViewModel，结果 Toast 仍由上面的 message 一次性提示）。
+    // 「收藏到歌单」：与网格集合页共用同一份歌单选择器。
     CollectionActionDialogs(
-        collectTrack = collectTrack,
-        onDismissCollect = { collectTrack = null },
         saveTarget = saveTarget,
         onDismissSave = { saveTarget = null },
-        tracks = tracks,
-        playerViewModel = playerViewModel,
         playlistViewModel = viewModel,
     )
 }

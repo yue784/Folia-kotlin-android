@@ -80,6 +80,7 @@ import dev.folia.player.ui.feature.hexgrid.view.PolaroidLayout
 import dev.folia.player.ui.feature.morph.LocalMorphFlight
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
+import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaCircleIconButton
 import dev.folia.player.ui.kit.FoliaConfirmDialog
@@ -164,7 +165,7 @@ fun CollectionScreen(
     isPlaying: Boolean? = null,
     /** 当前曲暂停 / 继续；null = 用 PlayerViewModel.togglePlayback（仅「留在原处」模式生效）。 */
     onTogglePlayback: (() -> Unit)? = null,
-    /** 「收藏到速记簿」：null = 屏幕内复用 ScratchpadSheet（同一份存储）。 */
+    /** 「收藏到速记簿」：null = 直接写入全局速记簿宿主（同一份存储）。 */
     onCollectTrack: ((Track) -> Unit)? = null,
     /** 「收藏到歌单」：null = 屏幕内复用 PlaylistPickerDialog（同一份 PlaylistViewModel）。 */
     onSaveToPlaylist: ((Track) -> Unit)? = null,
@@ -279,15 +280,15 @@ fun CollectionScreen(
         else -> providerId?.let { id -> { onlineCollectionViewModel.refresh(id, card.id) } }
     }
 
-    // 收藏到速记簿 / 收藏到歌单：先问宿主回调；没给就屏幕内复用应用现有的 Sheet / 歌单选择器。
-    var collectTrackTarget by remember { mutableStateOf<Track?>(null) }
+    // 收藏到速记簿 / 收藏到歌单：先问宿主回调；没给就直接写入全局速记簿宿主 / 弹出歌单选择器。
+    val scratchpadHost = LocalScratchpadHost.current
     var saveTarget by remember { mutableStateOf<PlaylistAddTarget?>(null) }
     var saveAllOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    val collectTrackAction: (Track) -> Unit = remember(onCollectTrack) {
+    val collectTrackAction: (Track) -> Unit = remember(onCollectTrack, scratchpadHost) {
         { track ->
             val hostCollect = onCollectTrack
-            if (hostCollect != null) hostCollect(track) else collectTrackTarget = track
+            if (hostCollect != null) hostCollect(track) else scratchpadHost?.collect(listOf(track))
         }
     }
     val saveTrackAction: (Track) -> Unit = remember(onSaveToPlaylist, playlistEntryTargetFor, providerId, onlineCollectionViewModel) {
@@ -940,14 +941,10 @@ fun CollectionScreen(
         }
     }
 
-    // 「收藏到速记簿 / 收藏到歌单」：复用应用现有 Sheet / 选择器（与 Bravais 同一份实现）。
+    // 「收藏到歌单」：复用应用的歌单选择器（与 Bravais 同一份实现）。
     CollectionActionDialogs(
-        collectTrack = collectTrackTarget,
-        onDismissCollect = { collectTrackTarget = null },
         saveTarget = saveTarget,
         onDismissSave = { saveTarget = null },
-        tracks = tracks,
-        playerViewModel = playerViewModel,
         playlistViewModel = playlistViewModel,
     )
 

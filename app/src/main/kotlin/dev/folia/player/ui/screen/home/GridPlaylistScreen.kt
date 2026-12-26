@@ -44,7 +44,7 @@ import dev.folia.player.ui.theme.FoliaTheme
  *   调序（`moveEntry`）、导出（`exportTo`）、在线搜索（`prepareOnlineSearch` / `searchOnline`）；
  * - `buildQueue`（`PlaylistQueue.kt`）：条目 → 可播放队列（本地引用查曲库，在线条目用快照现造 Track）；
  * - `AddTracksDialog` / `PlaylistTrackEditorDialog` / `PlaylistExportDialog` 与列表皮肤同一套弹窗；
- * - 速记簿 / 收藏到歌单沿用 [CollectionScreen] 的屏内兜底（`ScratchpadSheet` / `PlaylistPickerDialog`），
+ * - 速记簿沿用 [CollectionScreen] 的全局 `LocalScratchpadHost` 兜底、收藏到歌单沿用 `PlaylistPickerDialog`，
  *   写回歌单时用 `playlistEntryTargetFor` 保住在线条目的在线引用。
  *
  * 歌单专属动作通过 CollectionScreen 的可选回调接入：改名、删除（确认后回退）、加入曲目、调整顺序、
