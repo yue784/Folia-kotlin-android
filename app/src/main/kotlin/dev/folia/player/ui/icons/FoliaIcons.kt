@@ -239,6 +239,8 @@ object FoliaIcons {
     val StyleTempera: ImageVector get() = Lucide.Shapes
     val StyleDiorama: ImageVector get() = Lucide.Boxes
     val StyleTune: ImageVector get() = Lucide.Gamepad2
+    /** 米偌（上游 `miro/entry.tsx` 的 glyph：两道流动细线 + 一支笔）。 */
+    val StyleMiro: ImageVector get() = miroStyleIcon
     /** 背景布局：整幅铺满（叠层）/ 半屏图（斜切分栏）。 */
     val BackgroundFull: ImageVector get() = Lucide.Layers3
     val BackgroundHalf: ImageVector get() = Lucide.Feather
@@ -324,6 +326,8 @@ object FoliaIcons {
      * 保证与其它线性图标同形同重。
      */
     val RepeatOff: ImageVector get() = repeatOffIcon
+    /** 雪花（米偌雪夜快捷开关；lucide `Snowflake` 同路径）。 */
+    val Snowflake: ImageVector get() = snowflakeIcon
 
     private val favoriteFilledIcon: ImageVector by lazy {
         ImageVector.Builder(
@@ -341,6 +345,53 @@ object FoliaIcons {
             strokeLineCap = StrokeCap.Round,
             strokeLineJoin = StrokeJoin.Round,
             fill = SolidColor(Color.Black),
+        ).build()
+    }
+
+    private val miroStyleIcon: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Miro",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            pathData = PathParser().parsePathString(
+                "M3 15Q8 11 12 14T21 10M3 18Q8 14 12 17T21 13",
+            ).toNodes(),
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            fill = SolidColor(Color.Transparent),
+        ).addPath(
+            pathData = PathParser().parsePathString(
+                "M6 10l1-3 5-5 2 2-5 5z",
+            ).toNodes(),
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            fill = SolidColor(Color.Transparent),
+        ).build()
+    }
+
+    private val snowflakeIcon: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Snowflake",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            pathData = PathParser().parsePathString(
+                "M2 12h20M12 2v20M20 16l-4-4 4-4M4 8l4 4-4 4M16 4l-4 4-4-4M8 20l4-4 4 4",
+            ).toNodes(),
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            fill = SolidColor(Color.Transparent),
         ).build()
     }
 

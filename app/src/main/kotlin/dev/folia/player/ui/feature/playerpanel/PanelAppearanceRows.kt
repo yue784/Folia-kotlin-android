@@ -182,6 +182,7 @@ internal fun lyricStyleIcon(style: LyricVisualStyle): ImageVector = when (style)
     LyricVisualStyle.TEMPERA -> FoliaIcons.StyleTempera
     LyricVisualStyle.DIORAMA -> FoliaIcons.StyleDiorama
     LyricVisualStyle.TUNE -> FoliaIcons.StyleTune
+    LyricVisualStyle.MIRO -> FoliaIcons.StyleMiro
 }
 
 @Composable
@@ -412,6 +413,48 @@ private fun lyricStyleParams(
                     entries[(entries.indexOf(settings.tuneScene) + 1) % entries.size]
                 }
                 onSetting(LyricStyleKeys.TUNE_SCENE, next.key)
+            },
+        )
+    }
+
+    LyricVisualStyle.MIRO -> { onSetting ->
+        FoliaQuickToggle(
+            icon = FoliaIcons.Snowflake,
+            active = settings.miroSnowNight,
+            contentDescription = "雾笺 · 雪夜街道",
+            onToggle = {
+                if (settings.miroSnowNight) {
+                    onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "false")
+                } else {
+                    // 上游合并补丁：打开雪夜会同时关闭背景透明。
+                    onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "false")
+                    onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "true")
+                }
+            },
+        )
+        FoliaQuickToggle(
+            icon = FoliaIcons.ArrowUpDown,
+            active = settings.miroSwapTranslation,
+            contentDescription = "主歌词与译文互换",
+            onToggle = {
+                onSetting(
+                    LyricStyleKeys.MIRO_SWAP_TRANSLATION,
+                    (!settings.miroSwapTranslation).toString(),
+                )
+            },
+        )
+        FoliaQuickToggle(
+            icon = FoliaIcons.Blend,
+            active = settings.miroTransparent,
+            contentDescription = "背景透明",
+            onToggle = {
+                if (settings.miroTransparent) {
+                    onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "false")
+                } else {
+                    // 上游 normalize：透明与雪夜互斥，打开透明同时关掉雪夜。
+                    onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "false")
+                    onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "true")
+                }
             },
         )
     }
