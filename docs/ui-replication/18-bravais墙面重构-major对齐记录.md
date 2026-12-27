@@ -174,3 +174,61 @@ BravaisStage
    "Too many errors, abort" 终止。`HomeSurfaceScreenshotTest` 场景已补编译但未生成 PNG；横竖屏 / 挖孔 / 软键盘 /
    系统返回需真机或在 x86_64 机器上跑截图测试核对。
 6. 专辑 / 歌手海报、登录二维码、`LoginDoneMark` 等视觉由 Compose 复刻，存在像素级差异；二维码仍按图片绘制（不是控件）。
+
+## 6. 动效 / 物理 / 惯性重制（对齐 major 0.8.6）
+
+> 参照：`src/library/suites/bravais/**`、`src/components/wall/**`、`motion-dom@13.4.2` 的 `inertia/spring/calcGeneratorDuration`。
+> 原则：纯数值与判定下沉到 `domain` 并单测；app 层只做接线，不保留旧的近似公式。
+
+### 6.1 domain（新增 / 重写）
+- `BravaisMotion`：上游全部时长 / 缓动 / 错开 / 倾斜角常量（翻牌 150/210/360、18ms/格/420 上限/400 张、
+  波次 90px/0.88/30ms/340/280/420/620、倾斜 0.12/0.95/0.5、降级 180/90、9 组缓动数组、透视 1400）；
+  `resolveTiltPage/resolveTiltDeg/TiltPage`、`resolveReducedTransitions(lattice, collectionMorph)`、
+  `isTurningIn/tiltDurationMs/tiltDelayMs`。
+- `WallReflowMotion`：framer `spring()` 解析解（under/critically/overdamped 三分支与 granular 阈值）、
+  `calcGeneratorDuration`、`wallReflowSettleMs`、`createWallReflowCurve`（`linear()` 点集与 `ease`）；
+  `BravaisReflowMotion.REFLOW_DISTANCE = 12×136−8 = 1624`、`REFLOW_MS = wallReflowSettleMs(1624)`（约 600–700ms）。
+- `WallPanMotion`：framer `inertia()` 精确模型（`target = origin + power·velocity`、`delta = −amplitude·e^(−t/τ)`、
+  `|delta| ≤ 0.5` 落定、越界接弹簧）、`createInertia/projectedDistance/inertiaDistance/inertiaDone`；
+  滚轮分类器 `WallWheelClassifier`、`wallWheelDelta`、`stepWallWheel`（80ms 时间常数 / 50ms 帧夹 / 0.5 落定）。
+- `WallTransition`：`planFlip/getFlipDelay/planWallWave/getWaveStagger/resolveTileTransition/entranceDelayMs`；
+  翻牌与波次都按「离起点距离 / 离视口左上角对角线」排序，超出上限或屏外直接 swap。
+- `BravaisFrame`：删除上游没有的 `cameraOpenWidth`；`anchorX != null` 时 `openWidth = 0` 也按几何算（保留 pivot）。
+- `BravaisTiltGeometry`：`rotateAround`、`posterSafeArea`、`tiltPivotX`、`reanchorLift/liftForPivotShift`、
+  `tiltEdgeRoom/seamPlanEdge`、`seamTiltInsets`、`getTiltReach`、`planOpening/blockSeamPlan(Y)/planPosterOpening`、
+  `tiltedScreenBox/solve/resolveTiltedRevealCenter`、`resolveRevealCenter`（`revealRect.ts` 移植）、`wallHintSpan`。
+- 测试：新增 `WallReflowMotionTest`、`WallPanMotionTest`、`WallTransitionTest`、`BravaisTiltGeometryTest`，
+  重写 `BravaisMotionTest`，更新 `BravaisFrameTest`（共 972 项通过）。
+
+### 6.2 app（`BravaisStage` / `BravaisSeamCommon` / 三屏）
+- **相机**：视图中心 + `tweenTo`（420ms `[.22,1,.36,1]`、两轴差 <0.5 不启动、降级直接到）；拖动 / 惯性 / 滚轮都写它，
+  新操作打断补间（停在当前插值处）。
+- **缝开口**：360ms `[.65,0,.35,1]`、`<0.5` 或降级直接落定；换方向先合上再按新方向 `planOpening` 张开。
+- **倾斜**：`resolveTiltDeg` 全条件；转入 120ms 延迟 / 950ms、回正 500ms、`[.45,0,.2,1]`；`reanchorLift` 换锚点垫片 +
+  `settleLift` 500ms 补间回 0；`tiltSettled` 时转轴按设备像素取整；倾斜竖缝 40vh 出血 + `seamTiltInsets` 内容内缩 +
+  `getTiltReach` 放宽裁剪；海报 40vh 出血 + `posterSafeArea` 只作用于 UI 层。
+- **让位**：点击展开改为逐轨 `buildReflowTargets/planReflowTracks/sampleReflowTrack`（每格世界矩形线性插值），
+  时长 `BravaisReflowMotion.REFLOW_MS`、缓动用 `linear()` 曲线 `ease()`；底板窗位随同一矩形逐帧重算。
+- **翻牌 / 波次**：换页面走 `planWallWave`（抬起 90 / 0.88 / 淡出 → gap → 420ms 落回）；同页换档走 `planFlip`
+  （150ms 转出 `[.55,0,.9,.45]` + 210ms 转进 `[.2,.7,.25,1]`，方向按起点）；未安排 / 屏外 / 超额直接换；
+  `reducedTransitions` 时 180ms 原地淡出淡入。
+- **缝翻牌**：`BravaisSeamShell` 竖缝绕 Y、横缝绕 X；转出 `[.42,0,1,1]` 160ms、转进 `[.2,.7,.25,1]` 240ms、透视 1400；
+  降级 90+90ms ease-in/ease-out；转出半圈旧内容拒绝指针并清语义（`inert` 等价）；同 key 数据更新就地刷新。
+- **手势**：去掉 app 层旧 `WallPanMotion`（含自造公式），阈值 7px；惯性用 `WallPanMotion.createInertia` + `next(t)`，
+  `STALE_RELEASE 80ms` / 降级 / 速度不足不滑行；补齐滚轮：分类器区分鼠标滚轮与触控板，`wallWheelDelta` 换算，
+  触控板直接跟手（连同未走完的 pending），鼠标滚轮 `stepWallWheel` 每帧指数趋近；新指针手势取消滚轮 / 惯性。
+- **降级分离**：`reducedMotion`（lattice）管相机 / 开口 / 倾斜 / 让位；`reducedTransitions`（lattice ‖ collectionMorph ‖
+  本端 reduce_motion_transition_overlay）管翻牌 / 波次 / 缝翻牌。
+- **定位 / 自动展开**：改用 `resolveRevealCenter` / `resolveTiltedRevealCenter`（最小显影、缝尽量留屏内、定位居中）。
+- **三屏转场**：删除自造 `HANDOFF_IN_MS/HANDOFF_OUT_MS` 引用，改用降级常量 `REDUCED_FADE_MS = 180`。
+- **捏合缩放**：按用户要求保留为安卓端适配（`BravaisPinchMotion`：0.45–2.6 倍率、24px 最小指距、180ms settle），
+  物理量不再与上游混放。
+
+### 6.3 仍存在的结构性差异
+1. 有限拼贴相机范围（`bravaisFiniteWall` / `finiteWall` 的 `getFiniteCameraRange`、`rubberBand(0.35)`、`settle()`）未接：
+   本端尚无 `homeFinite` 的有限排布实现，`homeFinite` 目前只用于倾斜判定。
+2. 整墙入场（`planEntrance` / `entrance` 参数）未接：本端 `BravaisStage` 没有上游的导航 `depth / origin` 数据，
+   无法区分「进入新层」与首次挂载。
+3. 封面飞行（`bravaisCoverFlight`）与 `wallHandoff` 状态机仍不在本轮范围（三屏仅按降级口径统一 180ms 淡入）。
+4. 验证：`:app:compileDebugKotlin` 通过、`:domain:test` 972 项通过；真机上的动效手感 / 滚轮（鼠标与触控板）/
+   倾斜缝出血与海报安全区尚未验证。

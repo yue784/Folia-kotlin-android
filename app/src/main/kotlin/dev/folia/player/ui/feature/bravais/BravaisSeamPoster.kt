@@ -80,7 +80,7 @@ data class BravaisPosterUi(
 
 private val PosterPaper = Color(0xFFEFE9DC)
 private val PosterInk = Color(0xFF141210)
-private val PosterBlock = Color(0xFF22305F)
+internal val PosterBlock = Color(0xFF22305F)
 private val PosterAccent = Color(0xFFE4462B)
 private val PosterTitle = Color(0xFFECDCAE)
 private val PosterExtrude = listOf(
@@ -197,10 +197,18 @@ internal fun BravaisSeamPoster(
                 .offset(x = 10.dp, y = 6.dp),
         )
 
-        // ---- 内容：安全区内的顶栏 / 封面 / 标题 / 信息 / 动作 ----
+        // ---- 内容：安全区内的顶栏 / 封面 / 标题 / 信息 / 动作（倾斜时按 `posterSafeArea` 整体缩进） ----
+        val posterSafe = LocalBravaisPosterSafeArea.current
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = posterSafe.scale
+                    scaleY = posterSafe.scale
+                    translationY = posterSafe.offsetY * this@graphicsLayer.density
+                    // major `.bravais-poster-ui`：transform-origin: 100% 0（右上角，靠缝的右缘）。
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)
+                }
                 .padding(start = safeStart + 20.dp, end = safeEnd + 20.dp, top = safeTop + 10.dp, bottom = safeBottom + 14.dp),
         ) {
             // 顶栏（纸面）：返回 + 面包屑 + 过滤入口

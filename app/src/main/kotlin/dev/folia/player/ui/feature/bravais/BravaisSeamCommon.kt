@@ -27,13 +27,20 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.animate
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +85,7 @@ import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.theme.FoliaColors
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.LocalFoliaColors
+import dev.folia.player.ui.theme.LocalReducedMorph
 import dev.folia.player.ui.theme.LocalReducedMotion
 import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
 
@@ -254,12 +262,23 @@ private fun SeamMaterialPattern(look: LibraryWallLookState, modifier: Modifier) 
     }
 }
 
-/** 内容翻转缓动：转出 ease-in / 转回 ease-out（major `BRAVAIS_SEAM_FLIP_OUT/IN`）。 */
-private val SeamFlipOutEase = CubicBezierEasing(0.4f, 0f, 1f, 1f)
-private val SeamFlipInEase = CubicBezierEasing(0f, 0f, 0.2f, 1f)
+/** 缝内容翻转缓动（major `bravaisSeamMotion`）：转出 CSS ease-in，转进 `cubic-bezier(.2,.7,.25,1)`。 */
+/** 海报安全区（major `posterSafeArea` 写进 `--bravais-poster-safe-scale/y`）：倾斜时海报 UI 整体缩进，只作用于内容层。 */
+internal val LocalBravaisPosterSafeArea = androidx.compose.runtime.staticCompositionLocalOf {
+    dev.folia.domain.model.BravaisTiltGeometry.PosterSafeArea(1f, 0f)
+}
+
+private val SeamFlipOutEase = CubicBezierEasing(0.42f, 0f, 1f, 1f)
+private val SeamFlipInEase = CubicBezierEasing(0.2f, 0.7f, 0.25f, 1f)
+private val SeamFadeInEase = CubicBezierEasing(0f, 0f, 0.58f, 1f)
 
 /**
- * 缝的外壳：缝纸 + 裂口发丝线 + 换内容时整条绕 Y 轴翻（160ms 转出 → 换 → 240ms 转回）。
+ * 缝的外壳：缝纸 + 裂口发丝线 + 换内容时整条翻牌（major `BravaisSeamFlip` / `useBravaisSeam`）：
+ * - 竖缝绕 Y 轴、横缝绕 X 轴（与 `BravaisSeamFlip` 的 `axis` 一致）——转到 90° 才换内容再从 -90° 转回；
+ *   时长 160ms / 240ms，缓动转出 ease-in、转进 `cubic-bezier(.2,.7,.25,1)`，透视 1400px；
+ * - 降低动态效果（lattice / collectionMorph / 转场覆盖）时不错开、不转：90ms 淡出 → 换 → 90ms 淡入（合计 180ms）；
+ * - 转出的半圈里旧内容不可点（对应 major 的 `inert` + `aria-hidden`），换内容前在里面的焦点不在这里处理；
+ * - 同一个 key 下的数据更新就地刷新；转出途中 key 又变了不重来，转到 90° 时换成最新的。
  *
  * 位置与尺寸由 [BravaisStage] 按帧几何给出；外壳只铺满自己的容器。
  * 竖缝的裂口在右缘，横条在底缘（对应 major 的纸边）。
@@ -273,25 +292,46 @@ internal fun BravaisSeamShell(
     content: @Composable () -> Unit,
 ) {
     val colors = FoliaTheme.colors
-    val reducedMotion = LocalReducedMotion.current || LocalReducedTransitionOverlay.current
+    val reducedMotion = BravaisMotion.resolveReducedTransitions(
+        LocalReducedMotion.current,
+        LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
+    )
     val density = LocalDensity.current.density
+    val latestContent by rememberUpdatedState(content)
+    val latestKey by rememberUpdatedState(contentKey)
+    val latestReduced by rememberUpdatedState(reducedMotion)
     var shown by remember { mutableStateOf(content) }
     var shownKey by remember { mutableStateOf(contentKey) }
-    var spinning by remember { mutableStateOf(false) }
+    var blocking by remember { mutableStateOf(false) }
     val spin = remember { Animatable(0f) }
-    LaunchedEffect(contentKey) {
-        if (contentKey == null || contentKey == shownKey) return@LaunchedEffect
-        shownKey = contentKey
-        if (reducedMotion) return@LaunchedEffect
-        val next = content
-        spinning = true
-        spin.animateTo(90f, tween(BravaisMotion.SEAM_FLIP_OUT_MS, easing = SeamFlipOutEase))
-        shown = next
-        spin.animateTo(0f, tween(BravaisMotion.SEAM_FLIP_IN_MS, easing = SeamFlipInEase))
-        spinning = false
+    val alpha = remember { Animatable(1f) }
+    // 竖缝（axis = X）绕 Y 轴翻，横条（axis = Y）绕 X 轴翻，与 major `useBravaisSeam` 的
+    // `rendered.axis === 'y' ? 'x' : 'y'` 同义。
+    val rotateAroundY = target.axis != BravaisSeamAxis.Y
+    LaunchedEffect(Unit) {
+        snapshotFlow { latestKey }.collect { key ->
+            if (key == null || key == shownKey) return@collect
+            blocking = true
+            if (latestReduced) {
+                alpha.snapTo(1f)
+                alpha.animateTo(0f, tween(BravaisMotion.REDUCED_FADE_HALF_MS, easing = SeamFlipOutEase))
+                shown = latestContent
+                shownKey = latestKey ?: key
+                blocking = false
+                alpha.animateTo(1f, tween(BravaisMotion.REDUCED_FADE_HALF_MS, easing = SeamFadeInEase))
+            } else {
+                spin.snapTo(0f)
+                spin.animateTo(90f, tween(BravaisMotion.SEAM_FLIP_OUT_MS, easing = SeamFlipOutEase))
+                shown = latestContent
+                shownKey = latestKey ?: key
+                blocking = false
+                spin.snapTo(-90f)
+                spin.animateTo(0f, tween(BravaisMotion.SEAM_FLIP_IN_MS, easing = SeamFlipInEase))
+            }
+        }
     }
-    SideEffect { if (!spinning) shown = content }
-
+    // 同一个 key 下的数据更新就地刷新（不上翻牌）。
+    SideEffect { if (shownKey == contentKey && !blocking) shown = content }
     val sealedColors = seamInkColors(look)
     Box(
         modifier = modifier
@@ -337,17 +377,41 @@ internal fun BravaisSeamShell(
                 .fillMaxSize()
                 .then(safeModifier)
                 .graphicsLayer {
-                    rotationY = spin.value
-                    cameraDistance = 16f * density
-                    transformOrigin = TransformOrigin.Center
+                    if (reducedMotion) {
+                        this.alpha = alpha.value
+                    } else {
+                        if (rotateAroundY) rotationY = spin.value else rotationX = spin.value
+                        cameraDistance = BravaisMotion.SEAM_PERSPECTIVE_PX * density
+                        transformOrigin = TransformOrigin.Center
+                    }
                 },
         ) {
-            if (sealedColors != null) {
-                androidx.compose.runtime.CompositionLocalProvider(LocalFoliaColors provides sealedColors) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (blocking) Modifier.clearAndSetSemantics {} else Modifier),
+            ) {
+                if (sealedColors != null) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalFoliaColors provides sealedColors) {
+                        shown()
+                    }
+                } else {
                     shown()
                 }
-            } else {
-                shown()
+            }
+            // 转出的半圈里旧内容不可点（major 在内容元素上 `inert`）：盖一层吞掉指针事件。
+            if (blocking) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        },
+                )
             }
         }
     }

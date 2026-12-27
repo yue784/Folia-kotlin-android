@@ -206,14 +206,14 @@ fun BravaisCollectionScreen(
     var closing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (reduceTransitionOverlay) fade.snapTo(1f)
-        else fade.animateTo(1f, tween(BravaisMotion.HANDOFF_IN_MS))
+        else fade.animateTo(1f, tween(BravaisMotion.REDUCED_FADE_MS))
     }
     val dismiss: () -> Unit = {
         if (!closing) {
             closing = true
             scope.launch {
                 if (reduceTransitionOverlay) fade.snapTo(0f)
-                else fade.animateTo(0f, tween(BravaisMotion.HANDOFF_OUT_MS))
+                else fade.animateTo(0f, tween(BravaisMotion.REDUCED_FADE_MS))
                 onBack()
             }
         }
