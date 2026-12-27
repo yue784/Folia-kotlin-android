@@ -89,6 +89,7 @@ import com.composables.icons.lucide.Save
 import com.composables.icons.lucide.Trash2
 import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.Track
+import dev.folia.domain.playerpanel.PanelGeometry
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.insets.LocalPhoneInsets
 import dev.folia.player.ui.kit.FoliaBackdrop
@@ -186,6 +187,8 @@ fun WallToolsDock(
      * 与右下工具按钮的右缘对齐（Popup 是独立窗口，拿不到宿主窗口的 displayCutout，所以由调用方传进来）。
      */
     endInset: Dp = DockEndInset,
+    /** 横屏横向并排时左侧的留白（面板 / 浮岛始终贴右，这里只用来算可用宽度）。 */
+    startInset: Dp = DockEndInset,
 ) {
     if (!open) return
     val density = LocalDensity.current
@@ -200,71 +203,60 @@ fun WallToolsDock(
     val configuration = LocalConfiguration.current
     val screenWidth = configuration.screenWidthDp.dp
     val screenHeight = configuration.screenHeightDp.dp
+    // 矮横屏（手机横屏）：不再上下堆叠着往上弹，面板与浮岛改成左右并排的横向排布；
+    // 竖屏保持原来的「面板 → 浮岛」自下而上堆叠。
+    val landscape = configuration.screenWidthDp > configuration.screenHeightDp &&
+        configuration.screenHeightDp < PanelGeometry.SHORT_MAX_HEIGHT
+    // 横屏排布尺寸：Android 横屏没有桌面标题栏，顶部只留投影余量 12；高度上限吃到「底边到按钮栏之上」。
+    val landTopPad = 12.dp
+    val landBottomPad = bottomInset.coerceAtLeast(8.dp)
+    val landscapeMaxHeight = (screenHeight - landBottomPad - landTopPad).coerceAtLeast(0.dp)
+    val landscapeAvailable = (screenWidth - startInset - endInset).coerceAtLeast(0.dp)
+    val landscapePanelWidth = if (queueOpen) {
+        minOf(PanelWidth, ((landscapeAvailable - StackGap) / 2).coerceAtLeast(0.dp))
+    } else {
+        minOf(PanelWidth, landscapeAvailable)
+    }
 
     Popup(
+        // 一级位置不变：面板 / 浮岛始终贴右下展开（横屏时浮岛排在面板左侧，整组仍贴右）。
         alignment = Alignment.BottomEnd,
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        val stackMax = (screenHeight - bottomInset - topReserve).coerceAtLeast(0.dp)
-        // 浮岛开着时先给面板留出浮岛的最小高度（112）+ 间距；总高不够时面板内部滚动。
-        val panelMaxHeight = if (queueOpen) {
-            (stackMax - IslandMinHeight - StackGap).coerceAtLeast(0.dp)
-        } else {
-            stackMax
-        }
-        val dockWidth = minOf(PanelWidth, (screenWidth - DockEndInset - endInset).coerceAtLeast(0.dp))
-        // Popup 窗口紧贴内容才能让 blur-behind 只糊面板背后的界面；左侧 / 顶部留一点边给投影（不超出屏幕）。
-        val shadowStart = (screenWidth - endInset - dockWidth - DockEndInset).coerceIn(0.dp, ShadowRoom)
-        Column(
-            modifier = Modifier
-                .padding(start = shadowStart, top = ShadowTopRoom, end = endInset, bottom = bottomInset)
-                .width(dockWidth)
-                // 高度上限：面板与浮岛一起不出视口；内容自己按需滚动 / 压缩。
-                .heightIn(max = stackMax)
-                .focusRequester(rootFocus)
-                .onKeyEvent { event ->
-                    // 浮岛里没被用掉的 Esc 到这里：收起面板（与 major 的 document 冒泡监听一致）。
-                    if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
-                        onDismiss()
-                        true
-                    } else {
-                        false
-                    }
-                }
-                .focusable()
-                // 点面板 / 浮岛的空底不当作点外部（只消费指针，不加点击语义、不进焦点顺序）。
-                .pointerInput(Unit) { detectTapGestures { } },
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(StackGap, Alignment.Bottom),
-        ) {
-            LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
-            if (queueOpen) {
-                // 浮岛在面板上方；weight(fill=false) 让它在本列剩余空间里收缩，
-                // 面板先按自己的高度量（外部有 panelMaxHeight 上限），剩下的才给浮岛。
-                Box(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.BottomEnd,
-                ) {
-                    WallToolsQueueIsland(
-                        queue = queue,
-                        currentIndex = currentIndex,
-                        onPlayAt = onPlayAt,
-                        onMoveToNext = onMoveToNext,
-                        onMoveToEnd = onMoveToEnd,
-                        onRemoveAt = onRemoveAt,
-                        onMove = onMove,
-                        onClear = onClearQueue,
-                        readOnly = queueReadOnly,
-                        canSave = canSaveQueue,
-                        onSaveAsPlaylist = onSaveQueueAsPlaylist,
-                        windowBlur = windowBlur,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+        val keyModifier = Modifier
+            .focusRequester(rootFocus)
+            .onKeyEvent { event ->
+                // 浮岛里没被用掉的 Esc 到这里：收起面板（与 major 的 document 冒泡监听一致）。
+                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                    onDismiss()
+                    true
+                } else {
+                    false
                 }
             }
+            .focusable()
+            // 点面板 / 浮岛的空底不当作点外部（只消费指针，不加点击语义、不进焦点顺序）。
+            .pointerInput(Unit) { detectTapGestures { } }
+
+        val island: @Composable () -> Unit = {
+            WallToolsQueueIsland(
+                queue = queue,
+                currentIndex = currentIndex,
+                onPlayAt = onPlayAt,
+                onMoveToNext = onMoveToNext,
+                onMoveToEnd = onMoveToEnd,
+                onRemoveAt = onRemoveAt,
+                onMove = onMove,
+                onClear = onClearQueue,
+                readOnly = queueReadOnly,
+                canSave = canSaveQueue,
+                onSaveAsPlaylist = onSaveQueueAsPlaylist,
+                windowBlur = windowBlur,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        val panel: @Composable () -> Unit = {
             AnimatedVisibility(
                 visible = true,
                 enter = fadeIn(tween(200)) + scaleIn(
@@ -301,9 +293,69 @@ fun WallToolsDock(
                     canGenerateTheme = canGenerateTheme,
                     onGenerateTheme = onGenerateTheme,
                     onDismiss = onDismiss,
-                    maxHeight = panelMaxHeight,
+                    maxHeight = if (landscape) landscapeMaxHeight else {
+                        val stackMax = (screenHeight - bottomInset - topReserve).coerceAtLeast(0.dp)
+                        if (queueOpen) (stackMax - IslandMinHeight - StackGap).coerceAtLeast(0.dp) else stackMax
+                    },
                     windowBlur = windowBlur,
                 )
+            }
+        }
+
+        if (landscape) {
+            Row(
+                modifier = Modifier
+                    .padding(
+                        start = ShadowRoom,
+                        top = landTopPad,
+                        end = endInset,
+                        bottom = landBottomPad,
+                    )
+                    .heightIn(max = landscapeMaxHeight)
+                    .then(keyModifier),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(StackGap),
+            ) {
+                LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
+                // 横屏并排：队列浮岛在左、工具面板贴右（与竖屏「浮岛在上、面板在下」同侧，只换排布方向）。
+                if (queueOpen) {
+                    Box(
+                        modifier = Modifier
+                            .width(landscapePanelWidth)
+                            .heightIn(max = landscapeMaxHeight),
+                    ) { island() }
+                }
+                Box(Modifier.width(landscapePanelWidth)) { panel() }
+            }
+        } else {
+            val stackMax = (screenHeight - bottomInset - topReserve).coerceAtLeast(0.dp)
+            val dockWidth = minOf(PanelWidth, (screenWidth - DockEndInset - endInset).coerceAtLeast(0.dp))
+            // Popup 窗口紧贴内容才能让 blur-behind 只糊面板背后的界面；左侧 / 顶部留一点边给投影（不超出屏幕）。
+            val shadowStart = (screenWidth - endInset - dockWidth - DockEndInset).coerceIn(0.dp, ShadowRoom)
+            Column(
+                modifier = Modifier
+                    .padding(start = shadowStart, top = ShadowTopRoom, end = endInset, bottom = bottomInset)
+                    .width(dockWidth)
+                    // 高度上限：面板与浮岛一起不出视口；内容自己按需滚动 / 压缩。
+                    .heightIn(max = stackMax)
+                    .then(keyModifier),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(StackGap, Alignment.Bottom),
+            ) {
+                LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
+                if (queueOpen) {
+                    // 浮岛在面板上方；weight(fill=false) 让它在本列剩余空间里收缩，
+                    // 面板先按自己的高度量（外部有 panelMaxHeight 上限），剩下的才给浮岛。
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.BottomEnd,
+                    ) {
+                        island()
+                    }
+                }
+                panel()
             }
         }
     }

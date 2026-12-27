@@ -34,6 +34,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.playerpanel.PanelLayout
@@ -51,6 +53,17 @@ import dev.folia.player.ui.theme.FoliaType
  * 二级菜单的弹出层用它在面板内按上游 `placePopover` 定位（铺满面板、贴触发器下/上、避开边缘）。
  */
 val LocalPanelSurfaceBounds = compositionLocalOf<Rect?> { null }
+
+/**
+ * 页签内容区此刻可用的高度（`--pn-tab-room`：面板高度上限扣掉内边距、折叠歌头、分隔线与页签条）。
+ * 播放列表页签按它决定自己的 LazyColumn 高度（最多 7.5 行、下限 2 行、低于可用高度时收窄）。
+ */
+val LocalPanelTabRoom = compositionLocalOf<Dp> { 0.dp }
+
+/**
+ * 当前面板的外壳几何（[PanelLayout]）。控制页在横屏宽面板（`useRail`）时按它切成左右两列。
+ */
+val LocalPanelLayout = compositionLocalOf<PanelLayout?> { null }
 
 /**
  * 右侧玻璃面板（对齐 major `UnifiedPanel.tsx` + `shell/PanelShell.tsx`）：
@@ -81,8 +94,23 @@ fun UnifiedPanel(
     var panelBounds by remember { mutableStateOf(Rect.Zero) }
     val isCover = selected == PanelTab.COVER
     val surfaceWidth = layout.surfaceWidth.dp
+    val baseDensity = LocalDensity.current
+    // 手机横屏（半屏面板 + 竖轨）内容区整体略放大：外框仍占右半屏、物理尺寸不变，
+    // 折叠歌曲头保持原尺寸（避免标题被挤断），页签内容按放大后的密度渲染，控件不再显得过小。
+    val contentScale = if (layout.short && layout.useRail && !isCover) 1.15f else 1f
+    val contentDensity = remember(baseDensity, contentScale) {
+        if (contentScale == 1f) baseDensity
+        else Density(baseDensity.density * contentScale, baseDensity.fontScale)
+    }
     val coverRoom = PanelMetrics.coverRoom(maxHeight, layout)
-    val bodyRoom = PanelMetrics.bodyRoom(maxHeight)
+    // 竖轨面板没有底部横排页签条，内容区不扣 dock 的高度；剩余物理高度除以缩放系数即设计高度。
+    val bodyRoom = if (layout.useRail && !isCover) {
+        ((maxHeight - PanelMetrics.Padding * 2 - PanelMetrics.FoldedHeight -
+            PanelMetrics.BodyGap - PanelMetrics.BodyLine - PanelMetrics.BodyUnder) / contentScale)
+            .coerceAtLeast(PanelMetrics.MinCover)
+    } else {
+        PanelMetrics.bodyRoom(maxHeight)
+    }
     val panelShape = RoundedCornerShape(PanelMetrics.Corner)
 
     AnimatedVisibility(
@@ -118,25 +146,37 @@ fun UnifiedPanel(
                 .onGloballyPositioned { panelBounds = it.boundsInWindow() },
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(PanelMetrics.Padding)) {
-                CompositionLocalProvider(LocalPanelSurfaceBounds provides panelBounds.takeIf { it.width > 0f }) {
-                    if (layout.useRail && !isCover) {
-                        // 矮而宽（非分栏）：内容区在左、页签竖轨在右，竖轨贴底。
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.weight(1f)) {
+                if (layout.useRail && !isCover) {
+                    // 矮而宽（非分栏）：内容区在左、页签竖轨在右，竖轨贴底。
+                    // 折叠歌曲头保持原尺寸，只有页签内容区用放大后的密度渲染。
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        val columnWeight = Modifier.weight(1f)
+                        CompositionLocalProvider(
+                            LocalPanelSurfaceBounds provides panelBounds.takeIf { it.width > 0f },
+                            LocalPanelLayout provides layout,
+                        ) {
+                            Column(modifier = columnWeight) {
                                 header(false, coverRoom, surfaceWidth)
                                 Spacer(Modifier.height(PanelMetrics.BodyGap))
                                 PanelBodyDivider()
-                                TabBody(selected = selected, maxHeight = bodyRoom, content = content)
+                                CompositionLocalProvider(LocalDensity provides contentDensity) {
+                                    TabBody(selected = selected, maxHeight = bodyRoom, content = content)
+                                }
                             }
-                            Spacer(Modifier.width(PanelMetrics.Padding))
-                            PanelTabDock(
-                                tabs = tabs,
-                                selected = selected,
-                                onSelect = onSelect,
-                                rail = true,
-                            )
                         }
-                    } else {
+                        Spacer(Modifier.width(PanelMetrics.Padding))
+                        PanelTabDock(
+                            tabs = tabs,
+                            selected = selected,
+                            onSelect = onSelect,
+                            rail = true,
+                        )
+                    }
+                } else {
+                    CompositionLocalProvider(
+                        LocalPanelSurfaceBounds provides panelBounds.takeIf { it.width > 0f },
+                        LocalPanelLayout provides layout,
+                    ) {
                         header(isCover, coverRoom, surfaceWidth)
                         if (!isCover) {
                             Spacer(Modifier.height(PanelMetrics.BodyGap))
@@ -166,15 +206,17 @@ private fun TabBody(
 ) {
     val scroll = rememberScrollState()
     LaunchedEffect(selected) { scroll.scrollTo(0) }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = maxHeight)
-            .verticalScroll(scroll)
-            .padding(top = PanelMetrics.BodyUnder),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            content(selected)
+    CompositionLocalProvider(LocalPanelTabRoom provides maxHeight) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxHeight)
+                .verticalScroll(scroll)
+                .padding(top = PanelMetrics.BodyUnder),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                content(selected)
+            }
         }
     }
 }

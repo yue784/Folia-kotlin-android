@@ -9,6 +9,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -35,6 +37,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -63,7 +67,8 @@ import dev.folia.player.ui.feature.playerpanel.AudioConsoleSheet
 import dev.folia.player.ui.feature.playerpanel.PanelAccountTab
 import dev.folia.player.ui.feature.playerpanel.PanelControlsTab
 import dev.folia.player.ui.feature.playerpanel.PanelHandle
-import dev.folia.player.ui.feature.playerpanel.PanelLocalTab
+import dev.folia.player.ui.feature.playerpanel.PanelLyricTab
+import dev.folia.player.ui.feature.playerpanel.LyricPanelStatus
 import dev.folia.player.ui.feature.playerpanel.LyricSettingsSheet
 import dev.folia.player.ui.feature.playerpanel.LyricSettingsTab
 import dev.folia.player.ui.feature.playerpanel.PanelMetrics
@@ -71,7 +76,10 @@ import dev.folia.player.ui.feature.playerpanel.PanelNaviTab
 import dev.folia.player.ui.feature.playerpanel.PanelQueueTab
 import dev.folia.player.ui.feature.playerpanel.PanelSongHeader
 import dev.folia.player.ui.feature.playerpanel.PanelTab
+import dev.folia.player.ui.feature.playlist.PlaylistViewModel
+import dev.folia.player.ui.feature.playlist.toPlaylistEntryRef
 import dev.folia.player.ui.feature.scratchpad.LocalScratchpadHost
+import dev.folia.player.ui.feature.scratchpad.ScratchpadTab
 import dev.folia.player.ui.feature.playerpanel.UnifiedPanel
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.insets.safePadding
@@ -135,6 +143,8 @@ fun PlayerScreen(
     hudViewModel: HudProjectionViewModel = hiltViewModel(),
     /** 音频效果链总开关（控制页「音频效果」快捷格亮起状态）。 */
     toneViewModel: ToneViewModel = hiltViewModel(),
+    /** 队列页「保存为歌单」写入的播单仓库。 */
+    playlistViewModel: PlaylistViewModel = hiltViewModel(),
 ) {
     val snapshotState = viewModel.snapshot.collectAsStateWithLifecycle()
     val snapshot by remember {
@@ -159,9 +169,7 @@ fun PlayerScreen(
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val volume by viewModel.volume.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
-    val scratchpadNotes by viewModel.scratchpadNotes.collectAsStateWithLifecycle()
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
-    val sleepDeadline by viewModel.sleepDeadline.collectAsStateWithLifecycle()
     val hanabiBeats by viewModel.hanabiBeats.collectAsStateWithLifecycle()
     val temperaDrumHits by viewModel.temperaDrumHits.collectAsStateWithLifecycle()
     val scanning by viewModel.scanning.collectAsStateWithLifecycle()
@@ -177,7 +185,7 @@ fun PlayerScreen(
     val activeSource by themeViewModel.activeSource.collectAsStateWithLifecycle()
     val customTheme by themeViewModel.customTheme.collectAsStateWithLifecycle()
     val hudActive by hudViewModel.active.collectAsStateWithLifecycle()
-    val hudRemaining by hudViewModel.remaining.collectAsStateWithLifecycle()
+    val themeGeneration by themeViewModel.generation.collectAsStateWithLifecycle()
 
     var consoleOpen by rememberSaveable { mutableStateOf(false) }
     var themeEditorOpen by rememberSaveable { mutableStateOf(false) }
@@ -307,7 +315,7 @@ fun PlayerScreen(
                     PanelAction.OPEN -> panelOpen = true
                     PanelAction.CLOSE -> panelOpen = false
                     PanelAction.TAB_COVER -> { tabName = PanelTab.COVER.name; panelOpen = true }
-                    PanelAction.TAB_LOCAL -> { tabName = PanelTab.LOCAL.name; panelOpen = true }
+                    PanelAction.TAB_LYRICS -> { tabName = PanelTab.LYRICS.name; panelOpen = true }
                     PanelAction.TAB_NAVI -> { tabName = PanelTab.NAVI.name; panelOpen = true }
                     PanelAction.TAB_CONTROLS -> { tabName = PanelTab.CONTROLS.name; panelOpen = true }
                     PanelAction.TAB_QUEUE -> { tabName = PanelTab.QUEUE.name; panelOpen = true }
@@ -319,10 +327,17 @@ fun PlayerScreen(
         )
     }
 
-    // ---- 屏幕几何（横竖屏 / 紧凑档 / 分栏）----
+    // ---- 屏幕几何（横竖屏 / 紧凑档 / 分栏 / 横屏宽面板）----
     val configuration = LocalConfiguration.current
     val widthDp = configuration.screenWidthDp.toFloat()
     val heightDp = configuration.screenHeightDp.toFloat()
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    // 手机横屏（roomy）时系统栏隐藏、safePadding 归零，但挖孔仍在左右两侧：横屏面板 / 手柄单独让出右侧。
+    val cutoutRightDp = with(density) { WindowInsets.displayCutout.getRight(density, layoutDirection).toDp() }
+    // 矮横屏：一级位置不变（面板仍贴右下向上弹、胶囊底部居中、手柄原位置），
+    // 只把面板摊宽成横向宽面板、页签改走右侧竖轨（面板位置不动）。
+    val landscape = PanelGeometry.isLandscape(widthDp, heightDp)
 
     // 底部档位带迟滞（944 进 / 976 出），避免 960 附近来回跳。
     var lastBottomTier by remember { mutableStateOf<PanelGeometry.BottomLayout?>(null) }
@@ -331,18 +346,35 @@ fun PlayerScreen(
     val compactTier = bottomTier == PanelGeometry.BottomLayout.COMPACT
     val baseBottomDp = PanelGeometry.capsuleBaseBottom(bottomTier)
 
-    // 面板永远是覆盖式弹层（对齐 major `PanelShell`）：视觉层 / 歌词 / 胶囊都按整窗宽适配，
-    // 只有面板自身的宽度与落点随窗口档位变化。
-    val layout = remember(widthDp, heightDp, compactTier, selectedTab) {
-        PanelGeometry.resolve(
-            windowWidth = widthDp,
-            windowHeight = heightDp,
-            hasHandle = true,
-            docked = compactTier,
-            narrowTab = selectedTab.narrow,
-        )
+    // 面板右边距（位置公式与竖屏一致；横屏侧让出右侧挖孔）。竖轨面板占满右半屏，宽度按它扣出。
+    val panelEnd: Float = when {
+        landscape -> CapsuleGeometry.dockEdgePad(widthDp) + cutoutRightDp.value
+        compactTier -> CapsuleGeometry.dockCapsuleRight(widthDp)
+        else -> CapsuleGeometry.dockEdgePad(widthDp)
     }
-    val maxPanelHeight: Dp = PanelMetrics.maxHeight(heightDp, layout, baseBottomDp)
+    // 面板永远是覆盖式弹层（对齐 major `PanelShell`）：视觉层 / 歌词 / 胶囊都按整窗宽适配，
+    // 只有面板自身的宽度随窗口档位变化（横屏只占右半屏 + 竖轨）。
+    val layout = remember(widthDp, heightDp, compactTier, selectedTab, landscape, panelEnd) {
+        if (landscape) {
+            PanelGeometry.resolveLandscape(windowWidth = widthDp, endInset = panelEnd)
+        } else {
+            PanelGeometry.resolve(
+                windowWidth = widthDp,
+                windowHeight = heightDp,
+                hasHandle = true,
+                docked = compactTier,
+                narrowTab = selectedTab.narrow,
+            )
+        }
+    }
+    // 面板底边（位置公式与竖屏一致；手柄与面板同源）。
+    val shortScreen = PanelGeometry.isShort(heightDp)
+    val panelBottom: Dp = if (landscape || compactTier) {
+        (baseBottomDp + PanelGeometry.HAND_ROOM + PanelGeometry.DOCK_SURFACE_ABOVE_CAPSULE).dp
+    } else {
+        (baseBottomDp + if (shortScreen) PanelGeometry.SHORT_HAND_ROOM else PanelGeometry.HAND_ROOM).dp
+    }
+    val maxPanelHeight: Dp = (heightDp.dp - layout.topMargin.dp - panelBottom).coerceAtLeast(120.dp)
 
     // 生效主题
     val baseTheme = resolveTheme(themeMode)
@@ -553,23 +585,13 @@ fun PlayerScreen(
                             }
                         },
                         repeatMode = snapshot.repeatMode,
-                        onRepeatMode = viewModel::setRepeatMode,
-                        onOpenConsole = { consoleOpen = true },
-                        sleepDeadline = sleepDeadline,
-                        onStartSleep = viewModel::startSleepTimer,
-                        onCancelSleep = viewModel::cancelSleepTimer,
-                        themeSource = themeSource,
-                        hasCustomTheme = customTheme != null,
-                        onSelectThemeSource = { source -> themeViewModel.selectSource(source) },
-                        onOpenThemeEditor = { themeEditorOpen = true },
-                        themeName = activeTheme.name,
-                        isDaylight = isDaylight,
-                        onSelectDaylight = { daylight ->
-                            themeViewModel.setMode(if (daylight) ThemeMode.LIGHT else ThemeMode.DARK)
+                        onToggleLoop = viewModel::cycleRepeatMode,
+                        automixEnabled = settings["automix_enabled"] == "true",
+                        onToggleAutomix = { on ->
+                            settingsViewModel.set("automix_enabled", on.toString())
                         },
-                        hudActive = hudActive,
-                        hudRemaining = hudRemaining,
-                        onToggleHud = hudViewModel::toggle,
+                        audioEffectsOn = audioEffectsOn,
+                        onOpenConsole = { consoleOpen = true },
                         transparentBackground = transparentBackground,
                         onToggleTransparentBackground = { on ->
                             settingsViewModel.set("transparent_player_background", on.toString())
@@ -598,53 +620,66 @@ fun PlayerScreen(
                         },
                         onOpenLyricStyleSettings = { lyricSettingsTab = LyricSettingsTab.STYLE.name },
                         onOpenBackgroundSettings = { lyricSettingsTab = LyricSettingsTab.BACKGROUND.name },
-                        automixEnabled = settings["automix_enabled"] == "true",
-                        onToggleAutomix = { on ->
-                            settingsViewModel.set("automix_enabled", on.toString())
+                        themeSource = themeSource,
+                        hasCustomTheme = customTheme != null,
+                        onSelectThemeSource = { source -> themeViewModel.selectSource(source) },
+                        onOpenThemeEditor = { themeEditorOpen = true },
+                        themeName = activeTheme.name,
+                        isDaylight = isDaylight,
+                        onSelectDaylight = { daylight ->
+                            themeViewModel.setMode(if (daylight) ThemeMode.LIGHT else ThemeMode.DARK)
                         },
-                        audioEffectsOn = audioEffectsOn,
+                        onGenerateTheme = { themeViewModel.generateCurrentSongTheme() },
+                        isGeneratingTheme = themeGeneration.generating,
+                        canGenerateTheme = track != null && !themeGeneration.generating,
                     )
 
                     PanelTab.QUEUE -> PanelQueueTab(
                         queue = queue,
                         currentIndex = snapshot.queueIndex,
-                        noteIds = scratchpadNotes.keys,
-                        loadCover = viewModel::loadCover,
-                        onPlayAt = { index -> viewModel.playQueue(queue, index) },
+                        onPlayAt = { index -> viewModel.playQueueAt(index) },
                         onMoveToNext = viewModel::moveToNext,
                         onMoveToEnd = viewModel::moveToEnd,
                         onRemoveAt = viewModel::removeAt,
                         onShuffle = viewModel::shuffle,
-                        onClear = viewModel::clearQueue,
-                        onOpenWall = onOpenWall,
-                        onOpenScratchpad = { scratchpadHost?.open() },
+                        canSavePlaylist = track != null && queue.any { it.toPlaylistEntryRef() != null },
+                        onSavePlaylist = { name ->
+                            val refs = queue.mapNotNull { it.toPlaylistEntryRef() }
+                            if (refs.isNotEmpty()) {
+                                playlistViewModel.createWithEntries(name, refs)
+                            }
+                        },
+                        onOpenScratchpad = {
+                            panelOpen = false
+                            scratchpadHost?.open(ScratchpadTab.QUEUE, expanded = true)
+                        },
+                        onOpenLattice = onOpenWall,
                     )
 
-                    PanelTab.ACCOUNT -> PanelAccountTab(snapshot = snapshot)
+                    PanelTab.ACCOUNT -> PanelAccountTab(onNavigateHome = onBack)
 
-                    PanelTab.LOCAL -> PanelLocalTab(
-                        track = track,
-                        trackCount = tracks.size,
-                        scanning = scanning,
-                        onRefresh = viewModel::refreshLibrary,
+                    PanelTab.LYRICS -> PanelLyricTab(
+                        status = lyricPanelStatusOf(monetLyricsState),
+                        offsetMs = settings["global_lyric_timeline_offset_ms"]
+                            ?.toFloatOrNull()?.roundToInt() ?: 0,
+                        localPriority = settings["local_lyrics_priority"] ?: "local",
+                        formatOrder = settings["local_lyric_format_order"] ?: "lrc",
+                        onOffsetChange = { value ->
+                            settingsViewModel.set("global_lyric_timeline_offset_ms", value.toString())
+                        },
+                        onLocalPriorityChange = { value ->
+                            settingsViewModel.set("local_lyrics_priority", value)
+                        },
+                        onFormatOrderChange = { value ->
+                            settingsViewModel.set("local_lyric_format_order", value)
+                        },
+                        onRematch = { monetLyricsViewModel.rematch(track) },
                     )
 
                     PanelTab.NAVI -> PanelNaviTab(onSearchOnline = onOpenSearch)
                 }
             }
 
-            // 紧凑档：上游 `.dock-companion--panel-surface.is-docked` 的底边 = 胶囊基线 + under(60) + 10，
-            // 即面板底在胶囊顶上方 14（胶囊高 56）。之前按展开高 148 算，面板被顶到半空。
-            val panelBottom = if (compactTier) {
-                baseBottomDp + PanelGeometry.HAND_ROOM + PanelGeometry.DOCK_SURFACE_ABOVE_CAPSULE
-            } else {
-                baseBottomDp + if (layout.short) PanelGeometry.SHORT_HAND_ROOM else PanelGeometry.HAND_ROOM
-            }
-            val panelEnd = if (compactTier) {
-                CapsuleGeometry.dockCapsuleRight(widthDp)
-            } else {
-                CapsuleGeometry.dockEdgePad(widthDp)
-            }
             UnifiedPanel(
                 visible = panelOpen,
                 layout = layout,
@@ -655,7 +690,7 @@ fun PlayerScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .safePadding(right = true, bottom = true)
-                    .padding(end = panelEnd.dp, bottom = panelBottom.dp),
+                    .padding(end = panelEnd.dp, bottom = panelBottom),
                 header = panelHeader,
                 content = panelContent,
                 backdrop = backdrop,
@@ -731,7 +766,8 @@ fun PlayerScreen(
                             .align(Alignment.BottomEnd)
                             .safePadding(right = true, bottom = true)
                             .padding(
-                                end = CapsuleGeometry.dockEdgePad(widthDp).dp,
+                                end = (CapsuleGeometry.dockEdgePad(widthDp) +
+                                    if (landscape) cutoutRightDp.value else 0f).dp,
                                 bottom = baseBottomDp.dp,
                             )
                     }
@@ -830,9 +866,30 @@ private fun Context.findActivity(): Activity? {
 /** 页签 → 面板动作。 */
 private fun panelActionOf(tab: PanelTab): PanelAction? = when (tab) {
     PanelTab.COVER -> PanelAction.TAB_COVER
-    PanelTab.LOCAL -> PanelAction.TAB_LOCAL
+    PanelTab.LYRICS -> PanelAction.TAB_LYRICS
     PanelTab.NAVI -> PanelAction.TAB_NAVI
     PanelTab.CONTROLS -> PanelAction.TAB_CONTROLS
     PanelTab.QUEUE -> PanelAction.TAB_QUEUE
     PanelTab.ACCOUNT -> PanelAction.TAB_ACCOUNT
+}
+
+/** 歌词加载状态 → 歌词页签展示的来源 / 文件 / 格式 / 行数（只映真实解析结果）。 */
+private fun lyricPanelStatusOf(state: MonetLyricsViewModel.State): LyricPanelStatus = when (state) {
+    MonetLyricsViewModel.State.Idle, MonetLyricsViewModel.State.Loading ->
+        LyricPanelStatus(loading = true, sourceLabel = "读取中…")
+    is MonetLyricsViewModel.State.Ready -> {
+        val label = when (state.origin) {
+            MonetLyricsViewModel.LyricOrigin.LOCAL_FILE -> "本地文件"
+            MonetLyricsViewModel.LyricOrigin.ONLINE -> "在线匹配"
+            MonetLyricsViewModel.LyricOrigin.NONE -> "已加载"
+        }
+        val parts = buildList {
+            state.sourceName?.takeIf { it.isNotBlank() }?.let(::add)
+            state.format?.let(::add)
+            add("${state.lyrics.lines.size} 行")
+        }
+        LyricPanelStatus(sourceLabel = label, detail = parts.joinToString(" · "))
+    }
+    is MonetLyricsViewModel.State.Empty ->
+        LyricPanelStatus(sourceLabel = "无歌词", detail = state.message)
 }

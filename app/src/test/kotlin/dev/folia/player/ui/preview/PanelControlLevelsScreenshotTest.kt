@@ -21,7 +21,9 @@ import dev.folia.domain.model.FoliaTheme as DomainFoliaTheme
 import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.domain.model.MonetBackgroundLayout
 import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.RepeatMode
+import dev.folia.domain.model.ThemeSource
 import dev.folia.domain.model.builtinDualTheme
 import dev.folia.player.ui.feature.playerpanel.BackgroundLayoutStepper
 import dev.folia.player.ui.feature.playerpanel.LyricStyleStepper
@@ -208,14 +210,33 @@ class PanelControlLevelsScreenshotTest {
                         muted = false,
                         onToggleMute = {},
                         repeatMode = RepeatMode.ONE,
-                        onRepeatMode = {},
+                        onToggleLoop = {},
+                        automixEnabled = false,
+                        onToggleAutomix = {},
+                        audioEffectsOn = false,
                         onOpenConsole = {},
-                        themeName = "忧郁破晓",
+                        transparentBackground = false,
+                        onToggleTransparentBackground = {},
                         lyricStyle = LyricVisualStyle.MONET,
+                        onSelectLyricStyle = {},
+                        lyricStyleSettings = LyricStyleSettings(),
+                        monetVisuals = MonetVisuals(),
+                        onSetting = { _, _ -> },
                         animationIntensity = AnimationIntensity.CALM,
                         onCycleAnimationIntensity = {},
+                        onSelectBackgroundLayout = {},
                         onOpenLyricStyleSettings = {},
                         onOpenBackgroundSettings = {},
+                        themeSource = ThemeSource.DEFAULT,
+                        hasCustomTheme = false,
+                        onSelectThemeSource = {},
+                        onOpenThemeEditor = {},
+                        themeName = "忧郁破晓",
+                        isDaylight = false,
+                        onSelectDaylight = {},
+                        onGenerateTheme = {},
+                        isGeneratingTheme = false,
+                        canGenerateTheme = false,
                     )
                 }
             }

@@ -15,7 +15,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.FoliaTheme as DomainFoliaTheme
+import dev.folia.domain.model.LyricStyleSettings
+import dev.folia.domain.model.LyricVisualStyle
+import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.ThemeSource
 import dev.folia.domain.model.PlayerControlSlotAction
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
@@ -124,8 +129,33 @@ class ScreenshotGalleryTest {
                         muted = false,
                         onToggleMute = {},
                         repeatMode = RepeatMode.ALL,
-                        onRepeatMode = {},
+                        onToggleLoop = {},
+                        automixEnabled = false,
+                        onToggleAutomix = {},
+                        audioEffectsOn = false,
                         onOpenConsole = {},
+                        transparentBackground = false,
+                        onToggleTransparentBackground = {},
+                        lyricStyle = LyricVisualStyle.MONET,
+                        onSelectLyricStyle = {},
+                        lyricStyleSettings = LyricStyleSettings(),
+                        monetVisuals = MonetVisuals(),
+                        onSetting = { _, _ -> },
+                        animationIntensity = AnimationIntensity.NORMAL,
+                        onCycleAnimationIntensity = {},
+                        onSelectBackgroundLayout = {},
+                        onOpenLyricStyleSettings = null,
+                        onOpenBackgroundSettings = null,
+                        themeSource = ThemeSource.DEFAULT,
+                        hasCustomTheme = false,
+                        onSelectThemeSource = {},
+                        onOpenThemeEditor = {},
+                        themeName = "午夜墨染",
+                        isDaylight = false,
+                        onSelectDaylight = {},
+                        onGenerateTheme = {},
+                        isGeneratingTheme = false,
+                        canGenerateTheme = false,
                     )
                 }
             }

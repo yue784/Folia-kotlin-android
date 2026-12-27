@@ -26,10 +26,24 @@ import java.nio.charset.CodingErrorAction
  * 加密 KRC（字节以 `krc1` 开头）按上游 XOR+zlib 解密后继续解析（[LyricCrypto.krcDecrypt]）；
  * 解密失败按无歌词处理，同名的明文歌词或在线歌词仍会兜底。
  */
+/** 命中的 sidecar 歌词：解析结果 + 被选中的文件名 + 嗅探到的格式（供歌词页签展示真实来源）。 */
+data class LocalLyricResolution(
+    val lyrics: ParsedLyrics,
+    val fileName: String,
+    val format: LyricFormat,
+)
+
 class LocalLyricFileResolver {
 
     /** 解析该本地曲目的 sidecar 歌词；没有可读歌词返回 null。 */
-    fun resolve(track: Track, order: List<LocalLyricFileFormat> = LocalLyricFormatOrder.DEFAULT): ParsedLyrics? {
+    fun resolve(track: Track, order: List<LocalLyricFileFormat> = LocalLyricFormatOrder.DEFAULT): ParsedLyrics? =
+        resolveDetailed(track, order)?.lyrics
+
+    /** 同 [resolve]，同时带出命中的歌词文件名与格式；没有可读歌词返回 null。 */
+    fun resolveDetailed(
+        track: Track,
+        order: List<LocalLyricFileFormat> = LocalLyricFormatOrder.DEFAULT,
+    ): LocalLyricResolution? {
         if (track.folderPath.isBlank() || track.fileName.isBlank()) return null
         val directory = File(track.folderPath)
         if (!directory.isDirectory) return null
@@ -45,7 +59,9 @@ class LocalLyricFileResolver {
             ?: ""
 
         val format = resolveFormat(winner, lyricText) ?: return null
-        return runCatching { LyricParsers.parse(lyricText, format, translationText) }.getOrNull()
+        val parsed = runCatching { LyricParsers.parse(lyricText, format, translationText) }.getOrNull()
+            ?: return null
+        return LocalLyricResolution(lyrics = parsed, fileName = winner, format = format)
     }
 
     /**

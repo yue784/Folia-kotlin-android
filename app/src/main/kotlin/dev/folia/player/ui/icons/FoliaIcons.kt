@@ -1,6 +1,12 @@
 package dev.folia.player.ui.icons
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ArrowDown
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.ArrowUpRight
@@ -97,6 +103,8 @@ import com.composables.icons.lucide.BrickWall
 import com.composables.icons.lucide.Radio
 import com.composables.icons.lucide.Hash
 import com.composables.icons.lucide.CalendarPlus
+import com.composables.icons.lucide.FileText
+import com.composables.icons.lucide.Minus
 import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Plug
 import com.composables.icons.lucide.MonitorPlay
@@ -112,6 +120,16 @@ import com.composables.icons.lucide.Undo2
 import com.composables.icons.lucide.Redo2
 import com.composables.icons.lucide.ArrowUpNarrowWide
 import com.composables.icons.lucide.ArrowDownWideNarrow
+import com.composables.icons.lucide.Disc
+import com.composables.icons.lucide.FileAudio
+import com.composables.icons.lucide.AudioLines
+import com.composables.icons.lucide.ListEnd
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.Save
+import com.composables.icons.lucide.Crown
+import com.composables.icons.lucide.RotateCcw
+import com.composables.icons.lucide.Pencil
+import com.composables.icons.lucide.Sparkle
 
 /**
  * 图标单一入口（风格对齐 sonnet）。
@@ -191,6 +209,9 @@ object FoliaIcons {
 
     val Favorite: ImageVector get() = Lucide.Heart
     val FavoriteBorder: ImageVector get() = Lucide.Heart
+
+    /** 实心红心（major `LikeButton`：点亮时 `fill=currentColor`，线框仍是同一颗 lucide 心形）。 */
+    val FavoriteFilled: ImageVector get() = favoriteFilledIcon
     val VolumeUp: ImageVector get() = Lucide.Volume2
     /** 低音量（sonnet `Volume1`，音量低于一半时的喇叭）。 */
     val VolumeLow: ImageVector get() = Lucide.Volume1
@@ -269,4 +290,67 @@ object FoliaIcons {
     /** 本地文件夹排序的方向（major `ArrowUpNarrowWide` / `ArrowDownWideNarrow`）。 */
     val ArrowUpNarrowWide: ImageVector get() = Lucide.ArrowUpNarrowWide
     val ArrowDownWideNarrow: ImageVector get() = Lucide.ArrowDownWideNarrow
+
+    // —— 面板 / 队列（对齐 major lucide 图标）——
+    /** 面板封面页签 / 无封面占位（major `Disc`）。 */
+    val Disc: ImageVector get() = Lucide.Disc
+    val FileAudio: ImageVector get() = Lucide.FileAudio
+    /** 面板歌词页签（major `FileText`）。 */
+    val FileText: ImageVector get() = Lucide.FileText
+    /** 歌词时间轴偏移步进器的减号。 */
+    val Minus: ImageVector get() = Lucide.Minus
+    /** 账户页签（major `AudioLines`）。 */
+    val AudioLines: ImageVector get() = Lucide.AudioLines
+    /** 队列行「移到队尾」（major `ListEnd`）。 */
+    val ListEnd: ImageVector get() = Lucide.ListEnd
+    val Trash2: ImageVector get() = Lucide.Trash2
+    val Save: ImageVector get() = Lucide.Save
+    val Crown: ImageVector get() = Lucide.Crown
+    val RotateCcw: ImageVector get() = Lucide.RotateCcw
+    val Pencil: ImageVector get() = Lucide.Pencil
+    val Sparkle: ImageVector get() = Lucide.Sparkle
+    /**
+     * 循环关闭（major `RepeatOff`）。当前 lucide 版本未收录该图标，
+     * 这里用同一套 lucide 路径数据（Repeat + 斜杠）按相同的 24 网格/圆头描边构造，
+     * 保证与其它线性图标同形同重。
+     */
+    val RepeatOff: ImageVector get() = repeatOffIcon
+
+    private val favoriteFilledIcon: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "HeartFilled",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            pathData = PathParser().parsePathString(
+                "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z",
+            ).toNodes(),
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            fill = SolidColor(Color.Black),
+        ).build()
+    }
+
+    private val repeatOffIcon: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "RepeatOff",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            pathData = PathParser().parsePathString(
+                "M17 2l4 4-4 4 M3 11v-1a4 4 0 0 1 4-4h14 M7 22l-4-4 4-4 M21 13v1a4 4 0 0 1-4 4H3 M3 3l18 18",
+            ).toNodes(),
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            fill = SolidColor(Color.Transparent),
+        ).build()
+    }
 }

@@ -202,6 +202,38 @@ object PanelGeometry {
         )
     }
 
+    // ---- 横屏半屏面板（手机横屏）：位置不变（仍贴右下向上弹），占满右半屏 + 右侧竖轨页签 ----
+
+    /** 矮横屏（手机横屏）判定：宽大于高且高度落在矮屏档内（< [SHORT_MAX_HEIGHT]）。 */
+    fun isLandscape(windowWidth: Float, windowHeight: Float): Boolean =
+        windowWidth > windowHeight && isShort(windowHeight)
+
+    /**
+     * 横屏几何：面板仍是竖屏的位置（贴右下、底边在胶囊上方、向上长出），不换一级位置；
+     * 宽度只占**右半屏**（屏幕中线到右边距 [endInset]），不铺满整窗；
+     * 页签改走右侧竖轨（[useRail]），内容按半屏单列排布。
+     */
+    fun resolveLandscape(
+        windowWidth: Float,
+        endInset: Float = EDGE_MARGIN,
+    ): PanelLayout {
+        val available = (windowWidth - 2 * EDGE_MARGIN).coerceAtLeast(160f)
+        // 右半屏：左边缘正好落在屏幕中线（窗口宽 − endInset − surfaceWidth = 窗口宽 / 2）。
+        val halfScreen = (windowWidth / 2f - endInset).coerceAtLeast(160f)
+        return PanelLayout(
+            surfaceWidth = minOf(halfScreen, available),
+            handleRoom = SHORT_HAND_ROOM,
+            bareGap = BARE_GAP,
+            topMargin = SHORT_TOP_MARGIN,
+            useRail = true,
+            railWidth = RAIL_WIDTH,
+            railMinHeight = RAIL_MIN_HEIGHT,
+            short = true,
+            docked = false,
+            hasHandle = true,
+        )
+    }
+
     /** 面板可用高度上限：窗口高 − 顶留白 − 底部净空（手柄或裸底距）。 */
     fun maxHeight(windowHeight: Float, layout: PanelLayout): Float =
         (windowHeight - layout.topMargin - (if (layout.hasHandle) layout.handleRoom else layout.bareGap))

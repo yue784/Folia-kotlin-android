@@ -1,47 +1,45 @@
 package dev.folia.player.ui.feature.playerpanel
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.folia.domain.model.Track
 import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaCover
-import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.foliaClickable
-import dev.folia.player.ui.kit.sampleCoverFor
-import dev.folia.player.ui.theme.FoliaSize
-import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
-import dev.folia.player.ui.theme.FoliaType
 
 /**
- * 面板顶部歌曲头（对齐 major `shell/SongHeader.tsx`）：
+ * 面板顶部歌曲头（对齐 major `shell/SongHeader.tsx` + `SongActions.tsx`）：
  *
- * - 封面页签：大封面（边长 `clamp(96, 面板可给高度 − 下方信息, 面板内宽)`）+ 标题 / 歌手 / 专辑 + 操作行；
- * - 其他页签：折叠成 48dp 一行（小封面 48 + 标题/歌手 + 心形），点这一行回到封面页签。
- *
- * 两种形态共用一个插槽高度：封面页签占满 [coverRoom]，其余页签固定 [PanelMetrics.FoldedHeight]。
+ * - 封面页签：大封面（`clamp(96, room − 下方预留, 整宽)`，圆角 10，1px 内描边；无封面画 `Disc 40`）
+ *   + 标题 18/26 semibold（可点复制 `歌名 - 歌手 - 专辑`）+ 艺人 13/20 t2 + 专辑 12/18 t3
+ *   + 操作行（32 高）：红心（实心心形，点亮色 `like`，实底）/ 可选定位 / Home / 可选 Settings（图标均 17）；
+ * - 其他页签：折叠成 48dp 一行：48 小封面（无封面 `Disc 20`）、标题 14/20 semibold、艺人 12/18 t2、
+ *   右侧心形 32；点这一行回到封面页签。
  */
 @Composable
 fun PanelSongHeader(
@@ -97,6 +95,7 @@ private fun SongHeaderBig(
     modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
+    val skin = PanelSkins.of(colors.isDark)
     val clipboard = LocalClipboardManager.current
     val coverHeight = PanelMetrics.coverHeight(coverRoom, surfaceWidth)
     val coverShape = RoundedCornerShape(PanelMetrics.CoverRadius)
@@ -107,23 +106,36 @@ private fun SongHeaderBig(
     ).joinToString(" - ")
 
     Column(modifier = modifier.fillMaxWidth()) {
-        FoliaCover(
-            key = track?.coverIdentity(),
-            load = { loadTrackCover(track, loadCover, 512) },
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(coverHeight)
-                .clip(coverShape),
-            contentDescription = track?.title,
-            placeholder = sampleCoverFor(track?.albumId),
-        )
+                .clip(coverShape)
+                .border(1.dp, colors.line, coverShape),
+        ) {
+            FoliaCover(
+                key = track?.coverIdentity(),
+                load = { loadTrackCover(track, loadCover, 512) },
+                modifier = Modifier.fillMaxWidth().height(coverHeight),
+                contentDescription = track?.title,
+                placeholder = colors.fill,
+                placeholderContent = {
+                    Icon(
+                        imageVector = FoliaIcons.Disc,
+                        contentDescription = null,
+                        tint = colors.textTertiary,
+                        modifier = Modifier.size(40.dp),
+                    )
+                },
+            )
+        }
         Spacer(Modifier.height(PanelMetrics.CoverGap))
 
         Text(
             text = track?.title ?: "未在播放",
             color = colors.primary,
-            fontSize = FoliaType.songTitle,
-            lineHeight = FoliaType.songTitleLineHeight,
+            fontSize = 18.sp,
+            lineHeight = 26.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -138,12 +150,11 @@ private fun SongHeaderBig(
                 ),
         )
         if (!track?.artist.isNullOrBlank()) {
-            Spacer(Modifier.height(FoliaSize.panelDockInset))
             Text(
                 text = track?.artist.orEmpty(),
                 color = colors.textSecondary,
-                fontSize = FoliaType.songArtist,
-                lineHeight = FoliaType.songArtistLineHeight,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
@@ -153,46 +164,53 @@ private fun SongHeaderBig(
             Text(
                 text = track?.album.orEmpty(),
                 color = colors.textTertiary,
-                fontSize = FoliaType.hint,
-                lineHeight = FoliaType.hintLineHeight,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
 
-        Spacer(Modifier.height(FoliaSpacing.md))
+        Spacer(Modifier.height(14.dp))
         Row(
-            modifier = Modifier.fillMaxWidth().height(FoliaSize.panelAction),
+            modifier = Modifier.fillMaxWidth().height(32.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            SongActionButton(
-                icon = if (liked) FoliaIcons.Favorite else FoliaIcons.FavoriteBorder,
+            PanelIconButton(
+                icon = if (liked) FoliaIcons.FavoriteFilled else FoliaIcons.FavoriteBorder,
                 contentDescription = if (liked) "取消收藏" else "收藏",
                 onClick = onToggleLike,
-                tint = if (liked) PanelSkins.of(colors.isDark).like else colors.textSecondary,
-                container = if (liked) colors.fill else Color.Transparent,
+                filled = true,
+                size = PanelSize.m,
+                iconSize = 17.dp,
+                tint = if (liked) skin.like else null,
             )
             if (onLocate != null) {
-                Spacer(Modifier.width(FoliaSpacing.xs))
-                SongActionButton(
+                PanelIconButton(
                     icon = FoliaIcons.Crosshair,
                     contentDescription = "定位当前曲目",
                     onClick = onLocate,
+                    size = PanelSize.m,
+                    iconSize = 17.dp,
                 )
             }
             Spacer(Modifier.weight(1f))
-            SongActionButton(
+            PanelIconButton(
                 icon = FoliaIcons.Home,
                 contentDescription = "回到首页",
                 onClick = onNavigateHome,
+                size = PanelSize.m,
+                iconSize = 17.dp,
             )
             if (onOpenSettings != null) {
-                Spacer(Modifier.width(FoliaSpacing.xs))
-                SongActionButton(
+                PanelIconButton(
                     icon = FoliaIcons.Settings,
                     contentDescription = "设置",
                     onClick = onOpenSettings,
+                    size = PanelSize.m,
+                    iconSize = 17.dp,
                 )
             }
         }
@@ -223,63 +241,59 @@ private fun SongHeaderFolded(
                 .foliaClickable(onClick = onShowCover),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FoliaCover(
-                key = track?.coverIdentity(),
-                load = { loadTrackCover(track, loadCover, 160) },
+            Box(
                 modifier = Modifier
                     .size(PanelMetrics.FoldedHeight)
-                    .clip(RoundedCornerShape(PanelMetrics.FoldedCoverRadius)),
-                contentDescription = track?.title,
-                placeholder = sampleCoverFor(track?.albumId),
-            )
-            Spacer(Modifier.width(FoliaSpacing.sm))
+                    .clip(RoundedCornerShape(PanelMetrics.FoldedCoverRadius))
+                    .border(1.dp, colors.line, RoundedCornerShape(PanelMetrics.FoldedCoverRadius)),
+            ) {
+                FoliaCover(
+                    key = track?.coverIdentity(),
+                    load = { loadTrackCover(track, loadCover, 160) },
+                    modifier = Modifier.size(PanelMetrics.FoldedHeight),
+                    contentDescription = track?.title,
+                    placeholder = colors.fill,
+                    placeholderContent = {
+                        Icon(
+                            imageVector = FoliaIcons.Disc,
+                            contentDescription = null,
+                            tint = colors.textTertiary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                )
+            }
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track?.title ?: "未在播放",
                     color = colors.primary,
-                    fontSize = FoliaType.row,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = track?.displaySubtitle ?: "—",
+                    text = track?.artist.orEmpty(),
                     color = colors.textSecondary,
-                    fontSize = FoliaType.hint,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Spacer(Modifier.width(FoliaSpacing.xs))
-        SongActionButton(
-            icon = if (liked) FoliaIcons.Favorite else FoliaIcons.FavoriteBorder,
+        PanelIconButton(
+            icon = if (liked) FoliaIcons.FavoriteFilled else FoliaIcons.FavoriteBorder,
             contentDescription = if (liked) "取消收藏" else "收藏",
             onClick = onToggleLike,
-            tint = if (liked) skin.like else colors.textSecondary,
-            container = if (liked) colors.fill else Color.Transparent,
+            filled = false,
+            size = PanelSize.m,
+            iconSize = 17.dp,
+            tint = if (liked) skin.like else null,
         )
     }
-}
-
-/** 面板内 32dp 图标操作钮（sonnet `PanelIconButton`：圆角 8、图标 17；对齐时用 16 的整数 token）。 */
-@Composable
-private fun SongActionButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    tint: Color? = null,
-    container: Color = Color.Transparent,
-) {
-    FoliaIconButton(
-        icon = icon,
-        contentDescription = contentDescription,
-        onClick = onClick,
-        size = FoliaSize.panelAction,
-        iconSize = FoliaSize.iconButton / 2,
-        tint = tint ?: FoliaTheme.colors.textSecondary,
-        container = container,
-    )
 }
 
 /**

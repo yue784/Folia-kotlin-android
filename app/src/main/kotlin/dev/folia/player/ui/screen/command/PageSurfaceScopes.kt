@@ -121,7 +121,7 @@ enum class PanelAction(val id: String) {
     OPEN("panel-open"),
     CLOSE("panel-close"),
     TAB_COVER("panel-tab-cover"),
-    TAB_LOCAL("panel-tab-local"),
+    TAB_LYRICS("panel-tab-lyrics"),
     TAB_NAVI("panel-tab-navi"),
     TAB_CONTROLS("panel-tab-controls"),
     TAB_QUEUE("panel-tab-queue"),
