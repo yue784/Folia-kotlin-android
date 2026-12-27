@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.ParsedLyricWord
+import dev.folia.domain.lyrics.PreviewPlaceholder
 import dev.folia.domain.model.FoliaTheme as DomainFoliaTheme
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
@@ -117,6 +118,31 @@ class LyricStylesPortraitScreenshotTest {
     @Test
     fun hanabi() = mountOnly(LyricVisualStyle.HANABI, 5_400L, advanceMs = 900)
 
+    /** 米偌（上游样歌「神文之诗」+ 深色主题）：竖屏出图核对比例排版与逐字书写。 */
+    @Test
+    fun miro() = shot(
+        "lyric-miro-portrait",
+        LyricVisualStyle.MIRO,
+        5_100L,
+        advanceMs = 900,
+        lyrics = PreviewPlaceholder.DEFAULT.lyrics,
+        title = "Cappella Preview",
+        isPreviewMode = true,
+    )
+
+    /** 米偌浅色主题：核对上游纸面原色（暖米白 + 橄榄波纹）在竖屏下的表现。 */
+    @Test
+    fun miroLight() = shot(
+        "lyric-miro-light-portrait",
+        LyricVisualStyle.MIRO,
+        5_100L,
+        advanceMs = 900,
+        lyrics = PreviewPlaceholder.DEFAULT.lyrics,
+        title = "Cappella Preview",
+        colors = FoliaColors.from(DomainFoliaTheme.DAYLIGHT),
+        isPreviewMode = true,
+    )
+
     /** TextureView / GL 样式：只验证 Compose 装配与时钟推进不崩，不做像素捕获。 */
     private fun mountOnly(
         style: LyricVisualStyle,
@@ -155,8 +181,10 @@ class LyricStylesPortraitScreenshotTest {
         positionMs: Long = 5_200L,
         advanceMs: Long = 1_200L,
         lyrics: ParsedLyrics = sampleLyrics(),
+        title: String = "夜行",
+        colors: FoliaColors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT),
+        isPreviewMode: Boolean = false,
     ) {
-        val colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT)
         compose.mainClock.autoAdvance = false
         compose.setContent {
             CompositionLocalProvider(LocalFoliaColors provides colors) {
@@ -170,9 +198,10 @@ class LyricStylesPortraitScreenshotTest {
                             visuals = MonetVisuals.DEFAULT.copy(lyricFontStyle = MonetLyricFontStyle.SANS),
                             styleSettings = LyricStyleSettings.DEFAULT,
                             intensity = dev.folia.domain.model.AnimationIntensity.NORMAL,
-                            title = "夜行",
+                            title = title,
                             artist = "Folia",
                             colors = colors,
+                            isPreviewMode = isPreviewMode,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -249,6 +278,29 @@ class LyricStylesLandscapeScreenshotTest {
     @Test
     fun hanabi() = mountOnly(LyricVisualStyle.HANABI, 5_400L, advanceMs = 900)
 
+    /** 米偌横屏（上游样歌「神文之诗」+ 深色主题）：核对宽幅比例排版与逐字书写。 */
+    @Test
+    fun miro() = shot(
+        "lyric-miro-landscape",
+        LyricVisualStyle.MIRO,
+        6_000L,
+        lyrics = PreviewPlaceholder.DEFAULT.lyrics,
+        title = "Cappella Preview",
+        isPreviewMode = true,
+    )
+
+    /** 米偌横屏浅色主题：核对上游纸面原色在宽幅下的表现。 */
+    @Test
+    fun miroLight() = shot(
+        "lyric-miro-light-landscape",
+        LyricVisualStyle.MIRO,
+        6_000L,
+        lyrics = PreviewPlaceholder.DEFAULT.lyrics,
+        title = "Cappella Preview",
+        colors = FoliaColors.from(DomainFoliaTheme.DAYLIGHT),
+        isPreviewMode = true,
+    )
+
     /** TextureView / GL 样式：只验证 Compose 装配与时钟推进不崩，不做像素捕获。 */
     private fun mountOnly(
         style: LyricVisualStyle,
@@ -286,24 +338,28 @@ class LyricStylesLandscapeScreenshotTest {
         style: LyricVisualStyle,
         positionMs: Long = 5_200L,
         advanceMs: Long = 1_200L,
+        lyrics: ParsedLyrics = sampleLyrics(),
+        title: String = "夜行",
+        colors: FoliaColors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT),
+        isPreviewMode: Boolean = false,
     ) {
-        val colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT)
         compose.mainClock.autoAdvance = false
         compose.setContent {
             CompositionLocalProvider(LocalFoliaColors provides colors) {
                 MaterialTheme {
                     Box(Modifier.fillMaxSize().background(colors.background)) {
                         LyricStage(
-                            lyrics = sampleLyrics(),
+                            lyrics = lyrics,
                             positionMs = positionMs,
                             playing = advanceMs != 1_200L,
                             style = style,
                             visuals = MonetVisuals.DEFAULT.copy(lyricFontStyle = MonetLyricFontStyle.SANS),
                             styleSettings = LyricStyleSettings.DEFAULT,
                             intensity = dev.folia.domain.model.AnimationIntensity.NORMAL,
-                            title = "夜行",
+                            title = title,
                             artist = "Folia",
                             colors = colors,
+                            isPreviewMode = isPreviewMode,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

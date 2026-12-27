@@ -521,6 +521,7 @@ fun PlayerScreen(
                         themeName = activeTheme.name,
                         themeDescription = activeTheme.description,
                         fontStyle = activeTheme.fontStyle,
+                        staticMode = settings["enable_static_mode"] == "true",
                         coverImage = monetCover,
                         onPortraitOffsetChange = { value ->
                             settingsViewModel.set(

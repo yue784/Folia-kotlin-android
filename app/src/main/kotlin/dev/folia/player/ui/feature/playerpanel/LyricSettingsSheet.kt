@@ -1259,6 +1259,87 @@ private fun StyleSettingsPage(
                 )
             }
 
+            LyricVisualStyle.MIRO -> {
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                ToggleRow(
+                    label = "雾笺 · 雪夜街道",
+                    checked = styleSettings.miroSnowNight,
+                    onCheckedChange = { checked ->
+                        if (checked) {
+                            // 上游合并补丁：打开雪夜同时关闭背景透明。
+                            onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "false")
+                            onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "true")
+                        } else {
+                            onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "false")
+                        }
+                    },
+                )
+                Text(
+                    text = "用轻量版雾笺街景和飘雪替换纸面。与背景透明互斥，播放页透明时透出桌面。",
+                    color = colors.textSecondary,
+                    fontSize = FoliaType.tag,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                ToggleRow(
+                    label = "主歌词与译文互换",
+                    checked = styleSettings.miroSwapTranslation,
+                    onCheckedChange = {
+                        onSetting(LyricStyleKeys.MIRO_SWAP_TRANSLATION, it.toString())
+                    },
+                )
+                Text(
+                    text = "逐笔书写译文，原文放在下方。没有译文的行照常书写原文。",
+                    color = colors.textSecondary,
+                    fontSize = FoliaType.tag,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                ToggleRow(
+                    label = "背景透明",
+                    checked = styleSettings.miroTransparent,
+                    onCheckedChange = { checked ->
+                        if (checked) {
+                            // 上游 normalize：透明与雪夜互斥，打开透明同时关掉雪夜。
+                            onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "false")
+                            onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "true")
+                        } else {
+                            onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "false")
+                        }
+                    },
+                )
+                Text(
+                    text = "隐藏米偌的纸面和波纹，显示所选背景。播放页透明时透出桌面。",
+                    color = colors.textSecondary,
+                    fontSize = FoliaType.tag,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                ToggleRow(
+                    label = "关键字着色",
+                    checked = styleSettings.miroKeywordColors,
+                    onCheckedChange = {
+                        onSetting(LyricStyleKeys.MIRO_KEYWORD_COLORS, it.toString())
+                    },
+                )
+                Spacer(Modifier.height(FoliaSpacing.sm))
+                SliderRow(
+                    label = "主题色占比",
+                    valueText = "${(styleSettings.miroThemeColorMix * 100).roundToInt()}%",
+                    value = styleSettings.miroThemeColorMix,
+                    range = 0f..1f,
+                    enabled = !styleSettings.miroSnowNight,
+                    steps = 99,
+                    onCommit = { onSetting(LyricStyleKeys.MIRO_THEME_COLOR_MIX, it.toString()) },
+                )
+                Text(
+                    text = "0% 使用米偌原色，100% 让纸面、波纹、歌词和字幕跟随主题。",
+                    color = colors.textSecondary,
+                    fontSize = FoliaType.tag,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+
             LyricVisualStyle.PENDOLO -> {
                 Spacer(Modifier.height(FoliaSpacing.sm))
                 SliderRow(
@@ -2048,6 +2129,12 @@ private fun resetLyricAppearanceSettings(onSetting: (String, String) -> Unit) {
                     onSetting(LyricStyleKeys.HANABI_SKY, "0.85")
                     onSetting(LyricStyleKeys.HANABI_COLLAGE, "1")
                     onSetting(LyricStyleKeys.HANABI_RENDER_QUALITY, "")
+                    // 米偌：逐项对齐上游 miro/tuning.ts 的 defaults。
+                    onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "false")
+                    onSetting(LyricStyleKeys.MIRO_SWAP_TRANSLATION, "false")
+                    onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "false")
+                    onSetting(LyricStyleKeys.MIRO_KEYWORD_COLORS, "true")
+                    onSetting(LyricStyleKeys.MIRO_THEME_COLOR_MIX, "1")
                     // 时计：逐项对齐上游 DEFAULT_PENDOLO_TUNING。
                     onSetting(LyricStyleKeys.PENDOLO_WHEEL_CENTER_X, "0")
                     onSetting(LyricStyleKeys.PENDOLO_ARC_RADIUS, "0.42")

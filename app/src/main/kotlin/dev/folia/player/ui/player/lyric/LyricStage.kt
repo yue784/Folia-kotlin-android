@@ -33,6 +33,7 @@ import dev.folia.player.ui.player.monet.MonetPoster
 import dev.folia.player.ui.player.lyric.diorama.DioramaLyrics
 import dev.folia.player.ui.player.lyric.hanabi.HanabiLyrics
 import dev.folia.player.ui.player.lyric.lumiere.LumiereLyrics
+import dev.folia.player.ui.player.lyric.miro.MiroLyrics
 import dev.folia.player.ui.player.lyric.nebbia.NebbiaLyrics
 import dev.folia.player.ui.player.lyric.sonnet.SonnetLyrics
 import dev.folia.player.ui.player.lyric.tempera.TemperaLyrics
@@ -110,6 +111,10 @@ fun LyricStage(
     smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
     /** 主题乐园等小尺寸预览：收紧上下留白，避免歌词被挤成一条缝。 */
     compactInsets: Boolean = false,
+    /** 静态模式（`enable_static_mode`）：米偌雪夜纸面停在 t = 74 且不随音频起伏。 */
+    staticMode: Boolean = false,
+    /** 是否样式预览（上游 `isPreviewMode`）：米偌预览里不进入「桌面透明」分支。 */
+    isPreviewMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val clock = rememberLyricClock(positionMs, playing, audioClock)
@@ -179,7 +184,7 @@ fun LyricStage(
         if (style == LyricVisualStyle.NEBBIA || style == LyricVisualStyle.HANABI ||
             style == LyricVisualStyle.LUMIERE || style == LyricVisualStyle.SONNET ||
             style == LyricVisualStyle.TEMPERA || style == LyricVisualStyle.DIORAMA ||
-            style == LyricVisualStyle.TUNE
+            style == LyricVisualStyle.TUNE || style == LyricVisualStyle.MIRO
         ) {
             // 在 Box 之外取值：进入 content lambda 后隐式接收者变成 BoxScope，取不到 maxWidth/maxHeight。
             val stageWidth = maxWidth
@@ -321,6 +326,27 @@ fun LyricStage(
                         beatStrength = smartBeat.strengthOf(BeatEffectIds.TUNE_ACTOR_BEAT),
                     )
 
+                    LyricVisualStyle.MIRO -> MiroLyrics(
+                        lyrics = lyrics,
+                        clock = clock,
+                        playing = playing,
+                        visuals = visuals,
+                        styleSettings = styleSettings,
+                        // 米偌的调色板直接取原始主题色（上游 `theme.backgroundColor/accentColor/...`），
+                        // 不能吃 `colors.forLyrics()` 的二次混色。
+                        colors = colors,
+                        wordColors = wordColors,
+                        title = title,
+                        artist = artist,
+                        fontWeight = fontWeight,
+                        fontStyle = fontStyle,
+                        subtitleSettings = subtitleSettings,
+                        transparentBackground = transparentBackground,
+                        isPreviewMode = isPreviewMode,
+                        staticMode = staticMode,
+                        realtime = realtime,
+                    )
+
                     else -> LumiereLyrics(
                         lyrics = lyrics,
                         songKey = songKey,
@@ -338,7 +364,8 @@ fun LyricStage(
                     )
                 }
                 }
-                if (subtitleSettings.visible) {
+                // 米偌自带行内翻译/罗马音（上游不用共享底部字幕层），不叠这一层。
+                if (subtitleSettings.visible && style != LyricVisualStyle.MIRO) {
                     LyricSubtitleOverlay(
                         lyrics = lyrics,
                         clock = clock,
@@ -559,10 +586,11 @@ fun LyricStage(
                     )
                 }
 
-                // 莫奈、静止、雾笺、花火与绘光在进入这里之前已经 return。
+                // 莫奈、静止、雾笺、花火、绘光与米偌在进入这里之前已经 return。
                 LyricVisualStyle.MONET, LyricVisualStyle.STILL, LyricVisualStyle.NEBBIA,
                 LyricVisualStyle.HANABI, LyricVisualStyle.LUMIERE, LyricVisualStyle.SONNET,
-                LyricVisualStyle.TEMPERA, LyricVisualStyle.DIORAMA, LyricVisualStyle.TUNE -> Unit
+                LyricVisualStyle.TEMPERA, LyricVisualStyle.DIORAMA, LyricVisualStyle.TUNE,
+                LyricVisualStyle.MIRO -> Unit
             }
             }
         }

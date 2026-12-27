@@ -21,6 +21,7 @@ import dev.folia.domain.lyrics.hanabi.HanabiColorMode
 import dev.folia.domain.lyrics.hanabi.HanabiRenderQuality
 import dev.folia.domain.lyrics.hanabi.HanabiTuning
 import dev.folia.domain.lyrics.sonnet.SonnetTuning
+import dev.folia.domain.lyrics.miro.MiroTuning
 import dev.folia.domain.lyrics.tune.TuneCharacter
 import dev.folia.domain.lyrics.tune.TuneSceneChoice
 import dev.folia.domain.lyrics.tune.TuneTuning
@@ -103,6 +104,12 @@ enum class LyricVisualStyle(val key: String, val label: String, val hint: String
      * 逐帧小数格滑动，关键字按主题着色（上游 `tune`，GLES 3.0）。
      */
     TUNE("tune", "调谐", "像素歌词，角色随拍起舞"),
+
+    /**
+     * 米偌：流动的细线上方逐笔手写歌词，纸面、题注与行内字幕同页呈现；
+     * 可选雾笺街景雪夜（上游 `miro`，Canvas2D + GLES 3.0 街景）。
+     */
+    MIRO("miro", "米偌", "纸面上逐笔手写歌词"),
 
     ;
 
@@ -267,6 +274,13 @@ object LyricStyleKeys {
     const val TUNE_CHARACTER = "tune_character"
     const val TUNE_SCENE = "tune_scene"
     const val TUNE_KEYWORD_COLORS = "tune_keyword_colors"
+
+    // ---- miro（上游 `miro_tuning` 的扁平化键）----
+    const val MIRO_SNOW_NIGHT = "miro_snow_night"
+    const val MIRO_SWAP_TRANSLATION = "miro_swap_translation"
+    const val MIRO_TRANSPARENT = "miro_transparent"
+    const val MIRO_KEYWORD_COLORS = "miro_keyword_colors"
+    const val MIRO_THEME_COLOR_MIX = "miro_theme_color_mix"
 
     /** 底部共享字幕的档位（上游 `subtitleOverlayLayout`），默认 `translation`。 */
     const val SUBTITLE_OVERLAY_LAYOUT = "subtitle_overlay_layout"
@@ -519,6 +533,13 @@ data class LyricStyleSettings(
     val tuneScene: TuneSceneChoice = TuneSceneChoice.AUTO,
     val tuneKeywordColors: Boolean = true,
 
+    // ---- miro（默认值逐项取自上游 `defaults`）----
+    val miroSnowNight: Boolean = false,
+    val miroSwapTranslation: Boolean = false,
+    val miroTransparent: Boolean = false,
+    val miroKeywordColors: Boolean = true,
+    val miroThemeColorMix: Float = 1f,
+
     // ---- cappella（默认值逐项取自上游 `DEFAULT_CAPPELLA_TUNING`）----
     val cappellaShowEmoMessages: Boolean = true,
     val cappellaEmojiPackSource: String = CappellaTuning.EMOJI_SOURCE_BUILTIN,
@@ -613,6 +634,15 @@ data class LyricStyleSettings(
         keywordColors = tuneKeywordColors,
     )
 
+    /** 转成米偌渲染用的 [MiroTuning]（含 snowNight 与 transparent 的互斥归一化）。 */
+    fun toMiroTuning(): MiroTuning = MiroTuning.normalize(
+        snowNight = miroSnowNight,
+        swapTranslation = miroSwapTranslation,
+        transparent = miroTransparent,
+        keywordColors = miroKeywordColors,
+        themeColorMix = miroThemeColorMix,
+    )
+
     /** 转成镜台渲染用的 [DioramaTuning]。 */
     fun toDioramaTuning(): DioramaTuning = DioramaTuning(
         renderScale = dioramaRenderScale,
@@ -663,6 +693,8 @@ data class LyricStyleSettings(
             fun range(key: String, fallback: Float) = numberOr(key, fallback, 0f, 2f)
             fun rangeIn(key: String, fallback: Float, min: Float, max: Float) =
                 numberOr(key, fallback, min, max)
+            // 上游 normalize：snowNight 只在背景透明未开启时成立。
+            val miroTransparent = boolOr(LyricStyleKeys.MIRO_TRANSPARENT, base.miroTransparent)
             return LyricStyleSettings(
                 classicWordRotation = flag(LyricStyleKeys.CLASSIC_WORD_ROTATION, base.classicWordRotation),
                 classicBreathingFloat = range(
@@ -1086,6 +1118,22 @@ data class LyricStyleSettings(
                 tuneKeywordColors = boolOr(
                     LyricStyleKeys.TUNE_KEYWORD_COLORS,
                     base.tuneKeywordColors,
+                ),
+                miroSnowNight = boolOr(LyricStyleKeys.MIRO_SNOW_NIGHT, base.miroSnowNight) && !miroTransparent,
+                miroSwapTranslation = boolOr(
+                    LyricStyleKeys.MIRO_SWAP_TRANSLATION,
+                    base.miroSwapTranslation,
+                ),
+                miroTransparent = miroTransparent,
+                miroKeywordColors = boolOr(
+                    LyricStyleKeys.MIRO_KEYWORD_COLORS,
+                    base.miroKeywordColors,
+                ),
+                miroThemeColorMix = rangeIn(
+                    LyricStyleKeys.MIRO_THEME_COLOR_MIX,
+                    base.miroThemeColorMix,
+                    0f,
+                    1f,
                 ),
                 cappellaShowEmoMessages = boolOr(
                     LyricStyleKeys.CAPPELLA_SHOW_EMO_MESSAGES,

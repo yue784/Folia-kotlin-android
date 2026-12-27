@@ -285,5 +285,6 @@ class PanelControlLevelsScreenshotTest {
         LyricVisualStyle.TEMPERA -> FoliaIcons.StyleTempera
         LyricVisualStyle.DIORAMA -> FoliaIcons.StyleDiorama
         LyricVisualStyle.TUNE -> FoliaIcons.StyleTune
+        LyricVisualStyle.MIRO -> FoliaIcons.StyleMiro
     }
 }

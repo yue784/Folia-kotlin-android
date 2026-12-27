@@ -46,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.color.HexColor
 import dev.folia.domain.lyrics.LyricParsers
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.PreviewPlaceholder
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.DualTheme
 import dev.folia.domain.model.FontStyle
@@ -369,6 +370,7 @@ fun ThemeParkScreen(
                                 style = lyricStyle,
                                 visuals = monetVisuals,
                                 styleSettings = lyricStyleSettings,
+                                staticMode = settingsValues["enable_static_mode"] == "true",
                             )
 
                             Row(
@@ -444,11 +446,8 @@ private enum class PreviewSource(val label: String) {
     LIVE("当前歌曲"),
 }
 
-/** 主题乐园内置示例歌词：中英混合，能同时看出 CJK 短语词色与英文整词词色。 */
-private const val PREVIEW_SAMPLE_LRC = """[00:00.00]霓虹落在你的侧脸
-[00:03.20]night breeze carries your name
-[00:06.40]我们沿着海岸线奔跑
-[00:09.60]hold me close, don't let go"""
+/** 主题乐园内置示例：对齐上游 `PreviewPlaceholder.ts` 的默认样歌「神文之诗」。 */
+private val PREVIEW_SAMPLE = PreviewPlaceholder.DEFAULT
 
 /**
  * 主题乐园预览：与播放页使用同一套渲染（[MonetBackdrop] 背景 + [LyricStage] 歌词），
@@ -464,6 +463,7 @@ private fun ThemeParkPreview(
     style: LyricVisualStyle,
     visuals: MonetVisuals,
     styleSettings: LyricStyleSettings,
+    staticMode: Boolean,
 ) {
     val appColors = FoliaTheme.colors
     val spec = if (mode == EditMode.LIGHT) dual.light else dual.dark
@@ -471,7 +471,7 @@ private fun ThemeParkPreview(
         spec.toFoliaTheme(id = "park-${target.name}", isDark = mode == EditMode.DARK)
     }
     val c = remember(theme) { FoliaColors.from(theme) }
-    val sampleLyrics = remember { LyricParsers.parseLrc(PREVIEW_SAMPLE_LRC) }
+    val sampleLyrics = PREVIEW_SAMPLE.lyrics
 
     // 默认优先预览当前歌曲：主题词色来自当前歌曲歌词，示例歌词里通常没有这些词，
     // 默认停在示例会让人误以为「没有关键字着色」。没有歌 / 取不到歌词时自动回落示例。
@@ -487,7 +487,8 @@ private fun ThemeParkPreview(
     val liveReady = source == PreviewSource.LIVE && liveLyrics != null
     val lyrics = if (liveReady) liveLyrics ?: sampleLyrics else sampleLyrics
     val totalMs = remember(lyrics) {
-        ((lyrics.lines.lastOrNull()?.endMs ?: 12_000L) + 900L).coerceAtLeast(4_000L)
+        if (lyrics === sampleLyrics) PREVIEW_SAMPLE.loopDurationMs
+        else ((lyrics.lines.lastOrNull()?.endMs ?: 12_000L) + 900L).coerceAtLeast(4_000L)
     }
     val previewTitle = if (liveReady) {
         track?.title?.takeIf { it.isNotBlank() } ?: "Cappella Preview"
@@ -626,6 +627,8 @@ private fun ThemeParkPreview(
                 loadCover = viewModel::loadCoverBitmap,
                 realtime = frameState,
                 compactInsets = true,
+                staticMode = staticMode,
+                isPreviewMode = true,
                 modifier = Modifier.fillMaxSize(),
             )
 

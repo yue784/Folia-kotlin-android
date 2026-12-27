@@ -207,7 +207,7 @@ private fun sceneTokenOf(songKey: String, lyricsHash: Int, title: String, artist
 private val EMPTY_LYRICS = ParsedLyrics(emptyList(), isWordByWord = false)
 
 /** 主题 → 夜景配色（逐行对齐上游 `nebbiaPalette.ts`）。 */
-private fun paletteOf(colors: FoliaColors, wordColors: List<WordColor>): NebbiaPalette {
+internal fun paletteOf(colors: FoliaColors, wordColors: List<WordColor>): NebbiaPalette {
     val accent = rgb(colors.accent)
     val bg = rgb(colors.background)
     val vivid = buildList {
