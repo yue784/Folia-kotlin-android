@@ -1,5 +1,6 @@
 package dev.folia.data.online
 
+import dev.folia.domain.lyrics.LyricParsers
 import dev.folia.domain.model.TimedLine
 
 /** LRC 时间戳：`[mm:ss]` / `[mm:ss.xx]` / `[mm:ss:xx]`。 */
@@ -14,7 +15,9 @@ private val LRC_TIMESTAMP = Regex("\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?\\
  */
 internal fun parseLrcLines(text: String): List<TimedLine> {
     val lines = ArrayList<TimedLine>()
-    text.lineSequence().forEach { line ->
+    text.lineSequence().forEach { rawLine ->
+        // 行首的双括号 / 整秒时间戳先归一（与解析器共用同一套规则）。
+        val line = LyricParsers.normalizeLrcLineHeads(rawLine)
         val stamps = LRC_TIMESTAMP.findAll(line).toList()
         if (stamps.isEmpty()) return@forEach
         val content = line.substring(stamps.last().range.last + 1).trim()

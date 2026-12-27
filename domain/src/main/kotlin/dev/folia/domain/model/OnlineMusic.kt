@@ -77,6 +77,8 @@ data class OnlinePlaylist(
     val isFavorite: Boolean = false,
     /** true = 收藏的别人的歌单。 */
     val subscribed: Boolean = false,
+    /** 歌单简介（平台给才有；QQ 侧已归一为纯文本，见 `normalizeQqDescription`）。 */
+    val description: String? = null,
 )
 
 /** 分页（`types:143-148`）：`hasMore` 与 `nextOffset` 一起决定还能不能往下翻。 */

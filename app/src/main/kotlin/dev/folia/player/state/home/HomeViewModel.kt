@@ -270,11 +270,13 @@ class HomeViewModel @Inject constructor(
                         val playlists = runCatching { online.recommendedPlaylists(provider.id, 12) }
                             .getOrElse { emptyList() }
                         playlists.forEach { playlist ->
-                            val description = if (playlist.trackCount > 0) {
+                            val summary = if (playlist.trackCount > 0) {
                                 "$label · ${playlist.trackCount} 首"
                             } else {
                                 label
                             }
+                            // 平台给了简介就显示真实简介（QQ 已去掉 <br> 与实体），没有才退回「平台 · N 首」。
+                            val description = playlist.description?.takeIf { it.isNotBlank() } ?: summary
                             out += HomeCard(
                                 id = "online:${provider.id}:${playlist.id}",
                                 name = playlist.name,
@@ -286,7 +288,7 @@ class HomeViewModel @Inject constructor(
                                 coverUrl = playlist.coverUrl,
                                 creator = playlist.creator,
                                 // grid：第二行给创建者，摘要行给「平台 · N 首」。
-                                summary = description,
+                                summary = summary,
                             )
                         }
                     }
@@ -316,11 +318,12 @@ class HomeViewModel @Inject constructor(
                         emptyList()
                     }
                     val playlistCards = playlists.map { playlist ->
-                        val description = if (playlist.trackCount > 0) {
+                        val summary = if (playlist.trackCount > 0) {
                             "${provider.displayName} · ${playlist.trackCount} 首"
                         } else {
                             provider.displayName
                         }
+                        val description = playlist.description?.takeIf { it.isNotBlank() } ?: summary
                         HomeCard(
                             id = "online:${provider.id}:${playlist.id}",
                             name = playlist.name,
@@ -331,7 +334,7 @@ class HomeViewModel @Inject constructor(
                             providerId = provider.id,
                             coverUrl = playlist.coverUrl,
                             creator = playlist.creator,
-                            summary = description,
+                            summary = summary,
                         )
                     }
                     val albumCards = albums.mapNotNull { album ->

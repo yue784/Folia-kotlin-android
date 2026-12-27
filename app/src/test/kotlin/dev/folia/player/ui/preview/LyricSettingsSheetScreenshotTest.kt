@@ -16,6 +16,7 @@ import dev.folia.domain.model.FoliaTheme as DomainFoliaTheme
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.SubtitleSettings
 import dev.folia.player.ui.feature.playerpanel.LyricSettingsCard
 import dev.folia.player.ui.feature.playerpanel.LyricSettingsTab
 import dev.folia.player.ui.theme.FoliaColors
@@ -28,7 +29,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
-/** 歌词与外观设置弹层（二级页签 + 三级分组）出图：四个页签各一张，肉眼看排版有没有截断 / 溢出。 */
+/** 歌词与外观设置弹层（二级页签 + 三级分组）出图：各页签一张（字幕页另出短横屏），肉眼看排版有没有截断 / 溢出。 */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w393dp-h852dp-xxhdpi")
@@ -45,6 +46,13 @@ class LyricSettingsSheetScreenshotTest {
 
     @Test
     fun typographyTab() = shot("lyric-settings-typography", LyricSettingsTab.TYPOGRAPHY, LyricVisualStyle.MONET)
+
+    @Test
+    fun subtitleTab() = shot("lyric-settings-subtitle", LyricSettingsTab.SUBTITLE, LyricVisualStyle.MONET)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w852dp-h393dp-xxhdpi")
+    fun subtitleTabLandscape() = shot("lyric-settings-subtitle-landscape", LyricSettingsTab.SUBTITLE, LyricVisualStyle.MONET)
 
     @Test
     fun motionTab() = shot("lyric-settings-motion", LyricSettingsTab.MOTION, LyricVisualStyle.CLASSIC)
@@ -66,6 +74,7 @@ class LyricSettingsSheetScreenshotTest {
                             visuals = MonetVisuals.DEFAULT,
                             style = style,
                             styleSettings = LyricStyleSettings.DEFAULT,
+                            subtitle = SubtitleSettings.DEFAULT,
                             onSetting = { _, _ -> },
                             onDismiss = {},
                             modifier = Modifier.fillMaxSize(),

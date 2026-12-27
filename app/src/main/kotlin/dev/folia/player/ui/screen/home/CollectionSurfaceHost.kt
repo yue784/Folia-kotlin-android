@@ -160,10 +160,17 @@ fun CollectionSurfaceHost(
         }
     }
     val orderedCard = remember(top, ordered, onlineState) {
+        val base = top.toHomeCard()
         top.toHomeCard().copy(
             trackIds = ordered.map { it.id },
             trackCount = if (online != null) ordered.size else top.trackCount ?: ordered.size,
             coverUrl = (top as? LibraryCollectionDescriptor.Online)?.coverUrl,
+            // 在线歌单的信息面板用打开时补到的真实简介；补不到时保留首页投影的短摘要。
+            description = if (online != null && !onlineState.description.isNullOrBlank()) {
+                onlineState.description.orEmpty()
+            } else {
+                base.description
+            },
         )
     }
     // 封面通道：**全工程只此一条**。传入的 `loadCover` 就是统一 CoverLoader

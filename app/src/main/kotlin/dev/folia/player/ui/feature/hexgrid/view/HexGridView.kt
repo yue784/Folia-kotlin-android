@@ -455,6 +455,7 @@ fun HexGridView(
                         isEditMode = isEditMode,
                         onRemoveTrack = onRemoveTrack?.let { remove -> { remove(index) } },
                         openWhenFocusedOnCardClick = openWhenFocusedOnCardClick,
+                        isCurrentPlaying = isCurrentItem && isPlaying,
                     )
                 }
             }

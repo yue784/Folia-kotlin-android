@@ -167,6 +167,11 @@ class QqProvider(
             return runCatching { QqApi.playlists(QqHttp(), account.cookie) }.getOrElse { emptyList() }
         }
 
+        override suspend fun playlistDetail(playlistId: String): OnlinePlaylist? {
+            val account = session.current() ?: return null
+            return runCatching { QqApi.playlistDetail(QqHttp(), account.cookie, playlistId) }.getOrNull()
+        }
+
         override suspend fun playlistSongs(
             playlistId: String,
             limit: Int,

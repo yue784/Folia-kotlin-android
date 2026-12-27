@@ -92,6 +92,11 @@ class OnlineMusicRepository(
         return runCatching { library.playlists() }.getOrElse { emptyList() }
     }
 
+    override suspend fun playlistDetail(providerId: String, playlistId: String): OnlinePlaylist? {
+        val provider = OnlineProviderRegistry.get(providerId) ?: return null
+        return runCatching { provider.library?.playlistDetail(playlistId) }.getOrNull()
+    }
+
     override suspend fun playlistSongs(
         providerId: String,
         playlistId: String,

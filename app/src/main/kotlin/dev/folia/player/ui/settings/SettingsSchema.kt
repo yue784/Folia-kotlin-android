@@ -179,8 +179,38 @@ object SettingsSchema {
                 "player_bottom_bar_offset", "播放条纵向位置", 0f, 0f, 96f, 1f, unit = "dp",
                 subtitle = "也可以在播放页直接上下拖动胶囊调整，两处写同一个值",
             ),
-            toggle("hide_player_translation_subtitle", "隐藏翻译字幕", false,
-            unavailable = "本端没有字幕层，翻译字幕不存在"),
+            toggle(
+                "hide_player_translation_subtitle", "隐藏底部字幕层", false,
+                subtitle = "不影响使用独立字幕的动画模式。",
+            ),
+            slider(
+                "subtitle_overlay_opacity", "字幕透明度", 0.6f, 0.2f, 1f, 0.05f,
+                visible = { it["hide_player_translation_subtitle"] != "true" },
+                subtitle = "底部共享字幕（流光 / 倾诉 / 云阶等）的整体不透明度",
+            ),
+            toggle(
+                "subtitle_overlay_background", "字幕背景", true,
+                visible = { it["hide_player_translation_subtitle"] != "true" },
+                subtitle = "为底部字幕添加主题自适应的柔和扩散光晕，提高复杂画面中的可读性。",
+            ),
+            toggle(
+                "subtitle_upcoming_lyrics_blur", "下一句歌词添加模糊效果", true,
+                visible = { it["hide_player_translation_subtitle"] != "true" },
+            ),
+            slider(
+                "subtitle_font_scale", "字幕缩放", 1f, 0.85f, 1.4f, 0.05f,
+                subtitle = "底部字幕字号倍率（不影响歌词正文字号）",
+            ),
+            seg(
+                "subtitle_content_mode", "副字幕内容", "translation",
+                opts(
+                    "translation" to "翻译",
+                    "romanization" to "罗马音",
+                    "both" to "罗马音 + 翻译",
+                    "none" to "不显示",
+                ),
+                subtitle = "莫奈、时计、Lattice 和静止排进自己版面的副字幕，以及顶部和声字幕显示什么。底部字幕按行数和每行内容显示。",
+            ),
             toggle("hide_player_right_panel_button", "隐藏右侧面板按钮", false),
             toggle("always_show_player_back_button", "总是显示返回键", false),
             toggle("always_show_track_switch_buttons", "总是显示切歌键", true),

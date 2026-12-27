@@ -32,7 +32,7 @@ fun controlSlotIcon(action: PlayerControlSlotAction, repeatMode: RepeatMode, lik
         PlayerControlSlotAction.SHUFFLE -> FoliaIcons.Shuffle
         PlayerControlSlotAction.LIKE ->
             if (liked) FoliaIcons.Favorite else FoliaIcons.FavoriteBorder
-        PlayerControlSlotAction.LYRICS_TIMELINE -> FoliaIcons.Subtitles
+        PlayerControlSlotAction.LYRICS_TIMELINE -> FoliaIcons.ChartBar
         PlayerControlSlotAction.VOLUME -> FoliaIcons.VolumeUp
         PlayerControlSlotAction.QUEUE -> FoliaIcons.QueueMusic
         PlayerControlSlotAction.SONG_WALL -> FoliaIcons.PanelsTopLeft

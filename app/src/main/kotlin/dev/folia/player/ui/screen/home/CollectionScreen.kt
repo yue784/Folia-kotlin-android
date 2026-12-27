@@ -656,8 +656,10 @@ fun CollectionScreen(
                     title = card.name,
                     // 过滤中把匹配数写进副标题：过滤浮层被收起时仍能看出「现在看的是筛过的集合」。
                     subtitle = buildString {
+                        // 标题下副行保持短摘要（「平台 · N 首」）；真实简介在信息面板里展示。
                         append(
-                            card.description.takeIf { it.isNotBlank() && it != card.name }
+                            card.summary.takeIf { it.isNotBlank() && it != card.name }
+                                ?: card.description.takeIf { it.isNotBlank() && it != card.name }
                                 ?: sectionLabel(card),
                         )
                         if (normalizedQuery.isNotEmpty()) {

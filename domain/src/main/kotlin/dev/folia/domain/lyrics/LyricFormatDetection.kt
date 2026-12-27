@@ -71,7 +71,7 @@ object LyricFormatDetection {
 
         if (
             ENHANCED_LRC_ANGLE_REGEX.containsMatchIn(normalized) ||
-            ENHANCED_LRC_INLINE_BRACKET_REGEX.containsMatchIn(normalized)
+            ENHANCED_LRC_INLINE_BRACKET_REGEX.containsMatchIn(LyricParsers.normalizeLrcLineHeads(normalized))
         ) {
             return LyricFormat.ENHANCED_LRC
         }

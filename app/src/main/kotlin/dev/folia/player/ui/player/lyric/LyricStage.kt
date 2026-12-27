@@ -25,6 +25,7 @@ import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RealtimeFrame
+import dev.folia.domain.model.SubtitleSettings
 import dev.folia.domain.model.WordColor
 import dev.folia.domain.playback.AudioClock
 import dev.folia.player.ui.player.lyrics.rememberLyricClock
@@ -61,6 +62,8 @@ fun LyricStage(
     style: LyricVisualStyle,
     visuals: MonetVisuals,
     styleSettings: LyricStyleSettings,
+    /** 共享底部字幕的样式与显隐配置（隐藏 / 内容档 / 档位 / 不透明度 / 柔光底 / 下一句模糊 / 缩放）。 */
+    subtitleSettings: SubtitleSettings = SubtitleSettings.DEFAULT,
     intensity: AnimationIntensity,
     title: String,
     artist: String,
@@ -335,15 +338,14 @@ fun LyricStage(
                     )
                 }
                 }
-                if (styleSettings.subtitleOverlayLayout != "off") {
+                if (subtitleSettings.visible) {
                     LyricSubtitleOverlay(
                         lyrics = lyrics,
                         clock = clock,
-                        visuals = stageVisuals,
+                        subtitle = subtitleSettings,
                         colors = stageColors,
                         fontFamily = fontFamily,
                         widthPx = with(density) { stageWidth.toPx().toInt() },
-                        layout = styleSettings.subtitleOverlayLayout,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
@@ -567,9 +569,8 @@ fun LyricStage(
 
         // 共享底部字幕：流光 / 倾诉 / 云阶 / 心象 / 回环 / 群唱 / 浮名都用上游的
         // VisualizerSubtitleOverlay；时计（pendolo）自己在弧线上排翻译行，不再叠这一层。
-        // `off` 是本端补的关闭档（上游无此值），直接不渲染字幕层。
-        val subtitleOff = styleSettings.subtitleOverlayLayout == "off"
-        if (!subtitleOff && (
+        // 隐藏开关 / 内容「不显示」/ 本端 `off` 档统一由 [SubtitleSettings.visible] 拦下。
+        if (subtitleSettings.visible && (
             style == LyricVisualStyle.CLASSIC ||
                 style == LyricVisualStyle.TILT ||
                 style == LyricVisualStyle.PARTITA ||
@@ -582,11 +583,10 @@ fun LyricStage(
             LyricSubtitleOverlay(
                 lyrics = lyrics,
                 clock = clock,
-                visuals = stageVisuals,
+                subtitle = subtitleSettings,
                 colors = stageColors,
                 fontFamily = fontFamily,
                 widthPx = with(density) { columnWidth.toPx().toInt() },
-                layout = styleSettings.subtitleOverlayLayout,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .width(columnWidth)
