@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -36,17 +37,19 @@ import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.style.SubtitleLayout
-import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.SubtitleSettings
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
 
 /**
  * 共享底部字幕（上游 `VisualizerSubtitleOverlay.tsx`）。
  *
- * 行档位由设置里的 [layout] 决定（[SubtitleLayout]）：
+ * 行档位由 [SubtitleSettings.layout] 决定（[SubtitleLayout]）：
  *  - 默认 `translation`：只画当前行的翻译，与既有行为一致；
  *  - 其余档位可叠 `current`（原词）/ `romanization`（罗马音）/ `next`（下一句）。
  *
+ * 样式参数全部来自 [SubtitleSettings]：总开关与内容档（翻译 / 罗马音 / 两者 / 不显示）、
+ * 不透明度（0.2–1）、柔光底、下一句轻模糊、字号缩放（0.85–1.4）。
  * 第一行用主字号；后续行按上游 `SECONDARY_TRACK_*` 降一档（×0.88 字号、×0.82 不透明度、
  * 上留 0.25em）。当某行没有可显示内容时，若布局允许（未带 `|only`），回退预览下一句。
  *
@@ -56,23 +59,30 @@ import dev.folia.player.ui.theme.FoliaColors
 internal fun LyricSubtitleOverlay(
     lyrics: ParsedLyrics?,
     clock: State<Long>,
-    visuals: MonetVisuals,
+    subtitle: SubtitleSettings,
     colors: FoliaColors,
     fontFamily: FontFamily,
     widthPx: Int,
-    layout: String = SubtitleLayout.DEFAULT,
     modifier: Modifier = Modifier,
 ) {
+    if (!subtitle.visible) return
     val lines = lyrics?.lines.orEmpty()
     if (lines.isEmpty()) return
     val index by remember(lines) { derivedStateOf { findLineIndex(lines, clock.value) } }
     val line = lines.getOrNull(index) ?: return
-    val parsed = remember(layout) { SubtitleLayout.parse(layout) }
+    val parsed = remember(subtitle.layout) { SubtitleLayout.parse(subtitle.effectiveLayout) }
 
     // 一行字幕：text + 是否「下一句」预览行（预览行用更小的字号、带轻模糊）。
     data class SubtitleRow(val key: String, val text: String, val isUpcoming: Boolean)
 
-    val rows = remember(line, index, lines, parsed, visuals.showTranslation, visuals.showRomanization) {
+    val rows = remember(
+        line,
+        index,
+        lines,
+        parsed,
+        subtitle.showsTranslation,
+        subtitle.showsRomanization,
+    ) {
         val out = ArrayList<SubtitleRow>()
         var nextOffset = 1
         parsed.rows.forEachIndexed { rowIndex, source ->
@@ -99,7 +109,7 @@ internal fun LyricSubtitleOverlay(
                     }
 
                 SubtitleLayout.Row.TRANSLATION -> {
-                    if (visuals.showTranslation) {
+                    if (subtitle.showsTranslation) {
                         line.translation?.trim()?.takeIf { it.isNotEmpty() }?.let { text ->
                             // 翻译与原词完全相同（已是拉丁歌词）时不重复显示。
                             if (out.none { !it.isUpcoming && it.text == text }) {
@@ -110,7 +120,7 @@ internal fun LyricSubtitleOverlay(
                 }
 
                 SubtitleLayout.Row.ROMANIZATION -> {
-                    if (visuals.showRomanization) {
+                    if (subtitle.showsRomanization) {
                         line.romanization?.trim()?.takeIf { it.isNotEmpty() }?.let { text ->
                             if (out.none { !it.isUpcoming && it.text == text }) {
                                 out += SubtitleRow("romanization", text, isUpcoming = false)
@@ -143,16 +153,18 @@ internal fun LyricSubtitleOverlay(
 
     val density = LocalDensity.current
     val widthDp = widthPx / density.density
-    // clamp(1.125rem, 2.6vw, 1.25rem) × 全局字号；CSS px 与 dp 同量级。
-    val minSp = 1.125f * 16f * visuals.fontScale
-    val vwSp = 2.6f * widthDp / 100f * visuals.fontScale
-    val maxSp = 1.25f * 16f * visuals.fontScale
+    // clamp(1.125rem, 2.6vw, 1.25rem) × 字幕字号缩放（上游 subtitleFontScale，不再叠歌词字号）。
+    val minSp = 1.125f * 16f * subtitle.fontScale
+    val vwSp = 2.6f * widthDp / 100f * subtitle.fontScale
+    val maxSp = 1.25f * 16f * subtitle.fontScale
     val fontSizeSp = maxOf(minSp, minOf(vwSp, maxSp))
 
     // 上游 SECONDARY_TRACK_* 常量。
     val secondarySizeFactor = 0.88f
     val secondaryOpacity = 0.82f
     val secondaryGapEm = 0.25f
+    // 整体不透明度（上游 subtitleOverlayOpacity，默认 0.6）。
+    val baseOpacity = subtitle.opacity
 
     AnimatedContent(
         targetState = line.startMs,
@@ -165,8 +177,8 @@ internal fun LyricSubtitleOverlay(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
         ) {
-            Box(
-                modifier = Modifier
+            val contentModifier = if (subtitle.background) {
+                Modifier
                     .align(Alignment.Center)
                     .background(
                         Brush.radialGradient(
@@ -178,8 +190,13 @@ internal fun LyricSubtitleOverlay(
                             center = Offset.Unspecified,
                         ),
                     )
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
-            ) {
+                    .padding(horizontal = 24.dp, vertical = 8.dp)
+            } else {
+                Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            }
+            Box(modifier = contentModifier) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -195,9 +212,9 @@ internal fun LyricSubtitleOverlay(
                             fontSizeSp
                         }
                         val rowAlpha = when {
-                            row.isUpcoming -> 0.45f
-                            secondary -> 0.60f * secondaryOpacity
-                            else -> 0.60f
+                            row.isUpcoming -> baseOpacity * 0.75f
+                            secondary -> baseOpacity * secondaryOpacity
+                            else -> baseOpacity
                         }
                         Text(
                             text = row.text,
@@ -217,7 +234,14 @@ internal fun LyricSubtitleOverlay(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = if (secondary) (rowSizeSp * secondaryGapEm).dp else 0.dp),
+                                .padding(top = if (secondary) (rowSizeSp * secondaryGapEm).dp else 0.dp)
+                                .then(
+                                    if (row.isUpcoming && subtitle.upcomingBlur) {
+                                        Modifier.blur(1.dp)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         )
                     }
                 }

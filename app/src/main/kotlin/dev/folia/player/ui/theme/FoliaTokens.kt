@@ -136,6 +136,19 @@ object FoliaSize {
     /** 40dp 队列行（浮岛） */
     val queueRow: Dp = 40.dp
 
+    /** 36dp 选择器图标列（上游 `PickerSurfaceView` `h-9 w-9`） */
+    val pickerGlyph: Dp = 36.dp
+
+    /** 时间轴：圆点 12dp（`w-3 h-3`）、竖线 2dp（`w-[2px]`）、左侧留白 24dp（`left-6`）、
+     *  行间距 80dp（`mb-20`）、激活圆点光晕 20dp（`boxShadow 0 0 20px`）。 */
+    val timelineDot: Dp = 12.dp
+    val timelineLine: Dp = 2.dp
+    /** 竖线距左边 6dp（上游 `max-md:left-[6px]`），圆点在 0 处 */
+    val timelineLineInset: Dp = 6.dp
+    val timelineGutter: Dp = 24.dp
+    val timelineRowGap: Dp = 80.dp
+    val timelineGlow: Dp = 20.dp
+
     /** 48dp 最小触控热区（Android 无障碍规范） */
     val touchTarget: Dp = 48.dp
 
@@ -203,6 +216,22 @@ object FoliaType {
 
     /** 15sp 页面主标题 */
     val title: TextUnit = 15.sp
+
+    /** 18sp/24sp text-lg（贡献者品牌标题 / 目标名字） */
+    val large: TextUnit = 18.sp
+    val largeLineHeight: TextUnit = 24.sp
+
+    /** 16sp/24sp text-base（时间轴激活行） */
+    val body: TextUnit = 16.sp
+    val bodyLineHeight: TextUnit = 24.sp
+
+    /** 22sp/26sp 贡献者头像首字（`contributors.css` `.contributor-portrait` 22px/600） */
+    val portraitInitial: TextUnit = 22.sp
+    val portraitInitialLineHeight: TextUnit = 26.sp
+
+    /** 10sp/12sp 贡献者头像编号（`contributors.css` `small` 10px monospace） */
+    val portraitNumber: TextUnit = 10.sp
+    val portraitNumberLineHeight: TextUnit = 12.sp
 
     /** 20sp/32sp 页面大标题（PageHeader.tsx:37 `text-xl leading-8`） */
     val headline: TextUnit = 20.sp
@@ -460,6 +489,13 @@ object FoliaControl {
     /** 16dp 顶栏图标（`size={16}`） */
     val topBarIcon: Dp = 16.dp
 
+    /** 10dp 设置行「图标 + 文字」间距（`iconLabel.tsx` `gap-2.5`） */
+    val iconLabelGap: Dp = 10.dp
+
+    /** 紧凑下拉触发钮宽（`Select.tsx`：最小 136、最大 240） */
+    val selectMinWidth: Dp = 136.dp
+    val selectMaxWidth: Dp = 240.dp
+
     /** 32dp 搜索框高（SettingsSearchField.tsx:40 `h-8`） */
     val searchFieldHeight: Dp = 32.dp
 
@@ -608,4 +644,118 @@ object FoliaPanelColors {
     /** 墙面工具面板无模糊兜底：上游 `@media` 之外没有其它叠层，这里提高到底色足够挡字。 */
     const val WALL_FALLBACK_ALPHA_DARK = 0.76f
     const val WALL_FALLBACK_ALPHA_LIGHT = 0.84f
+}
+
+/**
+ * 贡献者页（上游 `components/contributors/contributors.css` + `ContributorsPage.tsx`）的场景色与几何。
+ *
+ * 这个页面像上游一样自带一块独立的深色场景（不随应用主题变化），薄荷绿 / 琥珀色高亮也来自
+ * 上游 CSS 的固定色值；逐条集中在这里，页面内只引用这些具名常量与 `ui/kit` 组件，不再散落
+ * `Color(0xFF…)` / 裸 dp / 裸 sp。1 CSS px = 1 dp。
+ */
+object FoliaContributor {
+    // ---- 场景底色与文字 ----
+    val scene = Color(0xFF0B121C)
+    val sceneGlow = Color(0xFF253B47)
+    val ink = Color(0xFFF6FAFC)
+    val mint = Color(0xFFBFFBE0)
+    val mintSoft = Color(0xFFCCFFE9)
+    val mintBright = Color(0xFFA0FFDF)
+    val mintDeep = Color(0xFF0E413D)
+    val amber = Color(0xFFFFE5A0)
+    val amber200 = Color(0xFFFDE68A)
+
+    // ---- 浮层玻璃（品牌胶囊 / 目标条 / 反馈条 / 关闭钮）----
+    val brandFill = Color(0xAD0A1728)
+    val promptFill = Color(0xCF0A1828)
+    val promptBorder = Color(0x42FFFFFF)
+    val brandBorder = Color(0x30FFFFFF)
+    val closeFill = Color(0x73000000)
+    val closeBorder = Color(0x40FFFFFF)
+    val targetFill = Color(0xFF162735)
+    val tileLine = Color(0x20FFFFFF)
+
+    // ---- 头像首字渐变（`hsl(hue 46% 48%) → hsl(hue+40 54% 20%)`，hue = index × 137.5）----
+    const val hueStep = 137.5f
+    const val hueOffset = 40f
+    const val satA = 0.46f
+    const val satB = 0.54f
+    const val lightA = 0.48f
+    const val lightB = 0.20f
+
+    // ---- 品牌胶囊 ----
+    val brandShape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp, bottomEnd = 30.dp, bottomStart = 8.dp)
+    val brandPaddingH = 21.dp
+    val brandPaddingHCompact = 15.dp
+    val brandPaddingV = 12.dp
+    val brandPaddingVCompact = 7.dp
+    val brandGap = 13.dp
+    val brandIcon = 25.dp
+    val brandTracking: TextUnit = 3.2.sp
+    val progressIcon = 12.dp
+    val progressGap = 8.dp
+    val progressTop = 4.dp
+
+    // ---- 响应式断点（上游 `@media (max-width: 520px), (max-height: 560px)`）----
+    val compactMaxWidth = 520.dp
+    val compactMaxHeight = 560.dp
+
+    // ---- HUD ----
+    val hudPadding = 16.dp
+    val closeSize = 40.dp
+    val closeIcon = 19.dp
+
+    // ---- 底部控制台 ----
+    val consoleMaxWidth = 500.dp
+    val consoleMinWidth = 262.dp
+    val consoleGap = 9.dp
+    val consoleSidePadding = 12.dp
+    val consoleBottom = 18.dp
+    val consoleBottomCompact = 12.dp
+    val promptShape = RoundedCornerShape(topStart = 26.dp, topEnd = 50.dp, bottomEnd = 50.dp, bottomStart = 26.dp)
+    val promptPaddingStart = 16.dp
+    val promptPaddingEnd = 28.dp
+    val promptPaddingV = 12.dp
+    val promptPaddingVCompact = 8.dp
+    val promptGap = 21.dp
+    val promptGapCompact = 12.dp
+    val promptMinHeight = 82.dp
+    val promptMinHeightCompact = 64.dp
+    val targetSize = 84.dp
+    val targetSizeCompact = 64.dp
+    val targetBorder = 3.dp
+    val targetRotation = -7f
+    val targetShadow = 6.dp
+    val findGap = 4.dp
+    val feedbackShape = RoundedCornerShape(30.dp)
+    val feedbackPaddingH = 17.dp
+    val feedbackPaddingV = 7.dp
+    val feedbackGap = 8.dp
+    val moveIcon = 15.dp
+    val checkIcon = 17.dp
+    val doneIcon = 18.dp
+    val replayIcon = 18.dp
+    val profileIcon = 15.dp
+
+    // ---- 头像墙 ----
+    val wallCellMinWidth = 76.dp
+    val wallColumnsMin = 4
+    val wallColumnsMax = 12
+    val wallGap = 6.dp
+    val wallPaddingH = 10.dp
+    val wallTopReserve = 84.dp
+    val wallTopReserveCompact = 60.dp
+    val wallBottomReserve = 152.dp
+    val wallBottomReserveCompact = 112.dp
+    val tileBorder = 1.dp
+    val tileBorderActive = 3.dp
+    val tileBadgeInset = 5.dp
+    val tileBadgePadding = 4.dp
+    val tileStar = 18.dp
+    val tileStarRoster = 13.dp
+    val wallAvatarPxLarge = 192
+    val wallAvatarPx = 160
+    val rosterAvatarPx = 128
+    val rosterAvatarSize = 40.dp
+    val hintFlashMs = 2200L
 }

@@ -53,6 +53,7 @@ import dev.folia.domain.model.MonetKeys
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.PlayerControlSlotAction
+import dev.folia.domain.model.SubtitleSettings
 import dev.folia.domain.model.ThemeMode
 import dev.folia.domain.model.forMode
 import dev.folia.domain.playerpanel.CapsuleGeometry
@@ -86,6 +87,7 @@ import dev.folia.player.ui.insets.safePadding
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.player.lyric.LyricStage
+import dev.folia.player.ui.player.lyrics.rememberLyricClock
 import dev.folia.player.ui.player.lyric.NextSong
 import dev.folia.player.ui.player.monet.MonetBackdrop
 import dev.folia.player.tone.ToneViewModel
@@ -189,8 +191,11 @@ fun PlayerScreen(
 
     var consoleOpen by rememberSaveable { mutableStateOf(false) }
     var themeEditorOpen by rememberSaveable { mutableStateOf(false) }
-    // 歌词与外观设置弹层当前落点（null = 关闭；由两个步进选择层的「更多设置」打开）。
+    // 歌词与外观设置弹层当前落点（null = 关闭；由两个步进选择层的「更多设置」、字幕槽位按钮打开）。
     var lyricSettingsTab by rememberSaveable { mutableStateOf<String?>(null) }
+    // 歌词时间轴弹层与歌词样式选择器（胶囊槽位 / 快捷栏的歌词按钮直接打开）。
+    var timelineOpen by rememberSaveable { mutableStateOf(false) }
+    var stylePickerOpen by rememberSaveable { mutableStateOf(false) }
     val scratchpadHost = LocalScratchpadHost.current
     val toneState by toneViewModel.state.collectAsStateWithLifecycle()
     val audioEffectsOn = !toneState.passthrough
@@ -247,6 +252,14 @@ fun PlayerScreen(
         swapOrAssignSlot(side, action, primaryAction, secondaryAction, settingsViewModel::set)
     }
 
+    // 歌词是否可用：直接看当前曲的真实解析结果（就绪且有行），用来决定歌词时间轴按钮的可用态。
+    val track = snapshot.currentTrack
+    val monetLyricsViewModel: MonetLyricsViewModel = hiltViewModel()
+    val monetLyricsState by monetLyricsViewModel.state.collectAsStateWithLifecycle()
+    val monetLyricsReady = monetLyricsState as? MonetLyricsViewModel.State.Ready
+    LaunchedEffect(track?.id) { monetLyricsViewModel.load(track) }
+    val hasLyrics = monetLyricsReady?.lyrics?.lines?.isNotEmpty() == true
+
     val slotActions = CapsuleSlotActions(
         onToggleLoop = viewModel::cycleRepeatMode,
         onPrevious = viewModel::previous,
@@ -261,13 +274,13 @@ fun PlayerScreen(
         onOpenSleepTimer = { openTab(PanelTab.CONTROLS) },
         onLocate = { openTab(PanelTab.QUEUE) },
         locateEnabled = true,
-        onToggleTimeline = {},
-        hasLyrics = false,
+        onToggleTimeline = { timelineOpen = true },
+        hasLyrics = hasLyrics,
         onMarkMoment = {},
         canMarkMoment = false,
         onAddToPlaylist = onOpenCommands,
-        onOpenSubtitles = { openTab(PanelTab.CONTROLS) },
-        onOpenLyricStyle = { openTab(PanelTab.CONTROLS) },
+        onOpenSubtitles = { lyricSettingsTab = LyricSettingsTab.SUBTITLE.name },
+        onOpenLyricStyle = { stylePickerOpen = true },
     )
     // 快捷栏（浮岛）：和两个槽位共用控件池；触屏去掉纯鼠标动作（音量），不可用项不占位，最多 8 条。
     val capsuleSlots = buildCapsuleSlots(
@@ -278,11 +291,6 @@ fun PlayerScreen(
         touch = true,
     )
 
-    val track = snapshot.currentTrack
-    val monetLyricsViewModel: MonetLyricsViewModel = hiltViewModel()
-    val monetLyricsState by monetLyricsViewModel.state.collectAsStateWithLifecycle()
-    val monetLyricsReady = monetLyricsState as? MonetLyricsViewModel.State.Ready
-    LaunchedEffect(track?.id) { monetLyricsViewModel.load(track) }
     val realtimeFrames = viewModel.realtimeFrame.collectAsState()
     val isLocalTrack = track != null && !track.uri.startsWith("http")
     val tabs = remember(accountState.navidrome.signedIn, isLocalTrack) {
@@ -414,6 +422,7 @@ fun PlayerScreen(
         }
     }
     val lyricStyleSettings = remember(settings) { LyricStyleSettings.fromSettings(settings) }
+    val subtitleSettings = remember(settings) { SubtitleSettings.fromSettings(settings) }
 
     var preMuteVolume by rememberSaveable { mutableStateOf(0.6f) }
     val muted = volume <= 0.001f
@@ -488,6 +497,7 @@ fun PlayerScreen(
                         style = lyricStyle,
                         visuals = monetVisuals,
                         styleSettings = lyricStyleSettings,
+                        subtitleSettings = subtitleSettings,
                         intensity = animationIntensity,
                         title = track?.title.orEmpty(),
                         artist = track?.artist.orEmpty(),
@@ -807,6 +817,33 @@ fun PlayerScreen(
                     onSetting = settingsViewModel::set,
                     onDismiss = { lyricSettingsTab = null },
                     smartBeat = smartBeat,
+                    subtitle = subtitleSettings,
+                )
+            }
+
+            if (timelineOpen) {
+                val timelineClock = rememberLyricClock(
+                    positionMs = lyricFallbackPosition,
+                    playing = snapshot.status == PlaybackStatus.PLAYING,
+                    audioClock = viewModel.lyricClock,
+                )
+                LyricsTimelineSheet(
+                    lyrics = monetLyricsReady?.lyrics,
+                    clock = timelineClock,
+                    onSeek = { viewModel.seekTo(it) },
+                    onDismiss = { timelineOpen = false },
+                )
+            }
+
+            if (stylePickerOpen) {
+                LyricStylePickerSheet(
+                    current = lyricStyle,
+                    onSelect = { style -> settingsViewModel.set(LyricStyleKeys.STYLE, style.key) },
+                    onOpenMore = {
+                        stylePickerOpen = false
+                        lyricSettingsTab = LyricSettingsTab.STYLE.name
+                    },
+                    onDismiss = { stylePickerOpen = false },
                 )
             }
 

@@ -160,4 +160,55 @@ class LyricParsersTest {
         assertTrue(line.words.all { it.endMs > it.startMs })
         assertTrue(line.words.last().endMs >= 2500L)
     }
+
+
+    /** 上游 `normalizeLrcLineHeads`：行首整秒、双括号时间戳与标准写法解析结果一致。 */
+    @Test
+    fun `lrc line head variants parse the same as standard timestamps`() {
+        val standard = LyricParsers.parseLrc("[00:01.00]星灯亮起\n[00:05.125]纸船")
+        listOf("[00:01.00]", "[00:01]", "[[00:01.00]]", "[[00:01]]").forEach { tag ->
+            val input = "\uFEFF" + tag + "星灯亮起\r\n[00:05.125]纸船"
+            assertEquals("格式嗅探失败：$tag", LyricFormat.LRC, LyricFormatDetection.detect(input))
+            val parsed = LyricParsers.parseLrc(input)
+            assertEquals("时间不一致：$tag", listOf(1000L, 5125L), parsed.lines.map { it.startMs })
+            assertEquals("正文不一致：$tag", standard, parsed)
+        }
+    }
+
+    /** 正文里的时钟不能被当成行首 / 词时间戳；残缺与嵌套括号保持原样。 */
+    @Test
+    fun `lrc normalization leaves bracketed text and malformed markers alone`() {
+        val text = "[00:01.00]at [12:34] or [[12:35]]\n[[00:02]a\n[00:03]]b\n[[[00:04]]]c\n[00:05.]d"
+        assertEquals(LyricFormat.LRC, LyricFormatDetection.detect(text))
+        val lines = LyricParsers.parseLrc(text).lines
+        assertEquals(1, lines.size)
+        assertEquals(1000L, lines[0].startMs)
+        assertEquals("at [12:34] or [[12:35]]", lines[0].text)
+    }
+
+    /** 替代行首同样分出翻译 / 罗马音，增强 LRC 的行首整秒也能识别逐字时间。 */
+    @Test
+    fun `enhanced lrc recognizes alternate heads and keeps precise word tags`() {
+        val text = "[[00:01]]星[00:01.325]灯[00:02.00]\n[00:03]纸船"
+        assertEquals(LyricFormat.ENHANCED_LRC, LyricFormatDetection.detect(text))
+        val parsed = LyricParsers.parseEnhancedLrc(text)
+        assertTrue(parsed.isWordByWord)
+        assertEquals(2, parsed.lines.size)
+        assertEquals("星灯", parsed.lines[0].text)
+        assertEquals(1000L, parsed.lines[0].startMs)
+        assertEquals(2, parsed.lines[0].words.size)
+        assertEquals(1325L, parsed.lines[0].words[1].startMs)
+        assertEquals("纸船", parsed.lines[1].text)
+        assertEquals(3000L, parsed.lines[1].startMs)
+    }
+
+    @Test
+    fun `translation track accepts alternate line heads`() {
+        val parsed = LyricParsers.parseLrc(
+            "[[00:01]]星灯\n[00:05.37]纸船",
+            translation = "[[00:01.00]]星光\n[00:05]小船",
+        )
+        assertEquals("星光", parsed.lines[0].translation)
+        assertEquals("小船", parsed.lines[1].translation)
+    }
 }

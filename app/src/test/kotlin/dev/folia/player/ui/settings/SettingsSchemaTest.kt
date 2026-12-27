@@ -36,6 +36,9 @@ class SettingsSchemaTest {
             "queue_default_behavior", "playback_fade", "remember_home_card_position",
             // 歌词页四项此前标不适用，现在都已接线（本地匹配 / 来源偏好 / 逐字开关 / 本地在线优先）。
             "auto_use_best_lyric", "lyric_match_priority", "keep_provider_word_timing", "local_lyrics_priority",
+            // 字幕页此前整组标不适用，现在共享底部字幕层与字幕页签都已接线。
+            "hide_player_translation_subtitle", "subtitle_overlay_opacity", "subtitle_overlay_background",
+            "subtitle_upcoming_lyrics_blur", "subtitle_font_scale", "subtitle_content_mode",
         ).forEach { id ->
             val spec = specs.firstOrNull { it.id == id }
             assertNotNull("缺少设置项 $id", spec)
@@ -85,6 +88,37 @@ class SettingsSchemaTest {
             assertNotNull("缺少设置项 $id", spec)
             assertEquals("$id 的默认值应为 true", "true", spec!!.default)
         }
+    }
+
+    @Test
+    fun subtitle_specs_match_upstream_defaults_and_ranges() {
+        val hidden = specs.firstOrNull { it.id == "hide_player_translation_subtitle" }
+        assertNotNull("缺少隐藏底部字幕层开关", hidden)
+        assertEquals("false", hidden!!.default)
+
+        val opacity = specs.firstOrNull { it.id == "subtitle_overlay_opacity" }
+        assertNotNull("缺少字幕透明度", opacity)
+        assertEquals("0.6", opacity!!.default)
+        assertEquals(0.2f, opacity.min, 0.0001f)
+        assertEquals(1f, opacity.max, 0.0001f)
+        assertEquals(0.05f, opacity.step, 0.0001f)
+
+        val scale = specs.firstOrNull { it.id == "subtitle_font_scale" }
+        assertNotNull("缺少字幕缩放", scale)
+        assertEquals("1.0", scale!!.default)
+        assertEquals(0.85f, scale.min, 0.0001f)
+        assertEquals(1.4f, scale.max, 0.0001f)
+        assertEquals(0.05f, scale.step, 0.0001f)
+
+        listOf("subtitle_overlay_background", "subtitle_upcoming_lyrics_blur").forEach { id ->
+            val spec = specs.firstOrNull { it.id == id }
+            assertNotNull("缺少字幕开关 $id", spec)
+            assertEquals("$id 的默认值应为 true", "true", spec!!.default)
+        }
+
+        val contentMode = specs.firstOrNull { it.id == "subtitle_content_mode" }
+        assertNotNull("缺少副字幕内容档", contentMode)
+        assertEquals("translation", contentMode!!.default)
     }
 
     @Test

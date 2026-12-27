@@ -40,6 +40,8 @@ class OnlineCollectionViewModel @Inject constructor(
         val tracks: List<Track> = emptyList(),
         /** 已经显示过内容时的「重新拉取」：保留旧曲目、不进入整屏 loading（Bravais 缝内重拉用）。 */
         val refreshing: Boolean = false,
+        /** 歌单简介（打开歌单时按需向平台补一次；日推 / 专辑没有）。 */
+        val description: String? = null,
     )
 
     private val _state = MutableStateFlow(State())
@@ -92,6 +94,7 @@ class OnlineCollectionViewModel @Inject constructor(
                 refreshing = false,
                 songs = songs,
                 tracks = tracks,
+                description = _state.value.description,
             )
         }
     }
@@ -116,15 +119,24 @@ class OnlineCollectionViewModel @Inject constructor(
         job = viewModelScope.launch {
             // 「每日推荐」不是平台歌单：同一个导航栈、同一套渲染，只是读取改走 recommendations。
             val songs = runCatching { fetchSongs(providerId, playlistId) }
+            songs
                 .onSuccess { items ->
                     val tracks = items.map { it.toTrack(providerId) }
                     songsById = items.zip(tracks).associate { (song, track) -> track.id to song }
+                    // 曲目先显示出来，不让简介请求拖慢歌单打开。
                     _state.value = State(
                         key = key,
                         loading = false,
                         songs = items,
                         tracks = tracks,
                     )
+                    // 打开歌单时顺手补一次简介（上游 `getPlaylistDetail`）：缺简介的 QQ 歌单也能在信息面板里看到。
+                    // 补不到只是少一段描述，不影响曲目；期间若已经切到别的歌单就不再回填。
+                    val description = runCatching { fetchDescription(providerId, playlistId) }.getOrNull()
+                    val latest = _state.value
+                    if (!description.isNullOrBlank() && latest.key == key && latest.tracks === tracks) {
+                        _state.value = latest.copy(description = description)
+                    }
                 }
                 .onFailure { error ->
                     _state.value = State(
@@ -134,6 +146,15 @@ class OnlineCollectionViewModel @Inject constructor(
                     )
                 }
         }
+    }
+
+    /** 歌单简介：只有普通平台歌单才补；日推与专辑不需要额外请求。 */
+    private suspend fun fetchDescription(providerId: String, playlistId: String): String? {
+        if (playlistId == dev.folia.player.state.home.HomeCardType.DAILY_PLAYLIST_ID) return null
+        if (playlistId.startsWith(ALBUM_PREFIX)) return null
+        return online.playlistDetail(providerId, playlistId)
+            ?.description
+            ?.takeIf { it.isNotBlank() }
     }
 
     /**

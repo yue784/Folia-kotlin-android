@@ -72,7 +72,7 @@ fun FoliaSelect(
     Box(modifier = modifier) {
         Row(
             modifier = Modifier
-                .widthIn(min = 136.dp, max = 240.dp)
+                .widthIn(min = FoliaControl.selectMinWidth, max = FoliaControl.selectMaxWidth)
                 .height(32.dp)
                 .alpha(if (enabled && options.isNotEmpty()) 1f else 0.40f)
                 .clip(triggerShape)

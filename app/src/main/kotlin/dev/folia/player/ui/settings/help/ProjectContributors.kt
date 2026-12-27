@@ -1,0 +1,168 @@
+package dev.folia.player.ui.settings.help
+
+import kotlin.random.Random
+
+/**
+ * 贡献者名单（对应上游 `dev/build/contributors.mjs` 解析 `CONTRIBUTORS.md` 的结果）。
+ *
+ * 由上游 `CONTRIBUTORS.md` 的 all-contributors 表格静态生成：表格顺序、显示名、主页链接、
+ * GitHub 头像与登录名。运行时不再请求 GitHub API（匿名限流会让名单时有时无），名单随包发布，
+ * 离线也能打开贡献者页。上游改了名单时重新生成这一段即可。
+ */
+internal data class ProjectContributor(
+    val name: String,
+    val url: String?,
+    val avatar: String?,
+    val login: String?,
+)
+
+internal val PROJECT_CONTRIBUTORS: List<ProjectContributor> = listOf(
+    ProjectContributor(name = "冬霧", url = "https://github.com/chthollyphile", avatar = "https://avatars.githubusercontent.com/u/30263107?v=4&size=100", login = "chthollyphile"),
+    ProjectContributor(name = "zhao_alpha", url = "https://github.com/ZhaoAlpha931206", avatar = "https://avatars.githubusercontent.com/u/113200713?v=4&size=100", login = "ZhaoAlpha931206"),
+    ProjectContributor(name = "hz1ang", url = "https://github.com/hz1ang", avatar = "https://avatars.githubusercontent.com/u/79741472?v=4&size=100", login = "hz1ang"),
+    ProjectContributor(name = "steadyoak", url = "https://github.com/steadyoak", avatar = "https://avatars.githubusercontent.com/u/62462010?v=4&size=100", login = "steadyoak"),
+    ProjectContributor(name = "POINTER", url = "https://github.com/jin6yang", avatar = "https://avatars.githubusercontent.com/u/68692517?v=4&size=100", login = "jin6yang"),
+    ProjectContributor(name = "Yuki-3939", url = "https://github.com/Yuki-3939", avatar = "https://avatars.githubusercontent.com/u/171513605?v=4&size=100", login = "Yuki-3939"),
+    ProjectContributor(name = "MewsCat", url = "https://github.com/MewsCat-Dev", avatar = "https://avatars.githubusercontent.com/u/207451147?v=4&size=100", login = "MewsCat-Dev"),
+    ProjectContributor(name = "tumuyan", url = "https://afdian.com/a/tumuyan", avatar = "https://avatars.githubusercontent.com/u/3126801?v=4&size=100", login = "tumuyan"),
+    ProjectContributor(name = "948720857", url = "https://github.com/948720857", avatar = "https://avatars.githubusercontent.com/u/23718388?v=4&size=100", login = "948720857"),
+    ProjectContributor(name = "谦君", url = "https://github.com/setube", avatar = "https://avatars.githubusercontent.com/u/73606411?v=4&size=100", login = "setube"),
+    ProjectContributor(name = "suheandzl", url = "https://github.com/suheandzl", avatar = "https://avatars.githubusercontent.com/u/3975134?v=4&size=100", login = "suheandzl"),
+    ProjectContributor(name = "Enkianssus", url = "https://github.com/Enkianssus", avatar = "https://avatars.githubusercontent.com/u/69905090?v=4&size=100", login = "Enkianssus"),
+    ProjectContributor(name = "不会飞的麻将", url = "https://github.com/pwupink", avatar = "https://avatars.githubusercontent.com/u/122716454?v=4&size=100", login = "pwupink"),
+    ProjectContributor(name = "streamstack-cn", url = "https://github.com/streamstack-cn", avatar = "https://avatars.githubusercontent.com/u/270505056?v=4&size=100", login = "streamstack-cn"),
+    ProjectContributor(name = "白影White", url = "https://github.com/bywhite0", avatar = "https://avatars.githubusercontent.com/u/86943191?v=4&size=100", login = "bywhite0"),
+    ProjectContributor(name = "IXnAh1L", url = "https://github.com/IXnAh1L", avatar = "https://avatars.githubusercontent.com/u/298766825?v=4&size=100", login = "IXnAh1L"),
+    ProjectContributor(name = "EGOIST", url = "https://chatwise.app", avatar = "https://avatars.githubusercontent.com/u/8784712?v=4&size=100", login = "egoist"),
+    ProjectContributor(name = "yanfd", url = "http://www.yanfd.cn", avatar = "https://avatars.githubusercontent.com/u/70418161?v=4&size=100", login = "yanfd"),
+    ProjectContributor(name = "Tony Smith", url = "https://tonysmith.vercel.app/", avatar = "https://avatars.githubusercontent.com/u/108202013?v=4&size=100", login = "tonysmith1sme"),
+    ProjectContributor(name = "z962432526-commits", url = "https://github.com/z962432526-commits", avatar = "https://avatars.githubusercontent.com/u/299800478?v=4&size=100", login = "z962432526-commits"),
+    ProjectContributor(name = "AndyRose806", url = "https://github.com/AndyRose806", avatar = "https://avatars.githubusercontent.com/u/74594311?v=4&size=100", login = "AndyRose806"),
+    ProjectContributor(name = "嗷呜风字", url = "https://bit.ly/howlingFounts", avatar = "https://avatars.githubusercontent.com/u/43498546?v=4&size=100", login = "howlingFounts"),
+    ProjectContributor(name = "Zhyllan Fyllah", url = "https://github.com/Jirankun", avatar = "https://avatars.githubusercontent.com/u/174584819?v=4&size=100", login = "Jirankun"),
+    ProjectContributor(name = "ROYI-Jiang", url = "https://github.com/ROYI-Jiang", avatar = "https://avatars.githubusercontent.com/u/124415415?v=4&size=100", login = "ROYI-Jiang"),
+    ProjectContributor(name = "LHT", url = "https://github.com/lhtstudy", avatar = "https://avatars.githubusercontent.com/u/91039875?v=4&size=100", login = "lhtstudy"),
+    ProjectContributor(name = "Helian Nuits", url = "https://github.com/SXP-Simon", avatar = "https://avatars.githubusercontent.com/u/177809507?v=4&size=100", login = "SXP-Simon"),
+    ProjectContributor(name = "Kuroneko", url = "https://github.com/LXiTong", avatar = "https://avatars.githubusercontent.com/u/77535614?v=4&size=100", login = "LXiTong"),
+    ProjectContributor(name = "浮梦怀生", url = "https://github.com/AZURE-HUAI", avatar = "https://avatars.githubusercontent.com/u/247430394?v=4&size=100", login = "AZURE-HUAI"),
+    ProjectContributor(name = "Lucas", url = "https://github.com/LucasLeungKoi", avatar = "https://avatars.githubusercontent.com/u/104263817?v=4&size=100", login = "LucasLeungKoi"),
+    ProjectContributor(name = "触媒", url = "https://github.com/CatalystChumei", avatar = "https://avatars.githubusercontent.com/u/67992050?v=4&size=100", login = "CatalystChumei"),
+    ProjectContributor(name = "Xiaocaihassome", url = "https://github.com/Xiaocaihassome", avatar = "https://avatars.githubusercontent.com/u/294538870?v=4&size=100", login = "Xiaocaihassome"),
+    ProjectContributor(name = "George Kazami", url = "https://github.com/oldking139", avatar = "https://avatars.githubusercontent.com/u/45203648?v=4&size=100", login = "oldking139"),
+    ProjectContributor(name = "iammagicc", url = "https://github.com/iammagicc", avatar = "https://avatars.githubusercontent.com/u/69392179?v=4&size=100", login = "iammagicc"),
+    ProjectContributor(name = "Rika Tsuki", url = "https://github.com/xinjiu-qwq", avatar = "https://avatars.githubusercontent.com/u/63525418?v=4&size=100", login = "xinjiu-qwq"),
+    ProjectContributor(name = "Ckey1225", url = "https://github.com/Ckey1225", avatar = "https://avatars.githubusercontent.com/u/291420673?v=4&size=100", login = "Ckey1225"),
+    ProjectContributor(name = "mmmpipi", url = "https://github.com/mmmpipi", avatar = "https://avatars.githubusercontent.com/u/153883613?v=4&size=100", login = "mmmpipi"),
+    ProjectContributor(name = "YiFENG", url = "http://www.imyifeng.top", avatar = "https://avatars.githubusercontent.com/u/70053196?v=4&size=100", login = "imyifeng"),
+    ProjectContributor(name = "MGPzhmyx", url = "https://github.com/MGPzhmyx", avatar = "https://avatars.githubusercontent.com/u/191600833?v=4&size=100", login = "MGPzhmyx"),
+    ProjectContributor(name = "散尘渡梦", url = "https://github.com/sanchendumeng", avatar = "https://avatars.githubusercontent.com/u/48471389?v=4&size=100", login = "sanchendumeng"),
+    ProjectContributor(name = "Errorname1", url = "https://github.com/Errorname1", avatar = "https://avatars.githubusercontent.com/u/118788659?v=4&size=100", login = "Errorname1"),
+    ProjectContributor(name = "chao92645", url = "https://github.com/chao92645", avatar = "https://avatars.githubusercontent.com/u/125563355?v=4&size=100", login = "chao92645"),
+    ProjectContributor(name = "夜痕今天emo了吗", url = "https://github.com/Axland233", avatar = "https://avatars.githubusercontent.com/u/91722323?v=4&size=100", login = "Axland233"),
+    ProjectContributor(name = "Yining Sun", url = "https://github.com/Rubbishful", avatar = "https://avatars.githubusercontent.com/u/89494687?v=4&size=100", login = "Rubbishful"),
+    ProjectContributor(name = "多多绿", url = "https://github.com/yakult-green-tea", avatar = "https://avatars.githubusercontent.com/u/143932026?v=4&size=100", login = "yakult-green-tea"),
+    ProjectContributor(name = "Evil-Ma", url = "https://github.com/Evil-Ma", avatar = "https://avatars.githubusercontent.com/u/300354790?v=4&size=100", login = "Evil-Ma"),
+    ProjectContributor(name = "Qiushuo4a", url = "https://github.com/qiushuo4a", avatar = "https://avatars.githubusercontent.com/u/81014860?v=4&size=100", login = "qiushuo4a"),
+    ProjectContributor(name = "wgfylxkm", url = "https://github.com/wgfylxkm", avatar = "https://avatars.githubusercontent.com/u/192586188?v=4&size=100", login = "wgfylxkm"),
+    ProjectContributor(name = "KurumizawaRio", url = "https://github.com/KurumizawaRio", avatar = "https://avatars.githubusercontent.com/u/71334741?v=4&size=100", login = "KurumizawaRio"),
+    ProjectContributor(name = "yoser-s", url = "https://github.com/yoser-s", avatar = "https://avatars.githubusercontent.com/u/123047804?v=4&size=100", login = "yoser-s"),
+    ProjectContributor(name = "CrKcel", url = "https://github.com/CrKcel", avatar = "https://avatars.githubusercontent.com/u/140730205?v=4&size=100", login = "CrKcel"),
+    ProjectContributor(name = "Seven97", url = "https://github.com/Seven97-k", avatar = "https://avatars.githubusercontent.com/u/320319183?v=4&size=100", login = "Seven97-k"),
+    ProjectContributor(name = "Takanashi Hoshino", url = "https://www.focalors.ltd", avatar = "https://avatars.githubusercontent.com/u/222616389?v=4&size=100", login = "MoeFurina"),
+    ProjectContributor(name = "浩彬(^-^)", url = "https://github.com/HKLHaoBin", avatar = "https://avatars.githubusercontent.com/u/146098469?v=4&size=100", login = "HKLHaoBin"),
+    ProjectContributor(name = "Gavin", url = "http://gavin-blog.pages.dev", avatar = "https://avatars.githubusercontent.com/u/78394473?v=4&size=100", login = "gi-b716"),
+    ProjectContributor(name = "POPK3", url = "https://github.com/POPK406", avatar = "https://avatars.githubusercontent.com/u/134522269?v=4&size=100", login = "POPK406"),
+    ProjectContributor(name = "gebilaowang66662", url = "https://github.com/gebilaowang66662", avatar = "https://avatars.githubusercontent.com/u/57247496?v=4&size=100", login = "gebilaowang66662"),
+    ProjectContributor(name = "Erik", url = "https://github.com/Erik-T3", avatar = "https://avatars.githubusercontent.com/u/42774210?v=4&size=100", login = "Erik-T3"),
+    ProjectContributor(name = "AoRitian", url = "https://github.com/AoRitian", avatar = "https://avatars.githubusercontent.com/u/192447556?v=4&size=100", login = "AoRitian"),
+    ProjectContributor(name = "Jacob", url = "https://github.com/Jacob7179", avatar = "https://avatars.githubusercontent.com/u/70430960?v=4&size=100", login = "Jacob7179"),
+    ProjectContributor(name = "你们柑噶真的是...", url = "https://github.com/laaaj6", avatar = "https://avatars.githubusercontent.com/u/140301786?v=4&size=100", login = "laaaj6"),
+    ProjectContributor(name = "Llj158", url = "https://github.com/Llj158", avatar = "https://avatars.githubusercontent.com/u/127479508?v=4&size=100", login = "Llj158"),
+    ProjectContributor(name = "shiluoluo16", url = "https://github.com/shiluoluo16", avatar = "https://avatars.githubusercontent.com/u/268385480?v=4&size=100", login = "shiluoluo16"),
+    ProjectContributor(name = "JahsehX", url = "https://github.com/JahsehXL", avatar = "https://avatars.githubusercontent.com/u/173983124?v=4&size=100", login = "JahsehXL"),
+    ProjectContributor(name = "轻月音", url = "https://github.com/qingyueyin", avatar = "https://avatars.githubusercontent.com/u/60309907?v=4&size=100", login = "qingyueyin"),
+    ProjectContributor(name = "霖夕Linx", url = "https://github.com/linx3141", avatar = "https://avatars.githubusercontent.com/u/198794512?v=4&size=100", login = "linx3141"),
+    ProjectContributor(name = "HZDavy", url = "https://github.com/HZDavy", avatar = "https://avatars.githubusercontent.com/u/78797866?v=4&size=100", login = "HZDavy"),
+    ProjectContributor(name = "ChenJunLin1107", url = "https://github.com/ChenJunLin1107", avatar = "https://avatars.githubusercontent.com/u/203318011?v=4&size=100", login = "ChenJunLin1107"),
+    ProjectContributor(name = "Moxng", url = "https://github.com/Moxng", avatar = "https://avatars.githubusercontent.com/u/206321779?v=4&size=100", login = "Moxng"),
+    ProjectContributor(name = "Timecube-6624", url = "https://github.com/Timecube-6624", avatar = "https://avatars.githubusercontent.com/u/215104219?v=4&size=100", login = "Timecube-6624"),
+    ProjectContributor(name = "BAILING1145", url = "https://github.com/BAILING1145", avatar = "https://avatars.githubusercontent.com/u/121327954?v=4&size=100", login = "BAILING1145"),
+    ProjectContributor(name = "phyrevue", url = "https://github.com/phyrevue", avatar = "https://avatars.githubusercontent.com/u/61339488?v=4&size=100", login = "phyrevue"),
+    ProjectContributor(name = "lotuswu2580-dev", url = "https://github.com/lotuswu2580-dev", avatar = "https://avatars.githubusercontent.com/u/319242891?v=4&size=100", login = "lotuswu2580-dev"),
+    ProjectContributor(name = "mintcolor", url = "https://github.com/Mintcolour", avatar = "https://avatars.githubusercontent.com/u/43575730?v=4&size=100", login = "Mintcolour"),
+    ProjectContributor(name = "Fons", url = "http://fonstage.space", avatar = "https://avatars.githubusercontent.com/u/190753033?v=4&size=100", login = "UndefinedFons"),
+    ProjectContributor(name = "旅立ちの風", url = "https://github.com/tabidachinokaze", avatar = "https://avatars.githubusercontent.com/u/36873309?v=4&size=100", login = "tabidachinokaze"),
+    ProjectContributor(name = "Yjan", url = "https://github.com/w-j-y-wjy", avatar = "https://avatars.githubusercontent.com/u/194654120?v=4&size=100", login = "w-j-y-wjy"),
+    ProjectContributor(name = "puppy", url = "http://catvb.com", avatar = "https://avatars.githubusercontent.com/u/232888492?v=4&size=100", login = "vispce"),
+    ProjectContributor(name = "MarsSwimmer", url = "https://github.com/MarsSwimmer", avatar = "https://avatars.githubusercontent.com/u/146618222?v=4&size=100", login = "MarsSwimmer"),
+    ProjectContributor(name = "nexquan", url = "https://github.com/8ctsmR", avatar = "https://avatars.githubusercontent.com/u/340171085?v=4&size=100", login = "8ctsmR"),
+    ProjectContributor(name = "awaxiaoyu", url = "https://github.com/awaxiaoyu", avatar = "https://avatars.githubusercontent.com/u/125581307?v=4&size=100", login = "awaxiaoyu"),
+    ProjectContributor(name = "nasaed", url = "https://github.com/nasaeds", avatar = "https://avatars.githubusercontent.com/u/135424755?v=4&size=100", login = "nasaeds"),
+    ProjectContributor(name = "Asher", url = "https://github.com/Asher0226", avatar = "https://avatars.githubusercontent.com/u/352705868?v=4&size=100", login = "Asher0226"),
+    ProjectContributor(name = "Aliya", url = "https://github.com/miaowu104-gif", avatar = "https://avatars.githubusercontent.com/u/317739211?v=4&size=100", login = "miaowu104-gif"),
+    ProjectContributor(name = "fenicottero-loriot", url = "https://github.com/fenicottero-loriot", avatar = "https://avatars.githubusercontent.com/u/110953345?v=4&size=100", login = "fenicottero-loriot"),
+    ProjectContributor(name = "furry-maimai-fork", url = "https://github.com/furry-maimai-fork", avatar = "https://avatars.githubusercontent.com/u/359168094?v=4&size=100", login = "furry-maimai-fork"),
+    ProjectContributor(name = "Jiang Yu", url = "https://github.com/Karmeston", avatar = "https://avatars.githubusercontent.com/u/232762773?v=4&size=100", login = "Karmeston"),
+    ProjectContributor(name = "Various Trick", url = "https://github.com/VariousTrick", avatar = "https://avatars.githubusercontent.com/u/32025953?v=4&size=100", login = "VariousTrick"),
+    ProjectContributor(name = "Shino", url = "https://github.com/Riru233", avatar = "https://avatars.githubusercontent.com/u/70931980?v=4&size=100", login = "Riru233"),
+    ProjectContributor(name = "Yufan Gan", url = "https://github.com/silenecho996", avatar = "https://avatars.githubusercontent.com/u/255365798?v=4&size=100", login = "silenecho996"),
+    ProjectContributor(name = "Dung Pham", url = "https://github.com/daymanondev", avatar = "https://avatars.githubusercontent.com/u/39049115?v=4&size=100", login = "daymanondev"),
+    ProjectContributor(name = "lantudou", url = "https://github.com/lantudou", avatar = "https://avatars.githubusercontent.com/u/34973475?v=4&size=100", login = "lantudou"),
+    ProjectContributor(name = "大眼珠子", url = "https://github.com/2025Bigeye", avatar = "https://avatars.githubusercontent.com/u/257753300?v=4&size=100", login = "2025Bigeye"),
+    ProjectContributor(name = "biso", url = "https://github.com/laiyukai910-star", avatar = "https://avatars.githubusercontent.com/u/249558297?v=4&size=100", login = "laiyukai910-star"),
+    ProjectContributor(name = "ZhuoYu", url = "https://github.com/LoftyTao0622", avatar = "https://avatars.githubusercontent.com/u/167317355?v=4&size=100", login = "LoftyTao0622"),
+    ProjectContributor(name = "FengGuan", url = "https://github.com/peacegm365", avatar = "https://avatars.githubusercontent.com/u/349720076?v=4&size=100", login = "peacegm365"),
+    ProjectContributor(name = "furry-maimai", url = "https://github.com/furry-maimai", avatar = "https://avatars.githubusercontent.com/u/356854179?v=4&size=100", login = "furry-maimai"),
+    ProjectContributor(name = "xiaoyangxiaozhang", url = "https://github.com/xiaoyangxiaozhang", avatar = "https://avatars.githubusercontent.com/u/213758479?v=4&size=100", login = "xiaoyangxiaozhang"),
+    ProjectContributor(name = "k08255-lxm", url = "https://github.com/k08255-lxm", avatar = "https://avatars.githubusercontent.com/u/110578931?v=4&size=100", login = "k08255-lxm"),
+    ProjectContributor(name = "2333chandler-rgb", url = "https://github.com/2333chandler-rgb", avatar = "https://avatars.githubusercontent.com/u/338380560?v=4&size=100", login = "2333chandler-rgb"),
+    ProjectContributor(name = "SkyXZ", url = "https://github.com/xiongqi123123", avatar = "https://avatars.githubusercontent.com/u/111567349?v=4&size=100", login = "xiongqi123123"),
+    ProjectContributor(name = "Zzstar", url = "https://github.com/zzstar101", avatar = "https://avatars.githubusercontent.com/u/42843087?v=4&size=100", login = "zzstar101"),
+    ProjectContributor(name = "Michael Sun", url = "https://github.com/QwQ3213", avatar = "https://avatars.githubusercontent.com/u/251452054?v=4&size=100", login = "QwQ3213"),
+    ProjectContributor(name = "baixiao0919", url = "https://github.com/baixiao0919", avatar = "https://avatars.githubusercontent.com/u/47942189?v=4&size=100", login = "baixiao0919"),
+    ProjectContributor(name = "nDhnzr6r", url = "https://github.com/nDhnzr6r", avatar = "https://avatars.githubusercontent.com/u/141411248?v=4&size=100", login = "nDhnzr6r"),
+    ProjectContributor(name = "魏毅仁", url = "https://github.com/wer01R", avatar = "https://avatars.githubusercontent.com/u/178705909?v=4&size=100", login = "wer01R"),
+    ProjectContributor(name = "Tianyu Liu", url = "https://github.com/Tianyu-Liu-Aoba", avatar = "https://avatars.githubusercontent.com/u/197978783?v=4&size=100", login = "Tianyu-Liu-Aoba"),
+    ProjectContributor(name = "Бат-Орших", url = "https://github.com/orshih6", avatar = "https://avatars.githubusercontent.com/u/34618353?v=4&size=100", login = "orshih6"),
+    ProjectContributor(name = "Yinx", url = "https://github.com/Yinxe", avatar = "https://avatars.githubusercontent.com/u/277383400?v=4&size=100", login = "Yinxe"),
+    ProjectContributor(name = "superbigcup325", url = "https://github.com/superbigcup325", avatar = "https://avatars.githubusercontent.com/u/241474740?v=4&size=100", login = "superbigcup325"),
+    ProjectContributor(name = "peng chang", url = "https://github.com/pcppp", avatar = "https://avatars.githubusercontent.com/u/104177657?v=4&size=100", login = "pcppp"),
+    ProjectContributor(name = "松饼Nya", url = "https://github.com/feifei2005", avatar = "https://avatars.githubusercontent.com/u/158173666?v=4&size=100", login = "feifei2005"),
+    ProjectContributor(name = "Yichen", url = "https://github.com/Cyber-Yichen", avatar = "https://avatars.githubusercontent.com/u/180837074?v=4&size=100", login = "Cyber-Yichen"),
+    ProjectContributor(name = "wenqqq", url = "https://github.com/wenqa1", avatar = "https://avatars.githubusercontent.com/u/93094969?v=4&size=100", login = "wenqa1"),
+    ProjectContributor(name = "或许就该如此", url = "https://github.com/MaybeJustLikeThis", avatar = "https://avatars.githubusercontent.com/u/119051558?v=4&size=100", login = "MaybeJustLikeThis"),
+    ProjectContributor(name = "是青旨啊🌴", url = "https://github.com/GSQZ", avatar = "https://avatars.githubusercontent.com/u/83207347?v=4&size=100", login = "GSQZ"),
+    ProjectContributor(name = "Haixian", url = "https://github.com/haixianma422-maker", avatar = "https://avatars.githubusercontent.com/u/230859816?v=4&size=100", login = "haixianma422-maker"),
+    ProjectContributor(name = "rui08984-dot", url = "https://github.com/rui08984-dot", avatar = "https://avatars.githubusercontent.com/u/309867423?v=4&size=100", login = "rui08984-dot"),
+    ProjectContributor(name = "James", url = "https://github.com/quan831", avatar = "https://avatars.githubusercontent.com/u/102891274?v=4&size=100", login = "quan831"),
+    ProjectContributor(name = "Kazuha Mo", url = "https://github.com/KKazuhaK", avatar = "https://avatars.githubusercontent.com/u/166380436?v=4&size=100", login = "KKazuhaK"),
+    ProjectContributor(name = "星音", url = "https://github.com/Lhy723", avatar = "https://avatars.githubusercontent.com/u/89006352?v=4&size=100", login = "Lhy723"),
+    ProjectContributor(name = "Chino", url = "https://github.com/Chino456", avatar = "https://avatars.githubusercontent.com/u/322979450?v=4&size=100", login = "Chino456"),
+    ProjectContributor(name = "Gintama", url = "https://github.com/BagunoMushi", avatar = "https://avatars.githubusercontent.com/u/91813115?v=4&size=100", login = "BagunoMushi"),
+    ProjectContributor(name = "zwUvUwz", url = "https://github.com/zwUvUwz", avatar = "https://avatars.githubusercontent.com/u/57757358?v=4&size=100", login = "zwUvUwz"),
+    ProjectContributor(name = "KazTrier", url = "https://github.com/KazTrier", avatar = "https://avatars.githubusercontent.com/u/187158352?v=4&size=100", login = "KazTrier"),
+    ProjectContributor(name = "Li Mo", url = "https://github.com/Longstarever", avatar = "https://avatars.githubusercontent.com/u/123575110?v=4&size=100", login = "Longstarever"),
+    ProjectContributor(name = "Rizumu85", url = "https://github.com/Rizumu85", avatar = "https://avatars.githubusercontent.com/u/25150828?v=4&size=100", login = "Rizumu85"),
+    ProjectContributor(name = "PHMUTIKZ", url = "https://github.com/PHMUTIKZ", avatar = "https://avatars.githubusercontent.com/u/185666256?v=4&size=100", login = "PHMUTIKZ"),
+    ProjectContributor(name = "qlzhj03", url = "https://github.com/qlzhj03", avatar = "https://avatars.githubusercontent.com/u/338917239?v=4&size=100", login = "qlzhj03"),
+    ProjectContributor(name = "patyuri-go", url = "https://github.com/patyuri-go", avatar = "https://avatars.githubusercontent.com/u/173381419?v=4&size=100", login = "patyuri-go"),
+    ProjectContributor(name = "RangeZero", url = "https://github.com/RangeZero", avatar = "https://avatars.githubusercontent.com/u/53989247?v=4&size=100", login = "RangeZero"),
+    ProjectContributor(name = "rysaljhu", url = "https://github.com/rysaljhu", avatar = "https://avatars.githubusercontent.com/u/201435250?v=4&size=100", login = "rysaljhu"),
+    ProjectContributor(name = "morisama11", url = "https://github.com/morisama11", avatar = "https://avatars.githubusercontent.com/u/101331616?v=4&size=100", login = "morisama11"),
+)
+
+/**
+ * 头像墙的出题顺序（对应上游 `contributorPuzzle.ts` 的 `makeContributorOrder`）：
+ * 按名单下标洗牌，同名贡献者也各有一次机会，每个下标恰好出现一次。
+ */
+internal fun makeContributorOrder(count: Int, random: Random = Random.Default): List<Int> {
+    if (count <= 0) return emptyList()
+    val order = MutableList(count) { it }
+    for (i in count - 1 downTo 1) {
+        val j = random.nextInt(i + 1)
+        val tmp = order[i]
+        order[i] = order[j]
+        order[j] = tmp
+    }
+    return order
+}

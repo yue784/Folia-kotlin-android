@@ -81,6 +81,8 @@ internal fun HexCardFrame(
     onRemoveTrack: (() -> Unit)? = null,
     /** 焦点卡点击 = 选择（major `openWhenFocusedOnCardClick`）。 */
     openWhenFocusedOnCardClick: Boolean = true,
+    /** 当前卡正在播放（双击不再触发播放）。 */
+    isCurrentPlaying: Boolean = false,
 ) {
     val density = LocalDensity.current
     // 异构节点（歌手页的头像 / 简介）自带尺寸；普通卡沿用整墙卡盒。
@@ -199,6 +201,7 @@ internal fun HexCardFrame(
                 isEditMode = isEditMode,
                 onRemoveTrack = onRemoveTrack,
                 openWhenFocusedOnCardClick = openWhenFocusedOnCardClick,
+                isCurrentPlaying = isCurrentPlaying,
                 // 拖拽帧值只在 draw 阶段读（graphicsLayer lambda），不触发重组。
                 playOpacity = { frameState.value.playOpacity },
                 playScale = { frameState.value.playScale },

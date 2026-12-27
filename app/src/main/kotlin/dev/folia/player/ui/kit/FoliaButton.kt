@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.player.ui.theme.FoliaTheme
@@ -49,6 +50,12 @@ fun FoliaButton(
     variant: FoliaButtonVariant = FoliaButtonVariant.Fill,
     enabled: Boolean = true,
     contentDescription: String? = null,
+    /** 覆盖按钮文字 / 图标颜色（如贡献者场景的薄荷色动作钮）；null 时按 [variant] 取默认色。 */
+    contentColor: Color? = null,
+    /** 覆盖图标尺寸（默认 14dp，与上游 `Button.tsx` 的 `size={14}` 一致）。 */
+    iconSize: Dp = 14.dp,
+    /** 覆盖文字字号（默认按 variant 取 13/12sp）。 */
+    textSize: TextUnit? = null,
 ) {
     if (text == null && icon == null) return
     val colors = FoliaTheme.colors
@@ -63,7 +70,7 @@ fun FoliaButton(
         FoliaButtonVariant.Primary -> colors.accent
         FoliaButtonVariant.Quiet -> Color.Transparent
     }
-    val contentColor = when (variant) {
+    val resolvedContentColor = contentColor ?: when (variant) {
         FoliaButtonVariant.Fill -> if (iconOnly) colors.textSecondary else colors.primary
         FoliaButtonVariant.Primary -> colors.onAccent
         FoliaButtonVariant.Quiet -> colors.textSecondary
@@ -93,15 +100,15 @@ fun FoliaButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(14.dp),
+                    tint = resolvedContentColor,
+                    modifier = Modifier.size(iconSize),
                 )
             }
             if (text != null) {
                 Text(
                     text = text,
-                    color = contentColor,
-                    fontSize = fontSize,
+                    color = resolvedContentColor,
+                    fontSize = textSize ?: fontSize,
                     lineHeight = 18.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,

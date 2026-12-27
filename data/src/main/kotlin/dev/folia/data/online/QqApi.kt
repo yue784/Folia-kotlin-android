@@ -287,6 +287,9 @@ internal object QqApi {
                 creator = firstString(item, "nickname", "nick", "creator", "host_nickname", "hostname"),
                 isFavorite = isLiked,
                 subscribed = subscribed || firstBool(item, "subscribed", "isFav", "is_fav", "fav"),
+                description = normalizeQqDescription(
+                    firstString(item, "desc", "description", "diss_desc", "dissDesc"),
+                ).takeIf { it.isNotEmpty() },
             )
         }
         return out
@@ -864,6 +867,54 @@ internal object QqApi {
     }
 
     /** 在若干候选键里找第一个「元素是对象」的数组（各版本字段名不一致，只按形状认）。 */
+    /**
+     * 补一份 QQ 歌单的简介（上游 `song_list_detail` 匿名详情）。
+     *
+     * 只带 id 走 `uniform_get_Dissinfo`，从 `req_1.data` 里取 `desc`；读不到 / 请求失败返回 null，
+     * 不影响歌单曲目本身的加载。
+     */
+    suspend fun playlistDetail(http: QqHttp, cookie: String, playlistId: String): OnlinePlaylist? {
+        val disstid = playlistId.removePrefix("tid:").takeIf { it.isNotBlank() } ?: return null
+        val payload = JSONObject().apply {
+            put("comm", comm(cookie).put("cv", 4747474).put("needNewCode", 1))
+            put(
+                "req_1",
+                JSONObject().apply {
+                    put("module", "music.srfDissInfo.aiDissInfo")
+                    put("method", "uniform_get_Dissinfo")
+                    put(
+                        "param",
+                        JSONObject().apply {
+                            put("disstid", disstid.toIntOrNull() ?: disstid)
+                            put("userinfo", 1)
+                            put("tag", 1)
+                            put("orderlist", 1)
+                            put("song_begin", 0)
+                            put("song_num", 0)
+                            put("onlysonglist", 0)
+                            put("enc_host_uin", "")
+                        },
+                    )
+                },
+            )
+        }
+        val data = musicu(http, cookie, payload)?.optJSONObject("req_1")?.optJSONObject("data")
+            ?: return null
+        val item = data.optJSONArray("cdlist")?.optJSONObject(0) ?: data
+        val description = normalizeQqDescription(
+            firstString(item, "desc", "description", "diss_desc", "dissDesc"),
+        ).takeIf { it.isNotEmpty() } ?: return null
+        return OnlinePlaylist(
+            id = playlistId,
+            providerId = PROVIDER_ID,
+            name = firstString(item, "dissname", "diss_name", "title") ?: "",
+            coverUrl = coverUrl(firstString(item, "logo", "diss_cover", "picurl", "pic")),
+            trackCount = firstInt(item, "songnum", "song_num", "total_song_num", "visitnum"),
+            creator = firstString(item, "nickname", "creator"),
+            description = description,
+        )
+    }
+
     private fun firstArray(data: JSONObject, vararg keys: String): JSONArray? =
         keys.firstNotNullOfOrNull { key ->
             data.optJSONArray(key)?.takeIf { array -> array.length() > 0 && array.optJSONObject(0) != null }

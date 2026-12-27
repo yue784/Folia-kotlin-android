@@ -78,6 +78,14 @@ interface OnlineLibraryProvider {
     /** 用户自己的歌单（含「我喜欢」与收藏）。顺序按平台给的来，界面不再重排。 */
     suspend fun playlists(): List<OnlinePlaylist>
 
+    /**
+     * 补一份歌单的资料（简介、播放数等；上游 `getPlaylistDetail`）。
+     *
+     * 返回值只带补到的字段（或直接返回平台详情），调用方按需合并到已有歌单；平台不支持 / 读不到时
+     * 返回 null，不该挡住歌单本身。
+     */
+    suspend fun playlistDetail(playlistId: String): OnlinePlaylist? = null
+
     /** 一份歌单里的歌，分页。 */
     suspend fun playlistSongs(
         playlistId: String,
@@ -297,6 +305,12 @@ interface OnlineMusicFacade {
 
     /** 已登录平台的歌单；未登录 / 不支持时返回空表，不抛错（首页墙不该因为一个平台失败而整面空）。 */
     suspend fun playlists(providerId: String): List<OnlinePlaylist>
+
+    /**
+     * 补一份在线歌单的资料（简介 / 播放数）：平台没有能力或读不到时返回 null。
+     * 上游把这一步放在「打开歌单」时懒补，首页不必为每张卡多发一轮请求。
+     */
+    suspend fun playlistDetail(providerId: String, playlistId: String): OnlinePlaylist? = null
 
     /** 某份歌单的曲目（分页）。 */
     suspend fun playlistSongs(

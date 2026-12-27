@@ -116,6 +116,16 @@ internal fun polaroidTextScaleFactor(textLength: Int): Float = when {
 }
 
 /**
+ * 歌曲卡双击是否直接起播（对齐上游 `PolaroidCard.tsx` 的 `handleDoubleClick`）：
+ * 只在 tracks 模式、非编辑态、且不是「当前正在播放的同一首」时生效。
+ */
+internal fun shouldPlayCardOnDoubleClick(
+    isTrack: Boolean,
+    isEditMode: Boolean,
+    isCurrentPlaying: Boolean,
+): Boolean = isTrack && !isEditMode && !isCurrentPlaying
+
+/**
  * PolaroidCard（major `grid/shared/PolaroidCard.tsx` + `polaroidCardParts.tsx`）：
  *
  * - 两种布局共用一张卡：full-bleed（封面铺满 + scrim + 底部文字）与 polaroid（方形封面 + 左对齐标签）；
@@ -170,6 +180,8 @@ fun PolaroidCard(
      * 焦点卡点击只重新居中，播放交给右下播放钮。
      */
     openWhenFocusedOnCardClick: Boolean = true,
+    /** 当前卡就是正在播放的那首（双击不再触发播放，避免把正在播放的歌切走 / 暂停）。 */
+    isCurrentPlaying: Boolean = false,
     /** 逐帧状态（由 HexCardFrame 的帧计算给出；在 draw 阶段读，不触发重组）。 */
     playOpacity: () -> Float = { 1f },
     playScale: () -> Float = { 1f },
@@ -256,6 +268,14 @@ fun PolaroidCard(
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
+                    // 双击歌曲卡直接播放（对齐 major `PolaroidCard.tsx` + Bravais 墙的双击语义）：
+                    // 仅 tracks 模式、非编辑态、非正在播放的同一首；卡内按钮（播放 / 入队 / 收藏 /
+                    // 歌手 / 专辑）自己消费点击，不会误触到卡的双击。
+                    onDoubleClick = {
+                        if (shouldPlayCardOnDoubleClick(item.isTrack, isEditMode, isCurrentPlaying)) {
+                            onSelect()
+                        }
+                    },
                     onClick = {
                         when {
                             // 编辑模式：major 点卡什么都不做（删除走右上红叉）。

@@ -91,6 +91,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import dev.folia.player.ui.kit.FoliaSegmented
+import dev.folia.player.ui.kit.FoliaSelect
+import dev.folia.player.ui.kit.FoliaSelectOption
 import dev.folia.player.ui.kit.FoliaSlider
 import dev.folia.player.ui.kit.FoliaTextField
 import dev.folia.player.ui.kit.FoliaTextButton
@@ -113,34 +115,38 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaPictureChoice
+import dev.folia.player.ui.kit.FoliaSettingBlock
+import dev.folia.player.ui.kit.FoliaSettingRow
 import dev.folia.player.ui.kit.FoliaSettingsGroup
 import dev.folia.player.ui.kit.FoliaSettingsTabs
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaRadius
+import dev.folia.domain.model.SubtitleContentMode
+import dev.folia.domain.model.SubtitleKeys
+import dev.folia.domain.model.SubtitleSettings
+import dev.folia.domain.lyrics.style.SubtitleLayout
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import java.util.Locale
+import kotlin.math.roundToInt
 
 /** 歌词与外观设置弹层的二级页签（入口：控制页两个步进选择层底部的「更多设置」）。 */
 enum class LyricSettingsTab(val label: String) {
     STYLE("歌词样式"),
     BACKGROUND("背景"),
     TYPOGRAPHY("排版"),
+    SUBTITLE("字幕"),
     MOTION("动感"),
 }
-
-/** 共享底部字幕档位（上游 `subtitleOverlayLayout`）；off 是本端补的关闭档。 */
-private val SUBTITLE_PRESETS = listOf(
-    "off" to "关闭",
-    "translation" to "翻译",
-    "romanization" to "罗马音",
-    "current+translation" to "原词+译",
-    "current+romanization+translation" to "原词+音+译",
-)
 
 /**
  * 歌词与外观设置弹层（对齐 major `VisPlayground` 的二级页签 + 三级分组）：
  *
- * - 二级：顶部 [FoliaSettingsTabs] 四个页签（歌词样式 / 背景 / 排版 / 动感）；
+ * - 二级：顶部 [FoliaSettingsTabs] 五个页签（歌词样式 / 背景 / 排版 / 字幕 / 动感）；
  * - 三级：每个页签内的 [FoliaSettingsGroup] 分组卡片（样式选择与样式参数、背景类型与背景参数、
- *   字体与字幕 / 封面肖像 / 音频可视化、智能动感与动感效果）。
+ *   字体与字幕 / 封面肖像 / 音频可视化、共享字幕层设置、智能动感与动感效果）。
  *
  * 控制页「歌词样式」「背景」两行步进选择层的「更多设置」都落到这里，并按入口指定初始页签；
  * 不再占用面板的歌词页签。写的是通用设置表，改动即时生效、退出重进保留。
@@ -155,18 +161,24 @@ fun LyricSettingsSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
+    subtitle: SubtitleSettings = SubtitleSettings.DEFAULT,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Box(
+        // 横竖屏适配：面板排在安全区（状态栏 / 手势 / 挖孔 / 输入法）之上；
+        // 短横屏（如 852×393）横向放宽到 920dp 并吃满高度，避免 560dp 窄卡片只露出两三行。
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.52f))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .foliaTap(onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {
+            val landscape = maxWidth > maxHeight
+            val tight = maxHeight < 480.dp
             LyricSettingsCard(
                 initialTab = initialTab,
                 visuals = visuals,
@@ -175,11 +187,15 @@ fun LyricSettingsSheet(
                 onSetting = onSetting,
                 onDismiss = onDismiss,
                 modifier = modifier
-                    .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.lg)
-                    .fillMaxWidth(0.96f)
-                    .widthIn(max = 560.dp)
-                    .fillMaxHeight(0.88f),
+                    .padding(
+                        horizontal = FoliaSpacing.md,
+                        vertical = if (tight) 8.dp else FoliaSpacing.lg,
+                    )
+                    .fillMaxWidth(if (landscape) 0.94f else 0.96f)
+                    .widthIn(max = if (landscape) 920.dp else 560.dp)
+                    .fillMaxHeight(if (tight) 0.96f else 0.88f),
                 smartBeat = smartBeat,
+                subtitle = subtitle,
             )
         }
     }
@@ -196,6 +212,7 @@ internal fun LyricSettingsCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
+    subtitle: SubtitleSettings = SubtitleSettings.DEFAULT,
 ) {
     val colors = FoliaTheme.colors
     var tabName by rememberSaveable(initialTab) { mutableStateOf(initialTab.name) }
@@ -258,6 +275,7 @@ internal fun LyricSettingsCard(
                 LyricSettingsTab.STYLE -> StyleSettingsPage(style, styleSettings, visuals, onSetting)
                 LyricSettingsTab.BACKGROUND -> BackgroundSettingsPage(visuals, onSetting)
                 LyricSettingsTab.TYPOGRAPHY -> TypographySettingsPage(style, styleSettings, visuals, onSetting)
+                LyricSettingsTab.SUBTITLE -> SubtitleSettingsPage(subtitle, onSetting)
                 LyricSettingsTab.MOTION -> MotionSettingsPage(style, smartBeat, onSetting)
             }
         }
@@ -1507,43 +1525,32 @@ private fun TypographySettingsPage(
         ToggleRow(
             label = "显示罗马音",
             checked = visuals.showRomanization,
-            onCheckedChange = { onSetting(MonetKeys.SHOW_ROMANIZATION, it.toString()) },
+            onCheckedChange = { checked ->
+                onSetting(MonetKeys.SHOW_ROMANIZATION, checked.toString())
+                onSetting(
+                    SubtitleKeys.CONTENT_MODE,
+                    SubtitleContentMode.of(
+                        showsTranslation = visuals.showTranslation,
+                        showsRomanization = checked,
+                    ).key,
+                )
+            },
         )
         ToggleRow(
             label = "显示翻译",
             checked = visuals.showTranslation,
-            onCheckedChange = { onSetting(MonetKeys.SHOW_TRANSLATION, it.toString()) },
+            onCheckedChange = { checked ->
+                onSetting(MonetKeys.SHOW_TRANSLATION, checked.toString())
+                onSetting(
+                    SubtitleKeys.CONTENT_MODE,
+                    SubtitleContentMode.of(
+                        showsTranslation = checked,
+                        showsRomanization = visuals.showRomanization,
+                    ).key,
+                )
+            },
         )
 
-        // 共享底部字幕的行档位：原词 / 翻译 / 罗马音组合。莫奈、静止与时计不走这里
-        //（时计把翻译排在弧线自己那一行）。
-        if (style == LyricVisualStyle.CLASSIC ||
-            style == LyricVisualStyle.TILT ||
-            style == LyricVisualStyle.PARTITA ||
-            style == LyricVisualStyle.CADENZA ||
-            style == LyricVisualStyle.CLADDAGH ||
-            style == LyricVisualStyle.CAPPELLA ||
-            style == LyricVisualStyle.FUME ||
-            style == LyricVisualStyle.LUMIERE ||
-            style == LyricVisualStyle.SONNET ||
-            style == LyricVisualStyle.TEMPERA ||
-            style == LyricVisualStyle.DIORAMA ||
-            style == LyricVisualStyle.TUNE
-        ) {
-            Spacer(Modifier.height(FoliaSpacing.sm))
-            Text(
-                text = "字幕内容",
-                color = colors.primary,
-                fontSize = FoliaType.row,
-            )
-            Spacer(Modifier.height(4.dp))
-            FoliaSegmented(
-                options = SUBTITLE_PRESETS.map { it.first },
-                selected = styleSettings.subtitleOverlayLayout,
-                onSelect = { key -> onSetting(LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT, key) },
-                label = { key -> SUBTITLE_PRESETS.firstOrNull { it.first == key }?.second ?: key },
-            )
-        }
         }
     }
     if (style == LyricVisualStyle.MONET) {
@@ -1625,6 +1632,225 @@ private fun TypographySettingsPage(
     }
 }
 
+/**
+ * 字幕页签（对齐上游 `SubtitleSettingsSurfaceView` + `SubtitleOverlayRowsSetting`）：
+ * 隐藏总开关 → 底部字幕行数（单行 / 双行 / 三行）与逐行内容 → 「没有时预览后续歌词」→
+ * 透明度（0.2–1，步进 0.05）→ 字幕背景 → 下一句模糊 → 字幕缩放（0.85–1.4）→ 副字幕内容档。
+ *
+ * 所有行都是 `ui/kit` 的设置行（`FoliaSettingRow` / `FoliaSettingBlock`）+ `FoliaToggle` /
+ * `FoliaSelect` / `FoliaSegmented` / `FoliaSlider`，与上游设置页同一套控件与字体 token，
+ * 页面里不再自己拼一套开关行 / 滑条行。
+ *
+ * 写的是全局设置键：播放页共享底部字幕层（流光 / 倾诉 / 云阶 / 心象 / 回环 / 群唱 / 浮名）
+ * 从这里取值；副字幕内容档同时同步旧的翻译 / 罗马音开关，莫奈 / 静止的行内副字幕跟着变。
+ */
+@Composable
+private fun SubtitleSettingsPage(
+    subtitle: SubtitleSettings,
+    onSetting: (String, String) -> Unit,
+) {
+    val layoutRaw = subtitle.effectiveLayout
+    val layout = SubtitleLayout.parse(layoutRaw)
+    val rows = layout.rows
+    val count = rows.size
+    val singleOptions = listOf(
+        FoliaSelectOption("current", "当前句"),
+        FoliaSelectOption("translation", "翻译"),
+        FoliaSelectOption("romanization", "罗马音"),
+    )
+    val followOptions = listOf(
+        FoliaSelectOption("next", "下一句"),
+        FoliaSelectOption("translation", "翻译"),
+        FoliaSelectOption("romanization", "罗马音"),
+    )
+    FoliaSettingsGroup(title = "字幕", first = true) {
+        FoliaSettingRow(
+            title = "隐藏底部字幕层",
+            subtitle = "不影响使用独立字幕的动画模式。",
+            first = true,
+            trailing = {
+                FoliaToggle(
+                    checked = subtitle.hidden,
+                    onCheckedChange = { onSetting(SubtitleKeys.HIDDEN, it.toString()) },
+                )
+            },
+        )
+        if (!subtitle.hidden) {
+            FoliaSettingBlock(
+                title = "底部字幕行数",
+                subtitle = "第一行可选当前句、翻译或罗马音，后面每行可选下一句、翻译或罗马音。" +
+                    "第一行不选当前句，就不显示这一句的原文。",
+            ) {
+                FoliaSegmented(
+                    options = listOf(1, 2, 3),
+                    selected = count,
+                    onSelect = { next -> onSetting(SubtitleKeys.LAYOUT, SubtitleLayout.withRowCount(layoutRaw, next)) },
+                    label = { n ->
+                        when (n) {
+                            1 -> "单行"
+                            2 -> "双行"
+                            else -> "三行"
+                        }
+                    },
+                )
+            }
+            FoliaSettingRow(
+                title = "第一行",
+                sub = true,
+                trailing = {
+                    FoliaSelect(
+                        value = rows.firstOrNull()?.source ?: SubtitleLayout.Row.CURRENT.source,
+                        options = singleOptions,
+                        modifier = Modifier.width(FoliaControl.selectMinWidth),
+                        onSelect = { key ->
+                            SubtitleLayout.Row.fromSource(key)?.let { row ->
+                                onSetting(SubtitleKeys.LAYOUT, SubtitleLayout.withRow(layoutRaw, 0, row))
+                            }
+                        },
+                        contentDescription = "第一行字幕内容",
+                    )
+                },
+            )
+            if (count >= 2) {
+                FoliaSettingRow(
+                    title = "第二行",
+                    sub = true,
+                    trailing = {
+                        FoliaSelect(
+                            value = rows.getOrNull(1)?.source ?: SubtitleLayout.Row.NEXT.source,
+                            options = followOptions,
+                            modifier = Modifier.width(FoliaControl.selectMinWidth),
+                            onSelect = { key ->
+                                SubtitleLayout.Row.fromSource(key)?.let { row ->
+                                    onSetting(SubtitleKeys.LAYOUT, SubtitleLayout.withRow(layoutRaw, 1, row))
+                                }
+                            },
+                            contentDescription = "第二行字幕内容",
+                        )
+                    },
+                )
+            }
+            if (count == 3) {
+                FoliaSettingRow(
+                    title = "第三行",
+                    sub = true,
+                    trailing = {
+                        FoliaSelect(
+                            value = rows.getOrNull(2)?.source ?: SubtitleLayout.Row.NEXT.source,
+                            options = followOptions,
+                            modifier = Modifier.width(FoliaControl.selectMinWidth),
+                            onSelect = { key ->
+                                SubtitleLayout.Row.fromSource(key)?.let { row ->
+                                    onSetting(SubtitleKeys.LAYOUT, SubtitleLayout.withRow(layoutRaw, 2, row))
+                                }
+                            },
+                            contentDescription = "第三行字幕内容",
+                        )
+                    },
+                )
+            }
+            if (rows.firstOrNull() != SubtitleLayout.Row.CURRENT) {
+                FoliaSettingRow(
+                    title = "没有时预览后续歌词",
+                    subtitle = "这一句没有所选的内容时，改为显示接下来的歌词。关闭后只在有所选内容时显示字幕。",
+                    sub = true,
+                    trailing = {
+                        FoliaToggle(
+                            checked = layout.previewsUpcoming,
+                            onCheckedChange = {
+                                onSetting(SubtitleKeys.LAYOUT, SubtitleLayout.withUpcomingPreview(layoutRaw, it))
+                            },
+                        )
+                    },
+                )
+            }
+            SubtitleSliderBlock(
+                title = "字幕透明度",
+                value = subtitle.opacity,
+                range = SubtitleKeys.MIN_OPACITY..SubtitleKeys.MAX_OPACITY,
+                step = SubtitleKeys.OPACITY_STEP,
+                onCommit = { onSetting(SubtitleKeys.OPACITY, String.format(Locale.US, "%.2f", it)) },
+            )
+            FoliaSettingRow(
+                title = "字幕背景",
+                subtitle = "为底部字幕添加主题自适应的柔和扩散光晕，提高复杂画面中的可读性。",
+                trailing = {
+                    FoliaToggle(
+                        checked = subtitle.background,
+                        onCheckedChange = { onSetting(SubtitleKeys.BACKGROUND, it.toString()) },
+                    )
+                },
+            )
+            FoliaSettingRow(
+                title = "下一句歌词添加模糊效果",
+                trailing = {
+                    FoliaToggle(
+                        checked = subtitle.upcomingBlur,
+                        onCheckedChange = { onSetting(SubtitleKeys.UPCOMING_BLUR, it.toString()) },
+                    )
+                },
+            )
+        }
+        SubtitleSliderBlock(
+            title = "字幕缩放",
+            value = subtitle.fontScale,
+            range = SubtitleKeys.MIN_FONT_SCALE..SubtitleKeys.MAX_FONT_SCALE,
+            step = SubtitleKeys.FONT_SCALE_STEP,
+            onCommit = { onSetting(SubtitleKeys.FONT_SCALE, String.format(Locale.US, "%.2f", it)) },
+        )
+        FoliaSettingBlock(
+            title = "副字幕内容",
+            subtitle = "莫奈、时计、Lattice 和静止排进自己版面的副字幕，以及顶部和声字幕显示什么。" +
+                "底部字幕按上面的行数和每行内容显示。",
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                FoliaSelect(
+                    value = subtitle.contentMode.key,
+                    options = SubtitleContentMode.entries.map { FoliaSelectOption(it.key, it.label) },
+                    onSelect = { key ->
+                        val mode = SubtitleContentMode.fromKey(key) ?: SubtitleContentMode.TRANSLATION
+                        onSetting(SubtitleKeys.CONTENT_MODE, mode.key)
+                        onSetting(MonetKeys.SHOW_TRANSLATION, mode.showsTranslation.toString())
+                        onSetting(MonetKeys.SHOW_ROMANIZATION, mode.showsRomanization.toString())
+                    },
+                    contentDescription = "副字幕内容",
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 百分比滑条设置块：复用 kit 的 `FoliaSettingBlock` + 叠放版 `FoliaSlider`（标题在上、数值与轨道在下），
+ * 拖动只写本地草稿、松手才落库，避免把 DataStore 写到每一帧。
+ */
+@Composable
+private fun SubtitleSliderBlock(
+    title: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    step: Float,
+    onCommit: (Float) -> Unit,
+) {
+    var draft by remember(value) { mutableStateOf(value) }
+    val steps = (((range.endInclusive - range.start) / step).roundToInt() - 1).coerceAtLeast(0)
+    FoliaSettingBlock(title = title) {
+        FoliaSlider(
+            value = draft,
+            onValueChange = { draft = it },
+            onValueChangeFinished = { onCommit(draft) },
+            valueRange = range,
+            steps = steps,
+            stacked = true,
+            showValue = true,
+            format = { v -> "${(v * 100).roundToInt()}%" },
+        )
+    }
+}
+
 /** 动感页签：智能动感模式 + 当前样式的逐效果设置。 */
 @Composable
 private fun MotionSettingsPage(
@@ -1695,7 +1921,13 @@ private fun resetLyricAppearanceSettings(onSetting: (String, String) -> Unit) {
                     onSetting(LyricStyleKeys.PARTITA_STAGGER_MIN, "20")
                     onSetting(LyricStyleKeys.PARTITA_STAGGER_MAX, "100")
                     onSetting(LyricStyleKeys.PARTITA_AVOID_OVERLAP, "false")
-                    onSetting(LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT, "translation")
+                    onSetting(LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT, SubtitleLayout.DEFAULT)
+                    onSetting(SubtitleKeys.HIDDEN, SubtitleSettings.DEFAULT.hidden.toString())
+                    onSetting(SubtitleKeys.OPACITY, SubtitleSettings.DEFAULT.opacity.toString())
+                    onSetting(SubtitleKeys.BACKGROUND, SubtitleSettings.DEFAULT.background.toString())
+                    onSetting(SubtitleKeys.UPCOMING_BLUR, SubtitleSettings.DEFAULT.upcomingBlur.toString())
+                    onSetting(SubtitleKeys.FONT_SCALE, SubtitleSettings.DEFAULT.fontScale.toString())
+                    onSetting(SubtitleKeys.CONTENT_MODE, SubtitleSettings.DEFAULT.contentMode.key)
                     onSetting(MonetKeys.LYRIC_FONT_STYLE, MonetVisuals.DEFAULT.lyricFontStyle.key)
                     onSetting(MonetKeys.LYRIC_FONT_SCALE, MonetVisuals.DEFAULT.fontScale.toString())
                     onSetting(MonetKeys.SHOW_ROMANIZATION, MonetVisuals.DEFAULT.showRomanization.toString())

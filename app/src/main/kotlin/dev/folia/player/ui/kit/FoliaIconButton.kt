@@ -1,6 +1,8 @@
 package dev.folia.player.ui.kit
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +42,8 @@ fun FoliaIconButton(
     iconSize: Dp = FoliaSize.iconButton / 2,
     tint: Color? = null,
     container: Color = Color.Transparent,
+    /** 可选描边（如贡献者页的白色 1/4 细边圆钮）。 */
+    border: BorderStroke? = null,
     circular: Boolean = false,
     /** 圆角方形按钮的圆角；null 时沿用旧行为（胶囊 / 圆形）。 */
     corner: Dp? = null,
@@ -60,16 +64,16 @@ fun FoliaIconButton(
             .foliaClickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
+        val innerShape = when {
+            corner != null -> RoundedCornerShape(corner)
+            circular -> CircleShape
+            else -> FoliaRadius.pill
+        }
         Box(
             modifier = Modifier
                 .size(size)
-                .clip(
-                    when {
-                        corner != null -> RoundedCornerShape(corner)
-                        circular -> CircleShape
-                        else -> FoliaRadius.pill
-                    },
-                )
+                .clip(innerShape)
+                .then(if (border != null) Modifier.border(border, innerShape) else Modifier)
                 .background(container),
             contentAlignment = Alignment.Center,
         ) {

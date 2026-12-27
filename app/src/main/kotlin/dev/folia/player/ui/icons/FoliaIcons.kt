@@ -11,6 +11,7 @@ import com.composables.icons.lucide.ArrowDown
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.ArrowUpRight
 import com.composables.icons.lucide.Captions
+import com.composables.icons.lucide.ChartBar
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronLeft
@@ -71,6 +72,8 @@ import com.composables.icons.lucide.Star
 import com.composables.icons.lucide.Sun
 import com.composables.icons.lucide.Timer
 import com.composables.icons.lucide.User
+import com.composables.icons.lucide.Users
+import com.composables.icons.lucide.Move
 import com.composables.icons.lucide.Volume1
 import com.composables.icons.lucide.Volume2
 import com.composables.icons.lucide.VolumeX
@@ -255,6 +258,12 @@ object FoliaIcons {
     val Palette: ImageVector get() = Lucide.Palette
     val Refresh: ImageVector get() = Lucide.RefreshCw
     val Subtitles: ImageVector get() = Lucide.Captions
+    /** 歌词时间轴（major `ChartBar`）。 */
+    val ChartBar: ImageVector get() = Lucide.ChartBar
+    /** 帮助页的贡献者入口（major `Users`）。 */
+    val Users: ImageVector get() = Lucide.Users
+    /** 贡献者页反馈条的拖动提示（major `Move`）。 */
+    val Move: ImageVector get() = Lucide.Move
     val Cloud: ImageVector get() = Lucide.Cloud
     val EditNote: ImageVector get() = Lucide.NotebookPen
 

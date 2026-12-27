@@ -56,6 +56,46 @@ class SubtitleAndGlowTest {
         assertEquals(SubtitleLayout.Layout.DEFAULT, SubtitleLayout.parse("current+a+b+c"))
     }
 
+    @Test
+    fun `行数编辑按上游规则升降行并保留预览选择`() {
+        // 单行翻译 → 双行：补到当前句下面。
+        assertEquals("current+translation", SubtitleLayout.withRowCount("translation", 2))
+        // 双行 → 单行：保留第一条翻译或罗马音，所以回到 translation。
+        assertEquals("translation", SubtitleLayout.withRowCount("current+translation", 1))
+        assertEquals("romanization", SubtitleLayout.withRowCount("current+romanization", 1))
+        // 三行 → 双行保留前两行；only 后缀跟着行内容一起保留。
+        assertEquals("current+romanization", SubtitleLayout.withRowCount("current+romanization+translation", 2))
+        assertEquals("current+translation|only", SubtitleLayout.withRowCount("translation|only", 2))
+        // 单行原词 → 三行：第一行保持 current，后面先补 next 再补还没出现的翻译。
+        assertEquals("current+next+translation", SubtitleLayout.withRowCount("current", 3))
+        // 非法 / 空值从默认档位起步。
+        assertEquals("current+translation", SubtitleLayout.withRowCount(null, 2))
+        assertEquals("current+translation+romanization", SubtitleLayout.withRowCount("bogus", 3))
+    }
+
+    @Test
+    fun `逐行改内容时首行与后续行不会重复显示同一内容`() {
+        // 当前句 + 翻译，把首行改成翻译 → 第二行让给还没出现的罗马音。
+        assertEquals("translation+romanization", SubtitleLayout.withRow("current+translation", 0, SubtitleLayout.Row.TRANSLATION))
+        // 改后续行直接替换。
+        assertEquals("current+romanization", SubtitleLayout.withRow("current+translation", 1, SubtitleLayout.Row.ROMANIZATION))
+        // 首行不接受 next，后续行不接受 current：原样返回。
+        assertEquals("current+translation", SubtitleLayout.withRow("current+translation", 0, SubtitleLayout.Row.NEXT))
+        assertEquals("current+translation", SubtitleLayout.withRow("current+translation", 1, SubtitleLayout.Row.CURRENT))
+        // 越界行号原样返回。
+        assertEquals("current+translation", SubtitleLayout.withRow("current+translation", 2, SubtitleLayout.Row.NEXT))
+    }
+
+    @Test
+    fun `预览后续歌词开关只改 only 后缀`() {
+        assertEquals("translation|only", SubtitleLayout.withUpcomingPreview("translation", false))
+        assertEquals("translation", SubtitleLayout.withUpcomingPreview("translation|only", true))
+        assertEquals("current+next|only", SubtitleLayout.withUpcomingPreview("current+next", false))
+        assertFalse(SubtitleLayout.previewsUpcoming("current+next|only"))
+        assertTrue(SubtitleLayout.previewsUpcoming("current+next"))
+        assertEquals(3, SubtitleLayout.rowCount("current+romanization+translation"))
+    }
+
     // ---- 逐字素发光 ----
 
     @Test

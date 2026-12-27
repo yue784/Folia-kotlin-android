@@ -31,6 +31,19 @@ object LyricParsers {
 
     private const val ALTERNATE_TRACK_MATCH_WINDOW_MS = 1_000L
 
+    // 上游 `normalizeLrcLineHeads`：只把「行首」的时间戳归一成标准 `[mm:ss.xx]`，
+    // 双括号 `[[mm:ss.xx]]` 拆成单括号、整秒 `[mm:ss]` 补 `.00`；正文里的时钟不当作词时间戳。
+    private val DOUBLE_BRACKET_LINE_HEAD_REGEX =
+        Regex("^[ \\t]*\\[\\[(\\d{2,3}:\\d{2}(?:[.:]\\d{2,3})?)]](?!])", RegexOption.MULTILINE)
+    private val WHOLE_SECOND_LINE_HEAD_REGEX =
+        Regex("^[ \\t]*\\[(\\d{2,3}:\\d{2})](?!])", RegexOption.MULTILINE)
+
+    /** 归一 LRC 每行行首的时间戳（上游 `lrcTimestamp.ts` 的 `normalizeLrcLineHeads`）。 */
+    fun normalizeLrcLineHeads(text: String): String {
+        val single = DOUBLE_BRACKET_LINE_HEAD_REGEX.replace(text) { match -> "[${match.groupValues[1]}]" }
+        return WHOLE_SECOND_LINE_HEAD_REGEX.replace(single) { match -> "[${match.groupValues[1]}.00]" }
+    }
+
     private data class TimedEntry(val startMs: Long, val endMs: Long?, val text: String)
     private data class DraftWord(val text: String, val startMs: Long, val endMs: Long?)
     private data class DraftLine(
@@ -67,7 +80,7 @@ object LyricParsers {
         var lastStart = Long.MIN_VALUE
 
         content.removePrefix("\uFEFF").split(Regex("\\r?\\n")).forEach { rawLine ->
-            val entry = parseSimpleTimedTextEntry(rawLine)
+            val entry = parseSimpleTimedTextEntry(normalizeLrcLineHeads(rawLine))
             if (entry == null || entry.text.isEmpty()) return@forEach
             if (entry.startMs < lastStart) isSorted = false
             lastStart = entry.startMs
@@ -114,7 +127,7 @@ object LyricParsers {
         var lastStart = Long.MIN_VALUE
 
         content.removePrefix("\uFEFF").split(Regex("\\r?\\n")).forEach { rawLine ->
-            val line = rawLine.trim()
+            val line = normalizeLrcLineHeads(rawLine.trim())
             if (line.isEmpty()) return@forEach
             if (parseMetadataLine(line)) return@forEach
 
@@ -525,7 +538,7 @@ object LyricParsers {
         var lastStart = Long.MIN_VALUE
 
         content.removePrefix("\uFEFF").split(Regex("\\r?\\n")).forEach { rawLine ->
-            val line = rawLine.trim()
+            val line = normalizeLrcLineHeads(rawLine.trim())
             if (line.isEmpty()) return@forEach
             if (parseMetadataLine(line)) return@forEach
 

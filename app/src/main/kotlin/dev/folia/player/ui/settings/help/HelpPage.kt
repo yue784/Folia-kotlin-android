@@ -33,7 +33,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.folia.player.platform.ReleaseChecker
 import dev.folia.player.platform.SystemActions
 import dev.folia.player.ui.kit.FoliaSettingRow
@@ -41,7 +40,9 @@ import dev.folia.player.ui.kit.FoliaSettingsGroup
 import dev.folia.player.ui.kit.FoliaTextButton
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
+import dev.folia.player.ui.theme.FoliaControl
 import dev.folia.player.ui.theme.FoliaRadius
+import dev.folia.player.ui.theme.FoliaSize
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
@@ -83,6 +84,7 @@ fun HelpPage(modifier: Modifier = Modifier) {
     }
 
     var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+    var contributorsOpen by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxWidth()) {
 
@@ -201,7 +203,36 @@ fun HelpPage(modifier: Modifier = Modifier) {
                     verticalPadding = 6.dp,
                 )
             }
+
+            // 上游 `Row label={iconLabel(Users, t('help.contributors'))}`：左侧 16dp 次要色图标 + 标题，整行点开。
+            FoliaSettingRow(
+                titleContent = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(FoliaControl.iconLabelGap),
+                    ) {
+                        Icon(
+                            imageVector = FoliaIcons.Users,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(FoliaSize.panelTabIcon),
+                        )
+                        Text(
+                            text = "贡献者",
+                            color = colors.primary,
+                            fontSize = FoliaType.rowEmphasis,
+                            lineHeight = FoliaType.rowLineHeight,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                },
+                onClick = { contributorsOpen = true },
+            )
         }
+    }
+
+    if (contributorsOpen) {
+        ContributorsScreen(onDismiss = { contributorsOpen = false })
     }
 }
 
@@ -251,8 +282,8 @@ private fun EntryCard(
             Text(
                 text = title,
                 color = colors.primary,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                fontSize = FoliaType.rowEmphasis,
+                lineHeight = FoliaType.rowLineHeight,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

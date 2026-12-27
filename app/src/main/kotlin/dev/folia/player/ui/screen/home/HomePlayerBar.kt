@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,7 +65,19 @@ import dev.folia.player.ui.kit.FoliaBackdrop
 import dev.folia.player.ui.kit.FoliaGlassBox
 import dev.folia.player.ui.kit.FoliaSlotPicker
 import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.domain.model.LyricStyleKeys
+import dev.folia.domain.model.LyricStyleSettings
+import dev.folia.domain.model.LyricVisualStyle
+import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.PlaybackStatus
+import dev.folia.domain.model.SubtitleSettings
+import dev.folia.player.ui.feature.playerpanel.LyricSettingsSheet
+import dev.folia.player.ui.feature.playerpanel.LyricSettingsTab
 import dev.folia.player.ui.player.CapsuleBoundsHolder
+import dev.folia.player.ui.player.LyricStylePickerSheet
+import dev.folia.player.ui.player.LyricsTimelineSheet
+import dev.folia.player.ui.player.monet.MonetLyricsViewModel
+import dev.folia.player.ui.player.lyrics.rememberLyricClock
 import dev.folia.player.ui.player.CapsuleSlotActions
 import dev.folia.player.ui.player.CapsuleSlots
 import dev.folia.player.ui.player.PlayerControlSlotSide
@@ -177,6 +190,15 @@ fun HomePlayerBar(
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var pickerSide by remember { mutableStateOf<PlayerControlSlotSide?>(null) }
+    // 歌词按钮的实际作用：时间轴弹层 / 字幕设置 / 歌词样式选择器（与播放页同一套弹层）。
+    var timelineOpen by rememberSaveable { mutableStateOf(false) }
+    var lyricSettingsTab by rememberSaveable { mutableStateOf<String?>(null) }
+    var stylePickerOpen by rememberSaveable { mutableStateOf(false) }
+    val monetLyricsViewModel: MonetLyricsViewModel = hiltViewModel()
+    val monetLyricsState by monetLyricsViewModel.state.collectAsStateWithLifecycle()
+    val monetLyricsReady = monetLyricsState as? MonetLyricsViewModel.State.Ready
+    LaunchedEffect(currentTrack?.id) { monetLyricsViewModel.load(currentTrack) }
+    val hasLyrics = monetLyricsReady?.lyrics?.lines?.isNotEmpty() == true
     val capsuleBounds = remember { CapsuleBoundsHolder() }
     var pickerAnchor by remember { mutableStateOf(Rect.Zero) }
     val posterTint = settings[POSTER_TINT_KEY] != "false"
@@ -212,13 +234,13 @@ fun HomePlayerBar(
         onOpenSleepTimer = openCommands,
         onLocate = {},
         locateEnabled = false,
-        onToggleTimeline = {},
-        hasLyrics = false,
+        onToggleTimeline = { timelineOpen = true },
+        hasLyrics = hasLyrics,
         onMarkMoment = {},
         canMarkMoment = false,
         onAddToPlaylist = openCommands,
-        onOpenSubtitles = openCommands,
-        onOpenLyricStyle = openCommands,
+        onOpenSubtitles = { lyricSettingsTab = LyricSettingsTab.SUBTITLE.name },
+        onOpenLyricStyle = { stylePickerOpen = true },
     )
     val capsuleSlots: CapsuleSlots = buildCapsuleSlots(
         snapshot = snapshot,
@@ -359,6 +381,50 @@ fun HomePlayerBar(
             },
             onDismiss = { pickerSide = null },
             anchorBounds = pickerAnchor,
+        )
+    }
+
+    if (timelineOpen) {
+        val timelineClock = rememberLyricClock(
+            positionMs = snapshotState.value.positionMs,
+            playing = snapshotState.value.status == PlaybackStatus.PLAYING,
+            audioClock = playerViewModel.lyricClock,
+        )
+        LyricsTimelineSheet(
+            lyrics = monetLyricsReady?.lyrics,
+            clock = timelineClock,
+            onSeek = { playerViewModel.seekTo(it) },
+            onDismiss = { timelineOpen = false },
+        )
+    }
+
+    if (stylePickerOpen) {
+        val currentStyle = remember(settings) { LyricVisualStyle.fromKey(settings[LyricStyleKeys.STYLE]) }
+        LyricStylePickerSheet(
+            current = currentStyle,
+            onSelect = { style -> settingsViewModel.set(LyricStyleKeys.STYLE, style.key) },
+            onOpenMore = {
+                stylePickerOpen = false
+                lyricSettingsTab = LyricSettingsTab.STYLE.name
+            },
+            onDismiss = { stylePickerOpen = false },
+        )
+    }
+
+    lyricSettingsTab?.let { tab ->
+        val initial = LyricSettingsTab.entries.firstOrNull { it.name == tab } ?: LyricSettingsTab.STYLE
+        val lyricStyle = remember(settings) { LyricVisualStyle.fromKey(settings[LyricStyleKeys.STYLE]) }
+        val monetVisuals = remember(settings) { MonetVisuals.fromSettings(settings) }
+        val styleSettings = remember(settings) { LyricStyleSettings.fromSettings(settings) }
+        val subtitleSettings = remember(settings) { SubtitleSettings.fromSettings(settings) }
+        LyricSettingsSheet(
+            initialTab = initial,
+            visuals = monetVisuals,
+            style = lyricStyle,
+            styleSettings = styleSettings,
+            onSetting = settingsViewModel::set,
+            onDismiss = { lyricSettingsTab = null },
+            subtitle = subtitleSettings,
         )
     }
 
