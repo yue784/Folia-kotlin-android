@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1052,6 +1053,9 @@ fun BravaisStage(
                 }
                 .pointerInput(baseScale, surface, reducedMotion) {
                     awaitEachGesture {
+                        // 等真正按下再打断滑行：awaitEachGesture 每轮结束会立刻重进本块，
+                        // 取消写在这里会把上一轮松手刚起的惯性当场掐掉（表现为松手即停）。
+                        val down = awaitFirstDown(requireUnconsumed = false)
                         // 新手势开始：正在滑行的墙立刻停住，不跟手指抢。
                         inertiaJob?.cancel()
                         inertiaJob = null
@@ -1059,7 +1063,6 @@ fun BravaisStage(
                         wheelJob = null
                         wheelPendingX.floatValue = 0f
                         wheelPendingY.floatValue = 0f
-                        val down = awaitFirstDown(requireUnconsumed = false)
                         // 命中用的几何必须在**按下那一刻**定格：相机补间 / 松手惯性 / 捏合回弹
                         // 都会在手指按住期间继续移动墙。用抬起时的 rect 去配按下的点，
                         // 就是「点这里、展开的是隔壁那张」——墙在动的时候尤其明显。
@@ -1460,9 +1463,14 @@ fun BravaisStage(
                 val boxHeight = heightDp + bleed * 2f
                 Box(
                     modifier = Modifier
-                        .offset(x = frame.seamLeft.dp, y = (-bleed).dp)
+                        // 注意：这里**不写** y 偏移。Compose 的 Box 对高于父约束的子节点会垂直居中放置
+                        // （实测 1.8 倍视口高的子盒在视口里天然落在 -0.4 视口高处，等价于上游
+                        // `top: -40vh; height: 180vh`）。此前再叠一个 offset(y = -bleed) 会把整个出血盒
+                        // 推到 -0.8 视口高：缝内容整体上漂 0.4 屏（标题出屏、底部动作跑到中段），转轴
+                        // 也从视口半高落到 0.1 屏高处，缝纸和缝内信息就错位了。
+                        .offset(x = frame.seamLeft.dp)
                         .width(frame.seamWidth.dp)
-                        .height(boxHeight.dp)
+                        .requiredHeight(boxHeight.dp)
                         .graphicsLayer {
                             rotationZ = tiltDeg
                             // 转轴在缝自己的坐标里就是右缘、视口半高（倾斜出血时相对加高后的盒子；落定时按设备像素取整）。

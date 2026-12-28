@@ -463,26 +463,35 @@ private fun SpineVerticalSeam(
     val titleSize = BravaisSeamSpec.spineTitleSize(model.title)
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val short = maxHeight < SeamShortHeight
+        // 矮窗口（手机横屏）：整套收紧——按钮 36→30、间距 12→6、顶部 16→8、标题封顶 20sp、计数 11→9sp，
+        // 底部让位 72→48；固定占位从约 344dp 降到 238dp，436dp 高的横屏里标题能完整显示、计数可滚动看到。
+        val iconButton = if (short) 30.dp else 36.dp
+        val iconGlyph = if (short) 14.dp else 16.dp
+        val gap = if (short) 6.dp else 12.dp
+        val topPad = if (short) 8.dp else 16.dp
+        val titleFont = if (short) minOf(titleSize, 20) else titleSize
+        val metaFont = if (short) 9.sp else 11.sp
+        val metaLine = if (short) 11.sp else 14.sp
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 8.dp, end = 8.dp, top = 16.dp),
+                .padding(start = 8.dp, end = 8.dp, top = topPad),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (short) 8.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(gap),
         ) {
             SeamIconButton(
                 icon = FoliaIcons.ChevronLeft,
                 contentDescription = "返回",
                 onClick = actions.onBack,
-                size = 36.dp,
-                iconSize = 16.dp,
+                size = iconButton,
+                iconSize = iconGlyph,
             )
             SeamIconButton(
                 icon = FoliaIcons.FoldHorizontal,
                 contentDescription = "折叠到侧边",
                 onClick = actions.onFold,
-                size = 36.dp,
-                iconSize = 16.dp,
+                size = iconButton,
+                iconSize = iconGlyph,
             )
             // 标题 / 计数 / 过滤图标放在可伸缩的滚动区里：矮窗口（手机横屏）也不把底部动作挤出缝。
             Column(
@@ -491,7 +500,7 @@ private fun SpineVerticalSeam(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (short) 8.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(gap),
             ) {
                 // 书脊标题：点一下展开成完整信息条。
                 Box(
@@ -503,17 +512,17 @@ private fun SpineVerticalSeam(
                     VerticalText(
                         text = model.title,
                         color = primary,
-                        fontSize = titleSize.sp,
+                        fontSize = titleFont.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        lineHeight = (titleSize * 1.25f).sp,
+                        lineHeight = (titleFont * 1.25f).sp,
                     )
                 }
                 if (model.meta.isNotBlank()) {
                     VerticalText(
                         text = model.meta,
                         color = soft,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
+                        fontSize = metaFont,
+                        lineHeight = metaLine,
                     )
                 }
                 // 过滤中：书脊放不下输入框，只留一个强调色漏斗图标；点了临时展开（调用方把等级抬到 FULL 并聚焦输入位）。
@@ -522,8 +531,8 @@ private fun SpineVerticalSeam(
                         icon = FoliaIcons.ListFilter,
                         contentDescription = filter.placeholder,
                         onClick = { filter.onEditingChange(true) },
-                        size = 36.dp,
-                        iconSize = 16.dp,
+                        size = iconButton,
+                        iconSize = iconGlyph,
                         tint = colors.accent,
                         container = colors.accent.copy(alpha = 0.14f),
                     )
@@ -533,22 +542,22 @@ private fun SpineVerticalSeam(
                 icon = FoliaIcons.PlayArrow,
                 contentDescription = model.scopeLabels.play,
                 onClick = actions.onPlay,
-                size = 36.dp,
-                iconSize = 16.dp,
+                size = iconButton,
+                iconSize = iconGlyph,
             )
             SeamIconButton(
                 icon = FoliaIcons.Shuffle,
                 contentDescription = model.scopeLabels.shuffle,
                 onClick = actions.onShuffle,
-                size = 36.dp,
-                iconSize = 16.dp,
+                size = iconButton,
+                iconSize = iconGlyph,
             )
             SeamIconButton(
                 icon = FoliaIcons.OpenInFull,
                 contentDescription = "展开信息条",
                 onClick = actions.onToggleLevel,
-                size = 36.dp,
-                iconSize = 16.dp,
+                size = iconButton,
+                iconSize = iconGlyph,
             )
             Spacer(Modifier.height(if (short) SeamShortBottomInset else SeamSpineBottomInset))
         }
