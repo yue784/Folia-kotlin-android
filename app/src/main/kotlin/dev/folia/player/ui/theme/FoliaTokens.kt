@@ -356,9 +356,6 @@ object FoliaTab {    /** 容器 p-1（4px）与 rounded-3xl（24px） */
     /** 2px 焦点卡描边（image 样式 ring-2） */
     val focusRing: Dp = 2.dp
 
-    /** M60：选中胶囊滑块 spring(stiffness 460, damping 36, mass 0.9) → dampingRatio = 36/(2·√460·0.9) ≈ 0.885 */
-    const val snapDampingRatio = 0.885f
-    const val snapStiffness = 460f
 }
 
 /**

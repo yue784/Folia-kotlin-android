@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -37,10 +39,12 @@ import dev.folia.player.ui.feature.hexgrid.geometry.buildArtistGridCoords
 import dev.folia.player.ui.feature.hexgrid.geometry.fitGridViewCardBoxToViewport
 import dev.folia.player.ui.feature.hexgrid.geometry.resolveArtistGridCardBox
 import dev.folia.player.ui.feature.hexgrid.state.rememberHexGridCamera
+import dev.folia.player.ui.feature.hexgrid.view.HexEntranceStyle
 import dev.folia.player.ui.feature.hexgrid.view.HexGridItemUi
 import dev.folia.player.ui.feature.hexgrid.view.HexGridView
 import dev.folia.player.ui.feature.hexgrid.view.HexItemKind
 import dev.folia.player.ui.feature.hexgrid.view.PolaroidLayout
+import dev.folia.player.ui.feature.morph.LocalMorphFlight
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaCover
 import dev.folia.player.ui.kit.FoliaPillButton
@@ -51,7 +55,9 @@ import dev.folia.player.ui.screen.command.ArtistAction
 import dev.folia.player.ui.screen.command.LocalArtistSurface
 import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.LocalReducedMorph
 import dev.folia.player.ui.util.formatTime
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -77,7 +83,9 @@ import kotlin.math.sqrt
  * - 本地歌手是同步聚合数据：没有热门度排序（取曲序前 10）、没有分页/后台加载；
  *   [loadError] + [onReload] 只是给宿主预留的错误/重载入口，默认不画；
  * - 别名（`aliases`）与歌手简介在本地聚合里没有来源，简介卡副题留空、正文用占位文案；
- * - 移形换影的封面飞行（morph fly-in）依赖跨页面封面快照，属转场系统，此处按普通级联入场。
+ * - 移形换影：从首页歌手卡进入时飞行落到头像（index 0）；简介卡延迟淡入，其余卡径向就位；
+ *   进入按 major `ArtistGridView.tsx` 的根淡入 300ms；顶层从首页进入的返程走 400ms 页面淡出 +
+ *   其余卡散开、飞行回首页卡；嵌套 push 的返程飞行依赖卡片采集，本端暂无采集层，返回直接回退。
  */
 @Composable
 fun ArtistCollectionScreen(
@@ -110,6 +118,10 @@ fun ArtistCollectionScreen(
     onOpenAccount: (() -> Unit)? = null,
     accountAvatarUrl: String? = null,
     accountSignedIn: Boolean = false,
+    /** 顶层从首页打开的这一层允许返程飞回首页卡（major `gridHostTransitions.beforeBack`）。 */
+    allowReturnFlight: Boolean = false,
+    /** 栈深 > 1 的嵌套层返回允许返程飞回上一层中心卡（`armNestedExit`）；目录/搜索入口不开。 */
+    allowNestedFlight: Boolean = false,
 ) {
     val colors = FoliaTheme.colors
     val coverAlbumId = (descriptor as? LibraryCollectionDescriptor.Local)?.coverAlbumId ?: -1L
@@ -119,6 +131,25 @@ fun ArtistCollectionScreen(
     var showInfo by rememberSaveable { mutableStateOf(false) }
     var showAlbums by rememberSaveable { mutableStateOf(false) }
 
+    val reducedMorph = LocalReducedMorph.current
+    val morph = LocalMorphFlight.current
+    val heroBounds = remember { mutableStateOf<Rect?>(null) }
+    var pageExiting by remember { mutableStateOf(false) }
+    var scatterNonce by remember(camera) { mutableIntStateOf(0) }
+    val performBack: () -> Unit = performBack@ {
+        if (pageExiting) return@performBack
+        val hero = heroBounds.value
+        val canFlyBack = allowReturnFlight || allowNestedFlight
+        val flying = canFlyBack && !reducedMorph && hero != null && coverAlbumId >= 0 &&
+            morph?.armExit(coverAlbumId, hero, nested = allowNestedFlight) == true
+        if (flying) {
+            // 立刻退页：导航根保留本屏 400ms 淡出并让来屏同时淡入，散开与返程飞行并行。
+            pageExiting = true
+            scatterNonce += 1
+        }
+        onBack()
+    }
+
     // 返回键阶梯按 major：简介全文 → 专辑列表 → 信息面板 → 退出歌手页。
     BackHandler(enabled = showFullBio || showAlbums || showInfo) {
         when {
@@ -127,7 +158,7 @@ fun ArtistCollectionScreen(
             else -> showInfo = false
         }
     }
-    BackHandler(enabled = !showFullBio && !showAlbums && !showInfo, onBack = onBack)
+    BackHandler(enabled = !showFullBio && !showAlbums && !showInfo, onBack = performBack)
 
     // 歌手页作用域：把「这一屏能做什么」发布给命令面板（播放 / 随机 / 入队 / 全部歌曲 / 信息面板）。
     // 页面离开即撤销，命令随之消失——不留点了没反应的条目。
@@ -191,7 +222,11 @@ fun ArtistCollectionScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .foliaBackdropSource(backdrop),
+        ) {
         val viewportWidthDp = this@BoxWithConstraints.maxWidth.value
         val viewportHeightDp = this@BoxWithConstraints.maxHeight.value
         val tier = resolveGridArtistHeaderTier(viewportWidthDp)
@@ -334,6 +369,12 @@ fun ArtistCollectionScreen(
                 coordsOverride = coords,
                 boxOverride = box.envelope(),
                 initialFocusIndex = 1,
+                // major ArtistGridView：头像（0）是移形换影落点、也是径向原点；简介（1）独立淡入。
+                entranceStyle = HexEntranceStyle.ARTIST,
+                radialOriginIndex = 0,
+                morphLandingIndex = 0,
+                scatterNonce = scatterNonce,
+                onHeroBounds = { rect -> heroBounds.value = rect },
             )
 
             // ---- 分区水印字：随相机漂移（`opacity-[0.06]` 的 serif 大字；`text-2xl md:text-3xl`）----
@@ -387,7 +428,7 @@ fun ArtistCollectionScreen(
             wide = tier.wide,
             expandedPills = tier.expandedPills,
             showInfo = showInfo,
-            onBack = onBack,
+            onBack = performBack,
             onToggleInfo = { showInfo = !showInfo },
             onOpenCommands = onOpenCommands,
             onEnqueueTop = onEnqueue?.let { enqueue -> { enqueue(topSongs) } },

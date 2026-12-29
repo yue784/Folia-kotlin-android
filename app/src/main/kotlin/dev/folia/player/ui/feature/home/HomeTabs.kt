@@ -1,8 +1,10 @@
 package dev.folia.player.ui.feature.home
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -30,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -42,6 +45,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.player.ui.icons.FoliaIcons
+import dev.folia.player.ui.theme.FoliaGridMotion
 import dev.folia.player.ui.theme.FoliaTab
 import dev.folia.player.ui.theme.FoliaTheme
 import kotlin.math.roundToInt
@@ -74,7 +78,7 @@ fun HomeGroupTabs(
     // major 的激活文字两档都是黑（白胶囊上黑字）；胶囊始终白色。
     val activeText = Color.Black
     val density = LocalDensity.current
-    val springSpec = spring<Dp>(dampingRatio = FoliaTab.snapDampingRatio, stiffness = FoliaTab.snapStiffness)
+    val springSpec = spring<Dp>(dampingRatio = FoliaGridMotion.tabSpringDampingRatio, stiffness = FoliaGridMotion.tabSpringStiffness)
     val bounds = remember { mutableStateMapOf<String, Rect>() }
     val origin = remember { mutableStateOf(Offset.Zero) }
 
@@ -98,7 +102,7 @@ fun HomeGroupTabs(
             if (activeBounds != null) {
                 val x by animateFloatAsState(
                     targetValue = activeBounds.left - origin.value.x,
-                    animationSpec = spring(dampingRatio = FoliaTab.snapDampingRatio, stiffness = FoliaTab.snapStiffness),
+                    animationSpec = spring(dampingRatio = FoliaGridMotion.tabSpringDampingRatio, stiffness = FoliaGridMotion.tabSpringStiffness),
                     label = "groupPillX",
                 )
                 val w by animateDpAsState(
@@ -134,9 +138,14 @@ fun HomeGroupTabs(
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val textColor by animateColorAsState(
+                        targetValue = if (active) activeText else inactiveText,
+                        animationSpec = tween(FoliaGridMotion.TAB_TEXT_COLOR_MS),
+                        label = "groupTabText",
+                    )
                     Text(
                         text = group.label,
-                        color = if (active) activeText else inactiveText,
+                        color = textColor,
                         fontSize = 14.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
@@ -173,7 +182,17 @@ fun GridViewTabs(
     val activePill = if (isDaylight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.15f)
     val divider = if (isDaylight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.15f)
 
-    Box(modifier = modifier.height(44.dp)) {
+    val density = LocalDensity.current
+    val springSpec = spring<Dp>(dampingRatio = FoliaGridMotion.tabSpringDampingRatio, stiffness = FoliaGridMotion.tabSpringStiffness)
+    val bounds = remember { mutableStateMapOf<String, Rect>() }
+    val origin = remember { mutableStateOf(Offset.Zero) }
+    val activeSection = sections.firstOrNull { !it.door && it.key == activeKey }
+
+    Box(
+        modifier = modifier
+            .height(44.dp)
+            .onGloballyPositioned { origin.value = it.positionInWindow() },
+    ) {
         // 28dp 视觉胶囊居中；44dp 是触控热区（点按范围）。
         Box(
             Modifier
@@ -182,6 +201,30 @@ fun GridViewTabs(
                 .clip(RoundedCornerShape(percent = 50))
                 .background(container),
         )
+        // 激活胶囊按实测位置滑动（major GridViewTabs.tsx:41 layoutId spring(460,36,0.9)）。
+        Box(Modifier.matchParentSize()) {
+            val activeBounds = activeSection?.let { bounds[it.key] }
+            if (activeBounds != null) {
+                val x by animateFloatAsState(
+                    targetValue = activeBounds.left - origin.value.x,
+                    animationSpec = spring(dampingRatio = FoliaGridMotion.tabSpringDampingRatio, stiffness = FoliaGridMotion.tabSpringStiffness),
+                    label = "sectionPillX",
+                )
+                val w by animateDpAsState(
+                    targetValue = with(density) { activeBounds.width.toDp() },
+                    animationSpec = springSpec,
+                    label = "sectionPillW",
+                )
+                Box(
+                    Modifier
+                        .offset { IntOffset(x.roundToInt(), with(density) { 10.dp.roundToPx() }) }
+                        .width(w)
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(activePill),
+                )
+            }
+        }
         Row(
             modifier = Modifier.align(Alignment.Center),
             verticalAlignment = Alignment.CenterVertically,
@@ -193,7 +236,6 @@ fun GridViewTabs(
                     showLabel = true,
                     active = false,
                     color = softText,
-                    activePill = activePill,
                     onClick = onOpenMap,
                 )
                 Box(
@@ -213,7 +255,7 @@ fun GridViewTabs(
                     showLabel = showLabel,
                     active = active,
                     color = if (active) strongText else softText,
-                    activePill = activePill,
+                    onBounds = { bounds[section.key] = it },
                     onClick = { if (section.door || !active) onSelect(section) },
                 )
             }
@@ -221,7 +263,7 @@ fun GridViewTabs(
     }
 }
 
-/** 二级页签的一项：44dp 触控盒；内部 24dp 胶囊（激活时底色加深一档）。 */
+/** 二级页签的一项：44dp 触控盒；内部 24dp 胶囊（激活底色由外层滑动胶囊绘制）。 */
 @Composable
 private fun GridViewTabItem(
     icon: ImageVector?,
@@ -229,9 +271,17 @@ private fun GridViewTabItem(
     showLabel: Boolean,
     active: Boolean,
     color: Color,
-    activePill: Color,
+    onBounds: ((Rect) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val labelAlpha by animateFloatAsState(
+        targetValue = if (showLabel) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = FoliaGridMotion.TAB_LABEL_MS,
+            delayMillis = if (active) FoliaGridMotion.TAB_LABEL_DELAY_MS else 0,
+        ),
+        label = "sectionTabLabel",
+    )
     Box(
         modifier = Modifier
             .defaultMinSize(minWidth = 44.dp)
@@ -247,8 +297,7 @@ private fun GridViewTabItem(
         Row(
             modifier = Modifier
                 .height(24.dp)
-                .clip(RoundedCornerShape(percent = 50))
-                .background(if (active) activePill else Color.Transparent)
+                .onGloballyPositioned { onBounds?.invoke(it.boundsInWindow()) }
                 .padding(horizontal = if (showLabel) 12.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -269,6 +318,7 @@ private fun GridViewTabItem(
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.graphicsLayer { alpha = labelAlpha },
                 )
             }
         }

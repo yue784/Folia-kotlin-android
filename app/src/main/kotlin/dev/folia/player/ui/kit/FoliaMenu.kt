@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import dev.folia.domain.model.BravaisMotion
+import dev.folia.player.ui.theme.FoliaGridMotion
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.LocalReducedMorph
 import dev.folia.player.ui.theme.LocalReducedMotion
@@ -103,6 +104,11 @@ fun FoliaMenu(
     minWidth: Dp = 176.dp,
     maxWidth: Dp = 280.dp,
     menuWidth: Dp? = null,
+    /**
+     * Kit 风格的首页紧凑档页签菜单：major `Grid3D.tsx:459-462` 160ms、y −6→0 / 0→−6 的淡入淡出。
+     * 默认 false 保持 kit 菜单无弹出动画的既有行为。
+     */
+    popMotion: Boolean = false,
 ) {
     val visible = expanded && entries.isNotEmpty()
     val resolvedAnchor = when {
@@ -111,8 +117,9 @@ fun FoliaMenu(
         else -> FoliaMenuAnchor.AboveEnd
     }
     // Bravais 缝里的菜单（首页 / 集合）：从锚点那一侧放大 + 位移 + 淡入，收起反向且更快（major `bravaisPopMotion`）；
-    // Kit 与聚焦卡菜单不做弹出动画。
-    val animated = style == FoliaMenuStyle.BravaisHome || style == FoliaMenuStyle.BravaisSeam
+    // Kit 与聚焦卡菜单默认不做弹出动画，只有显式 popMotion 的首页紧凑档菜单走 160ms 淡入淡出。
+    val kitPop = popMotion && style == FoliaMenuStyle.Kit
+    val animated = style == FoliaMenuStyle.BravaisHome || style == FoliaMenuStyle.BravaisSeam || kitPop
     val reducedMotion = BravaisMotion.resolveReducedTransitions(
         LocalReducedMotion.current,
         LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
@@ -139,12 +146,14 @@ fun FoliaMenu(
                 } else {
                     leaving = false
                 }
-                val p = latestPop.value
-                progress.animateTo(1f, tween(p.enterMs, easing = popEasing(p.enterEase)))
+                val enterMs = if (kitPop) FoliaGridMotion.HEADER_MS else latestPop.value.enterMs
+                val enterEase = if (kitPop) FoliaGridMotion.pageEnterEase else popEasing(latestPop.value.enterEase)
+                progress.animateTo(1f, tween(enterMs, easing = enterEase))
             } else if (alive) {
                 leaving = true
-                val p = latestPop.value
-                progress.animateTo(0f, tween(p.leaveMs, easing = popEasing(p.leaveEase)))
+                val leaveMs = if (kitPop) FoliaGridMotion.HEADER_MS else latestPop.value.leaveMs
+                val leaveEase = if (kitPop) FoliaGridMotion.pageEnterEase else popEasing(latestPop.value.leaveEase)
+                progress.animateTo(0f, tween(leaveMs, easing = leaveEase))
                 alive = false
                 leaving = false
             }
@@ -159,9 +168,9 @@ fun FoliaMenu(
     // 动画进度：p=1 为完全展开，q=1-p；进场用 enterFrom*，退场用 leaveTo*（major `bravaisPopMotion`）。
     val p = if (animated) progress.value.coerceIn(0f, 1f) else 1f
     val q = 1f - p
-    val fromScale = if (leaving) pop.leaveToScale else pop.enterFromScale
-    val fromShift = if (leaving) pop.leaveToShiftY else pop.enterFromShiftY
-    val fromOpacity = if (leaving) pop.leaveToOpacity else pop.enterFromOpacity
+    val fromScale = if (kitPop) 1f else if (leaving) pop.leaveToScale else pop.enterFromScale
+    val fromShift = if (kitPop) -6f else if (leaving) pop.leaveToShiftY else pop.enterFromShiftY
+    val fromOpacity = if (kitPop) 0f else if (leaving) pop.leaveToOpacity else pop.enterFromOpacity
     val menuAlpha = 1f + (fromOpacity - 1f) * q
     val menuScale = 1f + (fromScale - 1f) * q
     val menuShift = fromShift * q

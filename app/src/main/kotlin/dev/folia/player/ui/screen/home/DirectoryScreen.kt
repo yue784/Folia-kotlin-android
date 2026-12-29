@@ -283,7 +283,11 @@ fun DirectoryScreen(
             // sonnet 日 rgba(250,249,246,0.95) / 夜 rgba(9,9,11,0.95)；本端是独立全屏页，用不透明主题底色。
             .background(colors.background),
     ) {
-        Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .foliaBackdropSource(backdrop),
+        ) {
         val wideFab = this@BoxWithConstraints.maxWidth >= 600.dp
         if (errorText != null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

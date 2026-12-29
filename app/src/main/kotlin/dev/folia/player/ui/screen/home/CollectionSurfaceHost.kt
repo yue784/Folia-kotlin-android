@@ -17,6 +17,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.model.LibraryCollectionDescriptor
 import dev.folia.domain.model.OnlineSong
+import dev.folia.domain.navigation.CollectionOrigin
 import dev.folia.domain.model.Track
 import dev.folia.domain.model.collectionKey
 import dev.folia.domain.navigation.BravaisCrumbsInput
@@ -205,6 +206,9 @@ fun CollectionSurfaceHost(
     val back: () -> Unit = {
         if (!nav.back()) onExit()
     }
+    // major `gridHostTransitions.beforeBack`：只有「首页打开的根集合」返回时才武装飞回首页卡；
+    // 嵌套层返回不做返程飞行（本端无嵌套落点采集层）。
+    val allowReturnFlight = nav.depth <= 1 && nav.snapshot?.origin == CollectionOrigin.HOME
 
     // 面包屑（契约 04 §3.2）：算在 domain，宿主只负责传参；展开状态属于视图，留在这一层。
     var crumbsExpanded by rememberSaveable { mutableStateOf(false) }
@@ -247,6 +251,8 @@ fun CollectionSurfaceHost(
             accountSignedIn = accountSignedIn,
             // 标题长按 = 命令面板（与集合/目录/首页同一触屏入口）。
             onOpenCommands = onOpenCommands,
+            allowReturnFlight = allowReturnFlight,
+            allowNestedFlight = nav.depth > 1,
             // 「全部歌曲」：压一层只含该歌手曲目的 folder 集合（sonnet `openAllSongs`）。
             onOpenAllSongs = {
                 nav.push(
@@ -284,10 +290,10 @@ fun CollectionSurfaceHost(
                 isPlaying = isPlaying,
                 queueTrackIds = queueTrackIds,
                 onTogglePlayback = onTogglePlayback,
-                reducedMotion = reducedMotion,
-                dynamicBackground = dynamicBackground,
-                reduceTransitionOverlay = reduceTransitionOverlay,
-                crumbs = crumbs,
+            reducedMotion = reducedMotion,
+            dynamicBackground = dynamicBackground,
+            reduceTransitionOverlay = reduceTransitionOverlay,
+            crumbs = crumbs,
                 // depth 0 = 整个关掉（回书库）；其余保留 N 层。
                 onPopTo = { depth -> nav.popTo(depth) },
                 onExpandCrumbs = { crumbsExpanded = true },
@@ -323,6 +329,8 @@ fun CollectionSurfaceHost(
                 // 当前曲的播放钮（停在原处时变暂停/继续）：与宿主同一份播放状态，不另建。
                 isPlaying = isPlaying,
                 onTogglePlayback = onTogglePlayback,
+                allowReturnFlight = allowReturnFlight,
+                allowNestedFlight = nav.depth > 1,
             )
         }
         }

@@ -54,10 +54,66 @@ class GridMorphTest {
     }
 
     @Test
+    fun flightProgressMatchesDampedSpringCurve() {
+        assertEquals(0f, GridMorph.flightProgress(0f), 0.0001f)
+        assertEquals(0.651258f, GridMorph.flightProgress(0.25f), 0.0001f)
+        assertEquals(0.967155f, GridMorph.flightProgress(0.5f), 0.0001f)
+        assertEquals(1.004969f, GridMorph.flightProgress(0.75f), 0.0001f)
+        assertEquals(1f, GridMorph.flightProgress(1f), 0.0001f)
+    }
+
+    @Test
+    fun seedMatchesJsUnsignedOverflow() {
+        // JS `hash = (hash * 31 + charCode) >>> 0` 的无符号取模：含溢出键。
+        assertEquals(0, GridMorph.seedHash(""))
+        assertEquals(0.572f, GridMorph.seedFor("album-42"), 0.0001f)
+        assertEquals(0.223f, GridMorph.seedFor("track-1"), 0.0001f)
+        assertEquals(0.485f, GridMorph.seedFor("very-long-key-to-overflow-32bit"), 0.0001f)
+    }
+
+    @Test
     fun constantsMatchContract() {
         assertEquals(50, GridMorph.Z_INDEX)
         assertEquals(450, GridMorph.OBSERVATION_WINDOW_MS)
         assertEquals(2400, GridMorph.PLAN_TTL_MS)
         assertEquals(0f, GridMorph.ROTATE_DEG, 0f)
+        assertEquals(460, GridMorph.FLIGHT_MS)
+        assertEquals(500, GridMorph.FLY_IN_MS)
+        assertEquals(420, GridMorph.CARD_ENTRANCE_MS)
+        assertEquals(360, GridMorph.CARD_EXIT_MS)
+        assertEquals(460, GridMorph.TRACK_REMOVAL_MS)
+        assertEquals(0.2f, GridMorph.FLIGHT_TURN_FROM, 0f)
+        assertEquals(0.7f, GridMorph.FLIGHT_TURN_TO, 0f)
+        assertEquals(GridMorph.HANDOVER_MS / 2, GridMorph.GIVES_WAY_AFTER_MS)
+        assertEquals(140, GridMorph.TURN_AWAY_MS)
+        assertEquals(260, GridMorph.TURN_IN_MS)
+        assertEquals(140, GridMorph.FADE_OVER_HERO_MS)
+        assertEquals(260, GridMorph.FADE_ALONE_MS)
+        assertEquals(300, GridMorph.PAGE_ENTER_MS)
+        assertEquals(300, GridMorph.PAGE_EXIT_MS)
+        assertEquals(400, GridMorph.PAGE_EXIT_WITH_FLIGHT_MS)
+        assertEquals(0.98f, GridMorph.CARD_EXIT_SCALE, 0f)
+        assertEquals(90f, GridMorph.CARD_EXIT_ROTATE_Y, 0f)
+    }
+
+    @Test
+    fun flightTurnCrossfadeIsClampedToTurnWindow() {
+        // morphFlight.ts TURN = { from: 0.2, to: 0.7 }：起落封面在飞行进度 0.2→0.7 线性交叉淡化。
+        assertEquals(1f, GridMorph.flightTurnLeaving(0f), 0.0001f)
+        assertEquals(1f, GridMorph.flightTurnLeaving(0.2f), 0.0001f)
+        assertEquals(0.5f, GridMorph.flightTurnLeaving(0.45f), 0.0001f)
+        assertEquals(0f, GridMorph.flightTurnLeaving(0.7f), 0.0001f)
+        assertEquals(0f, GridMorph.flightTurnLeaving(1f), 0.0001f)
+        assertEquals(0f, GridMorph.flightTurnArriving(0.2f), 0.0001f)
+        assertEquals(0.5f, GridMorph.flightTurnArriving(0.45f), 0.0001f)
+        assertEquals(1f, GridMorph.flightTurnArriving(0.7f), 0.0001f)
+        assertEquals(1f, GridMorph.flightTurnArriving(1f), 0.0001f)
+    }
+
+    @Test
+    fun flightFadeHandlesDegenerateWindow() {
+        assertEquals(1f, GridMorph.flightFade(1f, 0f, 0.5f, 0.5f, 0.49f), 0f)
+        assertEquals(0f, GridMorph.flightFade(1f, 0f, 0.5f, 0.5f, 0.5f), 0f)
+        assertEquals(0.25f, GridMorph.flightFade(0f, 1f, 0f, 1f, 0.25f), 0.0001f)
     }
 }
