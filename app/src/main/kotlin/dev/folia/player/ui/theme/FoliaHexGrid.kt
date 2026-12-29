@@ -4,7 +4,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.sqrt
 
 /**
  * 网格主题（hex 六边形墙）专属 Token（契约 10 号 §3/§4/§5/§7/§8/§9）。
@@ -54,25 +53,10 @@ object FoliaHexGrid {
     /** 0.8 播放钮最远缩放（playScale = 1 − 0.2·progress） */
     const val playMinScale = 0.8f
 
-    // ---- 动效（§5.3 / §8.1 / §5.5）----
-
-    /** 居中 spring(stiffness 220, damping 28) → dampingRatio = 28 / (2√220) ≈ 0.944 */
-    val centerSpringDampingRatio = 28f / (2f * sqrt(220f))
-    const val centerSpringStiffness = 220f
-
-    /** 拖拽惯性时间常数 220ms（dragTransition timeConstant；帧级实现见 HexGridView） */
-    const val dragTimeConstantMs = 220
-
-    /** 惯性速度低于该值（px/s）时停止（10px/s） */
-    const val flingStopVelocityPx = 10f
-
-    /** 100ms 拖拽速度采样窗 */
-    const val velocitySampleWindowMs = 100
-
-    /** 焦点提交节流（§5.5）：180ms 去抖；拖拽结束 50ms 后 schedule(140) */
-    const val focusCommitDelayMs = 180
-    const val dragEndDelayMs = 50
-    const val dragCommitDelayMs = 140
+    // ---- 动效 ----
+    // 相机/惯性物理真源在 `ui/feature/hexgrid/geometry/HexWallMotion.kt`，
+    // 面板/浮层过渡真源在 `ui/theme/FoliaGridMotion.kt`，转场曲线在 `domain/model/GridMorph.kt`。
+    // 本文件只保留几何/衰减/Chrome/卡片常量，避免两处真源漂移。
 
     // ---- Chrome（§9.1 / §9.2）----
 

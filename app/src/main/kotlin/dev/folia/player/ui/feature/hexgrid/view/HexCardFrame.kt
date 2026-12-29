@@ -1,7 +1,6 @@
 package dev.folia.player.ui.feature.hexgrid.view
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
@@ -10,33 +9,54 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import dev.folia.domain.model.GridMorph
 import dev.folia.player.ui.feature.hexgrid.geometry.HexFrameOptions
 import dev.folia.player.ui.feature.hexgrid.geometry.HexGridCoord
 import dev.folia.player.ui.feature.hexgrid.geometry.HexWallLayout
+import dev.folia.player.ui.feature.hexgrid.geometry.HexWallMotion
 import dev.folia.player.ui.feature.hexgrid.geometry.computeHexCardFrame
 import dev.folia.player.ui.feature.hexgrid.state.HexCoverCache
 import dev.folia.player.ui.feature.hexgrid.state.HexGridCameraState
+import dev.folia.player.ui.feature.morph.LocalMorphFlight
+import dev.folia.player.ui.feature.morph.MorphHandover
+import dev.folia.player.ui.theme.FoliaGridMotion
 import dev.folia.player.ui.theme.LocalReducedMorph
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlin.math.abs
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
  * 单卡渲染帧的 Compose 封装（契约 10 号 §6「渲染循环」的 Compose 等价实现）：
  *
- * - 帧值由纯函数 [computeHexCardFrame] 直接算出（§13.4 门禁：禁止在 Composable 里重写公式）；
- * - **offset / graphicsLayer 内延迟读取**相机位移：拖拽帧只触发 placement + draw，不触发重组；
+ * - 帧值由纯函数 [computeHexCardFrame] 直接算出；
+ * - **offset / graphicsLayer 内延迟读取**相机位移：拖拽帧只触发 placement + draw，不重组；
  * - zIndex 是 50 档整数离散值，单独派生，只在整数变化时才重组；
- * - 可见窗口由 HexGridView 的可见下标（renderedIndexes 等价物）控制，窗口外不挂载。
+ * - 可见窗口由 HexGridView 的可见下标控制，窗口外不挂载。
+ *
+ * 入场/退场按 major `GridView.tsx:1164-1208`、`ArtistGridView.tsx:1104-1215`：
+ * - [HexCardEntrance.RadialFlyIn]：移形换影 / 级联时从中心卡径向就位（500ms、0.94→1、不倾斜）；
+ * - [HexCardEntrance.CardFlipIn]：无移形换影计划时翻面入场（420ms、rotateY −90→0）；
+ * - [HexCardEntrance.ArtistCardIn]：歌手页非简介卡（220ms、scale 0.96）；
+ * - [HexCardEntrance.ArtistBioIn]：歌手页简介卡（延迟 120ms；opacity 300ms，scale 420ms、0.985→1）；
+ * - [HexCardEntrance.HeroHandover]：落点卡先隐藏，等飞行落地 + 70ms 后按同图/异图显形或翻入 260ms；
+ * - [removing]：编辑模式移除曲目 180° 翻出（460ms）；
+ * - [exiting]：列表中移除卡的退场（360ms、scale 0.98、rotateY 90）；
+ * - [scatter]：返程时其余卡沿径向散开（420ms、错峰 70ms、scale 0.92、微旋转）。
  */
 @Composable
 internal fun HexCardFrame(
@@ -53,10 +73,19 @@ internal fun HexCardFrame(
     onCenter: () -> Unit,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
-    /** 级联入场的推进距离（px），由外层按容器尺寸算好（契约 18 号 §4.5）。 */
-    cascadeTravelPx: Float = 0f,
-    /** 已播过入场的 id 集合：滚动回视野的卡不再重播。null = 不做级联。 */
-    revealedIds: MutableSet<String>? = null,
+    /** 入场方式（major `GridView.tsx:1084-1130` / `ArtistGridView.tsx:1196-1214`）。 */
+    entrance: HexCardEntrance = HexCardEntrance.None,
+    /** 正在播放 180° 翻出动画（major `removingTrackKeys`）。 */
+    removing: Boolean = false,
+    /** 整卡退场（从列表移除时 360ms 淡出 + rotateY 90）。 */
+    exiting: Boolean = false,
+    /** 退场动画结束（宿主从退场列表中移除）。 */
+    onExitFinished: (() -> Unit)? = null,
+    /** 返程散开：nonce 变化（每轮一次）+ 本卡计算好的推离量。 */
+    scatterKey: Int = 0,
+    scatter: HexWallMotion.ScatterPush? = null,
+    /** 落点卡实测矩形上报（移形换影落点）。 */
+    onHeroBounds: ((Rect) -> Unit)? = null,
     /** 是否是正在播放的那一条。 */
     isCurrent: Boolean = false,
     /** 卡面歌手/专辑链接（见 PolaroidCard）。 */
@@ -85,35 +114,117 @@ internal fun HexCardFrame(
     isCurrentPlaying: Boolean = false,
 ) {
     val density = LocalDensity.current
-    // 异构节点（歌手页的头像 / 简介）自带尺寸；普通卡沿用整墙卡盒。
     val cardWidthPx = item.widthDp?.let { with(density) { it.dp.toPx() } } ?: layout.box.cardWidth
     val cardHeightPx = item.heightDp?.let { with(density) { it.dp.toPx() } } ?: layout.box.cardHeight
     val cardWidth: Dp = with(density) { cardWidthPx.toDp() }
     val cardHeight: Dp = with(density) { cardHeightPx.toDp() }
 
-    // 级联入场（契约 18 号 §4.5 / 21 号 §3.3）：短推进 + 轻微缩放 + 紧错峰，**不倾斜**。
-    // 环距越远起步越晚；种子来自卡 id，跨重组稳定。滚动新进视野只播一次。
     val reducedMorph = LocalReducedMorph.current
-    val ringDistance = maxOf(abs(coord.cube.x), abs(coord.cube.y), abs(coord.cube.z))
-    val cascadeEased = (ringDistance / 5f).coerceIn(0f, 1f)
-    val reveal = remember {
-        Animatable(if (reducedMorph || revealedIds == null || item.id in revealedIds) 1f else 0f)
-    }
-    val cascadeEasing = remember { CubicBezierEasing(0.2f, 0f, 0.2f, 1f) }
-    LaunchedEffect(revealedIds, item.id, reducedMorph) {
-        val ids = revealedIds
-        if (reducedMorph || ids == null || item.id in ids) {
-            ids?.add(item.id)
+    val morph = LocalMorphFlight.current
+
+    // ---- 入场 ----
+    val playEntrance = entrance != HexCardEntrance.None && !reducedMorph
+    val reveal = remember(item.id) { Animatable(if (playEntrance) 0f else 1f) }
+    // 歌手页简介卡的 opacity 与 scale 是两条不同时长/延迟的曲线（300ms / 420ms）。
+    val bioFade = remember(item.id) { Animatable(if (entrance == HexCardEntrance.ArtistBioIn && !reducedMorph) 0f else 1f) }
+    LaunchedEffect(item.id, entrance, reducedMorph) {
+        if (!playEntrance) {
             reveal.snapTo(1f)
+            bioFade.snapTo(1f)
             return@LaunchedEffect
         }
-        ids.add(item.id)
-        val delayMs = (GridMorph.cascadeDelayS(cascadeEased, GridMorph.seedFor(item.id)) * 1000f).toLong()
-        delay(delayMs)
-        reveal.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = GridMorph.CASCADE_MS, easing = cascadeEasing),
-        )
+        when (entrance) {
+            is HexCardEntrance.RadialFlyIn -> {
+                delay(entrance.delayMs)
+                reveal.animateTo(1f, tween(GridMorph.FLY_IN_MS, easing = FoliaGridMotion.flightEase))
+            }
+            HexCardEntrance.CardFlipIn -> {
+                reveal.animateTo(1f, tween(GridMorph.CARD_ENTRANCE_MS, easing = FoliaGridMotion.cardEnterEase))
+            }
+            HexCardEntrance.ArtistCardIn -> {
+                reveal.animateTo(1f, tween(GridMorph.ARTIST_CARD_ENTER_MS, easing = FoliaGridMotion.cardEnterEase))
+            }
+            HexCardEntrance.ArtistBioIn -> {
+                reveal.snapTo(0f)
+                bioFade.snapTo(0f)
+                delay(GridMorph.ARTIST_BIO_DELAY_MS.toLong())
+                coroutineScope {
+                    launch {
+                        reveal.animateTo(1f, tween(GridMorph.ARTIST_BIO_SCALE_MS, easing = FoliaGridMotion.flightEase))
+                    }
+                    launch {
+                        bioFade.animateTo(1f, tween(GridMorph.ARTIST_BIO_FADE_MS, easing = FoliaGridMotion.easeOut))
+                    }
+                }
+            }
+            is HexCardEntrance.HeroHandover -> {
+                // 落点卡先隐藏（standInHandover.ts 的 hold）：飞行落地 +70ms 后显形或翻入。
+                reveal.snapTo(0f)
+                val controller = morph
+                if (controller == null) {
+                    reveal.snapTo(1f)
+                } else {
+                    val seq = entrance.sequence
+                    snapshotFlow {
+                        val f = controller.flight
+                        f == null || f.sequence != seq || controller.landedSequence == seq
+                    }.first { it }
+                    val f = controller.flight
+                    if (f == null || f.sequence != seq || controller.landedSequence != seq) {
+                        reveal.snapTo(1f)
+                    } else {
+                        delay(GridMorph.GIVES_WAY_AFTER_MS.toLong())
+                        if (controller.handover == MorphHandover.TURN) {
+                            // 替身翻出 140ms 后，落点卡从 −90° 翻入 260ms。
+                            delay(GridMorph.TURN_AWAY_MS.toLong())
+                            reveal.animateTo(1f, tween(GridMorph.TURN_IN_MS, easing = FoliaGridMotion.flightEase))
+                        } else {
+                            reveal.snapTo(1f)
+                        }
+                    }
+                }
+            }
+            HexCardEntrance.None -> {
+                reveal.snapTo(1f)
+                bioFade.snapTo(1f)
+            }
+        }
+    }
+
+    // ---- 曲目移除：opacity [1,1,0]、scale [1,0.98,0.96]、rotateY [0,180,180]，times [0,0.72,1] ----
+    val removal = remember(item.id) { Animatable(0f) }
+    LaunchedEffect(removing, reducedMorph) {
+        if (removing && !reducedMorph) {
+            removal.animateTo(1f, tween(GridMorph.TRACK_REMOVAL_MS, easing = FoliaGridMotion.trackRemovalEase))
+        } else {
+            removal.snapTo(0f)
+        }
+    }
+
+    // ---- 整卡退场（360ms、scale 0.98、rotateY 90，GridView.tsx:1193-1195）----
+    val exitProgress = remember(item.id) { Animatable(0f) }
+    val latestOnExitFinished = rememberUpdatedState(onExitFinished)
+    LaunchedEffect(exiting, reducedMorph) {
+        if (!exiting) return@LaunchedEffect
+        if (reducedMorph) {
+            latestOnExitFinished.value?.invoke()
+            return@LaunchedEffect
+        }
+        exitProgress.snapTo(0f)
+        exitProgress.animateTo(1f, tween(GridMorph.CARD_EXIT_MS, easing = FoliaGridMotion.cardExitEase))
+        latestOnExitFinished.value?.invoke()
+    }
+
+    // ---- 返程散开（morphScatter.ts：420ms、错峰 70ms、scale 0.92、微旋转）----
+    val scatterProgress = remember(item.id) { Animatable(0f) }
+    LaunchedEffect(scatterKey, scatter, reducedMorph) {
+        if (scatterKey <= 0 || scatter == null || reducedMorph) {
+            scatterProgress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        scatterProgress.snapTo(0f)
+        delay(scatter.delay.toLong())
+        scatterProgress.animateTo(1f, tween(GridMorph.SCATTER_MS, easing = FoliaGridMotion.cardEnterEase))
     }
 
     // 每卡帧（derivedStateOf：读相机位移，结构相等去重）。
@@ -127,17 +238,13 @@ internal fun HexCardFrame(
             )
         }
     }
-    // zIndex 整数离散（§4.2：中心 50 → 远端 1）：只在整数变化时触发重组。
     val zIndexState = remember(frameState) { derivedStateOf { frameState.value.zIndex } }
-    // 播放钮（距离 < 40 才出现）与入队钮（lodStart..lodEnd 之外不可点）的指针开关：
-    // 只在「是否可点」翻转时重组，逐帧透明度仍走 draw 阶段（见 PolaroidCard 的 graphicsLayer）。
     val playVisible by remember(frameState) { derivedStateOf { frameState.value.playOpacity > 0f } }
     val queueVisible by remember(frameState) { derivedStateOf { frameState.value.queueOpacity > 0f } }
 
     Box(
         modifier = modifier
             .offset {
-                // 延迟读取：只触发 placement pass，不触发重组（§6 性能关键）。
                 val frame = frameState.value
                 IntOffset(
                     (containerCenterX + frame.centerX - cardWidthPx / 2f).roundToInt(),
@@ -145,18 +252,60 @@ internal fun HexCardFrame(
                 )
             }
             .zIndex(zIndexState.value.toFloat())
+            // 必须在 offset 之后测量：onGloballyPositioned 读的是修饰链这一层的坐标，
+            // 放在 offset 之前会拿到未偏移的原点矩形，导致移形换影落点错位。
+            .onGloballyPositioned { coords ->
+                if (!exiting) onHeroBounds?.invoke(coords.boundsInRoot())
+            }
             .graphicsLayer {
                 val frame = frameState.value
-                val progress = reveal.value
-                // 级联：自下而上浮入 travel × (1 − p)，缩放从 CASCADE_MIN_SCALE 长到 1。
-                val cascadeScale = GridMorph.CASCADE_MIN_SCALE +
-                    (1f - GridMorph.CASCADE_MIN_SCALE) * progress
-                translationY = (1f - progress) * cascadeTravelPx * GridMorph.CASCADE_FROM_BELOW
-                scaleX = frame.scale * cascadeScale
-                scaleY = frame.scale * cascadeScale
-                // 前 20% 快速淡入，避免半透明卡在错峰期间互相透出。
-                alpha = frame.opacity * (progress / 0.2f).coerceIn(0f, 1f)
-                // §9.2 transformOrigin: center center；perspective 1200px 仅 morph 转场用，一期不实现。
+                val p = reveal.value
+                val enter = when (entrance) {
+                    is HexCardEntrance.RadialFlyIn -> {
+                        val scale = GridMorph.FLY_IN_SCALE + (1f - GridMorph.FLY_IN_SCALE) * p
+                        EntranceFrame((1f - p) * entrance.dx, (1f - p) * entrance.dy, scale, p, 0f)
+                    }
+                    HexCardEntrance.CardFlipIn -> EntranceFrame(
+                        0f, 0f,
+                        0.98f + 0.02f * p,
+                        p,
+                        (1f - p) * -90f,
+                    )
+                    HexCardEntrance.ArtistCardIn -> EntranceFrame(
+                        0f, 0f,
+                        GridMorph.ARTIST_CARD_ENTER_SCALE + (1f - GridMorph.ARTIST_CARD_ENTER_SCALE) * p,
+                        p,
+                        0f,
+                    )
+                    HexCardEntrance.ArtistBioIn -> EntranceFrame(
+                        0f, 0f,
+                        GridMorph.ARTIST_BIO_SCALE_FROM + (1f - GridMorph.ARTIST_BIO_SCALE_FROM) * p,
+                        bioFade.value,
+                        0f,
+                    )
+                    is HexCardEntrance.HeroHandover -> EntranceFrame(0f, 0f, 1f, 1f, (1f - p) * -90f)
+                    HexCardEntrance.None -> EntranceFrame(0f, 0f, 1f, 1f, 0f)
+                }
+                val r = removal.value
+                val first = (r / 0.72f).coerceIn(0f, 1f)
+                val second = ((r - 0.72f) / 0.28f).coerceIn(0f, 1f)
+                val removeAlpha = 1f - second
+                val removeScale = if (r < 0.72f) 1f - 0.02f * first else 0.98f - 0.02f * second
+                val removeRotateY = 180f * first
+
+                val sp = scatterProgress.value
+                val push = if (scatter != null) scatter else null
+                val scatterScale = 1f - (1f - GridMorph.SCATTER_SCALE) * sp
+
+                val e = exitProgress.value
+
+                translationX = enter.x + (push?.x ?: 0f) * sp
+                translationY = enter.y + (push?.y ?: 0f) * sp
+                scaleX = frame.scale * enter.scale * removeScale * scatterScale * (1f - (1f - GridMorph.CARD_EXIT_SCALE) * e)
+                scaleY = frame.scale * enter.scale * removeScale * scatterScale * (1f - (1f - GridMorph.CARD_EXIT_SCALE) * e)
+                rotationY = enter.rotateY + removeRotateY + GridMorph.CARD_EXIT_ROTATE_Y * e
+                rotationZ = (push?.rotate ?: 0f) * sp
+                alpha = frame.opacity * enter.alpha * removeAlpha * (1f - e)
                 transformOrigin = TransformOrigin.Center
             },
     ) {
@@ -202,7 +351,6 @@ internal fun HexCardFrame(
                 onRemoveTrack = onRemoveTrack,
                 openWhenFocusedOnCardClick = openWhenFocusedOnCardClick,
                 isCurrentPlaying = isCurrentPlaying,
-                // 拖拽帧值只在 draw 阶段读（graphicsLayer lambda），不触发重组。
                 playOpacity = { frameState.value.playOpacity },
                 playScale = { frameState.value.playScale },
                 queueOpacity = { frameState.value.queueOpacity },
@@ -212,3 +360,11 @@ internal fun HexCardFrame(
         }
     }
 }
+
+private data class EntranceFrame(
+    val x: Float,
+    val y: Float,
+    val scale: Float,
+    val alpha: Float,
+    val rotateY: Float,
+)

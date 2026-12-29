@@ -1,5 +1,7 @@
 package dev.folia.player.ui.feature.home
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
@@ -69,6 +72,7 @@ import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.kit.rememberFoliaBackdrop
 import dev.folia.player.ui.screen.home.HomePlayerBar
 import dev.folia.player.ui.settings.SettingsViewModel
+import dev.folia.player.ui.theme.FoliaGridMotion
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
@@ -195,6 +199,14 @@ fun GridHomeScreen(
     var searchFocused by remember { mutableStateOf(false) }
     val scratchpadHost = LocalScratchpadHost.current
     val historyVisible = searchFocused && searchHistory.isNotEmpty()
+    // major `Grid3D.tsx:713` / `:804`：搜索历史 160ms 默认缓动、opacity + y −6 进出。
+    val historyAlpha = remember { Animatable(0f) }
+    LaunchedEffect(historyVisible) {
+        historyAlpha.animateTo(
+            if (historyVisible) 1f else 0f,
+            tween(FoliaGridMotion.HEADER_MS, easing = FoliaGridMotion.pageEnterEase),
+        )
+    }
     val placeholder = when {
         activeGroup.kind == HomeGroupKind.Local -> "搜索本地歌曲..."
         activeGroup.providerId == "navidrome" -> "搜索navidrome..."
@@ -527,28 +539,30 @@ fun GridHomeScreen(
                                     },
                             )
                         }
-                        if (historyVisible) {
-                            val panelModifier = if (compact) {
-                                Modifier
-                                    .align(Alignment.TopEnd)
+                        if (historyVisible || historyAlpha.value > 0f) {
+                            val historyShiftPx = with(LocalDensity.current) { 6.dp.toPx() }
+                            Box(
+                                modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 4.dp, start = pageInset, end = pageInset)
-                            } else {
-                                Modifier
-                                    .align(Alignment.TopEnd)
-                                    .width(288.dp)
                                     .padding(top = 4.dp, end = pageInset)
+                                    .then(if (compact) Modifier.padding(start = pageInset) else Modifier)
+                                    .graphicsLayer {
+                                        alpha = historyAlpha.value
+                                        translationY = -(1f - historyAlpha.value) * historyShiftPx
+                                    },
+                                contentAlignment = Alignment.TopEnd,
+                            ) {
+                                HomeSearchHistoryPanel(
+                                    history = searchHistory,
+                                    onPick = { item ->
+                                        searchQuery = item
+                                        submitSearch(item)
+                                    },
+                                    onRemove = { homeViewModel.removeSearchHistory(it) },
+                                    onClear = { homeViewModel.clearSearchHistory() },
+                                    modifier = if (compact) Modifier.fillMaxWidth() else Modifier.width(288.dp),
+                                )
                             }
-                            HomeSearchHistoryPanel(
-                                history = searchHistory,
-                                onPick = { item ->
-                                    searchQuery = item
-                                    submitSearch(item)
-                                },
-                                onRemove = { homeViewModel.removeSearchHistory(it) },
-                                onClear = { homeViewModel.clearSearchHistory() },
-                                modifier = panelModifier,
-                            )
                         }
                     }
                     }

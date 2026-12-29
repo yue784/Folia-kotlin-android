@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +48,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import dagger.hilt.android.AndroidEntryPoint
@@ -83,6 +83,7 @@ import dev.folia.player.ui.feature.chrome.AppChrome
 import dev.folia.player.ui.feature.chrome.LocalAppChrome
 import dev.folia.player.ui.theme.LocalWallLights
 import dev.folia.player.ui.feature.morph.LocalMorphFlight
+import dev.folia.player.ui.feature.morph.MorphFlight
 import dev.folia.player.ui.feature.morph.MorphFlightController
 import dev.folia.player.ui.feature.morph.MorphFlightOverlay
 import dev.folia.player.ui.feature.bravais.BravaisCoverFlightOverlay
@@ -1234,6 +1235,8 @@ private fun AppNav(
         val cross = (isBravaisHandoffScreen(from) && to == Screen.Lattice) ||
             (from == Screen.Lattice && isBravaisHandoffScreen(to))
         if (!cross) {
+            // 网格主题切屏直接换主层：旧屏立即卸载，不保留整层淡出，避免两套网格卡片同屏重叠；
+            // 跨屏连续性由导航根上的移形换影封面（去程 / 返程）承接。
             setPrimary(to)
             return@LaunchedEffect
         }
@@ -1595,7 +1598,11 @@ private fun AppNav(
             val screenA = layerA
             if (screenA != null) {
                 CompositionLocalProvider(LocalBravaisHandoffIncoming provides incomingLayer) {
-                    Box(Modifier.fillMaxSize().zIndex(if (incomingLayer) 1f else 0f)) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(if (incomingLayer) 1f else 0f),
+                    ) {
                         baseContent(screenA)
                     }
                 }
@@ -1603,7 +1610,11 @@ private fun AppNav(
             val screenB = layerB
             if (screenB != null) {
                 CompositionLocalProvider(LocalBravaisHandoffIncoming provides incomingLayerB) {
-                    Box(Modifier.fillMaxSize().zIndex(if (incomingLayerB) 1f else 0f)) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(if (incomingLayerB) 1f else 0f),
+                    ) {
                         baseContent(screenB)
                     }
                 }

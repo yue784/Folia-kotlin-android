@@ -2,11 +2,6 @@ package dev.folia.player.ui.screen.home
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -38,7 +33,7 @@ import androidx.compose.ui.unit.sp
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaCircleIconButton
 import dev.folia.player.ui.kit.FoliaCover
-import dev.folia.player.ui.theme.FoliaMotion
+import dev.folia.player.ui.theme.FoliaGridMotion
 import dev.folia.player.ui.theme.FoliaTheme
 
 /**
@@ -74,10 +69,9 @@ internal fun GridArtistInfoPanel(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = fadeIn(tween(FoliaMotion.unfoldMs)) +
-            slideInHorizontally(tween(FoliaMotion.unfoldMs)) { -it / 3 },
-        exit = fadeOut(tween(FoliaMotion.fastMs)) +
-            slideOutHorizontally(tween(FoliaMotion.fastMs)) { -it / 3 },
+        // 对应 major `ArtistGridInfoCutInPanel.tsx:44-47`：x -60 / scale 0.95 / 350ms。
+        enter = FoliaGridMotion.leftPanelEnter(),
+        exit = FoliaGridMotion.leftPanelExit(),
     ) {
         Column(
             modifier = Modifier

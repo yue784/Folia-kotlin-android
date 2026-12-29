@@ -1,7 +1,9 @@
 package dev.folia.player.ui.feature.home
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -40,6 +42,7 @@ import dev.folia.player.ui.kit.FoliaMenuAnchor
 import dev.folia.player.ui.kit.FoliaMenuEntry
 import dev.folia.player.ui.kit.FoliaSearchField
 import dev.folia.player.ui.kit.FoliaSpinner
+import dev.folia.player.ui.theme.FoliaGridMotion
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
@@ -235,8 +238,16 @@ private fun CompactHeader(
         val horizontalPadding = if (maxWidth < 768.dp) 16.dp else 32.dp
         // BoxWithConstraintsScope 不穿过嵌套 Box：标题字号在顶层算好再带进去。
         val compactTitleSize = if (maxWidth - horizontalPadding * 2 < 340.dp) 20.sp else FoliaType.homeTitle
+        // major Grid3D.tsx:620-631：紧凑档搜索层与常规页头以 160ms easeOut / y ±8 淡入淡出。
+        val headerEnter = FoliaGridMotion.headerPopupEnter(8)
+        val headerExit = FoliaGridMotion.headerPopupExit(-8)
         Box(Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 6.dp)) {
-        if (compactSearchOpen) {
+        AnimatedContent(
+            targetState = compactSearchOpen,
+            transitionSpec = { headerEnter togetherWith headerExit },
+            label = "compactHeader",
+        ) { searchOpen ->
+        if (searchOpen) {
             Row(
                 modifier = Modifier.fillMaxWidth().height(44.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -293,6 +304,8 @@ private fun CompactHeader(
                             anchorHeight = 44.dp,
                             minWidth = 196.dp,
                             maxWidth = 280.dp,
+                            // major Grid3D.tsx:459-462：页签菜单 160ms、y −6→0 / 0→−6 淡入淡出。
+                            popMotion = true,
                         )
                     }
                     FoliaIconButton(
@@ -306,15 +319,24 @@ private fun CompactHeader(
                 }
 
                 // 中央当前组名：两侧各留 92dp（菜单+设置 / 搜索钮 + 余量），标题始终居中、不截断组名。
-                TitleText(
-                    text = activeLabel,
-                    fontSize = compactTitleSize,
-                    onOpenCommands = onOpenCommands,
+                // 切换组时 160ms y ±6 淡入淡出（major Grid3D.tsx:574-604）。
+                val titleEnter = FoliaGridMotion.headerPopupEnter(-6)
+                val titleExit = FoliaGridMotion.headerPopupExit(-6)
+                AnimatedContent(
+                    targetState = activeLabel,
+                    transitionSpec = { titleEnter togetherWith titleExit },
+                    label = "compactGroupTitle",
                     modifier = Modifier
                         .align(Alignment.Center)
                         .fillMaxWidth()
                         .padding(horizontal = 92.dp),
-                )
+                ) { label ->
+                    TitleText(
+                        text = label,
+                        fontSize = compactTitleSize,
+                        onOpenCommands = onOpenCommands,
+                    )
+                }
 
                 FoliaIconButton(
                     icon = FoliaIcons.Search,
@@ -328,6 +350,7 @@ private fun CompactHeader(
                     tint = colors.primary.copy(alpha = 0.9f),
                     modifier = Modifier.align(Alignment.CenterEnd),
                 )
+            }
             }
         }
         }

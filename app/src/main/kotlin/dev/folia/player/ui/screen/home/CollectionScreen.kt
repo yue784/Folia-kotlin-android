@@ -4,13 +4,6 @@ import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -39,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -47,17 +41,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.folia.domain.model.GridMorph
 import dev.folia.domain.model.LibraryCollectionDescriptor
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
@@ -93,11 +87,15 @@ import dev.folia.player.ui.search.PlaylistPickerDialog
 import dev.folia.player.ui.screen.command.GridAction
 import dev.folia.player.ui.screen.command.LocalGridSurface
 import dev.folia.player.ui.settings.SettingsViewModel
+import dev.folia.player.ui.theme.FoliaGridMotion
 import dev.folia.player.ui.theme.FoliaHexGrid
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.LocalReducedMorph
 import dev.folia.player.ui.util.formatTime
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
@@ -197,6 +195,13 @@ fun CollectionScreen(
     onEditOrder: (() -> Unit)? = null,
     /** 导出歌单（Folia 歌单详情墙）；null = 信息面板不画「导出歌单」。 */
     onExportCollection: (() -> Unit)? = null,
+    /**
+     * 顶层从首页打开的这一层允许返程飞回首页卡（major `gridHostTransitions.beforeBack`：
+     * `depth <= 1 && origin === 'home' && lastHome`）。
+     */
+    allowReturnFlight: Boolean = false,
+    /** 栈深 > 1 的嵌套层返回允许返程飞回上一层中心卡（`armNestedExit`）；目录/搜索入口不开。 */
+    allowNestedFlight: Boolean = false,
     playerViewModel: PlayerViewModel = hiltViewModel(),
     playlistViewModel: PlaylistViewModel = hiltViewModel(),
     onlineCollectionViewModel: OnlineCollectionViewModel = hiltViewModel(),
@@ -358,6 +363,23 @@ fun CollectionScreen(
     // 删除动作（确认框在页面层弹；null = 没有删除能力，面板不画删除钮）。
     val deleteAction = onDeleteCollection
 
+    val bgAlbumId = card.coverAlbumId.takeIf { it >= 0 }
+        ?: resolved.firstOrNull()?.albumId?.takeIf { it >= 0 }
+        ?: -1
+    // 移形换影：去程落点由 HexGridView 的中心卡上报，返程起飞在真实退出前用同一矩形武装；
+    // 用状态容器而非 by mutableStateOf 保存矩形，避免拖拽帧的高频回调触发整屏重组。
+    val morph = LocalMorphFlight.current
+    val reducedMorph = LocalReducedMorph.current
+    val heroBounds = remember { mutableStateOf<Rect?>(null) }
+    // 曲目 180° 翻出：宿主移除前先让卡在墙上播完 460ms 动画。
+    val removingIdsState = remember { mutableStateOf(emptySet<String>()) }
+    val removingIds by removingIdsState
+    val removeScope = rememberCoroutineScope()
+    // 页面根的淡入/淡出统一由导航根的双层交接承担，避免与新屏淡入叠成双重黑场。
+    // 这里只保留「返程已武装」防重入标记与其余卡散开的触发序号。
+    var pageExiting by remember { mutableStateOf(false) }
+    var scatterNonce by remember(camera) { mutableIntStateOf(0) }
+
     // 过滤词变化（首次进入/恢复除外）把镜头复位到下标 0（major `GridView.tsx:993-1005`：
     // 过滤词变了就 centerOnIndex(0)）。清空过滤同样复位。
     LaunchedEffect(normalizedQuery) {
@@ -394,7 +416,7 @@ fun CollectionScreen(
     // （major Escape 阶梯 + 编辑模式；过滤在 major 里是最先被 Escape 清掉的一层）。
     // 系统返回键与左上 40dp 返回圆钮走同一条阶梯：major 的圆钮是 onDone（直接退出）、系统 Escape 才是
     // 阶梯；Android 上两条返回路径若行为不同会让人以为按钮坏了，这里统一成阶梯。
-    val backLadder: () -> Unit = {
+    val backLadder: () -> Unit = backLadder@ {
         when {
             filterOpen || filterQuery.isNotEmpty() -> {
                 // 清掉过滤并关掉浮层：返回后回到完整墙，不留下看不见的过滤状态。
@@ -404,7 +426,23 @@ fun CollectionScreen(
             sidePanelOpen -> sidePanelOpen = false
             infoOpen -> infoOpen = false
             editMode -> editMode = false
-            else -> onBack()
+            else -> {
+                if (pageExiting) return@backLadder
+                // major `gridHostTransitions.beforeBack`：退出前量好正在离开的中心卡，武装返程飞行。
+                val hero = heroBounds.value
+                val centered = visibleTracks.getOrNull(camera.focusedIndex.coerceIn(0, visibleTracks.lastIndex))
+                val coverAlbumId = centered?.albumId?.takeIf { it >= 0 } ?: bgAlbumId
+                // 顶层回首页：飞回起飞的那张首页卡；嵌套层返回上一级：飞回上一层中心卡（armNestedExit）。
+                val canFlyBack = allowReturnFlight || allowNestedFlight
+                val flying = canFlyBack && !reducedMorph && hero != null && coverAlbumId >= 0 &&
+                    morph?.armExit(coverAlbumId, hero, nested = allowNestedFlight) == true
+                if (flying) {
+                    // 立刻退页：导航根保留本屏 400ms 淡出并让首页同时淡入，返程飞行与散开并行。
+                    pageExiting = true
+                    scatterNonce += 1
+                }
+                onBack()
+            }
         }
     }
     BackHandler(onBack = backLadder)
@@ -455,17 +493,17 @@ fun CollectionScreen(
         }
     }
 
-    val bgAlbumId = card.coverAlbumId.takeIf { it >= 0 }
-        ?: resolved.firstOrNull()?.albumId?.takeIf { it >= 0 }
-        ?: -1
-
     val backdrop = rememberFoliaBackdrop()
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
-        Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .foliaBackdropSource(backdrop),
+        ) {
         // ---- 背景：集合封面的重度模糊（major `GridView.tsx:1650-1659`：scale-110 blur-[30px]，日 0.18 / 夜 0.12）----
         if (bgAlbumId >= 0) {
             FoliaCover(
@@ -544,9 +582,19 @@ fun CollectionScreen(
                 val saveAt: (Int) -> Unit = remember(visibleTracks, saveTrackAction) {
                     { index -> visibleTracks.getOrNull(index)?.let(saveTrackAction) }
                 }
-                val removeAt: ((Int) -> Unit)? = remember(onRemoveTrack, visibleTracks) {
+                val removeAt: ((Int) -> Unit)? = remember(onRemoveTrack, visibleTracks, removeScope, removingIdsState) {
                     onRemoveTrack?.let { remove ->
-                        { index -> visibleTracks.getOrNull(index)?.let { remove(it) } }
+                        { index ->
+                            val track = visibleTracks.getOrNull(index) ?: return@let
+                            if (track.id in removingIdsState.value) return@let
+                            removingIdsState.value += track.id
+                            removeScope.launch {
+                                // major `playTrackRemovalAnimation`：卡在 460ms 翻出结束后才从数据里移除。
+                                delay(GridMorph.TRACK_REMOVAL_MS.toLong())
+                                remove(track)
+                                removingIdsState.value -= track.id
+                            }
+                        }
                     }
                 }
                 val hexOpenArtist: ((String) -> Unit)? = remember(onOpenArtist, visibleTracks, tracks) {
@@ -597,8 +645,6 @@ fun CollectionScreen(
                     }
                 }
 
-                // 移形换影的落点：把网格容器实测矩形交给飞行层（契约 18 号 §4.5 D9）。
-                val morph = LocalMorphFlight.current
                 if (filteredEmpty) {
                     FoliaEmptyState(
                         message = "没有匹配「$normalizedQuery」的曲目",
@@ -607,40 +653,39 @@ fun CollectionScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .onGloballyPositioned { morph?.land(it.boundsInRoot()) },
-                    ) {
-                        HexGridView(
-                            items = items,
-                            camera = camera,
-                            loadCover = loadCover,
-                            onSelect = selectIndex,
-                            emptyMessage = "这个集合里还没有歌",
-                            currentId = currentId,
-                            onOpenArtist = hexOpenArtist,
-                            onOpenAlbum = hexOpenAlbum,
-                            layoutMode = layoutMode,
-                            minCardScale = minCardScale,
-                            minCardOpacity = minCardOpacity,
-                            squareCards = squareCards,
-                            // 当前曲暂停/继续（major useGridStayPlayback）：只有留在原处时播放键才变暂停/继续。
-                            isPlaying = playing,
-                            onTogglePlayback = togglePlaybackOnCard,
-                            // 单曲入队 / 收进速记簿 / 收藏到歌单 / 编辑模式移除：缺回调的那一颗不画。
-                            onAddQueue = addQueueAt,
-                            onCollect = collectAt,
-                            onSaveToPlaylist = saveAt,
-                            isEditMode = editMode,
-                            onRemoveTrack = removeAt,
-                            // 集合页按 major：点卡只居中，播放走右下播放钮（焦点卡点击不再直接起播）。
-                            openWhenFocusedOnCardClick = false,
-                            // 过滤词变化 / 定位正在播放共用这条居中指令（过滤后复位到 0）。
-                            locateIndex = centerIndex,
-                            locateNonce = centerNonce,
-                        )
-                    }
+                    HexGridView(
+                        items = items,
+                        camera = camera,
+                        loadCover = loadCover,
+                        onSelect = selectIndex,
+                        emptyMessage = "这个集合里还没有歌",
+                        currentId = currentId,
+                        onOpenArtist = hexOpenArtist,
+                        onOpenAlbum = hexOpenAlbum,
+                        layoutMode = layoutMode,
+                        minCardScale = minCardScale,
+                        minCardOpacity = minCardOpacity,
+                        squareCards = squareCards,
+                        // 当前曲暂停/继续（major useGridStayPlayback）：只有留在原处时播放键才变暂停/继续。
+                        isPlaying = playing,
+                        onTogglePlayback = togglePlaybackOnCard,
+                        // 单曲入队 / 收进速记簿 / 收藏到歌单 / 编辑模式移除：缺回调的那一颗不画。
+                        onAddQueue = addQueueAt,
+                        onCollect = collectAt,
+                        onSaveToPlaylist = saveAt,
+                        isEditMode = editMode,
+                        onRemoveTrack = removeAt,
+                        removingIds = removingIds,
+                        // 集合页按 major：点卡只居中，播放走右下播放钮（焦点卡点击不再直接起播）。
+                        openWhenFocusedOnCardClick = false,
+                        // 过滤词变化 / 定位正在播放共用这条居中指令（过滤后复位到 0）。
+                        locateIndex = centerIndex,
+                        locateNonce = centerNonce,
+                        // 返程散开触发（其余卡沿径向推出）。
+                        scatterNonce = scatterNonce,
+                        // 中心卡实测矩形：内部已交给飞行层做去程落点，这里记下供退出时武装返程。
+                        onHeroBounds = { rect -> heroBounds.value = rect },
+                    )
                 }
 
                 HexGridChrome(
@@ -791,12 +836,8 @@ fun CollectionScreen(
                     // ---- Cut-in 信息面板：left-6 top-24 w-80，底部按播放条收底 ----
                     AnimatedVisibility(
                         visible = infoOpen,
-                        enter = fadeIn(tween(350, easing = gridPanelEase)) +
-                            slideInHorizontally(tween(350, easing = gridPanelEase)) { -it / 3 } +
-                            scaleIn(tween(350, easing = gridPanelEase), initialScale = 0.95f),
-                        exit = fadeOut(tween(350, easing = gridPanelEase)) +
-                            slideOutHorizontally(tween(350, easing = gridPanelEase)) { -it / 3 } +
-                            scaleOut(tween(350, easing = gridPanelEase), targetScale = 0.95f),
+                        enter = FoliaGridMotion.leftPanelEnter(),
+                        exit = FoliaGridMotion.leftPanelExit(),
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(start = sideInset, top = panelTop, bottom = 80.dp)
@@ -875,8 +916,8 @@ fun CollectionScreen(
                     // 放在面板/侧栏之后画：窄视口浮在面板顶部之上，不被面板盖住。
                     AnimatedVisibility(
                         visible = filterOpen,
-                        enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.96f),
-                        exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.96f),
+                        enter = FoliaGridMotion.searchPanelEnter(),
+                        exit = FoliaGridMotion.searchPanelExit(),
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(top = panelTop, start = 16.dp, end = 16.dp)

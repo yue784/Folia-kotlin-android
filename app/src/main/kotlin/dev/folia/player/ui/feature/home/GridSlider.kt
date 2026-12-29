@@ -55,6 +55,7 @@ import dev.folia.player.state.home.HomeCardType
 import dev.folia.player.state.home.homeDisplayName
 import dev.folia.player.state.home.homeSecondaryText
 import dev.folia.player.ui.feature.morph.LocalMorphFlight
+import dev.folia.player.ui.feature.morph.MorphFlight
 import dev.folia.player.ui.theme.FoliaCardRail
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.LocalReducedMorph
@@ -189,6 +190,8 @@ fun GridSlider(
                 var internalFocus by remember { mutableStateOf<Int?>(null) }
                 // 首帧是「瞬时居中」，之后的外部焦点变化才用平滑滚动；首帧不居中会让焦点卡贴左边缘。
                 var initialCentered by remember { mutableStateOf(false) }
+                // major Grid3DSlider.tsx:180-217：远距跳转先在目标附近 staging，再平滑滑入。
+                var prevFocused by remember { mutableStateOf(safeFocused) }
 
                 // 滚动停止后：最近视口中心的卡成为焦点（major handleScroll 的 closestIndex）。
                 // drop(1)：首帧布局还没居中，它的初始 idle 不算“滚动停止”——否则会把记忆的焦点冲成 0/邻卡。
@@ -213,9 +216,18 @@ fun GridSlider(
                 LaunchedEffect(safeFocused, cards.size) {
                     if (internalFocus == safeFocused) {
                         internalFocus = null
+                        prevFocused = safeFocused
                         return@LaunchedEffect
                     }
+                    // 远距焦点切换（>18 张）：先瞬移到距目标 4 张的 staging 位置，再平滑居中，
+                    // 避免 LazyRow 从列表一端滚到另一端时连续加载上百张卡。
+                    if (initialCentered && !reducedMorph && kotlin.math.abs(safeFocused - prevFocused) > GRID3D_WINDOW_RADIUS) {
+                        val direction = if (safeFocused > prevFocused) 1 else -1
+                        val staging = (safeFocused - direction * GRID3D_LEAP_CARDS).coerceIn(0, cards.lastIndex)
+                        listState.scrollToItem(staging)
+                    }
                     centerCard(listState, safeFocused, animate = initialCentered)
+                    prevFocused = safeFocused
                     initialCentered = true
                 }
 
@@ -237,7 +249,17 @@ fun GridSlider(
                         Box(
                             modifier = Modifier
                                 .zIndex(if (focused) FoliaCardRail.maxZ else 1f)
-                                .onGloballyPositioned { coords -> cardBounds[card.id] = coords.boundsInRoot() }
+                                .onGloballyPositioned { coords ->
+                                    val rect = coords.boundsInRoot()
+                                    cardBounds[card.id] = rect
+                                    // 返程移形换影的落点：首页起飞的那张卡（major measureSourceCard(lastHome.sourceKey)）。
+                                    val flight = morph?.flight
+                                    if (flight?.direction == MorphFlight.Direction.OUT &&
+                                        (focused || card.id == flight.homeSourceId)
+                                    ) {
+                                        morph.landReturn(rect, card.coverAlbumId)
+                                    }
+                                }
                                 .graphicsLayer {
                                     // 每帧从 LazyList 的可见项几何算距离（major updateCardTransforms 的等价）。
                                     val info = listState.layoutInfo
@@ -266,7 +288,7 @@ fun GridSlider(
                                         // 标签卡打开的是速记簿，不是集合页：不起飞。
                                         val opensCollection = card.playlistId != null || card.type != HomeCardType.PLAYLIST
                                         if (opensCollection && !reducedMorph) {
-                                            cardBounds[card.id]?.let { morph?.launch(card.coverAlbumId, it) }
+                                            cardBounds[card.id]?.let { morph?.launch(card.coverAlbumId, it, card.id) }
                                         }
                                         onSelect(card, index)
                                     } else {
@@ -435,6 +457,10 @@ private fun closestCardIndex(state: LazyListState): Int? {
         .minByOrNull { abs(it.offset + it.size / 2f - viewportCenter) }
         ?.index
 }
+
+/** 远距跳转判定窗口与 staging 张数（major Grid3DSlider.tsx:84-85）。 */
+private const val GRID3D_WINDOW_RADIUS = 18
+private const val GRID3D_LEAP_CARDS = 4
 
 /** 焦点卡上浮 6dp + 缩放溢出的预算：给卡片留出被裁切前的余量。 */
 private val FOCUS_LIFT_BUDGET = 6.dp

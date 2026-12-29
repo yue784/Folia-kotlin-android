@@ -2,14 +2,6 @@ package dev.folia.player.ui.screen.home
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +50,7 @@ import dev.folia.player.ui.kit.FoliaMenuAnchor
 import dev.folia.player.ui.kit.FoliaMenuEntry
 import dev.folia.player.ui.kit.FoliaMenuStyle
 import dev.folia.player.ui.kit.foliaTap
+import dev.folia.player.ui.theme.FoliaGridMotion
 import dev.folia.player.ui.theme.FoliaTheme
 
 /**
@@ -133,12 +126,8 @@ fun GridTrackPanel(
 
     AnimatedVisibility(
         visible = open,
-        enter = fadeIn(tween(350, easing = gridPanelEase)) +
-            slideInHorizontally(tween(350, easing = gridPanelEase)) { it / 3 } +
-            scaleIn(tween(350, easing = gridPanelEase), initialScale = 0.95f),
-        exit = fadeOut(tween(350, easing = gridPanelEase)) +
-            slideOutHorizontally(tween(350, easing = gridPanelEase)) { it / 3 } +
-            scaleOut(tween(350, easing = gridPanelEase), targetScale = 0.95f),
+        enter = FoliaGridMotion.rightPanelEnter(),
+        exit = FoliaGridMotion.rightPanelExit(),
         modifier = modifier,
     ) {
         Column(
@@ -398,9 +387,6 @@ private fun GridTrackRow(
         }
     }
 }
-
-/** 面板的滑入 + 缩放缓动（major `[0.16, 1, 0.3, 1]`）。 */
-internal val gridPanelEase = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
 
 /**
  * 侧栏 / 信息面板是叠在六边形墙上的覆盖层：在面板根上挂一个**只占命中、不消费事件**的指针节点，
