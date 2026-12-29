@@ -17,6 +17,7 @@ import dev.folia.domain.model.onlineEntryOf
 import dev.folia.domain.repository.FoliaPlaylistRepository
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.player.ui.feature.online.ProviderOption
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +48,16 @@ data class OnlineImportState(
     /** 正在导入的那张平台歌单 id；非 null 时界面锁住其余行，防止连点建出两张。 */
     val importingId: String? = null,
     val error: String? = null,
+)
+
+/**
+ * bravais 缝底的操作结果提示（不走 Toast）：写操作失败时给出。
+ * [seq] 递增：同一句失败连续出现两次也能再次触发提示。
+ */
+data class PlaylistNotice(
+    val seq: Long,
+    val text: String,
+    val error: Boolean = true,
 )
 
 /** 重排歌单的落库结果，[PlaylistViewModel.reorder] 的回调参数。 */
@@ -98,6 +109,23 @@ class PlaylistViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /** 缝底的操作结果提示（写操作失败时）：bravais 屏幕收集后显示在缝底，不弹 Toast。 */
+    private val _notice = MutableStateFlow<PlaylistNotice?>(null)
+    val notice: StateFlow<PlaylistNotice?> = _notice.asStateFlow()
+    private var noticeSeq = 0L
+    private fun postNotice(text: String, error: Boolean = true) {
+        _notice.value = PlaylistNotice(++noticeSeq, text, error)
+    }
+
+    fun clearNotice() {
+        _notice.value = null
+    }
+
+    private fun Throwable.asPlaylistNotice(): String {
+        val detail = message?.takeIf { it.isNotBlank() }
+        return if (detail != null) "没有成功 · $detail" else "没有成功"
+    }
+
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
@@ -119,7 +147,13 @@ class PlaylistViewModel @Inject constructor(
 
     fun create(name: String, onCreated: (String) -> Unit = {}) {
         viewModelScope.launch {
-            val playlist = repository.create(name)
+            val playlist = try {
+                repository.create(name)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                postNotice(error.asPlaylistNotice())
+                return@launch
+            }
             _message.value = "已新建歌单「${playlist.name}」"
             onCreated(playlist.id)
         }
@@ -131,32 +165,66 @@ class PlaylistViewModel @Inject constructor(
      * 合并成一次提示：分两次调 create + addEntries 会连续弹「已新建」「已加入 N 首」两条 Toast，
      * 实际只是一个动作。写入失败仍保留空歌单（与 create 行为一致），提示带上错误。
      */
-    fun createWithEntries(name: String, refs: List<PlaylistEntryRef>, onCreated: (String) -> Unit = {}) {
+    fun createWithEntries(
+        name: String,
+        refs: List<PlaylistEntryRef>,
+        onCreated: (String) -> Unit = {},
+        onResult: (Boolean) -> Unit = {},
+    ) {
         viewModelScope.launch {
-            val playlist = repository.create(name)
-            val result = if (refs.isEmpty()) null else runCatching { repository.addEntries(playlist.id, refs) }.getOrNull()
+            val playlist = try {
+                repository.create(name)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                postNotice(error.asPlaylistNotice())
+                onResult(false)
+                return@launch
+            }
+            val result = if (refs.isEmpty()) {
+                null
+            } else {
+                try {
+                    repository.addEntries(playlist.id, refs)
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    null
+                }
+            }
+            val writeFailed = refs.isNotEmpty() && result == null
             _message.value = when {
                 refs.isEmpty() -> "已新建歌单「${playlist.name}」"
-                result == null -> "已新建歌单「${playlist.name}」，但写入曲目失败"
-                result.added == 0 && result.duplicates > 0 -> "已新建歌单「${playlist.name}」，这些歌已经在歌单里了"
+                writeFailed -> "已新建歌单「${playlist.name}」，但写入曲目失败"
+                result!!.added == 0 && result.duplicates > 0 -> "已新建歌单「${playlist.name}」，这些歌已经在歌单里了"
                 result.duplicates > 0 -> "已存为歌单「${playlist.name}」，${result.added} 首（${result.duplicates} 首已在歌单里）"
                 else -> "已存为歌单「${playlist.name}」，共 ${result.added} 首"
             }
             refreshIfOpen(playlist.id)
+            onResult(!writeFailed)
             onCreated(playlist.id)
         }
     }
 
     fun rename(id: String, name: String) {
         viewModelScope.launch {
-            repository.rename(id, name)
-            _detail.value = repository.playlist(id)
+            try {
+                repository.rename(id, name)
+                _detail.value = repository.playlist(id)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                postNotice(error.asPlaylistNotice())
+            }
         }
     }
 
     fun delete(id: String) {
         viewModelScope.launch {
-            val deleted = repository.delete(id)
+            val deleted = try {
+                repository.delete(id)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                postNotice(error.asPlaylistNotice())
+                return@launch
+            }
             _message.value = if (deleted) "歌单已删除" else "「我喜欢的音乐」不能删除"
             if (deleted) _detail.value = null
         }
@@ -191,7 +259,13 @@ class PlaylistViewModel @Inject constructor(
     fun addEntries(playlistId: String, refs: List<PlaylistEntryRef>) {
         if (refs.isEmpty()) return
         viewModelScope.launch {
-            val result = repository.addEntries(playlistId, refs)
+            val result = try {
+                repository.addEntries(playlistId, refs)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                postNotice(error.asPlaylistNotice())
+                return@launch
+            }
             _message.value = when {
                 result.added == 0 && result.duplicates > 0 -> "这些歌已经在歌单里了"
                 result.duplicates > 0 -> "已加入 ${result.added} 首（${result.duplicates} 首已在歌单里）"
@@ -217,7 +291,13 @@ class PlaylistViewModel @Inject constructor(
     /** 在线歌曲加入歌单：带显示快照，账号退出后仍能显示。 */
     fun addOnlineSong(playlistId: String, song: OnlineSong) {
         viewModelScope.launch {
-            val result = repository.addEntries(playlistId, listOf(onlineEntryOf(song)))
+            val result = try {
+                repository.addEntries(playlistId, listOf(onlineEntryOf(song)))
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                postNotice(error.asPlaylistNotice())
+                return@launch
+            }
             _message.value = if (result.added > 0) "已加入歌单" else "这首歌已经在歌单里了"
             refreshIfOpen(playlistId)
         }
@@ -225,8 +305,13 @@ class PlaylistViewModel @Inject constructor(
 
     fun removeEntry(playlistId: String, entryKey: String) {
         viewModelScope.launch {
-            repository.removeEntry(playlistId, entryKey)
-            refreshIfOpen(playlistId)
+            try {
+                repository.removeEntry(playlistId, entryKey)
+                refreshIfOpen(playlistId)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                postNotice(error.asPlaylistNotice())
+            }
         }
     }
 
@@ -241,7 +326,13 @@ class PlaylistViewModel @Inject constructor(
         }
         viewModelScope.launch {
             try {
-                entryKeys.forEach { repository.removeEntry(playlistId, it) }
+                try {
+                    entryKeys.forEach { repository.removeEntry(playlistId, it) }
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    postNotice(error.asPlaylistNotice())
+                    return@launch
+                }
                 _message.value = "已移出 ${entryKeys.size} 首"
                 refreshIfOpen(playlistId)
             } finally {
@@ -252,8 +343,13 @@ class PlaylistViewModel @Inject constructor(
 
     fun moveEntry(playlistId: String, from: Int, to: Int) {
         viewModelScope.launch {
-            repository.moveEntry(playlistId, from, to)
-            refreshIfOpen(playlistId)
+            try {
+                repository.moveEntry(playlistId, from, to)
+                refreshIfOpen(playlistId)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                postNotice(error.asPlaylistNotice())
+            }
         }
     }
 

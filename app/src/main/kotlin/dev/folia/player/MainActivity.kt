@@ -17,12 +17,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.toArgb
@@ -79,6 +85,14 @@ import dev.folia.player.ui.theme.LocalWallLights
 import dev.folia.player.ui.feature.morph.LocalMorphFlight
 import dev.folia.player.ui.feature.morph.MorphFlightController
 import dev.folia.player.ui.feature.morph.MorphFlightOverlay
+import dev.folia.player.ui.feature.bravais.BravaisCoverFlightOverlay
+import dev.folia.player.ui.feature.bravais.BravaisCoverFlightState
+import dev.folia.player.ui.feature.bravais.BravaisHandoffController
+import dev.folia.player.ui.feature.bravais.LocalBravaisCoverFlight
+import dev.folia.player.ui.feature.bravais.LocalBravaisHandoff
+import dev.folia.player.ui.feature.bravais.LocalBravaisHandoffIncoming
+import dev.folia.domain.model.BravaisMotion
+import dev.folia.domain.model.BravaisWallHandoff
 import dev.folia.player.ui.screen.home.CollectionSurfaceHost
 import dev.folia.player.ui.screen.home.BravaisExploreScreen
 import dev.folia.player.ui.screen.home.BravaisPlaylistScreen
@@ -477,6 +491,8 @@ private fun AppNav(
     }
     // 生效 suite：导航只读它决定「这一屏由谁画」，永不写它（契约 13 号 B11）。
     val activeSuite by suiteViewModel.active.collectAsStateWithLifecycle()
+    // 切 suite 时丢掉还没用掉的起点磁贴与 shift（major `resetBravaisTransitions`）。
+    LaunchedEffect(activeSuite) { collectionNav.resetTransitions() }
     // 命令表的可用性只看这两项（「播放后打开」已在某一档就不列那一条），
     // 不订阅整张设置表：否则拖动叠色强度时命令表会跟着重建。
     val settingsValues by settingsViewModel.values.collectAsStateWithLifecycle()
@@ -1177,6 +1193,101 @@ private fun AppNav(
 
     // 移形换影（D9）：覆盖层挂在导航根上，跨页面存活。
     val morph = remember { MorphFlightController() }
+    // 专辑封面飞行（major `bravaisCoverFlight`）：跨首页墙与专辑海报存活，挂在导航根上。
+    val coverFlight = remember { BravaisCoverFlightState() }
+    // 资料库墙 ↔ Lattice 的翻牌交接（major `useBravaisWallHandoff`）。
+    val handoff = remember { BravaisHandoffController() }
+    // 两个固定调用点交替承载主屏与交接层：离开侧始终留在自己原来的层，进来侧挂到空闲层，
+    // 落位时只撤掉离开侧那层——任何一屏都不会在切换中被搬家重挂（否则闪一帧、队列拼贴重排）。
+    var layerA by remember { mutableStateOf<Screen?>(base) }
+    var layerB by remember { mutableStateOf<Screen?>(null) }
+    var primaryIsA by remember { mutableStateOf(true) }
+    var displayedBase by remember { mutableStateOf(base) }
+    var handoffActive by remember { mutableStateOf(false) }
+    val handoffWindowSize = LocalWindowInfo.current.containerSize
+    LaunchedEffect(base) {
+        val from = displayedBase
+        val to = base
+        if (from == to) return@LaunchedEffect
+        fun setPrimary(screen: Screen) {
+            if (primaryIsA) {
+                layerA = screen
+                layerB = null
+            } else {
+                layerB = screen
+                layerA = null
+            }
+            displayedBase = screen
+        }
+        // 上一次交接还没结束又切了屏：直接落位到最新屏，不叠加两段动画（否则会卡在中间空屏）。
+        val interrupted = handoff.session != null
+        handoff.finish()
+        handoffActive = false
+        if (interrupted) {
+            setPrimary(to)
+            return@LaunchedEffect
+        }
+        fun isBravaisHandoffScreen(s: Screen): Boolean = isBravaisActive(activeSuite) && when (s) {
+            Screen.Home, Screen.Collection, Screen.Explore, Screen.Playlist -> true
+            else -> false
+        }
+        val cross = (isBravaisHandoffScreen(from) && to == Screen.Lattice) ||
+            (from == Screen.Lattice && isBravaisHandoffScreen(to))
+        if (!cross) {
+            setPrimary(to)
+            return@LaunchedEffect
+        }
+        val direction = if (to == Screen.Lattice) {
+            BravaisWallHandoff.Direction.TO_LATTICE
+        } else {
+            BravaisWallHandoff.Direction.FROM_LATTICE
+        }
+        val mode = if (homeReducedMotion || reduceTransitionOverlay) {
+            BravaisWallHandoff.Mode.FADE
+        } else {
+            BravaisWallHandoff.Mode.FLIP
+        }
+        val closeWait = BravaisWallHandoff.handoffCloseWaitMs(
+            openWidth = 120f,
+            tiltDeg = -4f,
+            seeThrough = false,
+            reducedMotion = homeReducedMotion,
+        )
+        // FLIP 的换屏分两步：onFlipStart 把进来侧挂到空闲层，onFinish 把进来侧转为新主层并只撤掉离开侧。
+        // 因此 FLIP 模式下 finally 的 onSwitch 绝不能再调 setPrimary（那会把进来侧清掉、再把离开侧搬到主层，
+        // 随后 onFinish 又按旧主层清空，结果两层全 null = 永久黑屏）；FADE 仍由 onSwitch 直接换屏。
+        val flip = mode == BravaisWallHandoff.Mode.FLIP
+        handoff.start(
+            direction = direction,
+            mode = mode,
+            origin = BravaisWallHandoff.Point(handoffWindowSize.width / 2f, handoffWindowSize.height / 2f),
+            closeWaitMs = closeWait,
+            reduced = homeReducedMotion,
+            onSwitch = if (flip) {
+                {}
+            } else {
+                { setPrimary(to) }
+            },
+            onFlipStart = {
+                handoffActive = true
+                if (primaryIsA) layerB = to else layerA = to
+                displayedBase = to
+            },
+            onFinish = {
+                handoffActive = false
+                // 进来侧一直待在自己的空闲层不动；落位时只撤离开侧那层，并翻主层标记。
+                if (primaryIsA) {
+                    layerA = null
+                    primaryIsA = false
+                } else {
+                    layerB = null
+                    primaryIsA = true
+                }
+                displayedBase = to
+            },
+        )
+    }
+    DisposableEffect(Unit) { onDispose { handoff.finish() } }
     // 搜索覆盖层的保存槽（关掉搜索再打开、或从搜索结果进歌手页再回来，滚动与页签都还在）。
     val searchStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
@@ -1224,13 +1335,16 @@ private fun AppNav(
             pageId = ponderPageId,
             onOpenLibrary = { navigate(Screen.Ponder) },
         ) {
+        CompositionLocalProvider(LocalBravaisCoverFlight provides coverFlight) {
+        CompositionLocalProvider(LocalBravaisHandoff provides handoff) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .onPreviewKeyEvent { scratchpadHost.handlePreviewKey(it, scratchpadCovered) }
                 .onKeyEvent { scratchpadHost.handleKey(it, scratchpadCovered) },
         ) {
-            when (base) {
+            val baseContent: @Composable (Screen) -> Unit = { screen ->
+            when (screen) {
                 Screen.Home -> HomeScreen(
                     onOpenSettings = { navigate(Screen.Settings) },
                     onOpenLogin = { accountViewModel.openLogin(null) },
@@ -1473,6 +1587,39 @@ private fun AppNav(
                     }
                 }
             }
+            }
+            // 两个固定调用点交替承载主屏与交接屏；用 zIndex 保证离开侧在下、进来侧在上，
+            // 而 composition 位置永不变动（避免切换时闪一帧或队列拼贴重新排布）。
+            val incomingLayer = handoffActive && !primaryIsA
+            val incomingLayerB = handoffActive && primaryIsA
+            val screenA = layerA
+            if (screenA != null) {
+                CompositionLocalProvider(LocalBravaisHandoffIncoming provides incomingLayer) {
+                    Box(Modifier.fillMaxSize().zIndex(if (incomingLayer) 1f else 0f)) {
+                        baseContent(screenA)
+                    }
+                }
+            }
+            val screenB = layerB
+            if (screenB != null) {
+                CompositionLocalProvider(LocalBravaisHandoffIncoming provides incomingLayerB) {
+                    Box(Modifier.fillMaxSize().zIndex(if (incomingLayerB) 1f else 0f)) {
+                        baseContent(screenB)
+                    }
+                }
+            }
+            if (handoffActive) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .zIndex(2f)
+                        .clickable(
+                            enabled = true,
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                        ) {},
+                )
+            }
             // 搜索覆盖层（契约 12 §2.3）：盖在主界面之上，主界面保持挂载 —— 关掉搜索时
             // 首页 / 集合页 / 播放页都停在离开时的位置，不重新初始化。
             // 搜索自己也有一个保存槽：从搜索结果进歌手页再返回，滚动位置与页签原样恢复
@@ -1567,6 +1714,10 @@ private fun AppNav(
                 handlePosition = (settingsValues["scratchpad_handle_position"]?.toFloatOrNull() ?: 0.5f).coerceIn(0f, 1f),
                 onSetting = { key, value -> settingsViewModel.set(key, value) },
             )
+            // 封面飞行画在最上层：不拦截指针，落地后自动撤掉。
+            BravaisCoverFlightOverlay(coverFlight)
+        }
+        }
         }
         }
     }

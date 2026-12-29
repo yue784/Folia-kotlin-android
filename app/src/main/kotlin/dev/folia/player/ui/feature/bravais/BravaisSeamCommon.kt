@@ -27,13 +27,28 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.animate
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.State
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,7 +68,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -74,12 +88,18 @@ import dev.folia.domain.navigation.BravaisCrumb
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.insets.LocalPhoneInsets
 import dev.folia.player.ui.kit.FoliaIconButton
+import dev.folia.player.ui.kit.FoliaMenuAnchor
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.theme.FoliaColors
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.LocalFoliaColors
+import dev.folia.player.ui.theme.LocalReducedMorph
 import dev.folia.player.ui.theme.LocalReducedMotion
 import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 缝的共用零件（对齐 major `bravais.css` / `bravaisCollection.css` / `bravaisSeamRow.css`）。
@@ -254,12 +274,259 @@ private fun SeamMaterialPattern(look: LibraryWallLookState, modifier: Modifier) 
     }
 }
 
-/** 内容翻转缓动：转出 ease-in / 转回 ease-out（major `BRAVAIS_SEAM_FLIP_OUT/IN`）。 */
-private val SeamFlipOutEase = CubicBezierEasing(0.4f, 0f, 1f, 1f)
-private val SeamFlipInEase = CubicBezierEasing(0f, 0f, 0.2f, 1f)
+/** 缝内容翻转缓动（major `bravaisSeamMotion`）：转出 CSS ease-in，转进 `cubic-bezier(.2,.7,.25,1)`。 */
+/** 海报安全区（major `posterSafeArea` 写进 `--bravais-poster-safe-scale/y`）：倾斜时海报 UI 整体缩进，只作用于内容层。 */
+internal val LocalBravaisPosterSafeArea = androidx.compose.runtime.staticCompositionLocalOf {
+    dev.folia.domain.model.BravaisTiltGeometry.PosterSafeArea(1f, 0f)
+}
+
+private val SeamFlipOutEase = CubicBezierEasing(0.42f, 0f, 1f, 1f)
+private val SeamFlipInEase = CubicBezierEasing(0.2f, 0.7f, 0.25f, 1f)
+private val SeamFadeInEase = CubicBezierEasing(0f, 0f, 0.58f, 1f)
+
+internal fun seamEasing(values: FloatArray): CubicBezierEasing =
+    CubicBezierEasing(values[0], values[1], values[2], values[3])
 
 /**
- * 缝的外壳：缝纸 + 裂口发丝线 + 换内容时整条绕 Y 轴翻（160ms 转出 → 换 → 240ms 转回）。
+ * 缝此刻的弹出锚点方向（major `data-bravais-seam-axis` / `data-bravais-seam-half`）：
+ * [BravaisStage] 按帧几何写（`BravaisMotion.seamPopAnchorFor`），缝里的菜单读它决定往哪边弹。
+ */
+internal val LocalBravaisSeamPopAnchor = staticCompositionLocalOf { BravaisMotion.SeamPopAnchor.ABOVE }
+
+/** 按当前缝的半区选菜单锚点：上/竖缝用 [above]，横缝在视口上半用 [below]（major `seamPopAnchorFor`）。 */
+@Composable
+internal fun seamMenuAnchor(below: FoliaMenuAnchor, above: FoliaMenuAnchor): FoliaMenuAnchor =
+    if (LocalBravaisSeamPopAnchor.current == BravaisMotion.SeamPopAnchor.BELOW) below else above
+
+/**
+ * 出现 / 消失的小块（major `bravaisRevealMotion` + `AnimatePresence initial={false}`）：
+ * [value] 非空时淡入 + 自下方 6dp 升起（降级只淡入），变 null 时 90ms 淡出后才移除（退场不位移）；
+ * 初次挂载就非空时不播；退场期间沿用最后一个非空 [value] 的内容。
+ */
+@Composable
+internal fun <T : Any> BravaisSeamReveal(
+    value: T?,
+    modifier: Modifier = Modifier,
+    content: @Composable (T) -> Unit,
+) {
+    val visible = value != null
+    val lastValue = remember { object { var value: T? = null } }
+    if (value != null) lastValue.value = value
+    var shown by remember { mutableStateOf(visible) }
+    var leaving by remember { mutableStateOf(false) }
+    val progress = remember { Animatable(if (visible) 1f else 0f) }
+    val reduced = BravaisMotion.resolveReducedTransitions(
+        LocalReducedMotion.current,
+        LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
+    )
+    val params = BravaisMotion.seamRevealParams(reduced)
+    val latestParams by rememberUpdatedState(params)
+    LaunchedEffect(visible) {
+        if (visible) {
+            if (!shown) {
+                shown = true
+                leaving = false
+                progress.snapTo(0f)
+            } else {
+                leaving = false
+            }
+            val p = latestParams
+            progress.animateTo(1f, tween(p.enterMs, easing = seamEasing(p.enterEase)))
+        } else if (shown) {
+            leaving = true
+            val p = latestParams
+            progress.animateTo(0f, tween(p.leaveMs, easing = seamEasing(p.leaveEase)))
+            shown = false
+            leaving = false
+        }
+    }
+    if (!shown) return
+    val contentValue = value ?: lastValue.value ?: return
+    val p = progress.value.coerceIn(0f, 1f)
+    val shift = if (leaving) 0f else latestParams.enterFromShiftY * (1f - p)
+    val alpha = latestParams.enterFromOpacity + (1f - latestParams.enterFromOpacity) * p
+    val density = LocalDensity.current.density
+    Box(
+        modifier = modifier.graphicsLayer {
+            this.alpha = alpha
+            translationY = shift * density
+        },
+    ) {
+        content(contentValue)
+    }
+}
+
+/** 缝内翻字 / 翻块的转轴（major `BravaisSeamFlipAxis`）：`X` = 绕水平轴 `rotateX`（默认），`Y` = 绕竖轴 `rotateY`。 */
+internal enum class BravaisSeamFlipAxis { X, Y }
+
+/**
+ * 一行字变了（major `BravaisSeamFlipText`）：新字只转进半圈（-90° → 0°，240ms `[.2,.7,.25,1]`，透视 1400px），
+ * 不等旧字转出；降低动态效果时改为 90ms 淡入（`ease-out`）。第一次挂载不翻，`flipKey` 变了才播。
+ * [flipKey] 一般就是显示的文字；内容就地更新，只有 key 变化才触发动画。
+ */
+@Composable
+internal fun BravaisSeamFlipText(
+    flipKey: Any?,
+    modifier: Modifier = Modifier,
+    axis: BravaisSeamFlipAxis = BravaisSeamFlipAxis.X,
+    content: @Composable () -> Unit,
+) {
+    val reduced = BravaisMotion.resolveReducedTransitions(
+        LocalReducedMotion.current,
+        LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
+    )
+    val latestReduced = rememberUpdatedState(reduced)
+    val density = LocalDensity.current.density
+    val progress = remember { Animatable(1f) }
+    val firstRun = remember { booleanArrayOf(true) }
+    LaunchedEffect(flipKey) {
+        if (firstRun[0]) {
+            firstRun[0] = false
+            return@LaunchedEffect
+        }
+        progress.snapTo(0f)
+        if (latestReduced.value) {
+            progress.animateTo(1f, tween(BravaisMotion.REDUCED_FADE_HALF_MS, easing = SeamFadeInEase))
+        } else {
+            progress.animateTo(1f, tween(BravaisMotion.SEAM_FLIP_IN_MS, easing = SeamFlipInEase))
+        }
+    }
+    Box(
+        modifier = modifier.graphicsLayer {
+            val p = progress.value.coerceIn(0f, 1f)
+            if (latestReduced.value) {
+                alpha = p
+            } else {
+                val turn = -90f * (1f - p)
+                if (axis == BravaisSeamFlipAxis.X) rotationX = turn else rotationY = turn
+                cameraDistance = BravaisMotion.SEAM_PERSPECTIVE_PX * density
+                transformOrigin = TransformOrigin.Center
+            }
+        },
+    ) {
+        content()
+    }
+}
+
+/**
+ * 二级页签激活标签的进场（major `HomeSeamSections` 的 `motion.span`）：
+ * 页面第一次挂载不播，之后从非激活切成激活时绕 Y 轴 `-90° → 0°`（240ms `[.2,.7,.25,1]`，透视 1400px）；
+ * 降低动态效果时改为 120ms 淡入（`opacity 0→1`）。
+ */
+@Composable
+internal fun BravaisSeamActiveLabel(
+    animateIn: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val reduced = BravaisMotion.resolveReducedTransitions(
+        LocalReducedMotion.current,
+        LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
+    )
+    val latestReduced = rememberUpdatedState(reduced)
+    val density = LocalDensity.current.density
+    val progress = remember { Animatable(if (animateIn) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (animateIn) {
+            val ms = if (latestReduced.value) BravaisMotion.SEAM_FLIP_IN_MS / 2 else BravaisMotion.SEAM_FLIP_IN_MS
+            progress.animateTo(1f, tween(ms, easing = SeamFlipInEase))
+        }
+    }
+    Box(
+        modifier = modifier.graphicsLayer {
+            val p = progress.value.coerceIn(0f, 1f)
+            if (latestReduced.value) {
+                alpha = p
+            } else {
+                rotationY = -90f * (1f - p)
+                cameraDistance = BravaisMotion.SEAM_PERSPECTIVE_PX * density
+                transformOrigin = TransformOrigin.Center
+            }
+        },
+    ) {
+        content()
+    }
+}
+
+/**
+ * 缝底操作结果提示的状态（major `useBravaisMutationNotice`）：
+ * [show] 后停留 4200ms 自动清掉；同一时刻只保留最新一条（序号防旧计时器清掉新提示）。
+ */
+@Stable
+class BravaisSeamNoticeState internal constructor(private val scope: CoroutineScope) {
+    var notice by mutableStateOf<BravaisSeamNotice?>(null)
+        private set
+    private var seq = 0
+    private var clearJob: Job? = null
+
+    fun show(text: String, tone: BravaisSeamNoticeTone = BravaisSeamNoticeTone.INFO) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        seq += 1
+        val mine = seq
+        notice = BravaisSeamNotice(clean, tone)
+        clearJob?.cancel()
+        clearJob = scope.launch {
+            delay(BravaisMotion.NOTICE_MS)
+            if (seq == mine) notice = null
+        }
+    }
+
+    fun clear() {
+        seq += 1
+        clearJob?.cancel()
+        clearJob = null
+        notice = null
+    }
+}
+
+@Composable
+internal fun rememberBravaisSeamNoticeState(): BravaisSeamNoticeState {
+    val scope = rememberCoroutineScope()
+    return remember(scope) { BravaisSeamNoticeState(scope) }
+}
+
+/**
+ * 缝底的操作结果提示小块（major `.bravais-seam-notice`）：出现 / 消失走 [BravaisSeamReveal]，
+ * 12sp、行高 1.5、padding 8×10、圆角 10、背景为文字色 10%；错误色调 `#f87171 80% + 主题文字色`。
+ */
+@Composable
+internal fun BravaisSeamNoticeView(
+    notice: BravaisSeamNotice?,
+    modifier: Modifier = Modifier,
+    color: Color = FoliaTheme.colors.primary,
+) {
+    val basePrimary = FoliaTheme.colors.primary
+    BravaisSeamReveal(value = notice, modifier = modifier) { shown ->
+        val tint = when (shown.tone) {
+            BravaisSeamNoticeTone.ERROR -> lerp(Color(0xFFF87171), basePrimary, 0.2f)
+            BravaisSeamNoticeTone.INFO -> color
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(tint.copy(alpha = 0.10f))
+                .semantics { liveRegion = LiveRegionMode.Polite }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = shown.text,
+                color = tint,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+        }
+    }
+}
+
+/**
+ * 缝的外壳：缝纸 + 裂口发丝线 + 换内容时整条翻牌（major `BravaisSeamFlip` / `useBravaisSeam`）：
+ * - 竖缝绕 Y 轴、横缝绕 X 轴（与 `BravaisSeamFlip` 的 `axis` 一致）——转到 90° 才换内容再从 -90° 转回；
+ *   时长 160ms / 240ms，缓动转出 ease-in、转进 `cubic-bezier(.2,.7,.25,1)`，透视 1400px；
+ * - 降低动态效果（lattice / collectionMorph / 转场覆盖）时不错开、不转：90ms 淡出 → 换 → 90ms 淡入（合计 180ms）；
+ * - 转出的半圈里旧内容不可点（对应 major 的 `inert` + `aria-hidden`），换内容前在里面的焦点不在这里处理；
+ * - 同一个 key 下的数据更新就地刷新；转出途中 key 又变了不重来，转到 90° 时换成最新的。
  *
  * 位置与尺寸由 [BravaisStage] 按帧几何给出；外壳只铺满自己的容器。
  * 竖缝的裂口在右缘，横条在底缘（对应 major 的纸边）。
@@ -273,25 +540,46 @@ internal fun BravaisSeamShell(
     content: @Composable () -> Unit,
 ) {
     val colors = FoliaTheme.colors
-    val reducedMotion = LocalReducedMotion.current || LocalReducedTransitionOverlay.current
+    val reducedMotion = BravaisMotion.resolveReducedTransitions(
+        LocalReducedMotion.current,
+        LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
+    )
     val density = LocalDensity.current.density
+    val latestContent by rememberUpdatedState(content)
+    val latestKey by rememberUpdatedState(contentKey)
+    val latestReduced by rememberUpdatedState(reducedMotion)
     var shown by remember { mutableStateOf(content) }
     var shownKey by remember { mutableStateOf(contentKey) }
-    var spinning by remember { mutableStateOf(false) }
+    var blocking by remember { mutableStateOf(false) }
     val spin = remember { Animatable(0f) }
-    LaunchedEffect(contentKey) {
-        if (contentKey == null || contentKey == shownKey) return@LaunchedEffect
-        shownKey = contentKey
-        if (reducedMotion) return@LaunchedEffect
-        val next = content
-        spinning = true
-        spin.animateTo(90f, tween(BravaisMotion.SEAM_FLIP_OUT_MS, easing = SeamFlipOutEase))
-        shown = next
-        spin.animateTo(0f, tween(BravaisMotion.SEAM_FLIP_IN_MS, easing = SeamFlipInEase))
-        spinning = false
+    val alpha = remember { Animatable(1f) }
+    // 竖缝（axis = X）绕 Y 轴翻，横条（axis = Y）绕 X 轴翻，与 major `useBravaisSeam` 的
+    // `rendered.axis === 'y' ? 'x' : 'y'` 同义。
+    val rotateAroundY = target.axis != BravaisSeamAxis.Y
+    LaunchedEffect(Unit) {
+        snapshotFlow { latestKey }.collect { key ->
+            if (key == null || key == shownKey) return@collect
+            blocking = true
+            if (latestReduced) {
+                alpha.snapTo(1f)
+                alpha.animateTo(0f, tween(BravaisMotion.REDUCED_FADE_HALF_MS, easing = SeamFlipOutEase))
+                shown = latestContent
+                shownKey = latestKey ?: key
+                blocking = false
+                alpha.animateTo(1f, tween(BravaisMotion.REDUCED_FADE_HALF_MS, easing = SeamFadeInEase))
+            } else {
+                spin.snapTo(0f)
+                spin.animateTo(90f, tween(BravaisMotion.SEAM_FLIP_OUT_MS, easing = SeamFlipOutEase))
+                shown = latestContent
+                shownKey = latestKey ?: key
+                blocking = false
+                spin.snapTo(-90f)
+                spin.animateTo(0f, tween(BravaisMotion.SEAM_FLIP_IN_MS, easing = SeamFlipInEase))
+            }
+        }
     }
-    SideEffect { if (!spinning) shown = content }
-
+    // 同一个 key 下的数据更新就地刷新（不上翻牌）。
+    SideEffect { if (shownKey == contentKey && !blocking) shown = content }
     val sealedColors = seamInkColors(look)
     Box(
         modifier = modifier
@@ -337,17 +625,41 @@ internal fun BravaisSeamShell(
                 .fillMaxSize()
                 .then(safeModifier)
                 .graphicsLayer {
-                    rotationY = spin.value
-                    cameraDistance = 16f * density
-                    transformOrigin = TransformOrigin.Center
+                    if (reducedMotion) {
+                        this.alpha = alpha.value
+                    } else {
+                        if (rotateAroundY) rotationY = spin.value else rotationX = spin.value
+                        cameraDistance = BravaisMotion.SEAM_PERSPECTIVE_PX * density
+                        transformOrigin = TransformOrigin.Center
+                    }
                 },
         ) {
-            if (sealedColors != null) {
-                androidx.compose.runtime.CompositionLocalProvider(LocalFoliaColors provides sealedColors) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (blocking) Modifier.clearAndSetSemantics {} else Modifier),
+            ) {
+                if (sealedColors != null) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalFoliaColors provides sealedColors) {
+                        shown()
+                    }
+                } else {
                     shown()
                 }
-            } else {
-                shown()
+            }
+            // 转出的半圈里旧内容不可点（major 在内容元素上 `inert`）：盖一层吞掉指针事件。
+            if (blocking) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        },
+                )
             }
         }
     }
@@ -541,67 +853,110 @@ internal fun SeamCrumbs(
     onExpand: () -> Unit,
     modifier: Modifier = Modifier,
     color: Color = FoliaTheme.colors.primary,
+    expanded: Boolean = false,
 ) {
     if (crumbs.isEmpty()) return
+    val reduced = BravaisMotion.resolveReducedTransitions(
+        LocalReducedMotion.current,
+        LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
+    )
     Row(
         modifier = modifier.horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        crumbs.forEach { crumb ->
-            when (crumb) {
-                is BravaisCrumb.Root -> Text(
-                    text = crumb.label,
-                    color = color.copy(alpha = 0.55f),
-                    fontSize = 11.sp,
-                    letterSpacing = 0.88.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .foliaClickable { onPopTo(0) }
-                        .padding(horizontal = 2.dp, vertical = 2.dp),
-                )
-
-                is BravaisCrumb.Layer -> Text(
-                    text = crumb.label,
-                    color = color.copy(alpha = 0.55f),
-                    fontSize = 11.sp,
-                    letterSpacing = 0.88.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .widthIn(max = 96.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .foliaClickable { onPopTo(crumb.depth) }
-                        .padding(horizontal = 2.dp, vertical = 2.dp),
-                )
-
-                is BravaisCrumb.More -> Text(
-                    text = "…",
-                    color = color.copy(alpha = 0.55f),
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .foliaClickable(onClick = onExpand)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
-
-                is BravaisCrumb.Current -> Text(
-                    text = crumb.label,
-                    color = color.copy(alpha = 0.85f),
-                    fontSize = 11.sp,
-                    letterSpacing = 0.88.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                is BravaisCrumb.Panel -> Text(
-                    text = crumb.label,
-                    color = color.copy(alpha = 0.45f),
-                    fontSize = 11.sp,
+        // major `BravaisSeamCrumbs`：展开出来的中间层依次错开 30ms 左入 200ms，降级只淡入。
+        var revealed = 0
+        crumbs.forEachIndexed { index, crumb ->
+            val isRevealed = expanded && crumb is BravaisCrumb.Layer
+            val delayMs = if (isRevealed) (revealed++ * 30) else 0
+            key("$expanded|$index|${crumb::class.simpleName}") {
+                SeamCrumbEntry(
+                    crumb = crumb,
+                    color = color,
+                    enter = rememberSeamEntrance(
+                        durationMs = BravaisMotion.SEAM_CRUMB_IN_MS,
+                        delayMs = delayMs,
+                        reduced = reduced,
+                    ),
+                    slide = isRevealed,
+                    reduced = reduced,
+                    onPopTo = onPopTo,
+                    onExpand = onExpand,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SeamCrumbEntry(
+    crumb: BravaisCrumb,
+    color: Color,
+    enter: State<Float>,
+    slide: Boolean,
+    reduced: Boolean,
+    onPopTo: (Int) -> Unit,
+    onExpand: () -> Unit,
+) {
+    val motion = if (slide) {
+        Modifier.seamSlideIn(enter, fromX = (-BravaisMotion.SEAM_CRUMB_SHIFT).dp, reduced = reduced)
+    } else {
+        Modifier
+    }
+    when (crumb) {
+        is BravaisCrumb.Root -> Text(
+            text = crumb.label,
+            color = color.copy(alpha = 0.55f),
+            fontSize = 11.sp,
+            letterSpacing = 0.88.sp,
+            modifier = motion
+                .clip(RoundedCornerShape(6.dp))
+                .foliaClickable { onPopTo(0) }
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+        )
+
+        is BravaisCrumb.Layer -> Text(
+            text = crumb.label,
+            color = color.copy(alpha = 0.55f),
+            fontSize = 11.sp,
+            letterSpacing = 0.88.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = motion
+                .widthIn(max = 96.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .foliaClickable { onPopTo(crumb.depth) }
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+        )
+
+        is BravaisCrumb.More -> Text(
+            text = "…",
+            color = color.copy(alpha = 0.55f),
+            fontSize = 11.sp,
+            modifier = motion
+                .clip(RoundedCornerShape(6.dp))
+                .foliaClickable(onClick = onExpand)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+
+        is BravaisCrumb.Current -> Text(
+            text = crumb.label,
+            color = color.copy(alpha = 0.85f),
+            fontSize = 11.sp,
+            letterSpacing = 0.88.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = motion,
+        )
+
+        is BravaisCrumb.Panel -> Text(
+            text = crumb.label,
+            color = color.copy(alpha = 0.45f),
+            fontSize = 11.sp,
+            modifier = motion,
+        )
     }
 }
 
@@ -683,12 +1038,14 @@ internal fun SeamFilterField(
                 )
             }
             if (filter.query.isNotEmpty() && !home) {
-                Text(
-                    text = filter.matchLabel,
-                    color = soft,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                )
+                BravaisSeamFlipText(flipKey = filter.matchLabel) {
+                    Text(
+                        text = filter.matchLabel,
+                        color = soft,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
+                }
             }
             if (filter.query.isNotEmpty()) {
                 SeamIconButton(
@@ -702,15 +1059,19 @@ internal fun SeamFilterField(
                 )
             }
         }
-        if (home && filter.query.isNotEmpty()) {
-            Text(
-                text = filter.matchLabel,
-                color = soft,
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .padding(top = 2.dp),
-            )
+        BravaisSeamReveal(
+            value = filter.takeIf { home && it.query.isNotEmpty() },
+            modifier = Modifier
+                .align(Alignment.End)
+                .padding(top = 2.dp),
+        ) { shownFilter ->
+            BravaisSeamFlipText(flipKey = shownFilter.matchLabel) {
+                Text(
+                    text = shownFilter.matchLabel,
+                    color = soft,
+                    fontSize = 11.sp,
+                )
+            }
         }
     }
 }

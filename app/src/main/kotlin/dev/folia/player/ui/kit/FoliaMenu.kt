@@ -1,5 +1,8 @@
 package dev.folia.player.ui.kit
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -17,12 +20,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -31,7 +46,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import dev.folia.domain.model.BravaisMotion
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.LocalReducedMorph
+import dev.folia.player.ui.theme.LocalReducedMotion
+import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
 
 /**
  * 通用菜单的视觉风格。数值对齐 major：
@@ -55,6 +74,8 @@ data class FoliaMenuEntry(
     val icon: ImageVector? = null,
     val danger: Boolean = false,
     val disabled: Boolean = false,
+    /** 开关型菜单项是否选中（major `menuitemcheckbox` 的 `aria-checked`；首页「有限墙模式 / 管理隐藏 / 批量选择」）。 */
+    val checked: Boolean = false,
     val dividerBefore: Boolean = false,
     val onClick: () -> Unit,
 )
@@ -83,8 +104,67 @@ fun FoliaMenu(
     maxWidth: Dp = 280.dp,
     menuWidth: Dp? = null,
 ) {
-    if (!expanded || entries.isEmpty()) return
+    val visible = expanded && entries.isNotEmpty()
+    val resolvedAnchor = when {
+        !above -> anchor
+        anchor == FoliaMenuAnchor.BelowStart || anchor == FoliaMenuAnchor.BelowEnd -> FoliaMenuAnchor.AboveStart
+        else -> FoliaMenuAnchor.AboveEnd
+    }
+    // Bravais 缝里的菜单（首页 / 集合）：从锚点那一侧放大 + 位移 + 淡入，收起反向且更快（major `bravaisPopMotion`）；
+    // Kit 与聚焦卡菜单不做弹出动画。
+    val animated = style == FoliaMenuStyle.BravaisHome || style == FoliaMenuStyle.BravaisSeam
+    val reducedMotion = BravaisMotion.resolveReducedTransitions(
+        LocalReducedMotion.current,
+        LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
+    )
+    val popAnchor = when (resolvedAnchor) {
+        FoliaMenuAnchor.BelowStart, FoliaMenuAnchor.BelowEnd, FoliaMenuAnchor.BelowCenter -> BravaisMotion.SeamPopAnchor.BELOW
+        else -> BravaisMotion.SeamPopAnchor.ABOVE
+    }
+    val pop = BravaisMotion.seamPopParams(popAnchor, reducedMotion)
+    val latestPop = rememberUpdatedState(pop)
+    var alive by remember { mutableStateOf(visible) }
+    var leaving by remember { mutableStateOf(false) }
+    val progress = remember { Animatable(if (visible) 1f else 0f) }
+    // 退场时保留最后一次非空的菜单项，避免收起瞬间画出空框（major `AnimatePresence` 保留旧 children）。
+    val lastEntries = remember { object { var value: List<FoliaMenuEntry> = emptyList() } }
+    if (entries.isNotEmpty()) lastEntries.value = entries
+    if (animated) {
+        LaunchedEffect(visible) {
+            if (visible) {
+                if (!alive) {
+                    alive = true
+                    leaving = false
+                    progress.snapTo(0f)
+                } else {
+                    leaving = false
+                }
+                val p = latestPop.value
+                progress.animateTo(1f, tween(p.enterMs, easing = popEasing(p.enterEase)))
+            } else if (alive) {
+                leaving = true
+                val p = latestPop.value
+                progress.animateTo(0f, tween(p.leaveMs, easing = popEasing(p.leaveEase)))
+                alive = false
+                leaving = false
+            }
+        }
+        if (!alive) return
+    } else if (!visible) {
+        return
+    }
+    val density = LocalDensity.current.density
     val colors = FoliaTheme.colors
+    val shownEntries = if (entries.isNotEmpty()) entries else lastEntries.value
+    // 动画进度：p=1 为完全展开，q=1-p；进场用 enterFrom*，退场用 leaveTo*（major `bravaisPopMotion`）。
+    val p = if (animated) progress.value.coerceIn(0f, 1f) else 1f
+    val q = 1f - p
+    val fromScale = if (leaving) pop.leaveToScale else pop.enterFromScale
+    val fromShift = if (leaving) pop.leaveToShiftY else pop.enterFromShiftY
+    val fromOpacity = if (leaving) pop.leaveToOpacity else pop.enterFromOpacity
+    val menuAlpha = 1f + (fromOpacity - 1f) * q
+    val menuScale = 1f + (fromScale - 1f) * q
+    val menuShift = fromShift * q
     val isFocus = style == FoliaMenuStyle.BravaisFocus
     val isBravais = style != FoliaMenuStyle.Kit
 
@@ -141,11 +221,6 @@ fun FoliaMenu(
     }
     val gap = if (isBravais && style != FoliaMenuStyle.BravaisHome) 8.dp else 6.dp
 
-    val resolvedAnchor = when {
-        !above -> anchor
-        anchor == FoliaMenuAnchor.BelowStart || anchor == FoliaMenuAnchor.BelowEnd -> FoliaMenuAnchor.AboveStart
-        else -> FoliaMenuAnchor.AboveEnd
-    }
     // 与锚点的间距：kit 6dp；Bravais 缝 6/8dp；聚焦卡 6dp。
     val spacing = when (style) {
         FoliaMenuStyle.Kit -> 6.dp
@@ -165,12 +240,33 @@ fun FoliaMenu(
 
     Popup(
         alignment = popupAlignment,
-        offset = IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { yOffset.roundToPx() }),
-        onDismissRequest = onDismiss,
+        offset = IntOffset(0, with(LocalDensity.current) { yOffset.roundToPx() }),
+        onDismissRequest = { if (!leaving) onDismiss() },
         properties = PopupProperties(focusable = true),
     ) {
         Column(
             modifier = modifier
+                .graphicsLayer {
+                    alpha = menuAlpha
+                    scaleX = menuScale
+                    scaleY = menuScale
+                    translationY = menuShift * density
+                    transformOrigin = TransformOrigin(pop.originX, pop.originY)
+                }
+                // 退场期间不接指针（major `pointerEvents: 'none'`）。
+                .then(
+                    if (leaving) {
+                        Modifier.pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
                 .then(if (menuWidth != null) Modifier.widthIn(min = menuWidth, max = menuWidth) else Modifier.widthIn(min = minWidth, max = maxWidth))
                 .shadow(
                     elevation = if (style == FoliaMenuStyle.Kit) 14.dp else 12.dp,
@@ -183,7 +279,7 @@ fun FoliaMenu(
                 .then(if (ring != Color.Transparent) Modifier.border(1.dp, ring, shape) else Modifier)
                 .padding(padding),
         ) {
-            entries.forEachIndexed { index, entry ->
+            shownEntries.forEachIndexed { index, entry ->
                 if (entry.dividerBefore && index > 0) {
                     Box(
                         modifier = Modifier
@@ -195,9 +291,12 @@ fun FoliaMenu(
                 }
                 val enabled = !entry.disabled
                 val alpha = if (enabled) 1f else if (style == FoliaMenuStyle.Kit) 0.40f else 0.35f
+                val checkedItem = entry.checked && enabled && !entry.danger
                 val itemColor = when {
                     !enabled -> textColor.copy(alpha = alpha)
                     entry.danger -> androidx.compose.ui.graphics.lerp(Color(0xFFF87171), textColor, 0.2f)
+                    // 选中态（major `.bravais-seam-menu button.is-pressed`）：强调色字 + 12% 强调色底。
+                    checkedItem -> colors.accent
                     else -> textColor
                 }
                 Row(
@@ -205,7 +304,15 @@ fun FoliaMenu(
                         .fillMaxWidth()
                         .then(if (itemHeight != null) Modifier.height(itemHeight) else Modifier.defaultMinSize(minHeight = 0.dp))
                         .clip(RoundedCornerShape(itemRadius))
-                        .foliaClickable(enabled = enabled, onClick = entry.onClick)
+                        .background(if (checkedItem) itemColor.copy(alpha = 0.12f) else Color.Transparent)
+                        .foliaClickable(enabled = enabled && !leaving, onClick = entry.onClick)
+                        .then(
+                            if (entry.checked) {
+                                Modifier.semantics { stateDescription = "已选中" }
+                            } else {
+                                Modifier
+                            },
+                        )
                         .padding(horizontal = itemPadH, vertical = itemPadV),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -213,7 +320,13 @@ fun FoliaMenu(
                         Icon(
                             imageVector = entry.icon,
                             contentDescription = null,
-                            tint = itemColor.copy(alpha = if (entry.icon != null && style == FoliaMenuStyle.BravaisHome) 0.75f else 1f),
+                            tint = itemColor.copy(
+                                alpha = when {
+                                    checkedItem -> 1f
+                                    style == FoliaMenuStyle.BravaisHome -> 0.75f
+                                    else -> 1f
+                                },
+                            ),
                             modifier = Modifier.size(iconSize),
                         )
                         Spacer(Modifier.width(gap))
@@ -233,4 +346,8 @@ fun FoliaMenu(
         }
     }
 }
+
+/** major 的 `[a, b, c, d]` 缓动数组 → Compose 三次贝塞尔。 */
+private fun popEasing(values: FloatArray): CubicBezierEasing =
+    CubicBezierEasing(values[0], values[1], values[2], values[3])
 

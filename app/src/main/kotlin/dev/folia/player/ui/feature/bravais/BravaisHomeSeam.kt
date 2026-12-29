@@ -1,5 +1,7 @@
 package dev.folia.player.ui.feature.bravais
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -50,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.folia.domain.model.BravaisMotion
 import dev.folia.domain.model.BravaisSeamAxis
 import dev.folia.domain.model.BravaisSeamTarget
 import dev.folia.domain.model.BravaisSeamVariant
@@ -64,6 +67,9 @@ import dev.folia.player.ui.kit.FoliaMenuEntry
 import dev.folia.player.ui.kit.FoliaMenuStyle
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.LocalReducedMorph
+import dev.folia.player.ui.theme.LocalReducedMotion
+import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
 
 /**
  * 首页的缝（major `BravaisSeamHome.tsx` / `BravaisSeamHomeWide.tsx` / `BravaisSeamHomeRow.tsx`）。
@@ -266,6 +272,32 @@ private fun HomeSeamSections(
 ) {
     val colors = FoliaTheme.colors
     if (model.sections.isEmpty()) return
+    val reduced = BravaisMotion.resolveReducedTransitions(
+        LocalReducedMotion.current,
+        LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
+    )
+    // major `AnimatePresence initial={false}`：首次挂载的激活标签不转，之后切换激活项才转进来。
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    // major `motion.button layout='position' layoutDependency={activeKey}`：
+    // 激活项的额外占位随展开 / 收缩平滑变化，后续各行跟着滑到新位置（240ms，降级不滑）。
+    val slide = remember { Animatable(1f) }
+    var prevKey by remember { mutableStateOf<String?>(null) }
+    var lastKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(model.selectedSectionKey) {
+        val old = lastKey
+        prevKey = old
+        lastKey = model.selectedSectionKey
+        if (old != null && old != model.selectedSectionKey && !reduced) {
+            slide.snapTo(0f)
+            slide.animateTo(
+                1f,
+                tween(BravaisMotion.SEAM_TAB_SLIDE_MS, easing = seamEasing(BravaisMotion.SEAM_FLIP_IN_EASE)),
+            )
+        } else {
+            slide.snapTo(1f)
+        }
+    }
     if (horizontal) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -273,35 +305,60 @@ private fun HomeSeamSections(
         ) {
             model.sections.forEach { section ->
                 val selected = section.key == model.selectedSectionKey
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) Color.Transparent else Color.Transparent)
-                        .semantics { contentDescription = section.label }
-                        .foliaClickable(enabled = !section.disabled) { actions.onSelectSection(section.key) }
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                ) {
-                    Icon(
-                        imageVector = sectionIcon(section.key),
-                        contentDescription = null,
-                        tint = if (selected) colors.accent else colors.primary.copy(alpha = 0.55f),
-                        modifier = Modifier.size(15.dp),
-                    )
-                    if (selected && !iconsOnly) {
-                        Text(
-                            text = if (compact) section.short else section.label,
-                            color = colors.accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
+                val expansion = when {
+                    selected -> slide.value
+                    section.key == prevKey -> 1f - slide.value
+                    else -> 0f
+                }
+                val label = if (compact) section.short else section.label
+                // 与横排文字实测宽度同口径（中文全角 ≈ 1em）：占位随 expansion 变化，后面的项跟着滑。
+                val extraW = 5.dp + (12f * label.trim().length * expansion).dp
+                Box(contentAlignment = Alignment.BottomCenter) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Transparent)
+                            .semantics { contentDescription = section.label }
+                            .foliaClickable(enabled = !section.disabled) { actions.onSelectSection(section.key) }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                    ) {
+                        Icon(
+                            imageVector = sectionIcon(section.key),
+                            contentDescription = null,
+                            tint = if (selected) colors.accent else colors.primary.copy(alpha = 0.55f),
+                            modifier = Modifier.size(15.dp),
+                        )
+                        if (expansion > 0f && !iconsOnly) {
+                            Box(modifier = Modifier.width(extraW)) {
+                                BravaisSeamActiveLabel(animateIn = entered) {
+                                    Text(
+                                        text = label,
+                                        color = colors.accent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(bottom = 1.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // 横条激活项的底部 2dp 细线（major `.bravais-seam-home-row .is-active::before` scaleX）。
+                    if (selected) {
+                        val ruleEnter = rememberSeamEntrance(
+                            durationMs = BravaisMotion.SEAM_RULE_IN_MS,
+                            reduced = reduced,
+                        )
+                        Box(
                             modifier = Modifier
-                                .border(
-                                    width = 0.dp,
-                                    color = Color.Transparent,
-                                )
-                                .padding(bottom = 1.dp),
+                                .fillMaxWidth()
+                                .padding(horizontal = 9.dp)
+                                .height(2.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(colors.accent)
+                                .seamRuleIn(ruleEnter, vertical = false, reduced = reduced),
                         )
                     }
                 }
@@ -315,6 +372,14 @@ private fun HomeSeamSections(
     ) {
         model.sections.forEach { section ->
             val selected = section.key == model.selectedSectionKey
+            val expansion = when {
+                selected -> slide.value
+                section.key == prevKey -> 1f - slide.value
+                else -> 0f
+            }
+            val label = if (compact) section.short else section.label
+            val fontSize = if (compact) 11f else 12f
+            val extraH = 6.dp + (fontSize * 1.15f * label.trim().length * expansion).dp
             // 激活项的左侧 2dp 细线是绝对定位的标记（major `.bravais-seam-section.is-active::before`）：
             // 图标与竖排字仍在缝里水平居中，不因侧线整体右偏。
             Box(
@@ -326,13 +391,18 @@ private fun HomeSeamSections(
                 contentAlignment = Alignment.Center,
             ) {
                 if (selected) {
+                    val ruleEnter = rememberSeamEntrance(
+                        durationMs = BravaisMotion.SEAM_RULE_IN_MS,
+                        reduced = reduced,
+                    )
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .width(2.dp)
                             .height(28.dp)
                             .clip(RoundedCornerShape(1.dp))
-                            .background(colors.accent),
+                            .background(colors.accent)
+                            .seamRuleIn(ruleEnter, vertical = true, reduced = reduced),
                     )
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -342,15 +412,18 @@ private fun HomeSeamSections(
                         tint = if (selected) colors.accent else colors.primary.copy(alpha = 0.55f),
                         modifier = Modifier.size(16.dp),
                     )
-                    if (selected) {
-                        Spacer(Modifier.height(6.dp))
-                        VerticalText(
-                            text = if (compact) section.short else section.label,
-                            color = colors.accent,
-                            fontSize = if (compact) 11.sp else 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = ((if (compact) 11f else 12f) * 1.15f).sp,
-                        )
+                    if (expansion > 0f) {
+                        Box(modifier = Modifier.height(extraH)) {
+                            BravaisSeamActiveLabel(animateIn = entered) {
+                                VerticalText(
+                                    text = label,
+                                    color = colors.accent,
+                                    fontSize = fontSize.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = (fontSize * 1.15f).sp,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -467,6 +540,7 @@ private fun HomeSeamDock(
             icon = entry.icon,
             danger = entry.danger,
             disabled = entry.disabled,
+            checked = entry.pressed,
             dividerBefore = entry.dividerBefore,
             onClick = {
                 onMenuOpenChange(false)
@@ -630,6 +704,8 @@ private fun HomeColumnSeam(
                 .fillMaxWidth(),
         ) {
             val navMinHeight = maxHeight
+            // 页签缩成单字 / 直达入口移到横条等同块换形：180ms 纯淡入（major `useBravaisSeamFade`）。
+            BravaisSeamFade(fadeKey = "$compact|${model.shortcuts.isNotEmpty()}") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -671,9 +747,9 @@ private fun HomeColumnSeam(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (!model.scan.isNullOrBlank()) {
+                    BravaisSeamReveal(value = model.scan?.takeIf { it.isNotBlank() }) { scan ->
                         Text(
-                            text = model.scan,
+                            text = scan,
                             color = colors.primary.copy(alpha = 0.55f),
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
@@ -683,9 +759,9 @@ private fun HomeColumnSeam(
                         )
                     }
                     HomeSeamSections(model, actions, compact)
-                    if (model.manage != null) {
+                    BravaisSeamReveal(value = model.manage) { manage ->
                         HomeManageBar(
-                            manage = model.manage,
+                            manage = manage,
                             horizontal = false,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -693,15 +769,17 @@ private fun HomeColumnSeam(
                         )
                     }
                     if (!model.status.isNullOrBlank()) {
-                        Text(
-                            text = model.status,
-                            color = colors.primary.copy(alpha = 0.55f),
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        BravaisSeamFlipText(flipKey = model.status, axis = BravaisSeamFlipAxis.Y) {
+                            Text(
+                                text = model.status,
+                                color = colors.primary.copy(alpha = 0.55f),
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 
@@ -712,20 +790,24 @@ private fun HomeColumnSeam(
                     Spacer(Modifier.height(1.dp))
                 }
             }
+            }
         }
 
         // 过滤位：正在输入或有词时出现（书脊只显示一个漏斗图标）。
         val filter = model.filter
         if (filter != null) {
-            if (!compact && (filter.editing || filter.query.isNotEmpty())) {
+            BravaisSeamReveal(
+                value = filter.takeIf { !compact && (it.editing || it.query.isNotEmpty()) },
+            ) { shownFilter ->
                 SeamFilterField(
-                    filter = filter,
+                    filter = shownFilter,
                     variant = SeamFilterVariant.Home,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
-            } else if (compact && filter.query.isNotEmpty()) {
+            }
+            if (compact && filter.query.isNotEmpty()) {
                 SeamIconButton(
                     icon = FoliaIcons.ListFilter,
                     contentDescription = "过滤当前页",
@@ -832,6 +914,8 @@ private fun HomeRowSeam(
             tint = colors.primary.copy(alpha = 0.55f),
         )
         // 可横滑的导航段：书库 / 页签 / 二级 / 直达；账户 / 过滤 / 工具 / 展开挤在两头固定。
+        // 等级 / 直达 / 账户紧凑度变了：180ms 纯淡入（major `useBravaisSeamFade`）。
+        BravaisSeamFade(fadeKey = "$compact|$narrow|${model.shortcuts.size}|${model.account != null}") {
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -851,22 +935,47 @@ private fun HomeRowSeam(
             }
             HomeSeamTabs(model, actions, compact || narrow, horizontal = true)
             if (!compact) {
+                BravaisSeamReveal(value = model.scan?.takeIf { it.isNotBlank() }) { scan ->
+                    Text(
+                        text = scan,
+                        color = colors.primary.copy(alpha = 0.55f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 260.dp),
+                    )
+                }
                 if (model.sections.isNotEmpty()) {
                     HomeSeamSections(model, actions, compact || narrow, horizontal = true, iconsOnly = narrow)
                 }
                 if (!narrow && model.shortcuts.isNotEmpty()) {
                     HomeSeamShortcuts(model.shortcuts, rule = model.sections.isNotEmpty(), horizontal = true) { it.onClick() }
                 }
-                if (model.manage != null) {
-                    HomeManageBar(manage = model.manage, horizontal = true)
+                BravaisSeamReveal(value = model.manage) { manage ->
+                    HomeManageBar(manage = manage, horizontal = true)
+                }
+                if (!model.status.isNullOrBlank()) {
+                    BravaisSeamFlipText(flipKey = model.status) {
+                        Text(
+                            text = model.status,
+                            color = colors.primary.copy(alpha = 0.55f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 320.dp),
+                        )
+                    }
                 }
             }
         }
-        if (showFilter) {
-            Box(modifier = Modifier.width(if (narrow) 84.dp else 180.dp)) {
-                filter?.let { SeamFilterField(filter = it, variant = SeamFilterVariant.Home) }
-            }
-        } else if (compact && filter != null && filter.query.isNotEmpty()) {
+        }
+        BravaisSeamReveal(
+            value = filter?.takeIf { showFilter },
+            modifier = Modifier.width(if (narrow) 84.dp else 180.dp),
+        ) { shownFilter ->
+            SeamFilterField(filter = shownFilter, variant = SeamFilterVariant.Home)
+        }
+        if (!showFilter && compact && filter != null && filter.query.isNotEmpty()) {
             SeamIconButton(
                 icon = FoliaIcons.ListFilter,
                 contentDescription = "过滤当前页",
@@ -957,6 +1066,7 @@ private fun HomeRowDock(
                         label = tool.label,
                         icon = tool.icon,
                         disabled = tool.disabled,
+                        checked = tool.pressed,
                         onClick = {
                             onMenuOpenChange(false)
                             tool.onClick()
@@ -987,6 +1097,7 @@ private fun HomeRowDock(
                     icon = entry.icon,
                     danger = entry.danger,
                     disabled = entry.disabled,
+                    checked = entry.pressed,
                     dividerBefore = entry.dividerBefore || (narrow && (model.pageTools.isNotEmpty() || model.account != null)) && this.isEmpty(),
                     onClick = {
                         onMenuOpenChange(false)
@@ -1037,7 +1148,7 @@ private fun HomeRowDock(
                 onDismiss = { onMenuOpenChange(false) },
                 entries = menuEntries,
                 style = FoliaMenuStyle.BravaisHome,
-                anchor = FoliaMenuAnchor.BelowEnd,
+                anchor = seamMenuAnchor(FoliaMenuAnchor.BelowEnd, FoliaMenuAnchor.AboveEnd),
                 anchorHeight = iconSize,
                 menuWidth = 200.dp,
             )
@@ -1150,7 +1261,7 @@ private fun HomeWideSeam(
                         entries = model.menu.map { entry ->
                             FoliaMenuEntry(
                                 id = entry.id, label = entry.label, icon = entry.icon, danger = entry.danger,
-                                disabled = entry.disabled, dividerBefore = entry.dividerBefore,
+                                disabled = entry.disabled, checked = entry.pressed, dividerBefore = entry.dividerBefore,
                                 onClick = { menuOpen = false; entry.onClick() },
                             )
                         },
@@ -1185,6 +1296,15 @@ private fun HomeWideSeam(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            BravaisSeamReveal(value = model.scan?.takeIf { it.isNotBlank() }) { scan ->
+                Text(
+                    text = scan,
+                    color = colors.primary.copy(alpha = 0.55f),
+                    fontSize = 12.sp,
+                    lineHeight = (12 * 1.4f).sp,
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                )
+            }
             val secs = model.sections
             if (secs.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1224,9 +1344,9 @@ private fun HomeWideSeam(
                     }
                 }
             }
-            if (model.manage != null) {
+            BravaisSeamReveal(value = model.manage) { manage ->
                 HomeManageBar(
-                    manage = model.manage,
+                    manage = manage,
                     horizontal = false,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1283,11 +1403,22 @@ private fun HomeWideSeam(
                     }
                 }
             }
-            if (filter != null && (filter.editing || filter.query.isNotEmpty())) {
-                SeamFilterField(filter = filter, variant = SeamFilterVariant.Home)
+            BravaisSeamReveal(
+                value = filter?.takeIf { it.editing || it.query.isNotEmpty() },
+                modifier = Modifier.fillMaxWidth(),
+            ) { shownFilter ->
+                SeamFilterField(filter = shownFilter, variant = SeamFilterVariant.Home)
             }
-            if (model.status != null) {
-                Text(model.status, color = colors.primary.copy(alpha = 0.55f), fontSize = 11.sp, lineHeight = 16.sp)
+            if (!model.status.isNullOrBlank()) {
+                BravaisSeamFlipText(flipKey = model.status, axis = BravaisSeamFlipAxis.Y) {
+                    Text(
+                        text = model.status,
+                        color = colors.primary.copy(alpha = 0.55f),
+                        fontSize = 12.sp,
+                        lineHeight = (12 * 1.4f).sp,
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    )
+                }
             }
         }
     }

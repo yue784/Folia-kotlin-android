@@ -80,6 +80,8 @@ class Media3Player(
      * 那两件事由宿主（AppModule）决定。为 null 时（测试 / 极简宿主）什么都不发生。
      */
     private val onNeedsBeatAnalysis: ((Track) -> Unit)? = null,
+    /** 引擎层诊断出口（由宿主接 RunLog）：引擎不反向依赖 app 模块。 */
+    private val onDiagnostic: ((tag: String, message: String) -> Unit)? = null,
 ) : PlayerController, QueueController {
 
     /**
@@ -281,6 +283,7 @@ class Media3Player(
             publish()
         }
         engine.onPlayerError = ::onPlayerError
+        engine.onDiagnostic = onDiagnostic
         engine.onIsPlayingChanged = { playing ->
             // 真的出声了才清零「连续跳过」计数：失败时的切歌不算起播。
             if (playing) onlineSkipStreak = 0
@@ -529,18 +532,23 @@ class Media3Player(
     }
 
     /**
-     * 在线占位曲解析失败（会员 / 版权 / 地址失效）不该卡死整张歌单：自动跳到下一首继续。
-     * 整队都失败时（连续跳过 = 队列长度）收手，免得在「全都没登录」这种情形下无限转圈。
+     * 播放器报错：只把真实错误发布出去，由 [PlayerViewModel] 按 `auto_skip_unplayable`
+     * 设置决定是否跳下一首（默认关闭）。
+     *
+     * 引擎层不能擅自 `engine.next()`：那会绕过用户设置，且把 `lastError` 清空后
+     * 「失败」和「正在播放」在界面上完全一样 —— 在线取流失败时表现为卡住不动，
+     * 后台轮询一旦跳到队列里能播的下一首，又变成「莫名其妙自己响起来」。
      */
     private fun onPlayerError(error: PlaybackException) {
-        lastError = friendly(error)
         val tracks = engine.currentTracks()
         val current = tracks.getOrNull(engine.currentIndex())
         val online = current?.uri?.startsWith("${OnlineTrackUri.SCHEME}:") == true
         if (online && tracks.size > 1 && onlineSkipStreak < tracks.size) {
             onlineSkipStreak += 1
-            engine.next()
         }
+        val message = friendly(error)
+        onDiagnostic?.invoke("Playback", "播放失败 ${current?.title ?: "-"}（在线=$online）：$message")
+        lastError = message
         publish()
     }
 

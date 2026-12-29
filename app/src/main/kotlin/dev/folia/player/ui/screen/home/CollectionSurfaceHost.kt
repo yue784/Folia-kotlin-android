@@ -264,6 +264,12 @@ fun CollectionSurfaceHost(
         )
 
         isBravais -> {
+            // 整墙入场只在从搜索页 / 播放页打开根集合这一次（major `isSourceOrigin` + 深度 0→1）：读一次即消费，
+            // 切后台回来、旋转 / 分屏重组都不重播（pending 只在控制器内存里）。
+            val entranceOnMount = nav.entrancePending && nav.depth == 1
+            LaunchedEffect(top.collectionKey, entranceOnMount) {
+                if (entranceOnMount) nav.consumeEntrance()
+            }
             BravaisCollectionScreen(
                 card = orderedCard,
                 tracks = trackPool,
@@ -272,6 +278,8 @@ fun CollectionSurfaceHost(
                 onPlay = playAt,
                 onEnqueue = { list -> enqueueAt?.invoke(list) },
                 onOpenPlayer = onOpenPlayer,
+                layerKey = top.collectionKey,
+                entranceOnMount = entranceOnMount,
                 currentTrackId = currentTrackId,
                 isPlaying = isPlaying,
                 queueTrackIds = queueTrackIds,
@@ -283,6 +291,7 @@ fun CollectionSurfaceHost(
                 // depth 0 = 整个关掉（回书库）；其余保留 N 层。
                 onPopTo = { depth -> nav.popTo(depth) },
                 onExpandCrumbs = { crumbsExpanded = true },
+                crumbsExpanded = crumbsExpanded,
             )
         }
         else -> {

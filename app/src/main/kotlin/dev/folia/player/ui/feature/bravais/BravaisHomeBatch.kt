@@ -50,6 +50,8 @@ class BravaisHomeBatchPanelUi(
     val meta: String,
     val rows: List<BravaisHomeBatchRow>,
     val emptyLabel: String = "这一页还没有可选择的集合",
+    /** 面板底部的操作结果提示（major `BravaisDirectoryPanel` 的 `panel.notice`）。 */
+    val notice: BravaisSeamNotice? = null,
     val creating: Boolean = false,
     val name: String = "",
     val onNameChange: (String) -> Unit = {},
@@ -72,6 +74,7 @@ internal fun BravaisHomeBatchPanel(
 ) {
     val colors = FoliaTheme.colors
     val selectedCount = panel.rows.count { it.selected }
+    val summary = "${panel.meta} · 已选 $selectedCount"
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -100,13 +103,15 @@ internal fun BravaisHomeBatchPanel(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = "${panel.meta} · 已选 $selectedCount",
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.tag,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                BravaisSeamFlipText(flipKey = summary) {
+                    Text(
+                        text = summary,
+                        color = colors.textSecondary,
+                        fontSize = FoliaType.tag,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             FoliaChip(
                 label = if (selectedCount == panel.rows.size && panel.rows.isNotEmpty()) "取消全选" else "全选",
@@ -152,35 +157,8 @@ internal fun BravaisHomeBatchPanel(
             }
         }
 
-        // 新建歌单：只有点「建歌单」才展开输入框；空名/无选中不提交。
-        if (panel.creating) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
-            ) {
-                FoliaTextField(
-                    value = panel.name,
-                    onValueChange = panel.onNameChange,
-                    placeholder = "输入歌单名",
-                    modifier = Modifier.weight(1f),
-                    onDone = { if (panel.name.isNotBlank() && selectedCount > 0) panel.onCreate() },
-                    contentDescription = "批量建歌单的名称",
-                )
-                FoliaButton(
-                    text = "创建",
-                    onClick = panel.onCreate,
-                    enabled = panel.name.isNotBlank() && selectedCount > 0,
-                )
-                FoliaButton(
-                    text = "取消",
-                    onClick = panel.onCancelCreate,
-                    variant = FoliaButtonVariant.Quiet,
-                )
-            }
-        }
-
-        // 底部动作：播放 / 入队 / 建歌单 / 清空。选中为 0 时前三个禁用，不假装能执行。
+        // 底部动作：播放 / 入队 /「建歌单 ↔ 新建输入框」整块翻牌（major `BravaisSeamFormView` 的 BravaisSeamFlip axis="x"）。
+        // 选中为 0 时播放 / 入队 / 建歌单禁用，不假装能执行；空名不提交。
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -198,12 +176,45 @@ internal fun BravaisHomeBatchPanel(
                 enabled = selectedCount > 0,
                 modifier = Modifier.weight(1f),
             )
-            FoliaButton(
-                text = "建歌单",
-                onClick = panel.onStartCreate,
-                enabled = selectedCount > 0,
+            BravaisSeamFlip(
+                flipKey = if (panel.creating) "creating" else "list",
+                axis = BravaisSeamFlipAxis.X,
                 modifier = Modifier.weight(1f),
-            )
+            ) {
+                if (panel.creating) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
+                    ) {
+                        FoliaTextField(
+                            value = panel.name,
+                            onValueChange = panel.onNameChange,
+                            placeholder = "输入歌单名",
+                            modifier = Modifier.weight(1f),
+                            onDone = { if (panel.name.isNotBlank() && selectedCount > 0) panel.onCreate() },
+                            contentDescription = "批量建歌单的名称",
+                        )
+                        FoliaButton(
+                            text = "创建",
+                            onClick = panel.onCreate,
+                            enabled = panel.name.isNotBlank() && selectedCount > 0,
+                        )
+                        FoliaButton(
+                            text = "取消",
+                            onClick = panel.onCancelCreate,
+                            variant = FoliaButtonVariant.Quiet,
+                        )
+                    }
+                } else {
+                    FoliaButton(
+                        text = "建歌单",
+                        onClick = panel.onStartCreate,
+                        enabled = selectedCount > 0,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -223,5 +234,6 @@ internal fun BravaisHomeBatchPanel(
                 fontSize = FoliaType.tag,
             )
         }
+        BravaisSeamNoticeView(notice = panel.notice, modifier = Modifier.fillMaxWidth())
     }
 }

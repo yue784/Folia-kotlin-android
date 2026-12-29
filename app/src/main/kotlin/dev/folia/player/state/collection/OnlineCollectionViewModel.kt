@@ -70,7 +70,7 @@ class OnlineCollectionViewModel @Inject constructor(
      * 缝内的「重新拉取」（Bravais 元数据行）：已经显示过内容时保留旧曲目、不切到整屏 loading，
      * 成功替换为新一批，失败保留旧内容并结束 refreshing；还没加载过 / 换了集合就退回 [load]。
      */
-    fun refresh(providerId: String, playlistId: String) {
+    fun refresh(providerId: String, playlistId: String, onFailed: (String) -> Unit = {}) {
         val key = "$providerId:$playlistId"
         val current = _state.value
         if (current.key != key || current.tracks.isEmpty()) {
@@ -81,9 +81,13 @@ class OnlineCollectionViewModel @Inject constructor(
         job?.cancel()
         _state.value = current.copy(refreshing = true)
         job = viewModelScope.launch {
-            val songs = runCatching { fetchSongs(providerId, playlistId) }.getOrNull()
-            if (songs == null) {
+            val songs = try {
+                fetchSongs(providerId, playlistId)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
                 _state.value = _state.value.copy(refreshing = false)
+                onFailed(error.message.orEmpty())
                 return@launch
             }
             val tracks = songs.map { it.toTrack(providerId) }

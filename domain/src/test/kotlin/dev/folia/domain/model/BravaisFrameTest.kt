@@ -111,9 +111,25 @@ class BravaisFrameTest {
         assertFalse(f.collapsedSideLeft)
     }
 
-    /** 契约 18 号 §4.2：缝宽 0.36s、相机让位 0.42s，两条补间可以停在不同进度。 */
+    /** major `computeBravaisFrame`：两半墙的让位与缝宽用同一个 openWidth（相机让位是单独的 0.42s 补间，动的是视图中心）。 */
     @Test
-    fun `相机让位可以比缝宽慢半拍`() {
+    fun `两半墙按当前开口宽度让位`() {
+        val f = BravaisFrameGeometry.compute(
+            center = BravaisWorldPoint(0f, 0f),
+            anchorX = 0f,
+            viewWidth = 1280f,
+            viewHeight = 800f,
+            scale = 0.65f,
+            openWidth = 60f,
+        )
+        assertEquals(60f, f.seamWidth, 0.01f)
+        val pad = (BravaisMetrics.GAP / 2f) * 0.65f
+        assertEquals(60f + 2 * pad, f.second.x - f.first.x, 0.01f)
+        assertEquals(640f, (f.first.x + f.second.x) / 2f, 0.01f)
+    }
+
+    @Test
+    fun `倾斜垫片 liftY 只挪两半墙、不挪缝`() {
         val f = BravaisFrameGeometry.compute(
             center = BravaisWorldPoint(0f, 0f),
             anchorX = 0f,
@@ -121,29 +137,34 @@ class BravaisFrameTest {
             viewHeight = 800f,
             scale = 0.65f,
             openWidth = 120f,
-            cameraOpenWidth = 60f,
+            liftY = 12f,
         )
-        // 缝已经开到 120（0.36s 时钟），两半墙还停在 60 的让位（0.42s 时钟）。
-        assertEquals(120f, f.seamWidth, 0.01f)
-        val pad = (BravaisMetrics.GAP / 2f) * 0.65f
-        assertEquals(60f + 2 * pad, f.second.x - f.first.x, 0.01f)
-        assertEquals(640f, (f.first.x + f.second.x) / 2f, 0.01f)
+        assertEquals(412f, f.first.y, 0.01f)
+        assertEquals(412f, f.second.y, 0.01f)
+        assertEquals(400f, f.seamScreenY, 0.01f)
     }
 
     @Test
-    fun `缝已合拢但墙还没合上时不判收起`() {
-        val f = BravaisFrameGeometry.compute(
-            center = BravaisWorldPoint(0f, 0f),
+    fun `海报贴边不收窄`() {
+        // 缝中心离左边 20，非海报时边距 5 → 宽度 30；海报边距 0 → 宽度 40。
+        val normal = BravaisFrameGeometry.compute(
+            center = BravaisWorldPoint(953.8f, 0f),
             anchorX = 0f,
             viewWidth = 1280f,
             viewHeight = 800f,
             scale = 0.65f,
-            openWidth = 0f,
-            cameraOpenWidth = 80f,
+            openWidth = 120f,
         )
-        assertFalse(f.collapsed)
-        assertFalse(f.seamVisible)
-        assertTrue(f.second.x - f.first.x > 0f)
+        val poster = BravaisFrameGeometry.compute(
+            center = BravaisWorldPoint(953.8f, 0f),
+            anchorX = 0f,
+            viewWidth = 1280f,
+            viewHeight = 800f,
+            scale = 0.65f,
+            openWidth = 120f,
+            poster = true,
+        )
+        assertTrue(poster.seamWidth > normal.seamWidth)
     }
 
     @Test

@@ -26,6 +26,8 @@ data class BravaisMenuItem(
     val icon: ImageVector? = null,
     val danger: Boolean = false,
     val disabled: Boolean = false,
+    /** 开关型菜单项是否选中（major `menuitemcheckbox` 的 `aria-checked` / `is-pressed`）。 */
+    val pressed: Boolean = false,
     /** 在菜单里前插一道分隔线。 */
     val dividerBefore: Boolean = false,
     val onClick: () -> Unit,
@@ -157,14 +159,27 @@ data class BravaisScopeLabels(
     val enqueue: String = "加入队列",
 )
 
+/** 缝底操作结果提示的色调（major `BravaisSeamNotice.tone`）。 */
+enum class BravaisSeamNoticeTone { INFO, ERROR }
+
+/** 缝底的操作结果提示小块（major `BravaisSeamNotice`）：集合缝 / 批量面板底部显示，4.2s 后自动撤掉。 */
+data class BravaisSeamNotice(
+    val text: String,
+    val tone: BravaisSeamNoticeTone = BravaisSeamNoticeTone.INFO,
+)
+
 /** 集合缝的模型（major `BravaisSeamModel` + `BravaisSeamCollection`）。 */
 data class BravaisCollectionSeamModel(
     val title: String,
     val meta: String = "",
     val crumbs: List<BravaisCrumb> = emptyList(),
+    /** 面包屑是否处于展开态（major `BravaisSeamCrumbs` 的 `expanded`）：展开出来的中间层依次左入。 */
+    val crumbsExpanded: Boolean = false,
     /** 集合描述（标题下方可展开，major `BravaisSeamAbout`）。 */
     val description: String? = null,
     val status: String? = null,
+    /** 缝底的操作结果提示（major `collection.notice`）；null = 不显示。 */
+    val notice: BravaisSeamNotice? = null,
     val filter: BravaisFilterUi? = null,
     /** 「⋯ 更多」菜单（列表 / 收藏 / 重新拉取 / 折叠…）。 */
     val menu: List<BravaisMenuItem> = emptyList(),
