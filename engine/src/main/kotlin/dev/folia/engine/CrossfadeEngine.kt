@@ -282,6 +282,9 @@ internal class CrossfadeEngine(
     /** 播放器报错。Media3Player 用它做「在线曲解析失败自动跳过」。 */
     var onPlayerError: ((PlaybackException) -> Unit)? = null
 
+    /** 诊断出口（由宿主接 RunLog）：待命路预载失败这类不会上报 UI 的事件也要留痕。 */
+    var onDiagnostic: ((tag: String, message: String) -> Unit)? = null
+
     /** 真的出声 / 停下时回调（只在 active 那一路变化时触发，standby 的启停不算）。 */
     var onIsPlayingChanged: ((Boolean) -> Unit)? = null
 
@@ -299,20 +302,13 @@ internal class CrossfadeEngine(
         activeDsp.setFadeGain(1f)
         applyAudioFocusRoles()
 
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) = handleStateChange()
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                // 只有 active 出声才算「在播」；standby 在淡化时会短暂出声，不算。
-                if (active.isPlaying == isPlaying) onIsPlayingChanged?.invoke(isPlaying)
-                publish()
-            }
-            override fun onPlayerError(error: PlaybackException) {
-                onPlayerError?.invoke(error)
-                publish()
-            }
-        }
-        active.addListener(listener)
-        standby.addListener(listener)
+        // 两路播放器按「当前角色」解释事件：只有 active（此刻出声的那一路）才代表队列的播放状态。
+        // standby 只是「下一首的预载」，它的取流失败 / 解码错误与当前曲无关；
+        // 若把两路错误一并上报宿主，预载一失败就会触发「在线曲自动跳过」，
+        // 把正在正常播放的当前曲顶掉，而且错误文案随即被播放态清掉 —— 表现为
+        // 「播几秒无提示自动跳下一首」。swapRoles 会交换引用，所以按注册时的实例判定角色。
+        active.addListener(listenerFor(active))
+        standby.addListener(listenerFor(standby))
 
         scope.launch {
             while (isActive && !released) {
@@ -1456,6 +1452,39 @@ internal class CrossfadeEngine(
         activeDsp.setFadeGain(1f, rampMs = 0)
         preloadedTrackId = ""
         clock.reset()
+    }
+
+    /**
+     * 给其中一路播放器装监听器。[self] 是注册时那一路的实例：
+     * 换边（[swapRoles]）后引用会变，只有此刻仍担任 active 的那一路才处置曲末 / 起播 / 错误。
+     * 两路的事件都照常 [publish]，因为过渡期间进度取自正在淡入的那一路。
+     */
+    private fun listenerFor(self: ExoPlayer) = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            // handleStateChange 内部会 publish；standby 只更新快照，不做队列推进。
+            if (self === active) handleStateChange() else publish()
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (self === active && active.isPlaying == isPlaying) onIsPlayingChanged?.invoke(isPlaying)
+            publish()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            if (self === active) {
+                onPlayerError?.invoke(error)
+            } else {
+                // 待命路预载失败：清掉这次预载，不打断当前曲；等真正轮到它时
+                // 再由 active 路径按正常错误处理。
+                // 过渡中 standby 已经是正在淡入的新曲，此时不能掐掉它。
+                onDiagnostic?.invoke(
+                    "Xfade",
+                    "待命路预载失败（transitioning=$transitioning）：${error.errorCodeName} ${error.message.orEmpty()}",
+                )
+                if (!transitioning) clearPreload()
+            }
+            publish()
+        }
     }
 
     private fun handleStateChange() {

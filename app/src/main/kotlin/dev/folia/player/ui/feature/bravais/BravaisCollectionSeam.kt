@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.folia.domain.model.BravaisMotion
 import dev.folia.domain.model.BravaisSeamAxis
 import dev.folia.domain.model.BravaisSeamSpec
 import dev.folia.domain.model.BravaisSeamTarget
@@ -58,6 +59,9 @@ import dev.folia.player.ui.kit.FoliaTextField
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.LocalReducedMorph
+import dev.folia.player.ui.theme.LocalReducedMotion
+import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
 
 /**
  * 集合 / 歌单 / 探索缝（对齐 major `BravaisSeamContent` 的 FullSeam / SpineSeam、`BravaisSeamRow` 的
@@ -324,13 +328,14 @@ private fun FullVerticalSeam(
                 )
             }
             model.status?.takeIf { it.isNotBlank() }?.let { status ->
-                Text(
-                    text = status,
-                    color = soft,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                BravaisSeamFlipText(flipKey = status, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = status,
+                        color = soft,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
             }
             ScopeActionsRow(model, actions, Modifier.fillMaxWidth())
             QuickActionsRow(
@@ -339,6 +344,7 @@ private fun FullVerticalSeam(
                 horizontal = false,
                 modifier = Modifier.fillMaxWidth(),
             )
+            BravaisSeamNoticeView(notice = model.notice, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(if (short) SeamShortBottomInset else SeamFullBottomInset))
         }
     }
@@ -362,6 +368,7 @@ private fun CrumbsRow(
             crumbs = model.crumbs,
             onPopTo = actions.onPopTo,
             onExpand = actions.onExpandCrumbs,
+            expanded = model.crumbsExpanded,
             modifier = Modifier.weight(1f),
         )
     }
@@ -518,12 +525,14 @@ private fun SpineVerticalSeam(
                     )
                 }
                 if (model.meta.isNotBlank()) {
-                    VerticalText(
-                        text = model.meta,
-                        color = soft,
-                        fontSize = metaFont,
-                        lineHeight = metaLine,
-                    )
+                    BravaisSeamFlipText(flipKey = model.meta, axis = BravaisSeamFlipAxis.Y) {
+                        VerticalText(
+                            text = model.meta,
+                            color = soft,
+                            fontSize = metaFont,
+                            lineHeight = metaLine,
+                        )
+                    }
                 }
                 // 过滤中：书脊放不下输入框，只留一个强调色漏斗图标；点了临时展开（调用方把等级抬到 FULL 并聚焦输入位）。
                 model.filter?.takeIf { it.query.isNotEmpty() }?.let { filter ->
@@ -616,6 +625,7 @@ private fun FullRowWide(
                     crumbs = model.crumbs,
                     onPopTo = actions.onPopTo,
                     onExpand = actions.onExpandCrumbs,
+                    expanded = model.crumbsExpanded,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -665,15 +675,16 @@ private fun FullRowWide(
                     )
                 }
                 model.status?.takeIf { it.isNotBlank() }?.let { status ->
-                    Text(
-                        text = status,
-                        color = soft,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    BravaisSeamFlipText(flipKey = status, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = status,
+                            color = soft,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             Column(
@@ -684,6 +695,7 @@ private fun FullRowWide(
                 QuickActionsRow(model = model, actions = actions, horizontal = true)
             }
         }
+        BravaisSeamNoticeView(notice = model.notice, modifier = Modifier.fillMaxWidth())
     }
 }
 
@@ -723,6 +735,7 @@ private fun FullRowCompact(
                     crumbs = model.crumbs,
                     onPopTo = actions.onPopTo,
                     onExpand = actions.onExpandCrumbs,
+                    expanded = model.crumbsExpanded,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -781,15 +794,16 @@ private fun FullRowCompact(
                     )
                 }
                 model.status?.takeIf { it.isNotBlank() }?.let { status ->
-                    Text(
-                        text = status,
-                        color = soft,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    BravaisSeamFlipText(flipKey = status, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = status,
+                            color = soft,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             // 动作只留图标（文字进 contentDescription / aria-label）。
@@ -821,6 +835,7 @@ private fun FullRowCompact(
                 QuickActionsRow(model = model, actions = actions, horizontal = true)
             }
         }
+        BravaisSeamNoticeView(notice = model.notice, modifier = Modifier.fillMaxWidth())
     }
 }
 
@@ -912,15 +927,16 @@ private fun SpineRowSeam(
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
                 if (!compact && model.meta.isNotBlank()) {
-                    Text(
-                        text = model.meta,
-                        color = soft,
-                        fontSize = 12.sp,
-                        letterSpacing = 0.72.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 110.dp),
-                    )
+                    BravaisSeamFlipText(flipKey = model.meta, modifier = Modifier.widthIn(max = 110.dp)) {
+                        Text(
+                            text = model.meta,
+                            color = soft,
+                            fontSize = 12.sp,
+                            letterSpacing = 0.72.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             model.filter?.takeIf { it.query.isNotEmpty() }?.let { filter ->
@@ -1272,15 +1288,30 @@ private fun SeamFormView(form: BravaisSeamFormUi) {
             is BravaisSeamFormUi.PickPlaylist -> SeamFormPickPlaylist(form)
         }
         form.error?.takeIf { it.isNotBlank() }?.let { error ->
-            Text(
-                text = error,
-                color = colors.error,
-                fontSize = 12.sp,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            SeamFormError(error, colors.error, seamReducedTransitions())
         }
     }
 }
+
+/** 缝内表单错误（major `.bravais-seam .bravais-form-error`）：自下 6dp 升起 200ms，降级只淡入。 */
+@Composable
+private fun SeamFormError(text: String, color: Color, reduced: Boolean) {
+    val enter = rememberSeamEntrance(BravaisMotion.SEAM_FORM_ERROR_MS, reduced = reduced)
+    Text(
+        text = text,
+        color = color,
+        fontSize = 12.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .seamSlideIn(enter, fromY = BravaisMotion.SEAM_REVEAL_SHIFT.dp, reduced = reduced),
+    )
+}
+
+@Composable
+private fun seamReducedTransitions(): Boolean = BravaisMotion.resolveReducedTransitions(
+    LocalReducedMotion.current,
+    LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
+)
 
 /** 表单里的输入框（major `bravais-form-input`）：自动聚焦、Enter 提交；复用 kit 的 FoliaTextField，不另画输入框。 */
 @Composable
@@ -1325,11 +1356,7 @@ private fun SeamFormInput(
             focusRequester = focusRequester,
         )
         localError?.let { error ->
-            Text(
-                text = error,
-                color = colors.error,
-                fontSize = 12.sp,
-            )
+            SeamFormError(error, colors.error, seamReducedTransitions())
         }
         // 表单按钮：与缝里其它动作同一个 chrome 按钮（44 高、15sp、圆角 12），主按钮 16% 底。
         Row(
@@ -1404,44 +1431,51 @@ private fun ColumnScope.SeamFormPickPlaylist(form: BravaisSeamFormUi.PickPlaylis
     val colors = FoliaTheme.colors
     val primary = colors.primary
     val soft = primary.copy(alpha = 0.55f)
-    if (form.creating) {
-        SeamFormInput(
-            initial = "",
-            placeholder = form.placeholder,
-            submitLabel = form.submitLabel,
-            cancelLabel = form.cancelLabel,
-            pending = form.pending,
-            onSubmit = form.onCreate,
-            onCancel = form.onCancel,
-        )
-        return
-    }
-    val createLabel = form.createLabel
-    val startCreate = form.onStartCreate
-    if (createLabel != null && startCreate != null) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .foliaClickable(enabled = !form.pending, onClick = startCreate)
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = FoliaIcons.Add,
-                contentDescription = null,
-                tint = colors.accent,
-                modifier = Modifier.width(16.dp),
+    // 「新建歌单…」与展开的输入框之间整块翻牌（major `BravaisSeamFormView` 的 `BravaisSeamFlip axis="x"`）。
+    BravaisSeamFlip(
+        flipKey = if (form.creating) "creating" else "list",
+        axis = BravaisSeamFlipAxis.X,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (form.creating) {
+            SeamFormInput(
+                initial = "",
+                placeholder = form.placeholder,
+                submitLabel = form.submitLabel,
+                cancelLabel = form.cancelLabel,
+                pending = form.pending,
+                onSubmit = form.onCreate,
+                onCancel = form.onCancel,
             )
-            Text(
-                text = createLabel,
-                color = colors.accent,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
+        } else {
+            val createLabel = form.createLabel
+            val startCreate = form.onStartCreate
+            if (createLabel != null && startCreate != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .foliaClickable(enabled = !form.pending, onClick = startCreate)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = FoliaIcons.Add,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.width(16.dp),
+                    )
+                    Text(
+                        text = createLabel,
+                        color = colors.accent,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
     if (form.playlists.isEmpty()) {
@@ -1521,15 +1555,16 @@ private fun SeamMetaText(
     maxLines: Int = Int.MAX_VALUE,
 ) {
     if (reload == null) {
-        Text(
-            text = meta,
-            color = color,
-            fontSize = 12.sp,
-            lineHeight = 19.sp,
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-            modifier = modifier,
-        )
+        BravaisSeamFlipText(flipKey = meta, modifier = modifier) {
+            Text(
+                text = meta,
+                color = color,
+                fontSize = 12.sp,
+                lineHeight = 19.sp,
+                maxLines = maxLines,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         return
     }
     Row(
@@ -1541,15 +1576,16 @@ private fun SeamMetaText(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (meta.isNotBlank()) {
-            Text(
-                text = meta,
-                color = color,
-                fontSize = 12.sp,
-                lineHeight = 19.sp,
-                maxLines = maxLines,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
+            BravaisSeamFlipText(flipKey = meta, modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = meta,
+                    color = color,
+                    fontSize = 12.sp,
+                    lineHeight = 19.sp,
+                    maxLines = maxLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Icon(
             imageVector = FoliaIcons.Refresh,
@@ -1567,7 +1603,7 @@ private fun SeamMetaText(
 /**
  * 动作格：固定的「列表」（集合有列表面板时才画）与「⋯ 更多」。
  * 菜单项 = 模型里的低频集合动作 + 末尾分隔的「折叠到侧边」（major `BravaisSeamCollectionMenu`）。
- * 竖缝向上弹；横条简化为一律向下弹（major 横条在视口上半时向下、下半时向上，这里不拿视口半高）。
+ * 竖缝向上弹；横条按缝在视口的半区定（上半向下、下半向上，major `seamPopAnchorFor`）。
  */
 @Composable
 private fun QuickActionsRow(
@@ -1611,7 +1647,7 @@ private fun QuickActionsRow(
                 onDismiss = { menuOpen = false },
                 entries = buildCollectionMenuEntries(model, actions) { menuOpen = false },
                 style = FoliaMenuStyle.BravaisSeam,
-                anchor = if (horizontal) FoliaMenuAnchor.BelowEnd else FoliaMenuAnchor.AboveEnd,
+                anchor = seamMenuAnchor(FoliaMenuAnchor.BelowEnd, FoliaMenuAnchor.AboveEnd),
                 anchorHeight = 36.dp,
                 minWidth = if (horizontal) 200.dp else 176.dp,
             )
@@ -1632,6 +1668,7 @@ private fun buildCollectionMenuEntries(
                 icon = item.icon,
                 danger = item.danger,
                 disabled = item.disabled,
+                checked = item.pressed,
                 dividerBefore = item.dividerBefore,
                 onClick = {
                     close()

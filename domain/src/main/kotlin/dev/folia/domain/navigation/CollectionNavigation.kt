@@ -10,6 +10,10 @@ import dev.folia.domain.model.collectionKey
  */
 enum class CollectionOrigin { HOME, SEARCH, PLAYER, DIRECTORY }
 
+/** 从搜索页 / 播放页打开集合：进入根集合时整墙入场（major `isSourceOrigin`）。 */
+val CollectionOrigin.isEntranceSource: Boolean
+    get() = this == CollectionOrigin.SEARCH || this == CollectionOrigin.PLAYER
+
 /**
  * 集合导航快照（对齐 sonnet `CollectionNavigationSnapshot`，`collection.contract.ts:110-113`）。
  *

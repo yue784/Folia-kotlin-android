@@ -31,6 +31,7 @@ import dev.folia.domain.model.BravaisMotion
 import dev.folia.domain.model.BravaisSeamLevel
 import dev.folia.domain.model.BravaisSeamSpec
 import dev.folia.domain.model.BravaisSurface
+import dev.folia.domain.model.BravaisWallMode
 import dev.folia.domain.model.LibraryWallLookRules
 import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
@@ -42,7 +43,9 @@ import dev.folia.domain.sorting.sortLocalTracks
 import dev.folia.player.state.collection.OnlineCollectionViewModel
 import dev.folia.player.state.home.HomeCard
 import dev.folia.player.state.home.HomeCardType
+import androidx.compose.ui.graphics.Color
 import dev.folia.player.ui.PlayerViewModel
+import dev.folia.player.ui.feature.bravais.LocalBravaisHandoffIncoming
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
 import dev.folia.player.ui.feature.bravais.BravaisCollectionSeam
 import dev.folia.player.ui.feature.bravais.BravaisCollectionSeamActions
@@ -51,6 +54,7 @@ import dev.folia.player.ui.feature.bravais.BravaisFilterUi
 import dev.folia.player.ui.feature.bravais.BravaisListPanelItem
 import dev.folia.player.ui.feature.bravais.BravaisListPanelModel
 import dev.folia.player.ui.feature.bravais.BravaisMenuItem
+import dev.folia.player.ui.feature.bravais.BravaisSeamNoticeTone
 import dev.folia.player.ui.feature.bravais.BravaisMetaReloadUi
 import dev.folia.player.ui.feature.bravais.BravaisPanelSortUi
 import dev.folia.player.ui.feature.bravais.BravaisPosterKind
@@ -60,6 +64,7 @@ import dev.folia.player.ui.feature.bravais.BravaisScopeLabels
 import dev.folia.player.ui.feature.bravais.BravaisSeamFormUi
 import dev.folia.player.ui.feature.bravais.BravaisSeamPlaylistOption
 import dev.folia.player.ui.feature.bravais.BravaisStage
+import dev.folia.player.ui.feature.bravais.rememberBravaisSeamNoticeState
 import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
@@ -101,6 +106,10 @@ fun BravaisCollectionScreen(
     onBack: () -> Unit,
     onPlay: (List<Track>, Int) -> Unit,
     onOpenPlayer: () -> Unit,
+    /** 舞台层身份（major `collectionKey`）：换集合算换层。 */
+    layerKey: String = "collection|${card.id}",
+    /** 宿主显式信号：这次挂载是否整墙入场（只从搜索页 / 播放页打开根集合时为 true；Stage 只在首次挂载读一次）。 */
+    entranceOnMount: Boolean = false,
     /** 整列加入队列（缝上的「加入队列」与聚焦卡的单曲入队）；默认什么都不做。 */
     onEnqueue: (List<Track>) -> Unit = {},
     /** 正在播放的曲目 id：对应磁贴勾描边（契约 18 号 §5.1 `.is-current`）。 */
@@ -122,6 +131,8 @@ fun BravaisCollectionScreen(
     onPopTo: (Int) -> Unit = {},
     /** 面包屑「…」展开。 */
     onExpandCrumbs: () -> Unit = {},
+    /** 面包屑是否展开（展开出来的中间层依次左入）。 */
+    crumbsExpanded: Boolean = false,
     /** 「收藏到速记簿」：null = 直接写入全局速记簿宿主；上层可接管（主线程回调）。 */
     onCollectTrack: ((Track) -> Unit)? = null,
     /** 「收藏到歌单」：null = 走共享 CollectionActionDialogs 的歌单选择器。 */
@@ -137,6 +148,8 @@ fun BravaisCollectionScreen(
     val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
     val playlists by playlistViewModel.summaries.collectAsStateWithLifecycle()
     val playlistMessage by playlistViewModel.message.collectAsStateWithLifecycle()
+    val playlistNotice by playlistViewModel.notice.collectAsStateWithLifecycle()
+    val noticeState = rememberBravaisSeamNoticeState()
     val favoriteIds by playerViewModel.favoriteIds.collectAsStateWithLifecycle()
     val onlineState by onlineCollectionViewModel.state.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
@@ -148,6 +161,12 @@ fun BravaisCollectionScreen(
     LaunchedEffect(playlistMessage) {
         playlistMessage?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
         if (playlistMessage != null) playlistViewModel.clearMessage()
+    }
+    // 写操作失败：显示在缝底（不走 Toast），几秒后自动撤掉。
+    LaunchedEffect(playlistNotice?.seq) {
+        val notice = playlistNotice ?: return@LaunchedEffect
+        noticeState.show(notice.text, if (notice.error) BravaisSeamNoticeTone.ERROR else BravaisSeamNoticeTone.INFO)
+        playlistViewModel.clearNotice()
     }
 
     // 本地文件夹（含「全部歌曲」）用本地排序，与网格 / 命令面板共用同一对设置键。
@@ -246,7 +265,9 @@ fun BravaisCollectionScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(FoliaTheme.colors.background),
+            .background(
+                if (LocalBravaisHandoffIncoming.current) Color.Transparent else FoliaTheme.colors.background,
+            ),
     ) {
         Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
         if (resolved.isEmpty()) {
@@ -385,8 +406,10 @@ fun BravaisCollectionScreen(
                     title = card.name,
                     meta = meta,
                     crumbs = crumbs,
+                    crumbsExpanded = crumbsExpanded,
                     filter = filter,
                     status = wallLocate.status,
+                    notice = noticeState.notice,
                     menu = menu,
                     listLabel = "列表",
                     scopeLabels = BravaisScopeLabels(),
@@ -447,7 +470,12 @@ fun BravaisCollectionScreen(
                                 onReload.invoke()
                             } else {
                                 card.providerId?.let { providerId ->
-                                    onlineCollectionViewModel.refresh(providerId, card.id)
+                                    onlineCollectionViewModel.refresh(providerId, card.id) { detail ->
+                                        noticeState.show(
+                                            if (detail.isBlank()) "没有成功" else "没有成功 · $detail",
+                                            BravaisSeamNoticeTone.ERROR,
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -513,6 +541,12 @@ fun BravaisCollectionScreen(
                         .fillMaxSize()
                         .graphicsLayer { alpha = fade.value },
                     seamLabel = card.name,
+                    // 过滤中退化为以缝为中心的有限拼贴；播放仍按未过滤的整列走（major `BravaisCollection`）。
+                    mode = if (query.isNotEmpty()) BravaisWallMode.FINITE else BravaisWallMode.INFINITE,
+                    planCount = resolved.size,
+                    filterKey = if (query.isNotEmpty()) query else "",
+                    layerKey = layerKey,
+                    entranceOnMount = entranceOnMount,
                     currentCardId = currentTrackId,
                     reducedMotion = reducedMotion,
                     dynamicBackground = dynamicBackground,

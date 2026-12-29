@@ -35,11 +35,14 @@ import dev.folia.domain.model.BravaisMotion
 import dev.folia.domain.model.BravaisSeamLevel
 import dev.folia.domain.model.BravaisSeamSpec
 import dev.folia.domain.model.BravaisSurface
+import dev.folia.domain.model.BravaisWallMode
 import dev.folia.domain.model.LibraryWallLookRules
 import dev.folia.domain.model.PlaylistEntryRef
 import dev.folia.domain.model.Track
 import dev.folia.domain.model.toOnlineSong
+import androidx.compose.ui.graphics.Color
 import dev.folia.player.ui.PlayerViewModel
+import dev.folia.player.ui.feature.bravais.LocalBravaisHandoffIncoming
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
 import dev.folia.player.ui.feature.bravais.BravaisCollectionSeam
 import dev.folia.player.ui.feature.bravais.BravaisCollectionSeamActions
@@ -52,8 +55,10 @@ import dev.folia.player.ui.feature.bravais.BravaisListPanelModel
 import dev.folia.player.ui.feature.bravais.BravaisMenuItem
 import dev.folia.player.ui.feature.bravais.BravaisScopeLabels
 import dev.folia.player.ui.feature.bravais.BravaisSeamFormUi
+import dev.folia.player.ui.feature.bravais.BravaisSeamNoticeTone
 import dev.folia.player.ui.feature.bravais.BravaisSeamPlaylistOption
 import dev.folia.player.ui.feature.bravais.BravaisStage
+import dev.folia.player.ui.feature.bravais.rememberBravaisSeamNoticeState
 import dev.folia.player.ui.feature.bravais.rememberBravaisWallLocateState
 import dev.folia.player.ui.feature.playlist.AddTracksDialog
 import dev.folia.player.ui.feature.playlist.PlaylistAddTarget
@@ -165,6 +170,14 @@ fun BravaisPlaylistScreen(
     LaunchedEffect(message) {
         message?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
         if (message != null) viewModel.clearMessage()
+    }
+    val playlistNotice by viewModel.notice.collectAsStateWithLifecycle()
+    val noticeState = rememberBravaisSeamNoticeState()
+    // 写操作失败：显示在缝底（不走 Toast），几秒后自动撤掉。
+    LaunchedEffect(playlistNotice?.seq) {
+        val notice = playlistNotice ?: return@LaunchedEffect
+        noticeState.show(notice.text, if (notice.error) BravaisSeamNoticeTone.ERROR else BravaisSeamNoticeTone.INFO)
+        viewModel.clearNotice()
     }
 
     val playlist = detail
@@ -292,7 +305,9 @@ fun BravaisPlaylistScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(FoliaTheme.colors.background),
+            .background(
+                if (LocalBravaisHandoffIncoming.current) Color.Transparent else FoliaTheme.colors.background,
+            ),
     ) {
         Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
         when {
@@ -530,6 +545,7 @@ fun BravaisPlaylistScreen(
                     meta = meta,
                     filter = filter,
                     status = wallLocate.status,
+                    notice = noticeState.notice,
                     menu = menu,
                     listLabel = "列表",
                     scopeLabels = BravaisScopeLabels(),
@@ -682,6 +698,11 @@ fun BravaisPlaylistScreen(
                         .fillMaxSize()
                         .graphicsLayer { alpha = fade.value },
                     seamLabel = playlistNow.name,
+                    // 过滤中或删除模式退化为以缝为中心的有限拼贴（major `BravaisCollection`：`isFilterActive || deleting`）。
+                    mode = if (query.isNotEmpty() || deleteActive) BravaisWallMode.FINITE else BravaisWallMode.INFINITE,
+                    planCount = playableTracks.size,
+                    filterKey = if (query.isNotEmpty()) query else "",
+                    layerKey = "playlist|${playlistNow.id}",
                     currentCardId = currentTrackId,
                     reducedMotion = reducedMotion,
                     dynamicBackground = dynamicBackground,

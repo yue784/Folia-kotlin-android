@@ -92,6 +92,14 @@ data class BravaisSlot(
 ) {
     val centerX: Float get() = x + width / 2f
     val centerY: Float get() = y + height / 2f
+
+    /** 占用的格数（cols × rows；`wallSlots.toWallSlot` 的 area）：有限墙 rank 评分按它奖励大格。 */
+    val area: Int
+        get() {
+            val cols = round((width + BravaisMetrics.GAP) / BravaisMetrics.PITCH).toInt()
+            val rows = round((height + BravaisMetrics.GAP) / BravaisMetrics.PITCH).toInt()
+            return cols * rows
+        }
 }
 
 /** 磁贴的面（bravaisLook.BravaisTileKind）。卡片只是其中一种面。 */

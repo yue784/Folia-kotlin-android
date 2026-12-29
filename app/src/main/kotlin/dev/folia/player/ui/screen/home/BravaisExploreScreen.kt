@@ -61,8 +61,10 @@ import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.Track
 import dev.folia.domain.playback.QueueOrder
 import dev.folia.player.ui.PlayerViewModel
+import dev.folia.player.ui.feature.bravais.LocalBravaisHandoffIncoming
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
 import dev.folia.player.ui.feature.bravais.BravaisScopeLabels
+import dev.folia.player.ui.feature.bravais.BravaisSeamFlipText
 import dev.folia.player.ui.feature.bravais.BravaisSeamShell
 import dev.folia.player.ui.feature.bravais.BravaisSeamTab
 import dev.folia.player.ui.feature.bravais.BravaisStage
@@ -195,7 +197,9 @@ fun BravaisExploreScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(FoliaTheme.colors.background),
+            .background(
+                if (LocalBravaisHandoffIncoming.current) Color.Transparent else FoliaTheme.colors.background,
+            ),
     ) {
         Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
         when {
@@ -306,6 +310,7 @@ fun BravaisExploreScreen(
                         .fillMaxSize()
                         .graphicsLayer { alpha = fade.value },
                     seamLabel = "探索",
+                    layerKey = "home:explore",
                     currentCardId = currentTrackId,
                     reducedMotion = reducedMotion,
                     dynamicBackground = dynamicBackground,
@@ -620,16 +625,17 @@ private fun ExploreFullColumn(model: ExploreSeamModel, actions: ExploreSeamActio
                     compact = false,
                 )
                 if (model.meta.isNotBlank()) {
-                    Text(
-                        text = model.meta,
-                        color = soft,
-                        fontSize = 12.sp,
-                        lineHeight = 19.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    BravaisSeamFlipText(flipKey = model.meta, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = model.meta,
+                            color = soft,
+                            fontSize = 12.sp,
+                            lineHeight = 19.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             SeamPlayScope(
@@ -778,15 +784,16 @@ private fun ExploreFullRow(model: ExploreSeamModel, actions: ExploreSeamActions)
                     horizontalAlignment = Alignment.Start,
                 ) {
                     if (model.meta.isNotBlank()) {
-                        Text(
-                            text = model.meta,
-                            color = soft,
-                            fontSize = 12.sp,
-                            lineHeight = 19.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        BravaisSeamFlipText(flipKey = model.meta, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = model.meta,
+                                color = soft,
+                                fontSize = 12.sp,
+                                lineHeight = 19.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 if (compact) {

@@ -78,6 +78,7 @@ import dev.folia.domain.analysis.AudioFeatureRepository
 import dev.folia.domain.analysis.FeatureCacheAdmin
 import dev.folia.domain.repository.OnlineAudioCache
 import dev.folia.domain.repository.OnlineAudioResolver
+import dev.folia.player.integration.RunLog
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.OnlineProviderRegistry
 import dev.folia.domain.repository.OnlineTrackUri
@@ -229,6 +230,7 @@ object AppModule {
                     }
                 }
             },
+            onDiagnostic = { tag, message -> RunLog.w(tag, message) },
         )
         /*
          * 两条「跟着设置走」的开关在这里落地，而不是放在 Activity / 设置页：
@@ -497,9 +499,19 @@ object AppModule {
         // 超时就当「这首拿不到」，交给播放器的「跳过下一首」处理，至少队列还能往下走。
         val source = runBlocking {
             withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
-                runCatching { facade.resolveAudioSource(song) }.getOrNull()
+                runCatching { facade.resolveAudioSource(song) }
+                    .onFailure { error ->
+                        RunLog.w(
+                            "Online",
+                            "取流失败 ${ref.providerId} ${ref.mediaId}：${error.message ?: error.javaClass.simpleName}",
+                        )
+                    }
+                    .getOrNull()
             }
-        } ?: return@OnlineAudioResolver null
+        } ?: run {
+            RunLog.w("Online", "取流超时（${RESOLVE_TIMEOUT_MS}ms）或失败：${ref.providerId} ${ref.mediaId}")
+            return@OnlineAudioResolver null
+        }
         // 不等待：起播优先。缓存另取平台给的缓存档位（通常是 320k，飞牛这类自建源是原文件），
         // 地址与请求头**一起**交给缓存层——飞牛的串流要 Cookie，拿播放时那份会中途 401。
         // 只在非计费网络下才真正发起下载。

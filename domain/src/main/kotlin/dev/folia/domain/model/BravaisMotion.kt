@@ -51,6 +51,79 @@ object BravaisMotion {
     const val REDUCED_FADE_MS = 180
     const val REDUCED_FADE_HALF_MS = REDUCED_FADE_MS / 2
 
+    /** 弹出类（菜单、弹层）从锚点哪一侧长出来（`bravaisSeamMotion.BravaisPopAnchor`）。 */
+    enum class SeamPopAnchor { BELOW, ABOVE }
+
+    /**
+     * 弹出 / 收起的参数（`bravaisPopMotion`）：从锚点那一侧放大、位移、淡入；收起更快一点、不接指针。
+     * 降级时只淡入淡出（不带缩放与位移）：出场从 [enterFromScale] 1 → 1、[enterFromShiftY] 0 → 0。
+     * 进入时长 0.18s，缓动 `[.2,.7,.25,1]`；退场正常 0.12s、降级 90ms，缓动 ease-in。
+     */
+    data class SeamPopParams(
+        val anchor: SeamPopAnchor,
+        val originX: Float,
+        val originY: Float,
+        val enterMs: Int,
+        val leaveMs: Int,
+        val enterEase: FloatArray,
+        val leaveEase: FloatArray,
+        val enterFromOpacity: Float,
+        val enterFromScale: Float,
+        val enterFromShiftY: Float,
+        val leaveToOpacity: Float,
+        val leaveToScale: Float,
+        val leaveToShiftY: Float,
+    )
+
+    /**
+     * 弹出 / 收起的参数：`above` 长在锚点上方（从底边长出，正向位移）；`below` 长在锚点下方（从顶边长出，负向位移）。
+     * 降级时只淡入淡出。
+     */
+    fun seamPopParams(anchor: SeamPopAnchor, reduced: Boolean): SeamPopParams {
+        val direction = if (anchor == SeamPopAnchor.ABOVE) 1f else -1f
+        return SeamPopParams(
+            anchor = anchor,
+            originX = 0.5f,
+            originY = if (anchor == SeamPopAnchor.ABOVE) 1f else 0f,
+            enterMs = SEAM_POP_ENTER_MS,
+            leaveMs = if (reduced) SEAM_POP_LEAVE_REDUCED_MS else SEAM_POP_LEAVE_MS,
+            enterEase = SEAM_FLIP_IN_EASE,
+            leaveEase = SEAM_FLIP_OUT_EASE,
+            enterFromOpacity = 0f,
+            enterFromScale = if (reduced) 1f else SEAM_POP_SCALE_FROM,
+            enterFromShiftY = if (reduced) 0f else SEAM_POP_SHIFT * direction,
+            leaveToOpacity = 0f,
+            leaveToScale = if (reduced) 1f else SEAM_POP_SCALE_EXIT,
+            leaveToShiftY = if (reduced) 0f else SEAM_POP_SHIFT_EXIT * direction,
+        )
+    }
+
+    /**
+     * 缝里的菜单往哪边弹（`seamPopAnchorFor`）：横的信息条在视口上半时往下（菜单放到按钮下方），其余往上。
+     * [axis] 是缝此刻的方向；[seamScreenY] 是缝中心线屏幕 y；[viewHeight] 是视口高。
+     */
+    fun seamPopAnchorFor(axis: BravaisSeamAxis, seamScreenY: Float, viewHeight: Float): SeamPopAnchor =
+        if (axis == BravaisSeamAxis.Y && seamScreenY < viewHeight / 2f) SeamPopAnchor.BELOW else SeamPopAnchor.ABOVE
+
+    /** 出现 / 消失的小块（`bravaisRevealMotion`）：淡入 + 轻微上移；降级时只淡入淡出（不位移）。 */
+    data class SeamRevealParams(
+        val enterMs: Int,
+        val leaveMs: Int,
+        val enterEase: FloatArray,
+        val leaveEase: FloatArray,
+        val enterFromOpacity: Float,
+        val enterFromShiftY: Float,
+    )
+
+    fun seamRevealParams(reduced: Boolean): SeamRevealParams = SeamRevealParams(
+        enterMs = if (reduced) REDUCED_FADE_MS else SEAM_REVEAL_ENTER_MS,
+        leaveMs = SEAM_REVEAL_LEAVE_MS,
+        enterEase = SEAM_FLIP_IN_EASE,
+        leaveEase = SEAM_FLIP_OUT_EASE,
+        enterFromOpacity = 0f,
+        enterFromShiftY = if (reduced) 0f else SEAM_REVEAL_SHIFT,
+    )
+
     /** 整体倾斜角表（BRAVAIS_TILT_DEG）：首页 0，集合 −4°，海报 −10°。 */
     const val TILT_HOME_DEG = 0f
     const val TILT_COLLECTION_DEG = -4f
@@ -89,20 +162,145 @@ object BravaisMotion {
     val WAVE_OUT_EASE = floatArrayOf(0.4f, 0f, 1f, 1f)
     val WAVE_IN_EASE = floatArrayOf(0.2f, 0.9f, 0.3f, 1.04f)
 
+    /** 缝内「操作结果提示」停留时长（`useBravaisMutationNotice.BRAVAIS_NOTICE_MS`）：4.2s 后自动撤掉。 */
+    const val NOTICE_MS = 4200L
+
     /** 缝内弹层 / 显现（bravaisSeamMotion.ts）的时长与缓动：弹出 0.18s、收起 0.12s；显现 0.2s。 */
     const val SEAM_POP_ENTER_S = 0.18f
     const val SEAM_POP_LEAVE_S = 0.12f
+    const val SEAM_POP_ENTER_MS = 180
+    const val SEAM_POP_LEAVE_MS = 120
+    const val SEAM_POP_LEAVE_REDUCED_MS = 90
     const val SEAM_POP_SCALE_FROM = 0.94f
     const val SEAM_POP_SCALE_EXIT = 0.96f
     const val SEAM_POP_SHIFT = 8f
     const val SEAM_POP_SHIFT_EXIT = 4f
     const val SEAM_REVEAL_ENTER_S = 0.2f
+    const val SEAM_REVEAL_ENTER_MS = 200
+    const val SEAM_REVEAL_LEAVE_MS = 90
     const val SEAM_REVEAL_SHIFT = 6f
 
     /** 聚焦卡块内让位的控件行出现（WALL_REFLOW_CONTROLS_REVEAL）：起步后 140ms 起、240ms 内自下方 12 升起。 */
     const val REFLOW_CONTROLS_DELAY_MS = 140
     const val REFLOW_CONTROLS_MS = 240
     const val REFLOW_CONTROLS_RISE = 12f
+
+    // —— 缝内整块翻牌与同块换形淡入（BravaisSeamFlip.tsx / bravaisSeamMotion.ts / bravais.css）——
+    /** 整块翻牌转出（`BRAVAIS_SEAM_FLIP_OUT_MS`），转进用 [SEAM_FLIP_IN_MS]；降级各占 [REDUCED_FADE_HALF_MS] 淡出 / 淡入。 */
+    const val SEAM_BLOCK_FLIP_OUT_MS = SEAM_FLIP_OUT_MS
+    const val SEAM_BLOCK_FLIP_IN_MS = SEAM_FLIP_IN_MS
+
+    /** 同块换形淡入（`useBravaisSeamFade`）：首次挂载不播，key 变了 180ms ease-out 纯 opacity。 */
+    const val SEAM_FADE_MS = REDUCED_FADE_MS
+
+    /** 二级页签激活标签的位置滑动（`BravaisSeamHome` layout='position'）：240ms，降级不滑。 */
+    const val SEAM_TAB_SLIDE_MS = SEAM_FLIP_IN_MS
+
+    /** 缝内细线（激活侧线 scaleY / 横条 scaleX）、边缘恢复标签左右滑入：240ms `[.2,.7,.25,1]`。 */
+    const val SEAM_RULE_IN_MS = 240
+    const val SEAM_RESTORE_TAB_MS = 240
+    const val SEAM_RESTORE_TAB_SHIFT = 100f
+
+    /** 面包屑展开项左入（`bravais-seam-crumb-in`）与表单错误升起（`bravais-seam-rise-in`）：200ms `[.2,.7,.25,1]`。 */
+    const val SEAM_CRUMB_IN_MS = 200
+    const val SEAM_CRUMB_SHIFT = 6f
+    const val SEAM_FORM_ERROR_MS = 200
+
+    // —— 专辑海报入场关键帧（bravaisAlbumPoster.css）——
+    const val ALBUM_PAPER_MS = 620
+    const val ALBUM_HATCH_MS = 360
+    const val ALBUM_HATCH_DELAY_MS = 480
+    const val ALBUM_GHOST_MS = 600
+    const val ALBUM_GHOST_DELAY_MS = 520
+    const val ALBUM_COVER_MS = 560
+    const val ALBUM_COVER_DELAY_MS = 120
+    const val ALBUM_COVER_FROM_Y = -28f
+    const val ALBUM_COVER_FROM_SCALE = 1.14f
+    const val ALBUM_TAPE_MS = 300
+    const val ALBUM_TAPE_DELAY_MS = 820
+    const val ALBUM_TAPE_FROM_SCALE = 1.7f
+    const val ALBUM_TAPE_MID_SCALE = 0.94f
+    const val ALBUM_SCRAP_MS = 500
+    const val ALBUM_SCRAP_DELAY_MS = 700
+    const val ALBUM_KICKER_MS = 380
+    const val ALBUM_KICKER_DELAY_MS = 420
+    const val ALBUM_KICKER_FROM_Y = 14f
+    const val ALBUM_WORD_MS = 520
+    const val ALBUM_WORD_DELAY_MS = 300
+    const val ALBUM_WORD_STAGGER_MS = 70
+    const val ALBUM_TITLE_MS = 420
+    const val ALBUM_TITLE_DELAY_MS = 640
+    const val ALBUM_UNDERLINE_MS = 420
+    const val ALBUM_UNDERLINE_DELAY_MS = 620
+    const val ALBUM_BOTTOM_MS = 420
+    const val ALBUM_BOTTOM_THIRD_DELAY_MS = 680
+    const val ALBUM_BOTTOM_FOURTH_DELAY_MS = 740
+    const val ALBUM_POSTER_TOP_MS = 400
+    const val ALBUM_POSTER_TOP_DELAY_MS = 200
+
+    /** 上游关键帧缓动（`bravaisAlbumPoster.css`）。 */
+    val ALBUM_PAPER_EASE = floatArrayOf(0.65f, 0f, 0.25f, 1f)
+    val ALBUM_COVER_EASE = floatArrayOf(0.2f, 0.9f, 0.3f, 1.08f)
+    val ALBUM_TAPE_EASE = floatArrayOf(0.3f, 0.7f, 0.3f, 1.2f)
+    val ALBUM_KICKER_EASE = floatArrayOf(0.2f, 0.8f, 0.3f, 1f)
+    val ALBUM_WORD_EASE = floatArrayOf(0.2f, 0.9f, 0.3f, 1.1f)
+    val ALBUM_UNDERLINE_EASE = floatArrayOf(0.6f, 0f, 0.2f, 1f)
+
+    /** 集合墙载入时的呼吸（`bravais-wall-breathe`）：2.4s ease-in-out 无限，0.55 ↔ 1；降级不播。 */
+    const val WALL_BREATHE_MS = 2400
+    const val WALL_BREATHE_MIN_ALPHA = 0.55f
+
+    // —— 封面飞行（bravaisCoverFlight.ts）——
+    const val COVER_FLIGHT_MS = 640
+    const val COVER_BACK_FLIGHT_MS = 560
+    /** 点磁贴到海报挂载的取用时限；回程等墙上那一格出现的时限。 */
+    const val COVER_SOURCE_TTL_MS = 1500L
+    const val COVER_BACK_WAIT_MS = 900L
+    /** 去程落地等终点图解码的宽限（额外 600ms），回程落地淡掉 / 中途放弃淡掉。 */
+    const val COVER_READY_GRACE_MS = 600L
+    const val COVER_LANDING_FADE_MS = 200
+    const val COVER_ABANDON_FADE_MS = 150
+    const val COVER_LIFT_SCALE = 0.05f
+    const val COVER_LIFT_SHADOW_Y = 16f
+    const val COVER_LIFT_SHADOW_BLUR = 30f
+    const val COVER_LIFT_SHADOW_ALPHA = 0.4f
+
+    // —— 墙翻牌交接（wallHandoff.ts / useWallHandoffStore.ts / useBravaisWallHandoff.ts）——
+    /**
+     * 单端交接（一次只挂一屏）的翻牌时长：比普通换层更长，让「翻页」本身看得清，
+     * 不退化成一帧闪切。翻出 240ms、翻进 300ms。
+     */
+    const val HANDOFF_FLIP_OUT_MS = 240
+    const val HANDOFF_FLIP_IN_MS = 300
+    /**
+     * 跨屏交接的波次错开（手机档）：普通换层每格 18ms 在小屏上几乎看不出层次，
+     * 交接放大到 56ms/格、上限 200ms，让翻牌呈可见的波浪扫过而不拖沓。
+     */
+    const val HANDOFF_STAGGER_MS_PER_CELL = 56
+    const val HANDOFF_MAX_DELAY_MS = 200
+    /** CLOSING 只领跑这么久就开翻：缝合与倾斜回正和翻牌并行，不留「卡着不动」的静止段。 */
+    const val HANDOFF_CLOSING_LEAD_MS = 100
+    const val HANDOFF_WAVE_MS = HANDOFF_MAX_DELAY_MS + HANDOFF_FLIP_OUT_MS + HANDOFF_FLIP_IN_MS
+    const val HANDOFF_FADE_MS = REDUCED_FADE_MS
+    const val HANDOFF_OPEN_MS = 400
+    const val HANDOFF_CLOSE_TIMEOUT_MS = 1200L
+    const val HANDOFF_WAIT_TIMEOUT_MS = 1600L
+    /** 交接时 veil（透光档之下的实色底）淡入 / 淡出 200ms。 */
+    const val HANDOFF_VEIL_FADE_MS = 200
+    /**
+     * 单端交接（一次只挂一屏）里 Lattice 整屏翻牌的角度与透明度边界：
+     * 不到 ±90° 全侧视，避免零宽发黑；与资料库墙逐格翻牌错开节奏同长衔接。
+     */
+    const val HANDOFF_SCREEN_OUT_DEG = 76f
+    const val HANDOFF_SCREEN_IN_DEG = 72f
+    const val HANDOFF_SCREEN_OUT_ALPHA = 0.62f
+    const val HANDOFF_SCREEN_IN_ALPHA = 0.78f
+
+    /** 回资料库墙时还在加载最多等 500ms、墙上有窗最多等 280ms 再开翻；回正补间多等两帧 34ms。 */
+    const val HANDOFF_LOADING_GRACE_MS = 500L
+    const val HANDOFF_SEE_THROUGH_SETTLE_MS = 280L
+    const val HANDOFF_TILT_SETTLE_SLACK_MS = 34L
+    const val HANDOFF_PERSPECTIVE_PX = 1400f
 
     /** 降低动态效果下，聚焦卡 / 键盘焦点让相机露出的矩形边距与缝内容底距（bravaisConstants.ts）。 */
     const val REVEAL_PAD = 24f

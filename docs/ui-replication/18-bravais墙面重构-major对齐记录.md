@@ -199,6 +199,22 @@ BravaisStage
   `tiltedScreenBox/solve/resolveTiltedRevealCenter`、`resolveRevealCenter`（`revealRect.ts` 移植）、`wallHintSpan`。
 - 测试：新增 `WallReflowMotionTest`、`WallPanMotionTest`、`WallTransitionTest`、`BravaisTiltGeometryTest`，
   重写 `BravaisMotionTest`，更新 `BravaisFrameTest`（共 972 项通过）。
+- **有限墙 / 有限态 / 入场 / 缝内动效（补全，对齐 major 0.8.6）**：
+  - `BravaisFiniteWall`（新）：`rankSlots` / `indexRanks`（竖排权重 0.9、面积奖励 0.35、严格 rank）、
+    `planFiniteWall` / `planBravaisFinite` / `canReuseFinitePlan`（最少整块、覆盖视口、保留位、超容量）、
+    `getFiniteWallBlocks` / `getRankedContentBounds` / `viewWorldBounds`、`getFiniteCameraRange` /
+    `resolveFiniteCameraRange`（pad 60、锚点 / 缝中线 / 安全边距）、`clampToCameraRange`、`rubberBand(0.35)` /
+    `rubberBandToRange`、`seamPointOf`。
+  - `BravaisLook`（新）：`BravaisWallMode`（INFINITE / FINITE）、`resolveReservedPerBlock`、`resolveEmptySlotKind`
+    （有限 + 透光档空 slot 是窗）、`isSeeThroughFace`、`faceKey`。
+  - `BravaisDisplayRules`：新增 `HomeVisibility` / `HomeWallSpec` / `resolveHomeWallMode`（逐行对齐
+    `resolveHomeWallMode`：批量 / 只看隐藏 / 过滤恒有限，否则受限 `finiteOnly`；`filterKey` 拼接含 section）。
+  - `CollectionNavigation`：新增 `CollectionOrigin.isEntranceSource`（仅 SEARCH / PLAYER，对齐 `isSourceOrigin`）。
+  - `BravaisMotion`：新增 `SeamPopParams` / `seamPopParams`（180ms `[.2,.7,.25,1]` / 退场 120ms（降级 90ms）easeIn、
+    scale 0.94→1 / 退场 0.96、y ±8 / ±4、origin 0.5 与 1|0）、`seamRevealParams`（200ms / 降级 180ms、
+    退场 90ms、y 6）、`seamPopAnchorFor`（横缝在视口上半 → BELOW，其余 ABOVE）。
+  - 测试：新增 `BravaisFiniteWallTest`、`BravaisLookTest`、`WallDisplayTransitionTest`、`BravaisSeamMotionTest`、
+    `BravaisDisplayRulesTest`（含 `resolveHomeWallMode` 全分支）；`CollectionNavigationTest` 补入场来源用例。
 
 ### 6.2 app（`BravaisStage` / `BravaisSeamCommon` / 三屏）
 - **相机**：视图中心 + `tweenTo`（420ms `[.22,1,.36,1]`、两轴差 <0.5 不启动、降级直接到）；拖动 / 惯性 / 滚轮都写它，
@@ -223,12 +239,205 @@ BravaisStage
 - **三屏转场**：删除自造 `HANDOFF_IN_MS/HANDOFF_OUT_MS` 引用，改用降级常量 `REDUCED_FADE_MS = 180`。
 - **捏合缩放**：按用户要求保留为安卓端适配（`BravaisPinchMotion`：0.45–2.6 倍率、24px 最小指距、180ms settle），
   物理量不再与上游混放。
+- **有限墙（本轮补齐）**：
+  - 三屏接线：首页按 `resolveHomeWallMode` 得 `mode/filterKey`（批量 / 只看隐藏 / 过滤 / 管理恒有限；
+    `finiteOnly = (homeFinite || bounded) && 有卡`，`bounded` 只给 Folia「标签」页签）；`planCount = visibleCards.size`
+    （隐藏视图过滤后、查询过滤前，对齐上游 `visibleItems.length`）；layerKey 对齐 `home:folia` / `home:local` /
+    `home:<页签>` / `home:explore`。集合：`query` 非空才有限、`planCount = resolved.size`、`layerKey = collectionKey`；
+    歌单：`query` 非空或删除模式有限、`planCount = playableTracks.size`（剔除移除 / 提交中的可见列）、
+    `layerKey = playlist|<id>`；探索恒无限。首页「⋯」菜单加「有限墙模式」开关（`bounded` 页不给）。
+  - Stage：`BravaisFiniteWall` 有限排布 + 相机范围（`resolveFiniteCameraRange`）；进入有限或范围变化立即
+    `clampToCameraRange` 并 `tweenCameraTo` 落定；拖动 / 滚轮 / 惯性请求超出范围时橡皮筋或钳制，松手落定；
+    离开有限态清空范围。
+  - 横竖屏 / 缩放：`view` 由视口宽高与当前 scale 组成，视口或 scale 变化即按新视口重规划有限墙
+    （`planBravaisFinite` / `canReuseFinitePlan`，同层换轴 `keepAcrossAxis` 沿用旧规划）；相机范围随之重算并立即钳制。
+- **整墙入场（本轮补齐）**：
+  - `CollectionNavController.entrancePending`（仅内存、不进快照持久化）：只在 `openRoot` 且来源 `isEntranceSource`
+    （SEARCH / PLAYER）置位；`push` / `back` / `popTo` / `clear` / `restore` 一律清除。
+  - `CollectionSurfaceHost` 仅在深度 1 读取一次并 `consumeEntrance()`，传给 `BravaisCollectionScreen` →
+    `BravaisStage.entranceOnMount`（Stage 首次 `remember` 只排一次 `planEntranceFor`）。
+  - 首页 / 目录打开集合、打开歌单、进入探索都不播入场；旋转 / 分屏重组（快照恢复但 pending 不持久化）、
+    切后台回来（组合不重建、Stage 不重新挂载）不重播。
+- **缝内动效（本轮补齐）**：
+  - 菜单 pop：`FoliaMenu` 对 `BravaisHome` / `BravaisSeam` 样式接 `bravaisPopMotion`（进场 180ms 淡入 + 缩放 + 位移，
+    退场 120ms（降级 90ms）easeIn，退场期间屏蔽指针并保留最后一次非空条目，符合 `AnimatePresence` 语义）；
+    `Kit` / `BravaisFocus` 保持即时显示不播。
+  - 弹出方向：`BravaisStage` 在横 / 竖缝的 seam 容器里 `provide LocalBravaisSeamPopAnchor`（值来自
+    `seamPopAnchorFor(frame.axis, frame.seamScreenY, heightDp)`）；`HomeRowDock` 与集合 `QuickActionsRow` 改用
+    `seamMenuAnchor`（横缝在视口上半向下弹、下半向上；竖缝恒向上）；首页列缝 / 宽信息条 / 海报菜单锚点不变。
+  - 小块 reveal：新增 `BravaisSeamReveal`（对齐 `bravaisRevealMotion` + `AnimatePresence initial={false}`：初次可见不播、
+    出现 200ms（降级 180ms）淡入 + 自下 6dp 升起、消失 90ms 淡出且不位移、退场沿用最后值），接到首页竖缝 / 横条 /
+    宽信息条的 scan（本端有 scan 的形态）、`HomeManageBar`、过滤输入位，以及 `SeamFilterField` 首页匹配数行。
+- **缝内缺口补齐（本轮一次性补全）**：
+  - 菜单选中态：`FoliaMenuEntry` 新增 `checked`（默认 `false`），`BravaisMenuItem` 新增 `pressed`；首页
+    `finite-wall`（`wallLook.homeFinite`）、`manage-hidden`（`manageActive`）、`home-batch`（`batchActive`）及窄条
+    `pageTools` 全部透传。视觉按上游「`.bravais-seam-menu.is-home button.is-pressed`」：强调色字 + 12% 强调色底，
+    图标不被压暗；无勾号图标（上游 CSS 本身无勾），另加语义 `stateDescription = "已选中"`。
+  - `notice` 提示：新增 `BravaisSeamNoticeTone`（INFO / ERROR）、`BravaisSeamNotice`、
+    `BravaisCollectionSeamModel.notice`、`BravaisHomeBatchPanelUi.notice`；`BravaisMotion.NOTICE_MS = 4200`；
+    `BravaisSeamNoticeState`（`show` 递增 seq 并重开计时器，到期仅当 seq 未变才清空；`clear` 取消并清空）委托
+    `rememberCoroutineScope`；`BravaisSeamNoticeView` 包在 `BravaisSeamReveal` 中（初次不播、出现淡入升起、消失淡出），
+    `fontSize 12sp` / `lineHeight 18sp` / 圆角 10dp / 10% 同色底 / error 色 `lerp(#F87171, text, 0.2)` / `liveRegion`。
+    渲染点：集合缝 `FullVerticalSeam`、`FullRowWide`、`FullRowCompact`、海报动作行下方，以及首页批量面板底部。
+    真实数据来源：`PlaylistViewModel` 捕获所有写操作（`create` / `createWithEntries` / `rename` / `delete` /
+    `addEntries` / `addOnlineSong` / `removeEntry` / `removeEntries` / `moveEntry`）异常 → `PlaylistNotice`
+    （`没有成功 · detail` 或 `没有成功`，`seq` 递增使相同文案可重复触发），集合页 / 歌单页经 `noticeState.show` 投影；
+    首页批量建歌单经 `createWithEntries(onResult)` 回传结果；在线集合 `OnlineCollectionViewModel.refresh(onFailed)`
+    重拉失败回调。成功提示仍走 `PlaylistViewModel.message` Toast，未伪造成功 notice。
+  - `scan`：`HomeRowSeam`（仅 `!compact`，tabs 后、sections 前，11sp 单行 ellipsis，`maxWidth 260dp`）与
+    `HomeWideSeam`（heading 后、sections 前，12sp，`lineHeight 12*1.4`，水平 padding 10dp）均包 `BravaisSeamReveal`。
+  - 二级页签旋转进场：新增 `BravaisSeamActiveLabel(animateIn)`（rotateY `-90°→0°`，240ms，降级 120ms，
+    `perspective 1400px`，opacity `0→1`，非激活标签直接消失无 exit）；`HomeSeamSections` 用首帧后置位的 `entered`
+    保证首次挂载不播（对应上游 `AnimatePresence initial={false}`）；一级页签未加动画。
+  - 翻字：新增 `BravaisSeamFlipText(flipKey, axis, ...)`（只转进半圈，`-90°→0°`，240ms，`ease [.2,.7,.25,1]`，
+    透视 1400px，默认 X 轴；降级 90ms 仅 opacity 淡入 `ease-out`；`firstRun` 跳过首次挂载）。接到：首页竖缝 status（Y）、
+    横条 status（本轮补渲染，X）、宽信息条 status（Y）、集合缝 `FullVertical` / `FullRowWide` / `FullRowCompact`
+    status、`SpineVerticalSeam.meta`（Y）、`SpineRowSeam.meta`（X）、`SeamMetaText` 两分支、海报 meta/status、
+    `SeamFilterField` 非 home 与 home 匹配数、首页批量面板 summary、探索缝 meta。
 
 ### 6.3 仍存在的结构性差异
-1. 有限拼贴相机范围（`bravaisFiniteWall` / `finiteWall` 的 `getFiniteCameraRange`、`rubberBand(0.35)`、`settle()`）未接：
-   本端尚无 `homeFinite` 的有限排布实现，`homeFinite` 目前只用于倾斜判定。
-2. 整墙入场（`planEntrance` / `entrance` 参数）未接：本端 `BravaisStage` 没有上游的导航 `depth / origin` 数据，
-   无法区分「进入新层」与首次挂载。
-3. 封面飞行（`bravaisCoverFlight`）与 `wallHandoff` 状态机仍不在本轮范围（三屏仅按降级口径统一 180ms 淡入）。
-4. 验证：`:app:compileDebugKotlin` 通过、`:domain:test` 972 项通过；真机上的动效手感 / 滚轮（鼠标与触控板）/
-   倾斜缝出血与海报安全区尚未验证。
+1. 有限墙：上游 `periodCount` 含补页周期数，本端集合 / 歌单无分页，`planCount` 用全量条目数（集合 `resolved.size`、
+   歌单 `playableTracks.size`）；集合页无删除模式；`ItemCount` / `deleteHidden` / `committing` 的中间态本端不存在。
+   菜单 `pressed` / `checked` 选中态已按上游补齐（见上）。
+2. 整墙入场：`CollectionOrigin.PLAYER` 规则已覆盖，但 `MainActivity` 目前只有 HOME / SEARCH / DIRECTORY 的打开入口，
+   尚无「播放页打开集合」的调用点（未擅自新增入口）。
+3. 缝内动效剩余差异：集合面板 `PanelSeam`（列表页）的 notice 位置未单独放置，notice 按集合完整缝 / 横缝 /
+   海报与批量面板现有渲染点；其余（整块翻牌、二级页签位置滑动、CSS 关键帧入场）已于 6.4 补齐。
+4. 封面飞行与墙交接已于 6.4 补齐。
+5. 验证：`:app:compileDebugKotlin` 通过（本机 SDK 包为 `android-37.0`，AGP 把 `compileSdk = 37` 解析为 `android-37`，
+   验证时临时改 `compileSdkVersion("android-37.0")`，已还原）；`:domain:test` 仅既有
+   `NebbiaLayoutPreviewTest > 生成排版预览图`（无显示环境 AWT）失败，Bravais / navigation 全部通过；
+   真机上的有限墙横竖屏切换 / 橡皮筋手感 / 入场 / 缝内动效 / 菜单选中态 / notice 自动消失 / 翻字尚未验证。
+
+### 6.4 剩余动效一次性补齐（2026-12-29）
+- **整块翻牌与位置滑动**：`BravaisSeamFlip`（160ms ease-in 转出到 90° → 换内容从 -90° 240ms 转回，降级 90ms 淡出/淡入）
+  接到集合缝表单与动作翻格；`HomeSeamSections` 激活标签加 240ms 位置滑动（对齐 `layout='position'`，降级不滑）。
+- **CSS 关键帧入场**：新增 `BravaisSeamEntrance`（`rememberSeamEntrance` / `seamSlideIn` / `seamScaleIn` / `seamFadeIn` /
+  `seamRuleIn`），补规则线、面包屑（层展开 `crumbsExpanded` 时逐项左入）、二级页签细线、表单错误文案、聚焦卡控件行
+  （`WALL_REFLOW_CONTROLS_REVEAL`）、专辑海报纸 / 网纹 / 水印大字 / 胶带 / 标题逐词 / 色块等等级联入场。
+- **专辑封面飞行（`bravaisCoverFlight`）**：domain `BravaisCoverFlight`（`lerpQuad` 角度走最近边、`easeInOut`、`lift`、
+  `scale`、硬阴影 alpha、`project`、`sameCover`）；UI `BravaisCoverFlightState` + `BravaisCoverFlightOverlay`
+  挂在 `MainActivity` 导航根、跨首页墙与专辑海报存活；`BravaisStage` 磁贴 `onGloballyPositioned` 记录窗口 quad
+  并在点集合卡时 `noteSource`；`BravaisSeamPoster` 挂载 `takeSource` 发去程（海报封面先藏、落地同帧露出），
+  卸载 `noteBackOrigin` 并发回程（等上一层墙量到原格再起飞，落地 200ms 淡掉）；降级时不飞。
+- **墙交接与 quickOut（`useBravaisWallHandoff`）**：domain `BravaisWallHandoff`（角色 / 阶段 / 波次延迟与方向 /
+  格点对齐 / `handoffCloseWaitMs`）；UI `BravaisHandoffController` + `LocalBravaisHandoff` 接入 `MainActivity`
+  的 Bravais 屏 ↔ Lattice 切换（CLOSING 缝合上 + 窗盖 veil + 倾斜 quickOut 回正 → FLIPPING 逐格按到起点距离错开
+  翻出半圈 → 换屏翻进；降级 180ms 淡入淡出）；`BravaisStage` 消费 `seamClosed` / `veilOn` / `hold` / `quickOut`，
+  `BravaisTileFace` 按 `BravaisWallHandoff.spot` 排半圈翻牌。
+- **导航 shift 与 push origin（`bravaisShift` / `bravaisTransitions`）**：domain `BravaisPendingOrigin` +
+  `recordBravaisPushOrigin` / `takeBravaisPushOrigin`，单测 `BravaisShiftTest` 4 项；`CollectionNavController`
+  持有 `pendingOrigin` / `lastShiftKind` 与 `notePushOrigin` / `takePushOrigin` / `resetTransitions`，在
+  `openRoot` / `push` / `back` / `popTo` / `clear` 按 `resolveBravaisShiftKind` 更新；`BravaisStage` 点集合卡 /
+  聚焦卡链接记下起点 slot，换层从该格翻牌（没有则用缝中心）；切 suite 清掉未消费起点。
+- **验证**：`:domain:test --tests "dev.folia.domain.model.*" --tests "dev.folia.domain.navigation.*"` 与
+  `:app:compileDebugKotlin`、`:app:assembleRelease` 全部通过；`apksigner verify` 通过
+  （SHA-256 `771bb7c6…479c1ddd`）。
+
+### 6.5 跨屏交接黑屏修复（真机反馈）
+
+真机反馈 Bravais 墙 ↔ Lattice 切换不顺畅、出现整屏深底黑屏（仅剩外层返回 / 悬浮按钮与播放条）。根因是本端一次只挂一屏，
+却照搬上游「两面墙同时挂载」的时间表与角色判定：
+
+1. `wallState()` 固定把当前墙当 `Side.HOME`，导致 TO_LATTICE 后新挂的 Lattice 墙仍被判为 OUT，`veilOn` 实色铺满、
+   `seamClosed` 一直为真，且 `BravaisTileFace` 把 `spin` 翻到 ±90° 后没有复位，磁贴侧视为零宽；
+2. `start()` 在 FLIPPING 等满 `FLIP_MAX_DELAY_MS(420) + 150 = 570ms` 才换屏，又在 OPENING 多等 630ms 才清 `session`，
+   中间出现近 1.8 秒空窗；`FROM_LATTICE` 还先瞬移 90° 再干等；
+3. Lattice 侧同时叠了「整屏 ±90°」与「墙内每格 ±90°」两层旋转，初期叠加成 180°。
+
+修复：
+
+- `BravaisHandoffController.wallState(side)` 按真实身份解析角色；只给出场（OUT）一侧合缝 / 盖 veil，进场（IN）一律不遮挡；
+  `start()` 压缩为 `closing(≤360ms) → 翻出(150+60ms) → 换屏 → 翻进(210ms)`，无论正常结束还是被打断都在 `finally`
+  复位 `session` / `latticeRotationY` / `latticeAlpha` 并保证换屏落位；降级淡入淡出不再把 alpha 降到 0。
+- `BravaisStage` / `WallLayer` / `BravaisTileFace` 增加 `handoffSide`，`LatticeBravaisWall` 传 `Side.LATTICE`；
+  仅资料库墙按格翻出 / 翻进，Lattice 侧由整屏翻出 + 轻淡入负责（不叠双层旋转）；交接结束或被打断时
+  `LaunchedEffect(handoffSession?.id)` 强制把 `spin` / `wavePhase` / `fadeAlpha` 归位。
+- `MainActivity` 整屏旋转只作用于 `displayedBase == Screen.Lattice`；连续切换打断上一次交接时直接落位到最新屏。
+- 验证：`:app:compileDebugKotlin`、`:app:assembleRelease` 通过，签名 APK
+  `/workspace/folia-release-0.2.1-handoff.apk`（SHA-256 `8a103252…b9cb3`）。
+
+### 6.6 跨屏交接节奏放缓（真机反馈「闪一下就切换」）
+
+上一版为了避免空窗把错开和等待压得过短，手机上翻牌几乎一帧扫完。按单端挂载的实际观感重排节奏，总时长约 1.16s，
+两个方向对称，波浪可见、结尾不截断：
+
+- `BravaisMotion`：交接错开放大到 `HANDOFF_STAGGER_MS_PER_CELL = 56` / 上限 `HANDOFF_MAX_DELAY_MS = 220`，
+  配合 `HANDOFF_FLIP_OUT_MS = 150`、`HANDOFF_FLIP_IN_MS = 210`；新增整屏翻牌边界
+  `HANDOFF_SCREEN_OUT_DEG = 76`、`HANDOFF_SCREEN_IN_DEG = 72`、`HANDOFF_SCREEN_OUT_ALPHA = 0.62`、
+  `HANDOFF_SCREEN_IN_ALPHA = 0.78`。
+- `BravaisHandoffController.start()`：`closing(≤360ms) → 翻出(wave+150=370ms) → 换屏 → 翻进(wave+150+210=580ms)`。
+  `inWait` 补足「最远一格 `spot.inAt` + 翻进」，避免 `finally` 的强制归位提前截断最后几格；
+  `TO_LATTICE` 换屏前先摆好 `-72° / 0.78` 起始值再翻回 0，Lattice 不再只靠淡入接班；
+  `FROM_LATTICE` 整屏翻出到 `76° / 0.62` 而不转到 ±90° 全侧视；降级淡入淡出补完 90ms 淡入，不再瞬跳到 1。
+- `MainActivity`：整屏 `alpha` 与 `rotationY` 一同限定在 `displayedBase == Screen.Lattice`，
+  提前摆好的起始透明度不会压暗离开的那面墙。
+- 验证：`:domain:test --tests "dev.folia.domain.model.*" --tests "dev.folia.domain.navigation.*"`、
+  `:app:assembleRelease` 通过；`apksigner verify`（v2）通过，签名 APK
+  `/workspace/folia-release-0.2.1-handoff-paced.apk`（SHA-256 `16793f97…c4f3`）。
+
+### 6.7 翻牌过程被吞 / 前段卡住修复（真机反馈）
+
+真机反馈「前面卡着不动，然后突然就一个翻页过去了，翻页的过程直接被整没了」。根因不在速度，而在两段静止与遮挡：
+
+1. `start()` 串行等 `closeWait`（360ms）缝合 / 回正落定才进 FLIPPING，且 `FROM_LATTICE` 的
+   `animateLatticeOut(wave)` 只转 220ms、却要等 `outWait = wave + outMs` 才换屏，中间又停一段；
+2. `wallState` 在 CLOSING 与 FLIPPING 全程 `veilOn = true`，把 WINDOW 磁贴填成 `colors.background`
+   实色，逐格翻的变成纯色块，翻牌过程被整屏吞掉；
+3. 单格翻出 150ms + ease-in（先顿一下再甩到 90°），观感更像「闪一下」。
+
+修复：
+
+- `BravaisMotion`：`HANDOFF_CLOSING_LEAD_MS = 100`，`HANDOFF_FLIP_OUT_MS = 240`、`HANDOFF_FLIP_IN_MS = 300`、
+  `HANDOFF_MAX_DELAY_MS = 200`；`start()` 只领跑 `closeWait.coerceAtMost(100)`，缝合 / quickOut 回正与翻牌并行；
+  `FROM_LATTICE` 的 `animateLatticeOut` 与 `outWait` 同长，转到位即换屏，两个方向都约 1.28s 且全程有翻转。
+- `BravaisHandoffController.wallState()` 不再盖实色 veil（本端一次只挂一屏，离开侧背后不会露出新屏）；
+  `BravaisTileFace` 的交接翻出改用起步即转的 `TileFlipInEase`。
+- 验证：`:domain:test`、`:app:assembleRelease` 通过，`apksigner verify`（v2）通过，签名 APK
+  `/workspace/folia-release-0.2.1-handoff-flip.apk`（SHA-256 `286f6b71…07cf5`）。
+
+### 6.8 恢复双墙同挂、逐格翻满 180°（真机反馈「翻到 90° 就跳页」）
+
+单端挂载只能让旧屏翻到 90°，换屏时新屏整块出现，缺了从 −90° 接回来的后半圈，观感是突兀跳转。
+回归上游「两面墙同时挂载」的时间表，但用已修好的角色判定 / 无 veil / 无整屏双层旋转兜底：
+
+- `BravaisHandoffController.start()` 新增 `onFlipStart` / `onFinish`：CLOSING 领跑 100ms 后进入 FLIPPING，
+  宿主同时挂上离开侧与进来侧，两面墙共用同一个 `startedAt` / `origin`，等 `wave + outMs + inMs`（740ms）
+  整段波浪落位后再撤掉离开侧；打断或结束时 `finishHook` 保证撤掉离开侧。
+- `BravaisStage` 两面墙都按 `BravaisWallHandoff.spot` 逐格接力：离开侧在 `spot.outAt` 转 `0→90°·dir`，
+  进来侧首帧即侧立零宽，在 `spot.inAt = outAt + outMs` 从 `−90°·dir→0°`，同一位置严丝合缝翻满 180°。
+- 新增 `LocalBravaisHandoffIncoming`：进来侧在 FLIPPING 期间根背景、墙面底色 / 光晕 / 暗角、缝面板与
+  Lattice 暗角 / chrome 全部先不画，只让逐格翻进的卡面透出来；落位后自动恢复。交接期间顶层吞掉点击。
+- `MainActivity` 把 base 屏分支收成 `baseContent(screen)`，按 `handoffFrom` 叠放两面墙，移除整屏
+  `rotationY` / `alpha`（避免父子双层旋转发黑）。
+- 验证：`:domain:test`、`:app:assembleRelease` 通过，`apksigner verify`（v2）通过，签名 APK
+  `/workspace/folia-release-0.2.1-handoff-180.apk`（SHA-256 `737f21ff…c40704`）。
+
+### 6.9 消除交接闪屏与队列拼贴重排（真机反馈）
+
+双墙同挂初版把 `displayedBase` 放进 `if/else` 的两个分支：交接结束时 `if` 分支被移除、主屏在 `else`
+分支重新插入，等于把刚翻进来的屏（常是队列拼贴 Lattice）卸载重挂一次——于是闪一帧，且 `BravaisStage`
+的相机 / 墙布局状态全部重建，触发一次不必要的重排。
+
+修复：
+
+- `MainActivity` 改用 `layerA` / `layerB` 两个固定 composition 调用点交替承载主屏与交接层，
+  `primaryIsA` 标记哪一层是主层；`onFlipStart` 把进来侧挂到空闲层、离开侧留在原层，
+  `onFinish` 只撤掉离开侧那层并翻转主层标记。这样切换过程中没有任何一屏被搬动调用点。
+  两层用 `zIndex` 保证离开侧在下、进来侧在上（zIndex 只改绘制顺序，不改 composition 位置）。
+- `BravaisHandoffController` 的 `finally` / `finish()` 改为先 `session = null` 让进来侧落位并恢复背景，
+  再通知宿主撤掉离开侧，避免中间夹一帧空底。
+- 验证：`:domain:test`、`:app:assembleRelease` 通过，`apksigner verify`（v2）通过，签名 APK
+  `/workspace/folia-release-0.2.1-handoff-stable.apk`（SHA-256 `c9b32d4e…9bb346`）。
+
+### 6.10 修复固定调用点收尾把两层清空导致的长时间黑屏（真机反馈）
+
+§6.9 的 `onFinish` 与 `BravaisHandoffController.start()` 的 `finally → doSwitch()`（即 `onSwitch = setPrimary(to)`）
+在 FLIP 模式下互相打架：`setPrimary(to)` 把 `to` 装到原主层并清空空闲层，紧接着 `onFinish` 仍按旧的
+`primaryIsA` 把原主层设为 `null`，结果 `layerA` 与 `layerB` 全为 `null`——没有一屏被挂载，
+且 `base` 未再变化不会重触发 `LaunchedEffect`，表现为长时间黑屏。
+
+- FLIP 模式的 `onSwitch` 改为空实现；换屏完全由 `onFlipStart`（进来侧挂空闲层）与 `onFinish`
+  （只撤离开侧、翻转 `primaryIsA`、进来侧留在原调用点成为新主层）两步完成，FADE 仍走 `setPrimary(to)`。
+- 验证：`:domain:test`、`:app:assembleRelease` 通过，`apksigner verify`（v2）通过，签名 APK
+  `/workspace/folia-release-0.2.1-handoff-noblack.apk`（SHA-256 `2a55dc06…c1e4b9b`）。

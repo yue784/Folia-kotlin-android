@@ -32,7 +32,9 @@ import dev.folia.player.state.home.buildHomeTagCards
 import dev.folia.player.state.home.homeCardKind
 import dev.folia.player.state.home.homeLabel
 import dev.folia.player.state.home.providerLabel
+import androidx.compose.ui.graphics.Color
 import dev.folia.player.ui.PlayerViewModel
+import dev.folia.player.ui.feature.bravais.LocalBravaisHandoffIncoming
 import dev.folia.player.ui.feature.bravais.BravaisAccountUi
 import dev.folia.player.ui.feature.bravais.BravaisCardKind
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
@@ -159,7 +161,9 @@ fun BravaisHomeScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(FoliaTheme.colors.background),
+            .background(
+                if (LocalBravaisHandoffIncoming.current) Color.Transparent else FoliaTheme.colors.background,
+            ),
     ) {
         Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
         PlaylistActionsHost(onCreated = onOpenPlaylist) { playlistActions ->
@@ -208,6 +212,8 @@ fun BravaisHomeScreen(
                 nowPlayingAlbumId = nowPlayingAlbumId,
                 reducedMotion = reducedMotion,
                 dynamicBackground = dynamicBackground,
+                // 「⋯」里的「有限墙模式」：切换设置「首页只用有限墙」（全局，不分页签；标签页签本来就是有限墙，不给）。
+                onToggleHomeFinite = { wallLookViewModel.setHomeFinite(!wallLook.homeFinite) },
                 // Chrome：定位状态 + 空墙大字（Surface 按当前组的空因算文案）+ 有当前曲时左上角返回播放页。
                 wallLocate = wallLocate,
                 hasCurrentSong = hasCurrentSong,
@@ -219,10 +225,16 @@ fun BravaisHomeScreen(
                     val tracks = selectedTracksFor(ids)
                     if (tracks.isNotEmpty()) playerViewModel.enqueue(tracks)
                 },
-                onCreatePlaylistFromCardIds = { name, ids ->
+                onCreatePlaylistFromCardIds = { name, ids, onResult ->
                     val tracks = selectedTracksFor(ids)
                     if (tracks.isNotEmpty()) {
-                        playlistViewModel.createWithEntries(name, tracks.map { PlaylistEntryRef.Local(it.id) })
+                        playlistViewModel.createWithEntries(
+                            name = name,
+                            refs = tracks.map { PlaylistEntryRef.Local(it.id) },
+                            onResult = onResult,
+                        )
+                    } else {
+                        onResult(false)
                     }
                 },
             )
@@ -345,12 +357,17 @@ private fun buildGroups(
                         key = "playlist",
                         label = "歌单",
                         short = "歌",
+                        // 有限墙过滤身份里的 section 段（major `BravaisHomeDirectory` 的 `section`：folia / folia-tags）。
+                        wallSection = "folia",
                         emptyStatus = "还没有歌单。新建一张，或者在任何来源的歌上用「加入歌单」。",
                     ),
                     BravaisHomeSection(
                         key = "tags",
                         label = "标签",
                         short = "签",
+                        wallSection = "folia-tags",
+                        // 首页 Folia 的标签页签一直是有限墙（major `bounded`）。
+                        bounded = true,
                         emptyStatus = if (tagCards.isEmpty()) {
                             "还没有标签。在速记簿里给一首歌加上标签，这里就会出现标签卡。"
                         } else {
@@ -409,8 +426,8 @@ private fun buildGroups(
                     key = ONLINE_GROUP_KEY,
                     label = "在线",
                     sections = listOf(
-                        BravaisHomeSection(key = "playlist", label = "歌单", short = "歌"),
-                        BravaisHomeSection(key = "radio", label = "推荐", short = "推"),
+                        BravaisHomeSection(key = "playlist", label = "歌单", short = "歌", layerKey = "home:playlist"),
+                        BravaisHomeSection(key = "radio", label = "推荐", short = "推", layerKey = "home:radio"),
                     ),
                     cards = mapOf("playlist" to emptyList(), "radio" to emptyList()),
                     shortcuts = onlineShortcuts(null),
@@ -443,9 +460,9 @@ private fun buildGroups(
                 val groupKey = "$ONLINE_GROUP_KEY:$providerId"
                 // 二级页按真实有数据的 section 出：歌单 / 推荐 / 专辑；只有一类时直接单页（key = groupKey）。
                 val sections = buildList {
-                    if (providerOnline.isNotEmpty()) add(BravaisHomeSection(key = "playlist", label = "歌单", short = "歌"))
-                    if (providerRadio.isNotEmpty()) add(BravaisHomeSection(key = "radio", label = "推荐", short = "推"))
-                    if (providerAlbums.isNotEmpty()) add(BravaisHomeSection(key = "albums", label = "专辑", short = "专"))
+                    if (providerOnline.isNotEmpty()) add(BravaisHomeSection(key = "playlist", label = "歌单", short = "歌", layerKey = "home:playlist"))
+                    if (providerRadio.isNotEmpty()) add(BravaisHomeSection(key = "radio", label = "推荐", short = "推", layerKey = "home:radio"))
+                    if (providerAlbums.isNotEmpty()) add(BravaisHomeSection(key = "albums", label = "专辑", short = "专", layerKey = "home:albums"))
                 }
                 val multi = sections.size > 1
                 val cards = if (multi) {
@@ -470,6 +487,8 @@ private fun buildGroups(
                         sections = if (multi) sections else emptyList(),
                         cards = cards,
                         shortcuts = onlineShortcuts(providerId),
+                        // 单页组没有二级页，层身份直接取这一页的（major `home:<页签>`）。
+                        layerKey = if (multi) "home:online:$providerId" else sections.single().layerKey ?: "home:$groupKey",
                         pageTools = listOf(
                             BravaisHomeTool(id = "online-refresh", label = "刷新", icon = FoliaIcons.Refresh, onClick = onRefresh),
                         ),

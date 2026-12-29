@@ -228,4 +228,144 @@ object WallTransition {
         if (reducedMotion) return 0
         return getWaveStagger(slot.x, slot.y, corner).roundToInt()
     }
+
+    // —— 显示层的换内容步（major `BravaisDisplay` 的 BravaisFlipStep）——
+
+    /** 整墙波次步：与普通翻牌共用一步，`wave` 非空表示这是抬起 → 落回的整墙波次，`inDelay` 是落回开始时刻。 */
+    data class WaveTiming(val inDelay: Int)
+
+    /**
+     * 一张磁贴这次转场怎么换（major `BravaisFlipStep`）：
+     * [delay] 是翻牌开始时刻 / 波次出场开始时刻（毫秒，从转场开始算）；[to] 是换上去的面 key（null = 墙面）；
+     * [direction] 是翻牌背离起点的方向；[wave] 非空走整墙波次。
+     */
+    data class DisplayFlipStep(
+        val token: Int,
+        val to: String?,
+        val delay: Float,
+        val direction: Int,
+        val wave: WaveTiming? = null,
+    )
+
+    fun toFlipSteps(token: Int, plan: FlipPlan): Map<String, DisplayFlipStep> =
+        if (plan.flips.isEmpty()) {
+            emptyMap()
+        } else {
+            plan.flips.associate { step ->
+                step.key to DisplayFlipStep(
+                    token = token,
+                    to = step.to,
+                    delay = step.delay,
+                    direction = step.direction,
+                )
+            }
+        }
+
+    fun toWaveSteps(token: Int, plan: WallWavePlan): Map<String, DisplayFlipStep> =
+        if (plan.steps.isEmpty()) {
+            emptyMap()
+        } else {
+            plan.steps.associate { step ->
+                step.key to DisplayFlipStep(
+                    token = token,
+                    to = step.to,
+                    delay = step.outDelay.toFloat(),
+                    direction = 1,
+                    wave = WaveTiming(step.inDelay),
+                )
+            }
+        }
+
+    /** 显示层步的换内容方式：与 [resolveTileTransition] 同规则。 */
+    fun resolveDisplayTileTransition(
+        shownKey: String?,
+        targetKey: String?,
+        step: DisplayFlipStep?,
+        reducedMotion: Boolean,
+    ): TileTransition = when {
+        shownKey == targetKey -> TileTransition.NONE
+        step != null && step.to == targetKey -> if (reducedMotion) TileTransition.FADE else TileTransition.FLIP
+        else -> TileTransition.SWAP
+    }
+
+    // —— 整墙入场（B11：bravaisDisplay.BravaisEntrance / useBravaisDisplay.planEntrance）——
+
+    /**
+     * 整墙入场窗口：没有出场段——磁贴立刻换成新内容、保持抬起，按离视口左上角 [corner] 的对角线距离错开落回。
+     * [untilMs] 之后挂载的磁贴不再入场；[mountsOnly] 只给之后挂载的磁贴落回。
+     */
+    data class Entrance(
+        val token: Int,
+        val corner: Corner,
+        val startedAtMs: Long,
+        val untilMs: Long,
+        val reduced: Boolean,
+        val mountsOnly: Boolean = false,
+    )
+
+    /** 整墙入场窗口时长：正常 = 最大错开 + 落回；降低动态效果 = 0.18s 淡入。 */
+    fun entranceWindowMs(reduced: Boolean): Int =
+        if (reduced) BravaisMotion.REDUCED_FADE_MS else BravaisMotion.WAVE_MAX_DELAY_MS + BravaisMotion.WAVE_IN_MS
+
+    /** 由此刻视口的左上角排一次整墙入场；视口未知时返回 null（不排入场，也不消耗帧）。 */
+    fun planEntrance(
+        token: Int,
+        viewport: Bounds?,
+        startedAtMs: Long,
+        reduced: Boolean,
+    ): Entrance? {
+        if (viewport == null) return null
+        return Entrance(
+            token = token,
+            corner = Corner(viewport.left, viewport.top),
+            startedAtMs = startedAtMs,
+            untilMs = startedAtMs + entranceWindowMs(reduced),
+            reduced = reduced,
+        )
+    }
+
+    /**
+     * 这张磁贴在入场里还要等多久（毫秒，从此刻算）：`max(0, startedAt + stagger - now)`；
+     * 入场窗口过了返回 null（不再入场）。降低动态效果时不错开。
+     */
+    fun entranceDelayMs(entrance: Entrance, slot: BravaisSlot, nowMs: Long): Long? {
+        if (nowMs >= entrance.untilMs) return null
+        val stagger = if (entrance.reduced) 0f else getWaveStagger(slot.x, slot.y, entrance.corner)
+        val delay = entrance.startedAtMs + stagger.toDouble() - nowMs.toDouble()
+        return max(0.0, delay).toLong()
+    }
+
+    // —— 同层数据更新：合并翻牌步（useBravaisDisplay.mergeFlipSteps）——
+
+    /**
+     * 还在翻的磁贴（目标没变、这次又没安排它）保留原来的安排，不被打断。
+     * 整墙入场 / 翻转还在进行（[waveRunning]）时，这次新排的步仍走整墙那一步，只把目标换成新内容。
+     * [nextFaceKeyOf] 给出某个 slot 在下一份显示里的面身份（`resolveSlotFaceKey`）。
+     */
+    fun mergeFlipSteps(
+        previous: Map<String, DisplayFlipStep>,
+        fresh: Map<String, DisplayFlipStep>,
+        slots: List<BravaisSlot>,
+        nextFaceKeyOf: (BravaisSlot) -> String?,
+        waveRunning: Boolean = false,
+    ): Map<String, DisplayFlipStep> {
+        if (previous.isEmpty()) return fresh
+        val merged = LinkedHashMap<String, DisplayFlipStep>(fresh)
+        if (waveRunning) {
+            for ((key, step) in fresh) {
+                val running = previous[key]
+                if (running?.wave != null) {
+                    merged[key] = running.copy(to = step.to)
+                }
+            }
+        }
+        for (slot in slots) {
+            if (merged.containsKey(slot.key)) continue
+            val step = previous[slot.key]
+            if (step != null && step.to == nextFaceKeyOf(slot)) {
+                merged[slot.key] = step
+            }
+        }
+        return merged
+    }
 }

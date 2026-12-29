@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.folia.domain.model.BravaisMotion
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaMenu
@@ -42,6 +43,9 @@ import dev.folia.player.ui.kit.FoliaMenuEntry
 import dev.folia.player.ui.kit.FoliaMenuStyle
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.LocalReducedMorph
+import dev.folia.player.ui.theme.LocalReducedMotion
+import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
 
 /**
  * 聚焦卡（6×6 块内展开的曲目卡）——对齐 major `BravaisFocusCardBody.tsx`。
@@ -204,8 +208,25 @@ internal fun BravaisFocusCard(
             }
 
             Spacer(Modifier.height(26.dp))
+            // 卡片起步后 140ms 起、240ms 内自下 12px 淡入（WALL_REFLOW_CONTROLS_REVEAL）；降级不播。
+            val actionsReduced = BravaisMotion.resolveReducedTransitions(
+                LocalReducedMotion.current,
+                LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
+            )
+            val actionsEnter = rememberSeamEntrance(
+                durationMs = BravaisMotion.REFLOW_CONTROLS_MS,
+                delayMs = BravaisMotion.REFLOW_CONTROLS_DELAY_MS,
+                easing = seamEasing(floatArrayOf(0.42f, 0f, 0.58f, 1f)),
+                skip = actionsReduced,
+            )
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .seamSlideIn(
+                        actionsEnter,
+                        fromY = BravaisMotion.REFLOW_CONTROLS_RISE.dp,
+                        reduced = actionsReduced,
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

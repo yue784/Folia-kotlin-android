@@ -1,6 +1,7 @@
 package dev.folia.player.ui.feature.bravais
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animate
@@ -81,6 +82,8 @@ import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -91,8 +94,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import dev.folia.domain.model.BravaisDisplayRules
+import dev.folia.domain.model.BravaisFiniteWall
 import dev.folia.domain.model.BravaisFrame
 import dev.folia.domain.model.BravaisLayoutStyle
+import dev.folia.domain.model.BravaisLook
 import dev.folia.domain.model.BravaisFrameGeometry
 import dev.folia.domain.model.BravaisMetrics
 import dev.folia.domain.model.BravaisReflow
@@ -111,6 +117,8 @@ import dev.folia.domain.model.BravaisTexture
 import dev.folia.domain.model.BravaisTileKind
 import dev.folia.domain.model.BravaisTiltGeometry
 import dev.folia.domain.model.BravaisWall
+import dev.folia.domain.model.BravaisWallHandoff
+import dev.folia.domain.model.BravaisWallMode
 import dev.folia.domain.model.BravaisWorldPoint
 import dev.folia.domain.model.LibraryWallLook
 import dev.folia.domain.model.LibraryWallLookState
@@ -128,7 +136,9 @@ import dev.folia.player.ui.theme.LocalReducedMorph
 import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
 import dev.folia.player.ui.theme.LocalWallLights
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
@@ -260,10 +270,27 @@ fun BravaisStage(
      * null = 这一层不提供定位（Lattice 等不需要的调用方保持原样）。
      */
     wallLocate: BravaisWallLocateState? = null,
+    /** 墙的双模式：默认无限拼贴；过滤 / 批量 / 只看隐藏等有限态传 [BravaisWallMode.FINITE]。 */
+    mode: BravaisWallMode = BravaisWallMode.INFINITE,
+    /** 有限态规划用的全量条目数（major `wall.planCount`）：过滤只改有内容的 rank 数，不重排世界。 */
+    planCount: Int? = null,
+    /** 有限态的过滤标识（major `wall.filterKey`）：变了从缝的两侧边缘翻牌。 */
+    filterKey: String = "",
+    /** 层身份（同一 Stage 内换层用，如首页组 / 页签、集合 id）：变了算换层，首页层之间走整墙波次。 */
+    layerKey: String? = null,
+    /** 宿主显式信号：这次挂载是否是整墙入场（major `enter`：从搜索页 / 播放页打开集合）；只在首次挂载生效一次。 */
+    entranceOnMount: Boolean = false,
+    /** 在墙 ↔ Lattice 交接里这一面墙的真实身份；Lattice 内的拼贴墙传 [BravaisWallHandoff.Side.LATTICE]。 */
+    handoffSide: BravaisWallHandoff.Side = BravaisWallHandoff.Side.HOME,
 ) {
     val colors = FoliaTheme.colors
     val isDark = colors.isDark
     val density = LocalDensity.current.density
+    val coverFlight = LocalBravaisCoverFlight.current
+    val handoff = LocalBravaisHandoff.current
+    val handoffState = handoff.wallState(handoffSide)
+    // 交接中正在翻进的这一侧先不画实色底 / 光晕 / 暗角，免得盖住离开侧逐格翻出的卡面。
+    val handoffIncoming = LocalBravaisHandoffIncoming.current
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().clipToBounds()) {
         val widthDp = constraints.maxWidth / density
@@ -387,7 +414,7 @@ fun BravaisStage(
                 openWidth = targetOpenWidth,
                 targetAxis = seamAxis,
                 renderedAxis = renderedAxis,
-                finite = surface == BravaisSurface.HOME && look.homeFinite,
+                finite = mode == BravaisWallMode.FINITE,
                 reducedMotion = reducedMotion,
                 collectionTilt = look.collectionTilt,
             )
@@ -423,7 +450,7 @@ fun BravaisStage(
                 targetValue = to,
                 initialVelocity = 0f,
                 animationSpec = tween(
-                    durationMillis = BravaisMotion.tiltDurationMs(turningIn, false),
+                    durationMillis = BravaisMotion.tiltDurationMs(turningIn, handoffState.quickOut),
                     delayMillis = BravaisMotion.tiltDelayMs(turningIn),
                     easing = tiltEase,
                 ),
@@ -478,7 +505,9 @@ fun BravaisStage(
         // 缝开口与换方向（major `useBravaisSeam`）：
         // - 换方向时先在原方向合上（0.36s），换锚点（`planOpening`）、再按新方向张开；
         // - 目标开口变了就补间过去；`< 0.5` 或降级直接落定。
-        LaunchedEffect(targetOpenWidth, seamAxis, reducedMotion) {
+        LaunchedEffect(targetOpenWidth, seamAxis, reducedMotion, handoffState.seamClosed) {
+            // 翻牌交接 closing / flipping：缝先合上（上游 `seamClosed`），换屏后再张开。
+            val target = if (handoffState.seamClosed) 0f else targetOpenWidth
             if (renderedAxis != seamAxis) {
                 if (openWidth.value >= 0.5f && !reducedMotion) {
                     openWidth.animateTo(0f, tween(BravaisMotion.SEAM_TWEEN_MS, easing = seamEase))
@@ -507,7 +536,6 @@ fun BravaisStage(
                 renderedAxis = seamAxis
             }
             if (renderedAxis == seamAxis) {
-                val target = targetOpenWidth
                 val current = openWidth.value
                 if (reducedMotion || abs(target - current) < 0.5f) {
                     if (current != target) openWidth.snapTo(target)
@@ -583,6 +611,70 @@ fun BravaisStage(
             liftY = tiltLiftY,
         )
 
+        // —— 有限拼贴（major `useBravaisDisplay.resolveFinite` + `bravaisFiniteWall`）——
+        // 规划：层 / 视口或缩放 / 锚点或方向 / 保留位 / 条目数变了就重算；同层同锚点且不超过容量沿用旧规划，
+        // 同层换轴（竖缝 ↔ 横缝）沿用旧规划（keepAcrossAxis）。
+        val wallView = remember(widthDp, heightDp, scale) { BravaisFiniteWall.View(widthDp, heightDp, scale) }
+        val stageLayerKey = layerKey ?: "${surface}|$seamLabel"
+        val inputItemKeys = remember(items) { items.map { it.id } }
+        val inputLayer = BravaisStageLayer(
+            layerKey = stageLayerKey,
+            surface = surface,
+            mode = mode,
+            planCount = planCount,
+            filterKey = filterKey,
+            items = items,
+            itemKeys = inputItemKeys,
+            look = look.look,
+            reservedPerBlock = reserved,
+            finite = null,
+        )
+        val finitePlanner = remember { BravaisFinitePlanner() }
+        val finiteState = finitePlanner.resolve(
+            layerId = stageLayerKey,
+            active = mode == BravaisWallMode.FINITE,
+            count = max(items.size, planCount ?: 0),
+            reservedPerBlock = reserved,
+            anchorX = if (renderedAxis == BravaisSeamAxis.X) anchorX else null,
+            anchorY = if (renderedAxis == BravaisSeamAxis.Y) anchorY else null,
+            center = center,
+            view = wallView,
+        )
+        // 有限规划属于这一层的渲染规则（major `useBravaisDisplay` 的 resolveFinite 写进层里）：
+        // 必须跟着 inputLayer 一起进转场提交，否则转场一跑就把显示层的 finite 抹成 null，墙全空。
+        val inputLayerWithFinite = inputLayer.copy(finite = finiteState)
+        val transitionEnv = TransitionEnv(
+            center = center,
+            frame = frame,
+            widthDp = widthDp,
+            heightDp = heightDp,
+            scale = scale,
+            tiltDeg = tiltDeg,
+            tiltLiftY = tiltLiftY,
+            anchorX = anchorX,
+            anchorY = anchorY,
+            renderedAxis = renderedAxis,
+            openWidth = targetOpenWidth,
+            seamEdge = seamEdge,
+            layoutStyle = layoutStyle,
+            reduced = reducedTransitions,
+        )
+        val latestTransitionEnv = rememberUpdatedState(transitionEnv)
+        // 显示层（major `useBravaisDisplay`）：宿主显式要求整墙入场（从搜索页 / 播放页打开集合）时，
+        // 初始显示就带上入场（按此刻视口的左上角错开落回）；之后换层 / 数据更新由下面的转场 effect 提交。
+        val displayHost = remember {
+            val host = BravaisDisplayHost(BravaisStageDisplay(layer = inputLayerWithFinite))
+            if (entranceOnMount) {
+                val entrance = planEntranceFor(host, transitionEnv)
+                if (entrance != null) {
+                    host.commit(inputLayerWithFinite, emptyMap(), host.currentToken, entrance = entrance, explicitEntrance = true)
+                }
+            }
+            host
+        }
+        val displayed = displayHost.display
+        val displayedLayer = displayed.layer
+
         // 聚焦卡展开（major `useBravaisReflowDriver`）：块内 12 张卡按让位表重排，逐轨按让位弹簧曲线推进；
         // 轨迹从此刻画着的矩形起步（被打断时从当时的位置接上），落定矩形是本次展开 / 收起的让位结果。
         var expandedSlotKey by remember(surface) { mutableStateOf<String?>(null) }
@@ -634,14 +726,12 @@ fun BravaisStage(
         }
 
         val plan = remember(
-            items, look.look, reserved, center.x, center.y, anchorX, anchorY, frame, widthDp, heightDp,
+            displayedLayer, center.x, center.y, anchorX, anchorY, frame, widthDp, heightDp,
             reflowTracks, reflowTargets, expandedSlotKey, reflowNowNs, layoutStyle, scale, renderedAxis, tiltDeg, tiltLiftY,
             openWidth.value, posterSeam,
         ) {
             buildPlan(
-                items = items,
-                look = look.look,
-                reservedPerBlock = reserved,
+                layer = displayedLayer,
                 center = center,
                 anchorX = anchorX,
                 anchorY = anchorY,
@@ -779,7 +869,7 @@ fun BravaisStage(
         LaunchedEffect(currentCardId) {
             locateState?.reportStatus(null)
         }
-        LaunchedEffect(locateState, locateRequest, items, currentCardId) {
+        LaunchedEffect(locateState, locateRequest, displayedLayer, currentCardId) {
             if (locateState == null || locateRequest == 0 || locateRequest <= handledLocateAttempt) {
                 return@LaunchedEffect
             }
@@ -788,17 +878,23 @@ fun BravaisStage(
                 locateState.reportStatus(null)
                 return@LaunchedEffect
             }
-            val itemIndex = items.indexOfFirst { it.id == id }
+            val itemIndex = displayedLayer.itemKeys.indexOf(id)
             if (itemIndex < 0) {
                 // 页面可能正在清过滤 / 列表还没到齐：先如实说「这里没有」，items 变了会再试一次。
                 locateState.reportStatus(BRAVAIS_LOCATE_NOT_HERE)
                 return@LaunchedEffect
             }
             val onScreen = (plan.left + plan.right).firstOrNull { it.card?.id == id }?.slot
-            val target = onScreen ?: BravaisWall.nearestSlotFor(
+            // 有限态按 rank 直接取（不循环）；无限态取离相机最近的副本。
+            val target = onScreen ?: findDisplayItemSlotKey(
+                layer = displayedLayer,
+                itemKey = id,
+                near = BravaisWorldPoint(centerX, centerY),
+                style = layoutStyle,
+            )?.let { slotFromKey(it, layoutStyle) } ?: BravaisWall.nearestSlotFor(
                 itemIndex = itemIndex,
-                itemCount = items.size,
-                reservedPerBlock = reserved,
+                itemCount = displayedLayer.itemKeys.size,
+                reservedPerBlock = displayedLayer.reservedPerBlock,
                 nearX = centerX,
                 nearY = centerY,
                 style = layoutStyle,
@@ -812,74 +908,224 @@ fun BravaisStage(
             tweenCameraTo(revealTarget(target, grown, true))
         }
 
-        // 换层（major `useBravaisDisplay`）：触发时机沿用本端既有三项（页面 / 外观档 / 窗数），
-        // 机制按上游纯函数：换页面 → 整墙出场入场波次（`planWallWave`：抬起 90px、缩到 0.88、淡出，按离视口左上角
-        // 的对角线错开）；同页内换档 → 翻牌（`planFlip`：150+210ms、按离起点的距离错开）；
-        // 屏外或超出 400 张上限的磁贴直接换（swap）。降低动态效果（lattice || collectionMorph）时原地 0.18s 淡出淡入。
-        val flipKey = FlipKey(surface, look.look, look.windowsPerBlock)
-        var flipPlan by remember(surface) { mutableStateOf<WallTransition.FlipPlan?>(null) }
-        var wavePlan by remember(surface) { mutableStateOf<WallTransition.WallWavePlan?>(null) }
-        var transitionToken by remember(surface) { mutableIntStateOf(0) }
-        var lastFlipKey by remember(surface) { mutableStateOf(flipKey) }
-        // 上一次渲染时每个 slot 显示的内容 id：用来算「谁换了内容」。
-        var displayedFaces by remember(surface) { mutableStateOf<Map<String, String?>>(emptyMap()) }
-        SideEffect {
-            val next = (plan.left + plan.right).associate { it.slot.key to it.card?.id }
-            if (next != displayedFaces) displayedFaces = next
-        }
-        LaunchedEffect(flipKey) {
-            if (lastFlipKey == flipKey) return@LaunchedEffect
-            val previousKey = lastFlipKey
-            lastFlipKey = flipKey
-            val tiles = plan.left + plan.right
-            val changes = tiles.mapNotNull { tile ->
-                val to = tile.card?.id
-                val from = displayedFaces[tile.slot.key]
-                if (from == to && displayedFaces.containsKey(tile.slot.key)) null
-                else WallTransition.FlipSlotChange(tile.slot, from, to)
+        // —— 有限拼贴的相机范围（major `resolveFinite` 的 setCameraRange(range, true) + `refreshFiniteRange`）——
+        // 规划 / 条目数 / 视口或缩放 / 锚点或方向 / 安全边距变了就按当前规划重算；进入有限态或范围变了立即 settle
+        // （超出范围用 0.42s 补间落回，已在范围内不动）；离开有限态清空范围（停在原地）。
+        val cameraRange = remember { mutableStateOf<BravaisFiniteWall.CameraRange?>(null) }
+        val draggingCamera = remember { mutableStateOf(false) }
+        LaunchedEffect(
+            finiteState,
+            items.size,
+            wallView,
+            renderedAxis,
+            anchorX,
+            anchorY,
+            seamEdge,
+        ) {
+            val finite = finiteState
+            if (finite == null || wallView.scale <= 0f) {
+                cameraRange.value = null
+                return@LaunchedEffect
             }
-            if (changes.isEmpty()) return@LaunchedEffect
-            // 视口（不按缝放宽，波次从它左上角量）与会动的范围（按缝放宽 + overscan；倾斜再按 getTiltReach 放宽）。
-            val seamSlackW = if (frame.axis == BravaisSeamAxis.X) frame.seamWidth else 0f
-            val seamSlackH = if (frame.axis == BravaisSeamAxis.Y) frame.seamHeight else 0f
-            val halfW = widthDp / 2f / scale
-            val halfH = heightDp / 2f / scale
-            var left = center.x - halfW
-            var right = center.x + halfW
-            var top = center.y - halfH
-            var bottom = center.y + halfH
-            if (abs(tiltDeg) >= 0.001f && anchorX != null) {
-                val reach = BravaisTiltGeometry.getTiltReach(widthDp, heightDp, frame.tiltPivotX, frame.tiltPivotY, tiltDeg)
-                left -= reach.left / scale
-                right += reach.right / scale
-                top -= reach.top / scale
-                bottom += reach.bottom / scale
-            }
-            val viewport = WallTransition.Bounds(left, right, top, bottom)
-            val visible = WallTransition.Bounds(
-                left - seamSlackW / scale - OVERSCAN_WORLD,
-                right + seamSlackW / scale + OVERSCAN_WORLD,
-                top - seamSlackH / scale - OVERSCAN_WORLD,
-                bottom + seamSlackH / scale + OVERSCAN_WORLD,
-            )
-            transitionToken += 1
-            if (previousKey.surface != flipKey.surface) {
-                flipPlan = null
-                wavePlan = WallTransition.planWallWave(changes, viewport, visible)
+            val seam = if (finite.axis != renderedAxis) {
+                BravaisFiniteWall.Seam(
+                    axis = renderedAxis,
+                    anchor = BravaisFiniteWall.seamPointOf(anchorX, anchorY, BravaisWorldPoint(centerX, centerY)),
+                )
             } else {
-                wavePlan = null
-                flipPlan = WallTransition.planFlip(
-                    changes = changes,
-                    origin = WallTransition.FlipOrigin.Point(center.x, center.y),
-                    visible = visible,
+                null
+            }
+            val range = BravaisFiniteWall.resolveFiniteCameraRange(
+                finite = finite,
+                itemCount = items.size,
+                view = wallView,
+                seamWidth = targetOpenWidth,
+                seam = seam,
+                edge = seamEdge,
+            )
+            cameraRange.value = range
+            val current = liveCenter
+            val target = BravaisFiniteWall.clampToCameraRange(current, range)
+            if (abs(target.x - current.x) > 0.5f || abs(target.y - current.y) > 0.5f) {
+                tweenCameraTo(target)
+            }
+        }
+
+        // —— 转场（major `useBravaisDisplay`）——
+        // 换层（同一 Stage 内 layerKey 变了）：首页层之间走整墙出场 → 入场波次，其余翻牌；
+        // 同层数据更新按 `decideDataUpdate` 分 refresh（只刷新，不比较不翻牌）/ filter（从缝的两侧边缘翻）/
+        // removal（两段：旧帧按住先把消失的条目翻成墙面，放完再换上新数据）/ update（翻变了的面）；
+        // 整墙入场只由首次挂载的 `entranceOnMount` 排（从搜索 / 播放页打开集合），入场途中数据到达不另排翻牌，
+        // 磁贴在抬起 / 落回途中直接换新内容。
+        var holdEpoch by remember { mutableIntStateOf(0) }
+        val transitionScope = rememberCoroutineScope()
+        val transitionStarted = remember { mutableStateOf(false) }
+        LaunchedEffect(inputLayerWithFinite, holdEpoch) {
+            val host = displayHost
+            val env = latestTransitionEnv.value
+            val layer = inputLayerWithFinite
+            val now = SystemClock.uptimeMillis()
+            val previous = host.display
+            if (!transitionStarted.value) {
+                transitionStarted.value = true
+                if (previous.layer == layer) return@LaunchedEffect
+            }
+            val sameLayer = previous.layer.layerKey == layer.layerKey && previous.layer.surface == layer.surface
+            if (host.holdUntilMs > 0L) {
+                if (sameLayer && host.holdUntilMs > now) return@LaunchedEffect
+                if (sameLayer) host.releasedOrigin = host.holdOrigin
+                host.holdUntilMs = 0L
+                host.holdOrigin = null
+            }
+            val ranges = flipRangesFor(env)
+            val slots = if (ranges != null) {
+                collectTransitionSlots(
+                    visible = ranges.visible,
+                    style = env.layoutStyle,
+                    layers = listOf(previous.layer, layer),
+                    extraSlots = (plan.left + plan.right).map { it.slot },
+                )
+            } else {
+                emptyList()
+            }
+            val seamPoint = BravaisFiniteWall.seamPointOf(env.anchorX, env.anchorY, env.center)
+
+            if (!sameLayer) {
+                // 换层：上一层若还在按住移除的第一段，直接放弃。
+                host.releasedOrigin = null
+                host.removalOriginKey = null
+                val isHomeTabSwitch = previous.layer.surface == BravaisSurface.HOME && layer.surface == BravaisSurface.HOME
+                val waves = isHomeTabSwitch && !env.reduced
+                // 起点只给 push / replace：点开的那一格（major `takeBravaisPendingOrigin`）；没有就用缝中心。
+                val originKey = host.pendingPushOrigin?.also { host.pendingPushOrigin = null }
+                val originSlot = originKey?.let { slotFromKey(it, env.layoutStyle) }
+                val origin = if (originSlot != null) {
+                    WallTransition.FlipOrigin.Point(originSlot.centerX, originSlot.centerY)
+                } else {
+                    WallTransition.FlipOrigin.Point(seamPoint.x, seamPoint.y)
+                }
+                val planned = if (waves) {
+                    planWaveFor(host, previous.layer, layer, env, slots)
+                } else {
+                    planFlipFor(
+                        host = host,
+                        before = previous.layer,
+                        after = layer,
+                        origin = origin,
+                        env = env,
+                        slots = slots,
+                    )
+                }
+                host.waveUntilMs = if (waves && planned != null) now + planned.durationMs.toLong() else 0L
+                expandedSlotKey = null
+                host.commit(
+                    layer = layer,
+                    flips = planned?.steps ?: emptyMap(),
+                    flipToken = host.currentToken,
+                    entrance = null,
+                    explicitEntrance = true,
+                )
+                return@LaunchedEffect
+            }
+
+            // 同一层的数据更新（含透光换档 / 换窗数：内容规则没变但显示的透光偏好变了，按 update 翻）。
+            val released = host.releasedOrigin
+            host.releasedOrigin = null
+            val dataDecision = if (released != null) {
+                BravaisDisplayRules.DataUpdate.Update
+            } else {
+                BravaisDisplayRules.decideDataUpdate(
+                    beforeItemKeys = previous.layer.itemKeys,
+                    beforeMode = previous.layer.mode,
+                    beforeWall = BravaisDisplayRules.WallSpec(previous.layer.planCount, previous.layer.filterKey),
+                    afterItemKeys = layer.itemKeys,
+                    afterMode = layer.mode,
+                    afterWall = BravaisDisplayRules.WallSpec(layer.planCount, layer.filterKey),
                 )
             }
+            val decision = if (dataDecision is BravaisDisplayRules.DataUpdate.Refresh &&
+                (previous.layer.look != layer.look || previous.layer.reservedPerBlock != layer.reservedPerBlock)
+            ) {
+                BravaisDisplayRules.DataUpdate.Update
+            } else {
+                dataDecision
+            }
+            if (decision is BravaisDisplayRules.DataUpdate.Refresh) {
+                host.commit(
+                    layer = layer,
+                    flips = previous.flips,
+                    flipToken = previous.flipToken,
+                    entrance = null,
+                    explicitEntrance = false,
+                )
+                return@LaunchedEffect
+            }
+
+            if (decision is BravaisDisplayRules.DataUpdate.Removal) {
+                // 第一段：旧帧按住，只把消失的条目翻成墙面，从被删的那张（或离缝最近的一份）开始。
+                val originKey = host.removalOriginKey?.also { host.removalOriginKey = null }
+                    ?: findDisplayItemSlotKey(previous.layer, decision.removed.first(), seamPoint, env.layoutStyle)
+                host.removalOriginKey = null
+                val originSlot = originKey?.let { slotFromKey(it, env.layoutStyle) }
+                val origin = WallTransition.FlipOrigin.Point(
+                    originSlot?.centerX ?: seamPoint.x,
+                    originSlot?.centerY ?: seamPoint.y,
+                )
+                val masked = previous.layer.copy(hiddenKeys = decision.removed)
+                val planned = planFlipFor(host, previous.layer, masked, origin, env, slots)
+                expandedSlotKey = null
+                host.commit(
+                    layer = masked,
+                    flips = planned?.steps ?: previous.flips,
+                    flipToken = host.currentToken,
+                    entrance = null,
+                    explicitEntrance = false,
+                )
+                if (planned != null && planned.durationMs > 0f) {
+                    val holdMs = planned.durationMs.toLong() + REMOVAL_SETTLE_MS
+                    host.holdUntilMs = now + holdMs
+                    host.holdOrigin = origin
+                    transitionScope.launch {
+                        delay(holdMs)
+                        holdEpoch += 1
+                    }
+                    return@LaunchedEffect
+                }
+                host.releasedOrigin = null
+            }
+
+            // 第二段 / filter / update：排新一帧的翻牌。
+            // 整墙入场还在放（入场途中数据到达）：不另排，磁贴在抬起 / 落回途中直接换成新内容。
+            val origin: WallTransition.FlipOrigin = released ?: when (decision) {
+                BravaisDisplayRules.DataUpdate.Filter -> if (env.anchorY != null) {
+                    WallTransition.FlipOrigin.SeamEdgesY(env.anchorY)
+                } else {
+                    WallTransition.FlipOrigin.SeamEdgesX(env.anchorX ?: env.center.x)
+                }
+                else -> WallTransition.FlipOrigin.Point(seamPoint.x, seamPoint.y)
+            }
+            val entering = previous.entrance?.let { now < it.untilMs } == true
+            val fresh = if (entering) null else planFlipFor(host, previous.layer, layer, origin, env, slots)
+            if (fresh != null && fresh.steps.isNotEmpty()) expandedSlotKey = null
+            val flips = WallTransition.mergeFlipSteps(
+                previous = previous.flips,
+                fresh = fresh?.steps ?: emptyMap(),
+                slots = slots,
+                nextFaceKeyOf = { slot -> layer.resolveFaceKey(slot, env.layoutStyle) },
+                waveRunning = now < host.waveUntilMs,
+            )
+            host.commit(
+                layer = layer,
+                flips = flips,
+                flipToken = host.currentToken,
+                entrance = null,
+                explicitEntrance = false,
+            )
         }
-        val flipSteps = flipPlan?.flips?.associateBy { it.key } ?: emptyMap()
-        val waveSteps = wavePlan?.steps?.associateBy { it.key } ?: emptyMap()
 
         // 根节点底：实色档画墙面 + 光晕（屏幕固定，不随墙/倾斜走）。
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (handoffIncoming) return@Canvas
             if (look.look == LibraryWallLook.SOLID) {
                 drawRect(color = colors.background)
                 drawRect(
@@ -956,13 +1202,23 @@ fun BravaisStage(
             onPlay = playOrToggle,
             onEnter = { onEnterPlayer?.invoke() },
             onEnqueue = onEnqueueItem,
-            onOpenArtist = onOpenArtistItem,
-            onOpenAlbum = onOpenAlbumItem,
+            onOpenArtist = { card, index ->
+                expandedSlotKey?.let { displayHost.pendingPushOrigin = it }
+                onOpenArtistItem(card, index)
+            },
+            onOpenAlbum = { card ->
+                expandedSlotKey?.let { displayHost.pendingPushOrigin = it }
+                onOpenAlbumItem(card)
+            },
             onCollect = onCollectItem,
             onSaveToPlaylist = onSaveToPlaylistItem,
             menu = focusMenu,
             onToggleHidden = onToggleHiddenItem,
-            onRemove = onRemoveItem,
+            onRemove = { card ->
+                // 移除第一段从被删的这张（展开着的聚焦卡所在 slot）开始翻成墙面。
+                displayHost.removalOriginKey = expandedSlotKey
+                onRemoveItem(card)
+            },
             likedCardIds = likedCardIds,
             canLike = canLikeItem,
             onLike = onLikeItem,
@@ -994,8 +1250,15 @@ fun BravaisStage(
                 wheelPendingX.floatValue = 0f
                 wheelPendingY.floatValue = 0f
                 takeOverPan()
-                centerX -= ((carryX - dx) / (liveScale * density)).toFloat()
-                centerY -= ((carryY - dy) / (liveScale * density)).toFloat()
+                val requested = BravaisWorldPoint(
+                    centerX - ((carryX - dx) / (liveScale * density)).toFloat(),
+                    centerY - ((carryY - dy) / (liveScale * density)).toFloat(),
+                )
+                // 有限拼贴：滚轮是硬钳制（不弹性）。
+                val range = cameraRange.value
+                val next = if (range != null) BravaisFiniteWall.clampToCameraRange(requested, range) else requested
+                centerX = next.x
+                centerY = next.y
             } else {
                 // 鼠标滚轮：位移叠加到剩余里，正在平滑就接着追；否则先停掉别的相机动画（补间、惯性）再起一段。
                 takeOverPan()
@@ -1016,11 +1279,24 @@ fun BravaisStage(
                                 dtMs,
                             )
                             val s = baseScale * zoom * density
-                            centerX -= (step.stepX / s).toFloat()
-                            centerY -= (step.stepY / s).toFloat()
-                            wheelPendingX.floatValue = step.pendingX.toFloat()
-                            wheelPendingY.floatValue = step.pendingY.toFloat()
-                            if (step.pendingX == 0.0 && step.pendingY == 0.0) break
+                            val requestedX = centerX - (step.stepX / s).toFloat()
+                            val requestedY = centerY - (step.stepY / s).toFloat()
+                            // 有限拼贴硬钳制；被范围顶住的那个轴把剩余位移作废（免得反向滚动要先抵掉顶边那段）。
+                            val range = cameraRange.value
+                            val actual = if (range != null) {
+                                BravaisFiniteWall.clampToCameraRange(BravaisWorldPoint(requestedX, requestedY), range)
+                            } else {
+                                BravaisWorldPoint(requestedX, requestedY)
+                            }
+                            centerX = actual.x
+                            centerY = actual.y
+                            val clampedX = abs(actual.x - requestedX) * s > 0.5f
+                            val clampedY = abs(actual.y - requestedY) * s > 0.5f
+                            val pendingX = if (clampedX) 0f else step.pendingX.toFloat()
+                            val pendingY = if (clampedY) 0f else step.pendingY.toFloat()
+                            wheelPendingX.floatValue = pendingX
+                            wheelPendingY.floatValue = pendingY
+                            if (pendingX == 0f && pendingY == 0f) break
                         }
                         wheelJob = null
                     }
@@ -1052,10 +1328,13 @@ fun BravaisStage(
                     }
                 }
                 .pointerInput(baseScale, surface, reducedMotion) {
+                    try {
                     awaitEachGesture {
                         // 等真正按下再打断滑行：awaitEachGesture 每轮结束会立刻重进本块，
                         // 取消写在这里会把上一轮松手刚起的惯性当场掐掉（表现为松手即停）。
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        // 手指按着（含捏合）：有限拼贴的相机约束走弹性（major `useBravaisCamera` 的 draggingRef）。
+                        draggingCamera.value = true
                         // 新手势开始：正在滑行的墙立刻停住，不跟手指抢。
                         inertiaJob?.cancel()
                         inertiaJob = null
@@ -1129,8 +1408,19 @@ fun BravaisStage(
                                                 val worldX = centerX + (anchor.x - size.width / 2f) / (oldScale * density)
                                                 val worldY = centerY + (anchor.y - size.height / 2f) / (oldScale * density)
                                                 zoom = newZoom
-                                                centerX = worldX - (anchor.x - size.width / 2f) / (newScale * density)
-                                                centerY = worldY - (anchor.y - size.height / 2f) / (newScale * density)
+                                                val requested = BravaisWorldPoint(
+                                                    worldX - (anchor.x - size.width / 2f) / (newScale * density),
+                                                    worldY - (anchor.y - size.height / 2f) / (newScale * density),
+                                                )
+                                                // 捏合不是拖动：按硬钳制走（缩放后相机范围也会随 scale 变化重算）。
+                                                val range = cameraRange.value
+                                                val next = if (range != null) {
+                                                    BravaisFiniteWall.clampToCameraRange(requested, range)
+                                                } else {
+                                                    requested
+                                                }
+                                                centerX = next.x
+                                                centerY = next.y
                                             }
                                             prevPinchDist = dist
                                         }
@@ -1148,8 +1438,19 @@ fun BravaisStage(
                                         takeOverPan()
                                         // 手指拖墙，墙跟手走：屏幕 px → 世界 dp（除以 scale × density），中心反向移动。
                                         val liveScale = baseScale * zoom
-                                        centerX -= delta.x / (liveScale * density)
-                                        centerY -= delta.y / (liveScale * density)
+                                        val requested = BravaisWorldPoint(
+                                            centerX - delta.x / (liveScale * density),
+                                            centerY - delta.y / (liveScale * density),
+                                        )
+                                        // 有限拼贴：拖出范围时按阻尼弹性（松手再补间落回）。
+                                        val range = cameraRange.value
+                                        val next = if (range != null) {
+                                            BravaisFiniteWall.rubberBandToRange(requested, range)
+                                        } else {
+                                            requested
+                                        }
+                                        centerX = next.x
+                                        centerY = next.y
                                         val dtMs = change.uptimeMillis - lastSampleTime
                                         if (dtMs > 0) {
                                             vx = delta.x / dtMs * 1000f
@@ -1197,11 +1498,35 @@ fun BravaisStage(
                                         val now = withFrameNanos { it }
                                         val elapsedMs = (now - begin) / 1_000_000.0
                                         val state = inertia.next(elapsedMs)
-                                        centerX = startX - (state.value * dirX / (liveScale * density)).toFloat()
-                                        centerY = startY - (state.value * dirY / (liveScale * density)).toFloat()
+                                        val requested = BravaisWorldPoint(
+                                            startX - (state.value * dirX / (liveScale * density)).toFloat(),
+                                            startY - (state.value * dirY / (liveScale * density)).toFloat(),
+                                        )
+                                        // 惯性不再弹性：每帧硬钳制（拖出范围的先贴回边界再滑）。
+                                        val range = cameraRange.value
+                                        val next = if (range != null) {
+                                            BravaisFiniteWall.clampToCameraRange(requested, range)
+                                        } else {
+                                            requested
+                                        }
+                                        centerX = next.x
+                                        centerY = next.y
                                         if (state.done) break
                                     }
                                     inertiaJob = null
+                                }
+                            }
+                        }
+
+                        // 松手（major `onPointerUp`）：dragging 结束；没起惯性就立即落回有限范围（超出时 0.42s 补间）。
+                        draggingCamera.value = false
+                        if (inertiaJob == null) {
+                            val range = cameraRange.value
+                            if (range != null) {
+                                val current = BravaisWorldPoint(centerX, centerY)
+                                val target = BravaisFiniteWall.clampToCameraRange(current, range)
+                                if (abs(target.x - current.x) > 0.5f || abs(target.y - current.y) > 0.5f) {
+                                    tweenCameraTo(target)
                                 }
                             }
                         }
@@ -1266,10 +1591,38 @@ fun BravaisStage(
                                     // 集合卡（歌单 / 专辑 / 文件夹）：直接进层。
                                     card != null -> {
                                         expandedSlotKey = null
+                                        // 起点磁贴：同一 Stage 换层时从这一格翻出 / 翻进（major `pendingOrigin`）。
+                                        displayHost.pendingPushOrigin = hit.slot.key
+                                        // 点带封面的集合卡：记下这张封面此刻的样子，
+                                        // 真打开海报时从这里飞过去（major `noteCoverFlightSource`）。
+                                        if (!card.isTrack && (card.coverAlbumId >= 0L || !card.coverUrl.isNullOrBlank())) {
+                                            coverFlight.tileQuads[card.id]?.let { quad ->
+                                                coverFlight.noteSource(
+                                                    cardKey = card.id,
+                                                    coverUrl = card.coverUrl,
+                                                    coverAlbumId = card.coverAlbumId,
+                                                    quad = quad,
+                                                )
+                                            }
+                                        }
                                         currentOnSelect.value(card)
                                     }
                                     // 点空白处：收起聚焦卡。
                                     else -> expandedSlotKey = null
+                                }
+                            }
+                        }
+                    }
+                    } finally {
+                        // 手势被取消（major `onPointerCancel`）：dragging 结束并落回范围。
+                        if (draggingCamera.value) {
+                            draggingCamera.value = false
+                            val range = cameraRange.value
+                            if (range != null) {
+                                val current = BravaisWorldPoint(centerX, centerY)
+                                val target = BravaisFiniteWall.clampToCameraRange(current, range)
+                                if (abs(target.x - current.x) > 0.5f || abs(target.y - current.y) > 0.5f) {
+                                    tweenCameraTo(target)
                                 }
                             }
                         }
@@ -1301,19 +1654,20 @@ fun BravaisStage(
                 scale = scale,
                 coverBackground = posterTint,
                 loadCover = loadCover,
-                transitionToken = transitionToken,
-                flipSteps = flipSteps,
-                waveSteps = waveSteps,
+                flips = displayed.flips,
+                entrance = displayed.entrance,
                 reducedMotion = reducedTransitions,
                 currentCardId = currentCardId,
                 performanceMode = performanceMode,
                 isDark = isDark,
-                wallLook = look.look,
+                wallLook = displayedLayer.look,
                 stackEdges = look.collectionStackEdges,
                 managingHidden = managingHidden,
                 focusHost = focusHost,
                 expandedOverlay = expandedOverlay,
                 expandedChrome = expandedChrome,
+                tiltDeg = tiltDeg,
+                handoffSide = handoffSide,
             )
             WallLayer(
                 tiles = plan.right,
@@ -1323,19 +1677,20 @@ fun BravaisStage(
                 scale = scale,
                 coverBackground = posterTint,
                 loadCover = loadCover,
-                transitionToken = transitionToken,
-                flipSteps = flipSteps,
-                waveSteps = waveSteps,
+                flips = displayed.flips,
+                entrance = displayed.entrance,
                 reducedMotion = reducedTransitions,
                 currentCardId = currentCardId,
                 performanceMode = performanceMode,
                 isDark = isDark,
-                wallLook = look.look,
+                wallLook = displayedLayer.look,
                 stackEdges = look.collectionStackEdges,
                 managingHidden = managingHidden,
                 focusHost = focusHost,
                 expandedOverlay = expandedOverlay,
                 expandedChrome = expandedChrome,
+                tiltDeg = tiltDeg,
+                handoffSide = handoffSide,
             )
         }
 
@@ -1431,7 +1786,10 @@ fun BravaisStage(
         } else {
             BravaisTiltGeometry.PosterSafeArea(1f, 0f)
         }
-        if (frame.seamVisible) {
+        // 缝里的菜单往哪边弹（major `seamPopAnchorFor`）：横缝在视口上半时往下，其余往上。
+        val seamPopAnchor = BravaisMotion.seamPopAnchorFor(frame.axis, frame.seamScreenY, heightDp)
+        // 交接翻进期间连缝一起藏掉，免得中央那块不透明缝面板盖住离开侧正在翻出的卡面。
+        if (frame.seamVisible && !handoffIncoming) {
             // 缝内容按「未挤窄的开口宽」排版（翻转不重排），多出来的两侧被容器裁掉，随宽度淡出。
             val layoutSize = targetOpenWidth
             if (frame.axis == BravaisSeamAxis.Y) {
@@ -1455,7 +1813,10 @@ fun BravaisStage(
                             .fillMaxWidth()
                             .alpha(frame.contentOpacity),
                     ) {
-                        CompositionLocalProvider(LocalBravaisPosterSafeArea provides posterSafe) { seam() }
+                        CompositionLocalProvider(
+                            LocalBravaisPosterSafeArea provides posterSafe,
+                            LocalBravaisSeamPopAnchor provides seamPopAnchor,
+                        ) { seam() }
                     }
                 }
             } else {
@@ -1499,7 +1860,10 @@ fun BravaisStage(
                             .height((heightDp - seamInsets.top - seamInsets.bottom).dp)
                             .alpha(frame.contentOpacity),
                     ) {
-                        CompositionLocalProvider(LocalBravaisPosterSafeArea provides posterSafe) { seam() }
+                        CompositionLocalProvider(
+                            LocalBravaisPosterSafeArea provides posterSafe,
+                            LocalBravaisSeamPopAnchor provides seamPopAnchor,
+                        ) { seam() }
                     }
                 }
             }
@@ -1516,11 +1880,16 @@ fun BravaisStage(
             } else {
                 RoundedCornerShape(topStart = FoliaRadius.sm, bottomStart = FoliaRadius.sm)
             }
+            val restoreEnter = rememberSeamEntrance(
+                durationMs = BravaisMotion.SEAM_RESTORE_TAB_MS,
+                reduced = reducedTransitions,
+            )
             Box(
                 modifier = Modifier
                     .align(if (onLeft) Alignment.CenterStart else Alignment.CenterEnd)
                     .heightIn(max = maxHeight * 0.6f)
                     .widthIn(min = 30.dp)
+                    .seamEdgeTabIn(restoreEnter, onLeft = onLeft, reduced = reducedTransitions)
                     .shadow(12.dp, tabShape)
                     .clip(tabShape)
                     .background(paper)
@@ -1587,6 +1956,8 @@ private data class BravaisTile(
     val rect: Rect,
     /** 聚焦卡（`is-expanded`）：6×6 块内展开，内容换大字号版。 */
     val isExpanded: Boolean = false,
+    /** 这张磁贴此刻「面」的身份（major `bravaisFaceKey`）：翻牌按它比较前后（窗 / 透着的条目也要翻）。 */
+    val faceKey: String? = null,
 )
 
 /** 一块墙的底板（世界 dp）+ 挖洞的窗位。 */
@@ -1681,13 +2052,13 @@ private fun buildReflowTargets(expandedSlotKey: String?, style: BravaisLayoutSty
 }
 
 /**
- * 世界场的裁剪：只排视口里的块（外加 overscan），块内 12 个 slot 按模板落位、按锚点分左右。
+ * 世界场的裁剪：只排视口里的块（外加 overscan 与钉住的块），块内 12 个 slot 按模板落位、按锚点分左右。
+ * 有限拼贴（[BravaisStageLayer.finite] 非空）只排世界内的块、按 rank 取条目（rank ≥ 条目数是空槽），
+ * 隐藏的条目（移除第一段）也当作空槽；无限拼贴按循环取。
  * 屏幕矩形 = 世界 × scale + 各自半墙的 transform（左 / 右）。
  */
 private fun buildPlan(
-    items: List<BravaisCardUi>,
-    look: LibraryWallLook,
-    reservedPerBlock: Int,
+    layer: BravaisStageLayer,
     center: BravaisWorldPoint,
     anchorX: Float?,
     anchorY: Float?,
@@ -1702,6 +2073,9 @@ private fun buildPlan(
 ): BravaisPlan {
     val scale = frame.scale
     if (scale <= 0f || widthDp <= 0f || heightDp <= 0f) return BravaisPlan(emptyList(), emptyList(), emptyList(), emptyList())
+    val look = layer.look
+    val reservedPerBlock = layer.reservedPerBlock
+    val finite = layer.finite
 
     // getViewWorldBounds + seam 放宽（竖缝放宽左右、横缝放宽上下）+ overscan。
     val seamSlack = if (frame.axis == BravaisSeamAxis.X) frame.seamWidth else frame.seamHeight
@@ -1722,6 +2096,7 @@ private fun buildPlan(
     val leftPlates = ArrayList<BravaisPlate>(4)
     val rightPlates = ArrayList<BravaisPlate>(4)
     val drawsPlates = BravaisWall.drawsPlates(look)
+    val cardsByKey = layer.items.associateBy { it.id }
 
     // 必须画出来、哪怕相机还没挪过去的块：展开卡与正在让位的轨迹所在的块。
     val pinnedBlockKeys = ArrayList<String>()
@@ -1744,7 +2119,8 @@ private fun buildPlan(
     for ((column, row) in blocks) {
         val isPinned = column to row in pinnedBlocks
         val slots = BravaisWall.blockSlots(column, row, layoutStyle)
-        val mask = if (reservedPerBlock > 0) BravaisWall.reservedMask(column, row, reservedPerBlock) else null
+        // 有限拼贴的世界只有规划到的块：世界外的块不画底板、也没有磁贴。
+        if (finite != null && slots.none { finite.rankOfSlot.containsKey(it.key) }) continue
         val holes = ArrayList<Rect>(4)
         // 竖缝按块列 x 分左右；横缝按块行 y 分上下（first = 上 / 左，second = 下 / 右）。
         val blockIsLeft = BravaisFrameGeometry.isFirstHalf(
@@ -1757,7 +2133,7 @@ private fun buildPlan(
         val layerX = if (blockIsLeft) frame.first.x else frame.second.x
         val layerY = if (blockIsLeft) frame.first.y else frame.second.y
 
-        slots.forEachIndexed { slotIndex, slot ->
+        slots.forEachIndexed { _, slot ->
             // 让位（major `useBravaisReflowDriver`）：正在走轨迹就按让位弹簧曲线取此刻矩形，
             // 落定了就停在本次目标「让位表」上，否则就是原始 slot。
             val track = reflowTracks[slot.key]
@@ -1776,11 +2152,16 @@ private fun buildPlan(
             )
             if (!isPinned && (rect.right < 0f || rect.left > widthDp || rect.bottom < 0f || rect.top > heightDp)) return@forEachIndexed
 
-            val index = BravaisWall.itemIndex(slot, items.size, reservedPerBlock, wrapOffset = 0, style = layoutStyle)
-            val card = index?.let(items::getOrNull)
-            val reserved = mask?.getOrNull(slotIndex) == true
-            val kind = BravaisWall.tileKind(hasItem = card != null, reserved = reserved)
-            val seeThrough = BravaisWall.isSeeThrough(look, kind) && slot.key != expandedSlotKey
+            val itemKey = layer.resolveItemKey(slot, layoutStyle)
+            val card = itemKey?.let(cardsByKey::get)
+            val reserved = layer.isReservedSlot(slot)
+            val kind = if (card != null) {
+                BravaisTileKind.CONTENT
+            } else {
+                BravaisLook.resolveEmptySlotKind(look, reserved, layer.mode)
+            }
+            val expanded = slot.key == expandedSlotKey
+            val seeThrough = BravaisLook.isSeeThroughFace(look, kind, expanded)
             if (BravaisWall.isPlateHole(kind, seeThrough)) {
                 holes += Rect(
                     left = placed.x,
@@ -1795,7 +2176,8 @@ private fun buildPlan(
                 kind = kind,
                 seeThrough = seeThrough,
                 rect = rect,
-                isExpanded = slot.key == expandedSlotKey,
+                isExpanded = expanded,
+                faceKey = BravaisLook.faceKey(card?.id, kind, seeThrough),
             )
             if (blockIsLeft) leftTiles += tile else rightTiles += tile
         }
@@ -1832,9 +2214,8 @@ private fun WallLayer(
     scale: Float,
     coverBackground: Color,
     loadCover: suspend (Long, Int) -> Bitmap?,
-    transitionToken: Int,
-    flipSteps: Map<String, WallTransition.FlipStep>,
-    waveSteps: Map<String, WallTransition.WallWaveStep>,
+    flips: Map<String, WallTransition.DisplayFlipStep>,
+    entrance: WallTransition.Entrance?,
     reducedMotion: Boolean,
     currentCardId: String?,
     performanceMode: Boolean,
@@ -1845,6 +2226,8 @@ private fun WallLayer(
     focusHost: BravaisFocusHost,
     expandedOverlay: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
     expandedChrome: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
+    tiltDeg: Float = 0f,
+    handoffSide: BravaisWallHandoff.Side = BravaisWallHandoff.Side.HOME,
 ) {
     val density = LocalDensity.current.density
     val colors = FoliaTheme.colors
@@ -1898,9 +2281,8 @@ private fun WallLayer(
                             tile = tile,
                             coverBackground = coverBackground,
                             loadCover = loadCover,
-                            transitionToken = transitionToken,
-                            flipStep = flipSteps[tile.slot.key],
-                            waveStep = waveSteps[tile.slot.key],
+                            flipStep = flips[tile.slot.key],
+                            entrance = entrance,
                             reducedMotion = reducedMotion,
                             currentCardId = currentCardId,
                             isDark = isDark,
@@ -1912,6 +2294,8 @@ private fun WallLayer(
                             focusHost = focusHost,
                             expandedOverlay = expandedOverlay,
                             expandedChrome = expandedChrome,
+                            tiltDeg = tiltDeg,
+                            handoffSide = handoffSide,
                         )
                     }
                 }
@@ -1965,9 +2349,8 @@ private fun BravaisTileFace(
     tile: BravaisTile,
     coverBackground: Color,
     loadCover: suspend (Long, Int) -> Bitmap?,
-    transitionToken: Int,
-    flipStep: WallTransition.FlipStep?,
-    waveStep: WallTransition.WallWaveStep?,
+    flipStep: WallTransition.DisplayFlipStep?,
+    entrance: WallTransition.Entrance?,
     reducedMotion: Boolean,
     currentCardId: String?,
     isDark: Boolean,
@@ -1979,77 +2362,222 @@ private fun BravaisTileFace(
     focusHost: BravaisFocusHost,
     expandedOverlay: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
     expandedChrome: (@Composable (cardId: String, worldScale: Float) -> Unit)? = null,
+    /** 整层倾斜角（封面飞行回程量这一格时用）。 */
+    tiltDeg: Float = 0f,
+    /** 这一面墙在交接里的真实身份（资料库墙 HOME / Lattice 拼贴墙 LATTICE）。 */
+    handoffSide: BravaisWallHandoff.Side = BravaisWallHandoff.Side.HOME,
 ) {
     val colors = FoliaTheme.colors
     val density = LocalDensity.current.density
+    val coverFlight = LocalBravaisCoverFlight.current
+    val handoff = LocalBravaisHandoff.current
+    val handoffWall = handoff.wallState(handoffSide)
+    var tileCenter by remember { mutableStateOf<BravaisWallHandoff.Point?>(null) }
     // 墙面灯光（面板里的「开灯 / 关灯」）：关灯才盖熄灯层，正在播放的那张豁免。
     val lightsOn = LocalWallLights.current
     // 状态栏高度（dp）：聚焦卡贴近屏幕顶部时，右上角那排快捷按钮额外下移，避免压在状态栏下面。
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding().value
 
-    // 翻牌 / 整墙波次（major `BravaisTile` + `bravaisDisplay.resolveTileTransition`）：
-    // - 翻牌：绕 Y 轴转到 90°·direction（150ms，`[.55,0,.9,.45]`）→ 换内容 → 从 -90°·direction 转回（210ms，`[.2,.7,.25,1]`），
+    // 面（内容 + 种类 + 透不透）与转场（major `BravaisTile` + `bravaisDisplay.resolveTileTransition`）：
+    // - 翻牌：绕 Y 轴转到 90°·direction（150ms，`[.55,0,.9,.45]`）→ 换面 → 从 -90°·direction 转回（210ms，`[.2,.7,.25,1]`），
     //   按计划延迟 `step.delay`；
     // - 波次：内容层抬起 90（世界 dp）、缩到 0.88、淡出（280ms，`[.4,0,1,1]`），到入场时刻 gap 后落回（420ms，`[.2,.9,.3,1.04]`）；
     // - 降低动态效果：不翻转不抬起，90ms 淡出（ease-in）→ 换 → 90ms 淡入（ease-out），合计 180ms，不错开；
-    // - 其余（没被安排 / 屏外 / 超额）：直接换。
-    val spin = remember { Animatable(0f) }
+    // - 其余（没被安排 / 屏外 / 超额）：直接换；
+    // - 整墙入场（entrance，只按 token 认）：没有出场段，磁贴保持抬起、按离视口左上角的错开落回（等待期间停在抬起，
+    //   等价于 fill backwards）；降低动态效果换成 0.18s 淡入。入场途中数据更新只换内容，不重启落回。
+    // 交接翻进侧的新屏首帧就侧立（±90° 都是零宽），避免 LaunchedEffect 生效前先闪出整面卡。
+    val spin = remember {
+        val s = handoff.session
+        val incoming = s != null &&
+            s.mode == BravaisWallHandoff.Mode.FLIP &&
+            s.phase == BravaisWallHandoff.Phase.FLIPPING &&
+            BravaisWallHandoff.resolveRole(s, handoffSide) == BravaisWallHandoff.Role.IN
+        Animatable(if (incoming) -90f else 0f)
+    }
     val wavePhase = remember { Animatable(0f) }
     val fadeAlpha = remember { Animatable(1f) }
-    var shownCard by remember { mutableStateOf(tile.card) }
-    LaunchedEffect(transitionToken, tile.card?.id, reducedMotion) {
-        val target = tile.card
-        val targetKey = target?.id
-        val shownKey = shownCard?.id
-        if (shownKey == targetKey) {
-            if (shownCard != target) shownCard = target
-            return@LaunchedEffect
+    val targetFace = TileFace(card = tile.card, kind = tile.kind, seeThrough = tile.seeThrough)
+    var shownFace by remember { mutableStateOf(targetFace) }
+    val shownFaceKey = BravaisLook.faceKey(shownFace.card?.id, shownFace.kind, shownFace.seeThrough)
+    val transition = WallTransition.resolveDisplayTileTransition(shownFaceKey, tile.faceKey, flipStep, reducedMotion)
+    // 同一项的数据更新就地刷新；翻牌途中（转到 90° 之前）仍画旧面；降低动态效果的淡出直接画新面。
+    val face = if (transition == WallTransition.TileTransition.FLIP) shownFace else targetFace
+    val latestTargetFace by rememberUpdatedState(targetFace)
+    // 整墙出场放完的那一次（token）：同一次里目标又变只换内容，不打断等着落回的入场。
+    val waveOutDoneToken = remember { mutableStateOf<Int?>(null) }
+    val mountEntranceToken = remember { entrance?.token }
+    val mainJob = remember { mutableStateOf<Job?>(null) }
+    val entranceJob = remember { mutableStateOf<Job?>(null) }
+    // 进 / 出 Lattice 的翻牌交接：每张磁贴按到起点的屏幕距离错开翻半圈（major `useBravaisWallHandoff`）。
+    val handoffSession = handoff.session
+    // 交接结束或被新切换打断时强制归位：磁贴停在 ±90° 侧视为零宽，整面墙会变成空背景。
+    LaunchedEffect(handoffSession?.id) {
+        if (handoffSession == null) {
+            mainJob.value?.cancel()
+            mainJob.value = null
+            spin.snapTo(0f)
+            wavePhase.snapTo(0f)
+            fadeAlpha.snapTo(1f)
         }
-        val wave = waveStep?.takeIf { it.to == targetKey }
-        val step = flipStep?.takeIf { it.to == targetKey }
-        // 被打断的上一段动画不留在半截状态：先回正。
-        spin.snapTo(0f)
-        wavePhase.snapTo(0f)
-        fadeAlpha.snapTo(1f)
-        when {
-            reducedMotion && (step != null || wave != null) -> {
-                fadeAlpha.animateTo(0f, tween(BravaisMotion.REDUCED_FADE_HALF_MS, easing = SeamFadeOutEase))
-                shownCard = target
-                fadeAlpha.animateTo(1f, tween(BravaisMotion.REDUCED_FADE_HALF_MS, easing = SeamFadeInEase))
+    }
+    LaunchedEffect(handoffSession?.id, handoffSession?.phase, handoffSide, tileCenter != null) {
+        val s = handoffSession ?: return@LaunchedEffect
+        val center = tileCenter ?: return@LaunchedEffect
+        if (s.mode != BravaisWallHandoff.Mode.FLIP) return@LaunchedEffect
+        val role = BravaisWallHandoff.resolveRole(s, handoffSide) ?: return@LaunchedEffect
+        // 两面墙在 FLIPPING 期间同时挂载，共用 startedAt / origin：
+        // 离开侧每格 0→90°（spot.outAt 起），进来侧同位置从 −90°→0°（spot.inAt = outAt + 翻出 起），
+        // 于是在 90° 处严丝合缝接上，翻满 180° 才换面，不会「翻到 90° 就跳页」。
+        val leaving = s.phase == BravaisWallHandoff.Phase.FLIPPING && role == BravaisWallHandoff.Role.OUT
+        val entering = s.phase == BravaisWallHandoff.Phase.FLIPPING && role == BravaisWallHandoff.Role.IN
+        if (!leaving && !entering) return@LaunchedEffect
+        val origin = s.origin ?: return@LaunchedEffect
+        val pitchPx = BravaisMetrics.PITCH * worldScale * density
+        val spot = BravaisWallHandoff.spot(
+            rect = BravaisWallHandoff.Rect(center.x - 1f, center.y - 1f, 2f, 2f),
+            origin = origin,
+            pitchPx = pitchPx,
+        )
+        mainJob.value?.cancel()
+        val job = launch {
+            if (entering) {
+                // 等待期间侧立零宽，绝不盖住离开侧正在翻出的卡面。
+                spin.snapTo(-90f * spot.direction)
             }
-            wave != null -> {
-                val outDelay = wave.outDelay.toLong()
+            val at = (s.startedAt ?: SystemClock.uptimeMillis()) +
+                (if (leaving) spot.outAt else spot.inAt).toLong()
+            val wait = (at - SystemClock.uptimeMillis()).coerceAtLeast(0L)
+            if (wait > 0L) delay(wait)
+            if (leaving) {
+                // 翻出用起步即转的缓动（而非先顿一下再甩到 90°），让逐格翻牌一点击就看得见。
+                spin.animateTo(90f * spot.direction, tween(BravaisMotion.HANDOFF_FLIP_OUT_MS, easing = TileFlipInEase))
+            } else {
+                spin.animateTo(0f, tween(BravaisMotion.HANDOFF_FLIP_IN_MS, easing = TileFlipInEase))
+            }
+        }
+        mainJob.value = job
+        try {
+            job.join()
+        } finally {
+            if (mainJob.value === job) mainJob.value = null
+        }
+    }
+    // 整墙波次的动画只按 token 认（入场途中数据到达不重启）；普通翻牌按「这一步 + 目标」认。
+    val animationKey = if (flipStep?.wave != null) {
+        "wave:${flipStep.token}"
+    } else {
+        "${flipStep?.token ?: 0}|${flipStep?.delay ?: 0f}|${tile.faceKey}"
+    }
+    // 不把 `transition` 放进 key：换面后它自然变成 none，但转进动画还要接着放完（与上游把转进放在另一个 effect 等价）。
+    LaunchedEffect(animationKey, reducedMotion) {
+        val job = launch {
+            val step = flipStep
+            if (transition == WallTransition.TileTransition.NONE) return@launch
+            if (transition == WallTransition.TileTransition.SWAP || step == null) {
+                shownFace = latestTargetFace
+                if (entranceJob.value?.isActive != true) {
+                    spin.snapTo(0f)
+                    wavePhase.snapTo(0f)
+                    fadeAlpha.snapTo(1f)
+                }
+                return@launch
+            }
+            // 这一次整墙出场已经放完、正等着落回：只换内容（入场动画照常进行）。
+            if (step.wave != null && waveOutDoneToken.value == step.token) {
+                shownFace = latestTargetFace
+                return@launch
+            }
+            entranceJob.value?.cancel()
+            entranceJob.value = null
+            spin.snapTo(0f)
+            wavePhase.snapTo(0f)
+            fadeAlpha.snapTo(1f)
+            val fade = transition == WallTransition.TileTransition.FADE
+            val wave = if (fade) null else step.wave
+            if (fade) {
+                fadeAlpha.animateTo(0f, tween(BravaisMotion.REDUCED_FADE_HALF_MS, easing = SeamFadeOutEase))
+                shownFace = latestTargetFace
+                fadeAlpha.animateTo(1f, tween(BravaisMotion.REDUCED_FADE_HALF_MS, easing = SeamFadeInEase))
+            } else if (wave != null) {
+                val outDelay = step.delay.roundToLong()
                 if (outDelay > 0) delay(outDelay)
                 wavePhase.animateTo(1f, tween(BravaisMotion.WAVE_OUT_MS, easing = TileWaveOutEase))
-                shownCard = target
+                waveOutDoneToken.value = step.token
+                shownFace = latestTargetFace
                 val gap = (wave.inDelay.toLong() - outDelay - BravaisMotion.WAVE_OUT_MS).coerceAtLeast(0L)
                 if (gap > 0) delay(gap)
                 wavePhase.animateTo(0f, tween(BravaisMotion.WAVE_IN_MS, easing = TileWaveInEase))
-            }
-            step != null -> {
+            } else {
                 if (step.delay > 0f) delay(step.delay.roundToLong())
                 val direction = step.direction
                 spin.animateTo(90f * direction, tween(BravaisMotion.FLIP_OUT_MS, easing = TileFlipOutEase))
-                shownCard = target
+                shownFace = latestTargetFace
                 spin.snapTo(-90f * direction)
                 spin.animateTo(0f, tween(BravaisMotion.FLIP_IN_MS, easing = TileFlipInEase))
             }
-            else -> shownCard = target
         }
+        mainJob.value = job
+        job.join()
+    }
+    LaunchedEffect(entrance?.token) {
+        val current = entrance ?: return@LaunchedEffect
+        // 只给这一刻挂载的磁贴（原地重排时留在原地的不动）；入场窗口过了才挂载的不动。
+        if (current.mountsOnly && current.token != mountEntranceToken) return@LaunchedEffect
+        val now = SystemClock.uptimeMillis()
+        val delayMs = WallTransition.entranceDelayMs(current, tile.slot, now) ?: return@LaunchedEffect
+        mainJob.value?.cancel()
+        mainJob.value = null
+        val job = launch {
+            waveOutDoneToken.value = null
+            spin.snapTo(0f)
+            if (current.reduced) {
+                wavePhase.snapTo(0f)
+                fadeAlpha.snapTo(0f)
+                fadeAlpha.animateTo(
+                    1f,
+                    tween(BravaisMotion.REDUCED_FADE_MS, delayMillis = delayMs.toInt(), easing = SeamFadeInEase),
+                )
+            } else {
+                fadeAlpha.snapTo(1f)
+                wavePhase.snapTo(1f)
+                wavePhase.animateTo(
+                    0f,
+                    tween(BravaisMotion.WAVE_IN_MS, delayMillis = delayMs.toInt(), easing = TileWaveInEase),
+                )
+            }
+        }
+        entranceJob.value = job
+        job.join()
     }
     // 管理隐藏 / 批量未选中（major `.is-hidden`）：整张磁贴去色 + 半透明；熄灯 / 当前描边等其它层照旧。
-    val dimmed = shownCard?.dimmed == true
+    val dimmed = face.card?.dimmed == true
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            // 封面飞行的回程终点（major `tileCoverQuad`）：每帧读这一格此刻在窗口里的矩形。
+            .onGloballyPositioned { coords ->
+                val card = tile.card
+                if (card != null) {
+                    val r = coords.boundsInWindow()
+                    if (r.width > 0f && r.height > 0f) {
+                        coverFlight.tileQuads[card.id] = r.toFlightQuad(tiltDeg)
+                        val p = BravaisWallHandoff.Point((r.left + r.right) / 2f, (r.top + r.bottom) / 2f)
+                        val prev = tileCenter
+                        if (prev == null || kotlin.math.abs(prev.x - p.x) > 1f || kotlin.math.abs(prev.y - p.y) > 1f) {
+                            tileCenter = p
+                        }
+                    }
+                }
+            }
             .then(if (dimmed) Modifier.bravaisDimmed() else Modifier)
             .graphicsLayer {
                 if (reducedMotion) {
                     alpha = fadeAlpha.value
                 } else {
                     val phase = wavePhase.value
-                    alpha = (1f - phase) * fadeAlpha.value
+                    alpha = (1f - phase) * fadeAlpha.value * if (handoffWall.hold) 0f else 1f
                     rotationY = spin.value
                     translationY = -BravaisMotion.WAVE_LIFT * phase * density
                     val liftScale = 1f + (BravaisMotion.WAVE_LIFT_SCALE - 1f) * phase
@@ -2061,7 +2589,7 @@ private fun BravaisTileFace(
                 }
             },
     ) {
-        when (tile.kind) {
+        when (face.kind) {
             // 空画框：只有一道主色 7% 的发丝线，内部透明（bravais.css .is-wall 的 inset 1px）。
             BravaisTileKind.WALL -> Box(
                 modifier = Modifier
@@ -2072,15 +2600,22 @@ private fun BravaisTileFace(
             BravaisTileKind.WINDOW -> Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(colors.accent.copy(alpha = 0.10f), Color.Transparent),
-                        ),
+                    // 交接 veil：透光档在墙面之下垫一层实色，窗合上，翻牌时不会露出 Lattice。
+                    .then(
+                        if (handoffWall.veilOn) {
+                            Modifier.background(colors.background)
+                        } else {
+                            Modifier.background(
+                                Brush.radialGradient(
+                                    colors = listOf(colors.accent.copy(alpha = 0.10f), Color.Transparent),
+                                ),
+                            )
+                        },
                     ),
             )
 
             else -> {
-                val card = shownCard
+                val card = face.card
                 if (card != null) {
                     // 卡面字号对齐 sonnet：CSS 的 clamp(22px, 2vw, 36px) 是上限，WallTitle 再按
                     // 海报列宽收小 —— 这里用「22 封顶、按卡宽收」的等价写法，小卡不挤。
@@ -2131,12 +2666,12 @@ private fun BravaisTileFace(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .bravaisPortraitDuo(
-                                    enabled = isPortrait && !isCurrent && !expanded && !tile.seeThrough,
+                                    enabled = isPortrait && !isCurrent && !expanded && !face.seeThrough,
                                     light = duoLight,
                                     dark = duoDark,
                                 ),
                         ) {
-                            if (!tile.seeThrough) {
+                            if (!face.seeThrough) {
                                 FoliaCover(
                                     key = if (!card.coverUrl.isNullOrBlank()) card.coverUrl else card.coverAlbumId,
                                     // URL/本地分支收进共享入口（D4）：CoverRepository 内部按来源分流
@@ -2375,6 +2910,13 @@ private fun BravaisTileFace(
     }
 }
 
+/** 磁贴此刻画的「面」：内容、种类、透不透（major `BravaisTileFace`）。翻牌转到 90° 时整个换掉。 */
+private data class TileFace(
+    val card: BravaisCardUi?,
+    val kind: BravaisTileKind,
+    val seeThrough: Boolean,
+)
+
 /** 磁贴翻牌缓动（major `bravaisMotion.ts`）：转出 `[.55,0,.9,.45]`，转进 `[.2,.7,.25,1]`。 */
 private val TileFlipOutEase = CubicBezierEasing(0.55f, 0f, 0.9f, 0.45f)
 private val TileFlipInEase = CubicBezierEasing(0.2f, 0.7f, 0.25f, 1f)
@@ -2387,11 +2929,164 @@ private val TileWaveInEase = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.04f)
 private val SeamFadeOutEase = CubicBezierEasing(0.42f, 0f, 1f, 1f)
 private val SeamFadeInEase = CubicBezierEasing(0f, 0f, 0.58f, 1f)
 
-/** 翻牌触发键：换页签 / suite / 透光档 / 窗数（契约 18 号 §4.1 的触发时机）。 */
-private data class FlipKey(
-    val surface: BravaisSurface,
-    val look: LibraryWallLook,
-    val windows: Int,
+/** 翻牌 / 整墙波次 / 入场判断「在不在屏上」的外扩（major `useBravaisDisplay.FLIP_OVERSCAN`）。 */
+private const val FLIP_OVERSCAN = 160f
+
+/** 移除第一段放完到第二段之间的缓冲（major `useBravaisDisplay.REMOVAL_SETTLE_MS`）。 */
+private const val REMOVAL_SETTLE_MS = 40L
+
+/** 转场 effect 用的此刻视角快照（对应 major `frameRef.current` 的读写时刻语义）。 */
+private data class TransitionEnv(
+    val center: BravaisWorldPoint,
+    val frame: BravaisFrame,
+    val widthDp: Float,
+    val heightDp: Float,
+    val scale: Float,
+    val tiltDeg: Float,
+    val tiltLiftY: Float,
+    val anchorX: Float?,
+    val anchorY: Float?,
+    val renderedAxis: BravaisSeamAxis,
+    val openWidth: Float,
+    val seamEdge: Float,
+    val layoutStyle: BravaisLayoutStyle,
+    val reduced: Boolean,
 )
+
+private data class TransitionRanges(
+    val viewport: WallTransition.Bounds,
+    val visible: WallTransition.Bounds,
+)
+
+private data class PlannedTransition(
+    val steps: Map<String, WallTransition.DisplayFlipStep>,
+    val durationMs: Float,
+)
+
+/**
+ * 翻牌 / 整墙波次与入场的两个范围（major `getFlipRanges` + `getVisibleWorldBounds`）：
+ * 视口本身（不按缝放宽；波次与入场从它左上角量）和「会动的那一片」（按缝放宽、外扩 [FLIP_OVERSCAN]）；
+ * 两者都按倾斜放宽（含换锚点时垫起的一段）。
+ */
+private fun flipRangesFor(env: TransitionEnv): TransitionRanges? {
+    val scale = env.scale
+    if (scale <= 0f || env.widthDp <= 0f || env.heightDp <= 0f) return null
+    val lift = if (env.anchorX == null) 0f else env.tiltLiftY / scale
+    val reach = if (abs(env.tiltDeg) >= 0.001f && env.anchorX != null) {
+        BravaisTiltGeometry.getTiltReach(env.widthDp, env.heightDp, env.frame.tiltPivotX, env.frame.tiltPivotY, env.tiltDeg)
+    } else {
+        null
+    }
+    fun bounds(seamWidth: Float, seamHeight: Float, overscan: Float): WallTransition.Bounds {
+        var left = env.center.x - (env.widthDp / 2f + seamWidth) / scale - overscan
+        var right = env.center.x + (env.widthDp / 2f + seamWidth) / scale + overscan
+        var top = env.center.y - (env.heightDp / 2f + seamHeight) / scale - overscan - lift
+        var bottom = env.center.y + (env.heightDp / 2f + seamHeight) / scale + overscan - lift
+        if (reach != null) {
+            left -= reach.left / scale
+            right += reach.right / scale
+            top -= reach.top / scale
+            bottom += reach.bottom / scale
+        }
+        return WallTransition.Bounds(left, right, top, bottom)
+    }
+    val seamWidth = if (env.renderedAxis == BravaisSeamAxis.X) env.frame.seamWidth else 0f
+    val seamHeight = if (env.renderedAxis == BravaisSeamAxis.Y) env.frame.seamHeight else 0f
+    return TransitionRanges(
+        viewport = bounds(0f, 0f, 0f),
+        visible = bounds(seamWidth, seamHeight, FLIP_OVERSCAN),
+    )
+}
+
+/**
+ * 转场要比较的 slot（major `slotsRef.current`）：屏内已渲染的 slot（[extraSlots]）、
+ * 前后两层有限世界里的全部 slot、以及可见范围覆到的块（按 [style]）。
+ */
+private fun collectTransitionSlots(
+    visible: WallTransition.Bounds,
+    style: BravaisLayoutStyle,
+    layers: List<BravaisStageLayer>,
+    extraSlots: List<BravaisSlot>,
+): List<BravaisSlot> {
+    val out = LinkedHashMap<String, BravaisSlot>()
+    extraSlots.forEach { out.putIfAbsent(it.key, it) }
+    layers.forEach { layer ->
+        layer.finite?.order?.forEach { out.putIfAbsent(it.key, it) }
+    }
+    val blockWidth = BravaisMetrics.blockWidth
+    val blockHeight = BravaisMetrics.blockHeight
+    val columnFrom = floor(visible.left / blockWidth).toInt()
+    val columnTo = floor(visible.right / blockWidth).toInt()
+    val rowFrom = floor(visible.top / blockHeight).toInt()
+    val rowTo = floor(visible.bottom / blockHeight).toInt()
+    for (row in rowFrom..rowTo) {
+        for (column in columnFrom..columnTo) {
+            for (slot in BravaisWall.blockSlots(column, row, style)) out.putIfAbsent(slot.key, slot)
+        }
+    }
+    return out.values.toList()
+}
+
+private fun diffTransitionChanges(
+    before: BravaisStageLayer?,
+    after: BravaisStageLayer,
+    slots: List<BravaisSlot>,
+    style: BravaisLayoutStyle,
+): List<WallTransition.FlipSlotChange> = slots.map { slot ->
+    WallTransition.FlipSlotChange(
+        slot = slot,
+        from = before?.resolveFaceKey(slot, style),
+        to = after.resolveFaceKey(slot, style),
+    )
+}
+
+/** 排一次翻牌（major `planFlipFor`）：视口范围未知时返回 null（不排、不消耗帧）。 */
+private fun planFlipFor(
+    host: BravaisDisplayHost,
+    before: BravaisStageLayer?,
+    after: BravaisStageLayer,
+    origin: WallTransition.FlipOrigin,
+    env: TransitionEnv,
+    slots: List<BravaisSlot>,
+): PlannedTransition? {
+    val ranges = flipRangesFor(env) ?: return null
+    val token = host.nextToken()
+    val plan = WallTransition.planFlip(
+        changes = diffTransitionChanges(before, after, slots, env.layoutStyle),
+        origin = origin,
+        visible = ranges.visible,
+    )
+    return PlannedTransition(WallTransition.toFlipSteps(token, plan), plan.durationMs)
+}
+
+/** 排一次整墙出场 → 入场（major `planWaveFor`）。 */
+private fun planWaveFor(
+    host: BravaisDisplayHost,
+    before: BravaisStageLayer?,
+    after: BravaisStageLayer,
+    env: TransitionEnv,
+    slots: List<BravaisSlot>,
+): PlannedTransition? {
+    val ranges = flipRangesFor(env) ?: return null
+    val token = host.nextToken()
+    val plan = WallTransition.planWallWave(
+        changes = diffTransitionChanges(before, after, slots, env.layoutStyle),
+        viewport = ranges.viewport,
+        visible = ranges.visible,
+    )
+    return PlannedTransition(WallTransition.toWaveSteps(token, plan), plan.durationMs.toFloat())
+}
+
+/** 排一次整墙入场（major `planEntrance`）：视口范围未知时返回 null（不排、不消耗帧）。 */
+private fun planEntranceFor(host: BravaisDisplayHost, env: TransitionEnv): WallTransition.Entrance? {
+    val ranges = flipRangesFor(env) ?: return null
+    val token = host.nextToken()
+    return WallTransition.planEntrance(
+        token = token,
+        viewport = ranges.viewport,
+        startedAtMs = SystemClock.uptimeMillis(),
+        reduced = env.reduced,
+    )
+}
 
 

@@ -175,4 +175,12 @@ class CollectionNavigationTest {
         assertEquals("B", (crumbs[2] as BravaisCrumb.Layer).label)
         assertTrue(crumbs[3] is BravaisCrumb.Current)
     }
+
+    @Test
+    fun `只有搜索与播放页打开集合算入场来源`() {
+        assertTrue(CollectionOrigin.SEARCH.isEntranceSource)
+        assertTrue(CollectionOrigin.PLAYER.isEntranceSource)
+        assertFalse(CollectionOrigin.HOME.isEntranceSource)
+        assertFalse(CollectionOrigin.DIRECTORY.isEntranceSource)
+    }
 }

@@ -22,9 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.State
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,12 +37,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.folia.domain.model.BravaisMotion
 import dev.folia.domain.model.LibraryWallLookState
 import dev.folia.player.integration.CoverRepository
 import dev.folia.player.ui.icons.FoliaIcons
@@ -51,7 +56,11 @@ import dev.folia.player.ui.kit.FoliaMenuAnchor
 import dev.folia.player.ui.kit.FoliaMenuEntry
 import dev.folia.player.ui.kit.FoliaMenuStyle
 import dev.folia.player.ui.kit.foliaClickable
+import dev.folia.player.ui.theme.LocalReducedMotion
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.LocalReducedMorph
+import dev.folia.player.ui.theme.LocalReducedMotion
+import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
 
 /** 海报种类（major `BravaisSeamAlbumPoster` / `BravaisSeamPoster`）：专辑与歌手各一幅。 */
 enum class BravaisPosterKind { ALBUM, ARTIST }
@@ -99,7 +108,8 @@ private val PosterTape = Color(0xFFD6D4CC)
  * 一句简介与播放全部 / 随机 / 入队 / 列表 / ⋯ 更多。倾斜（−10°）由 [BravaisStage] 按 `surface = ARTIST` 整层给出。
  *
  * 海报不走 [BravaisSeamShell]（纸色与安全区自己画）；按钮 / 图标 / 菜单全部复用缝里的公共零件，不另画控件。
- * 不缩放进场动画（降低动态效果 / 手机性能优先）；切到海报是整条缝内容更换。
+ * 挂载时按上游 `bravaisAlbumPoster.css` 逐元素播一次入场（纸 / 封面 / 胶带 / 标题词 / 下划线 / 底部信息），
+ * 降低动态效果时整张只做 180ms 淡入。
  */
 @Composable
 internal fun BravaisSeamPoster(
@@ -110,16 +120,139 @@ internal fun BravaisSeamPoster(
 ) {
     val insets = LocalPhoneInsets.current
     val density = LocalDensity.current
+    val coverFlight = LocalBravaisCoverFlight.current
+    val reduceMotion = LocalReducedMotion.current
+    // 封面飞行（major `BravaisSeamAlbumPoster`）：从墙上被点那张磁贴飞来，自己的封面先藏着，落地露出；
+    // 卸载（返回）时从海报飞回墙上原来那一格（等上一层墙重新挂载量到那一格再起飞）。
+    DisposableEffect(poster.coverAlbumId, poster.coverUrl) {
+        val from = coverFlight.takeSource(
+            coverUrl = poster.coverUrl,
+            coverAlbumId = poster.coverAlbumId,
+            reduced = reduceMotion,
+        )
+        if (from != null) {
+            coverFlight.start(
+                BravaisCoverFlightState.Flight(
+                    coverUrl = from.coverUrl ?: poster.coverUrl,
+                    coverAlbumId = if (from.coverAlbumId >= 0L) from.coverAlbumId else poster.coverAlbumId,
+                    from = from.quad,
+                    target = { coverFlight.posterQuad },
+                    durationMs = BravaisMotion.COVER_FLIGHT_MS,
+                    landing = BravaisCoverFlightState.Landing.SWAP,
+                ),
+            )
+        }
+        onDispose {
+            val backKey = from?.cardKey ?: coverFlight.takeBackOrigin()?.cardKey
+            val flyFrom = coverFlight.posterQuad ?: from?.quad
+            if (!reduceMotion && backKey != null && flyFrom != null && (poster.coverUrl != null || poster.coverAlbumId >= 0L)) {
+                coverFlight.noteBackOrigin(
+                    BravaisCoverFlightState.BackOrigin(
+                        cardKey = backKey,
+                        slotKey = null,
+                        coverUrl = poster.coverUrl,
+                        coverAlbumId = poster.coverAlbumId,
+                        coverQuad = flyFrom,
+                    ),
+                )
+                coverFlight.start(
+                    BravaisCoverFlightState.Flight(
+                        coverUrl = poster.coverUrl,
+                        coverAlbumId = poster.coverAlbumId,
+                        from = flyFrom,
+                        target = { coverFlight.tileQuads[backKey] },
+                        durationMs = BravaisMotion.COVER_BACK_FLIGHT_MS,
+                        landing = BravaisCoverFlightState.Landing.FADE,
+                        waitForTargetMs = BravaisMotion.COVER_BACK_WAIT_MS + BravaisMotion.COVER_READY_GRACE_MS,
+                    ),
+                )
+            } else {
+                coverFlight.clearFlight()
+            }
+        }
+    }
     val safeStart = with(density) { insets.left.toDp() }
     val safeEnd = with(density) { insets.right.toDp() }
     val safeTop = with(density) { insets.top.toDp() }
     val safeBottom = with(density) { insets.bottom.toDp() }
-    val reduced = dev.folia.player.ui.theme.LocalReducedMotion.current || !look.collectionTilt
+    val reduced = BravaisMotion.resolveReducedTransitions(
+        LocalReducedMotion.current,
+        LocalReducedMorph.current || LocalReducedTransitionOverlay.current,
+    ) || !look.collectionTilt
+    // 上游 `bravaisAlbumPoster.css` 的挂载入场；降低动态效果时整张只做 180ms 淡入。
+    val easeOut = seamEasing(BravaisMotion.EASE_OUT_CSS)
+    val reducedEnter = rememberSeamEntrance(BravaisMotion.REDUCED_FADE_MS, reduced = false)
+    val paperEnter = rememberSeamEntrance(
+        BravaisMotion.ALBUM_PAPER_MS,
+        easing = seamEasing(BravaisMotion.ALBUM_PAPER_EASE),
+        reduced = reduced,
+    )
+    val hatchEnter = rememberSeamEntrance(
+        BravaisMotion.ALBUM_HATCH_MS,
+        delayMs = BravaisMotion.ALBUM_HATCH_DELAY_MS,
+        easing = easeOut,
+        reduced = reduced,
+    )
+    val ghostEnter = rememberSeamEntrance(
+        BravaisMotion.ALBUM_GHOST_MS,
+        delayMs = BravaisMotion.ALBUM_GHOST_DELAY_MS,
+        easing = easeOut,
+        reduced = reduced,
+    )
+    val coverEnter = rememberSeamEntrance(
+        BravaisMotion.ALBUM_COVER_MS,
+        delayMs = BravaisMotion.ALBUM_COVER_DELAY_MS,
+        easing = seamEasing(BravaisMotion.ALBUM_COVER_EASE),
+        reduced = reduced,
+    )
+    val tapeEnter = rememberSeamEntrance(
+        BravaisMotion.ALBUM_TAPE_MS,
+        delayMs = BravaisMotion.ALBUM_TAPE_DELAY_MS,
+        easing = seamEasing(BravaisMotion.ALBUM_TAPE_EASE),
+        reduced = reduced,
+    )
+    val scrapEnter = rememberSeamEntrance(
+        BravaisMotion.ALBUM_SCRAP_MS,
+        delayMs = BravaisMotion.ALBUM_SCRAP_DELAY_MS,
+        easing = easeOut,
+        reduced = reduced,
+    )
+    val kickerEnter = rememberSeamEntrance(
+        BravaisMotion.ALBUM_KICKER_MS,
+        delayMs = BravaisMotion.ALBUM_KICKER_DELAY_MS,
+        easing = seamEasing(BravaisMotion.ALBUM_KICKER_EASE),
+        reduced = reduced,
+    )
+    val wordEnter = rememberSeamEntrance(
+        BravaisMotion.ALBUM_WORD_MS,
+        delayMs = BravaisMotion.ALBUM_WORD_DELAY_MS,
+        easing = seamEasing(BravaisMotion.ALBUM_WORD_EASE),
+        reduced = reduced,
+    )
+    val extrudeEnter = rememberSeamEntrance(
+        BravaisMotion.ALBUM_TITLE_MS,
+        delayMs = BravaisMotion.ALBUM_TITLE_DELAY_MS,
+        easing = easeOut,
+        reduced = reduced,
+    )
+    val underlineEnter = rememberSeamEntrance(
+        BravaisMotion.ALBUM_UNDERLINE_MS,
+        delayMs = BravaisMotion.ALBUM_UNDERLINE_DELAY_MS,
+        easing = seamEasing(BravaisMotion.ALBUM_UNDERLINE_EASE),
+        reduced = reduced,
+    )
+    val topEnter = rememberSeamEntrance(
+        BravaisMotion.ALBUM_POSTER_TOP_MS,
+        delayMs = BravaisMotion.ALBUM_POSTER_TOP_DELAY_MS,
+        easing = easeOut,
+        reduced = reduced,
+    )
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(PosterBlock),
+            .background(PosterBlock)
+            .then(if (reduced) Modifier.seamFadeIn(reducedEnter) else Modifier),
     ) {
         val w = maxWidth
         val h = maxHeight
@@ -128,11 +261,13 @@ internal fun BravaisSeamPoster(
 
         // ---- 底子：浅色点阵纸（上）+ 斜线网纹带 + 深色色块（下） ----
         Canvas(modifier = Modifier.fillMaxSize()) {
+            // `bravais-album-paper-in`：纸从整张（斜切 0）收到斜边（±10dp）。
+            val slant = 10.dp.toPx() * (if (reduced) 1f else paperEnter.value)
             val paperPath = Path().apply {
                 moveTo(0f, 0f)
                 lineTo(size.width, 0f)
-                lineTo(size.width, divider.toPx() + 10.dp.toPx())
-                lineTo(0f, divider.toPx() - 10.dp.toPx())
+                lineTo(size.width, divider.toPx() + slant)
+                lineTo(0f, divider.toPx() - slant)
                 close()
             }
             drawPath(paperPath, PosterPaper)
@@ -141,7 +276,7 @@ internal fun BravaisSeamPoster(
             val dot = 1.0.dp.toPx()
             clipPath(paperPath) {
                 var y = step / 2f
-                while (y < divider.toPx() + 10.dp.toPx()) {
+                while (y < divider.toPx() + slant) {
                     var x = step / 2f
                     while (x < size.width) {
                         drawCircle(PosterInk.copy(alpha = 0.20f), radius = dot, center = Offset(x, y))
@@ -150,12 +285,19 @@ internal fun BravaisSeamPoster(
                     y += step
                 }
             }
-            // 斜线网纹带（−58° 斜线，墨色；从纸的下缘切到色块里）
+        }
+        // 斜线网纹带 + 色块点阵（`bravais-album-hatch` / `bravais-album-dots`）：480ms 后淡入。
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .seamFadeIn(hatchEnter),
+        ) {
+            val slant = 10.dp.toPx() * (if (reduced) 1f else paperEnter.value)
             val band = Path().apply {
-                moveTo(0f, divider.toPx() - 10.dp.toPx())
-                lineTo(size.width, divider.toPx() + 10.dp.toPx())
-                lineTo(size.width, divider.toPx() + 10.dp.toPx() + hatch.toPx())
-                lineTo(0f, divider.toPx() - 10.dp.toPx() + hatch.toPx())
+                moveTo(0f, divider.toPx() - slant)
+                lineTo(size.width, divider.toPx() + slant)
+                lineTo(size.width, divider.toPx() + slant + hatch.toPx())
+                lineTo(0f, divider.toPx() - slant + hatch.toPx())
                 close()
             }
             clipPath(band) {
@@ -184,7 +326,7 @@ internal fun BravaisSeamPoster(
             }
         }
 
-        // 水印大字：取标题最后一个字，描边感用很淡的纸色填充代替（Compose Text 没有描边）
+        // 水印大字（`bravais-album-ghost`）：520ms 后 600ms 淡入
         val ghost = posterArtistsTitle(model.title).takeLast(1)
         Text(
             text = ghost,
@@ -194,7 +336,8 @@ internal fun BravaisSeamPoster(
             maxLines = 1,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .offset(x = 10.dp, y = 6.dp),
+                .offset(x = 10.dp, y = 6.dp)
+                .seamFadeIn(ghostEnter),
         )
 
         // ---- 内容：安全区内的顶栏 / 封面 / 标题 / 信息 / 动作（倾斜时按 `posterSafeArea` 整体缩进） ----
@@ -215,7 +358,8 @@ internal fun BravaisSeamPoster(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 32.dp),
+                    .heightIn(min = 32.dp)
+                    .seamFadeIn(topEnter),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -233,6 +377,7 @@ internal fun BravaisSeamPoster(
                     crumbs = model.crumbs,
                     onPopTo = actions.onPopTo,
                     onExpand = actions.onExpandCrumbs,
+                    expanded = model.crumbsExpanded,
                     modifier = Modifier.weight(1f),
                     color = PosterInk,
                 )
@@ -268,6 +413,9 @@ internal fun BravaisSeamPoster(
                         poster = poster,
                         size = coverSize,
                         reducedMotion = reduced,
+                        coverEnter = coverEnter,
+                        tapeEnter = tapeEnter,
+                        coverFlight = coverFlight,
                     )
                     if (w > 300.dp) {
                         VerticalText(
@@ -278,7 +426,8 @@ internal fun BravaisSeamPoster(
                             lineHeight = 16.sp,
                             modifier = Modifier
                                 .weight(1f, fill = false)
-                                .heightIn(max = coverSize * 1.15f),
+                                .heightIn(max = coverSize * 1.15f)
+                                .seamFadeIn(scrapEnter),
                         )
                     }
                 }
@@ -295,12 +444,20 @@ internal fun BravaisSeamPoster(
                     .graphicsLayer { rotationZ = -2f }
                     .clip(RoundedCornerShape(2.dp))
                     .background(PosterInk)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .seamSlideIn(
+                        kickerEnter,
+                        fromY = BravaisMotion.ALBUM_KICKER_FROM_Y.dp,
+                        reduced = reduced,
+                    ),
             )
             val titleSize = (w.value * 0.9f / (model.title.length.coerceAtLeast(2) + 1.4f)).coerceIn(24f, 76f)
             PosterTitle(
                 title = model.title,
                 size = titleSize,
+                wordEnter = wordEnter,
+                extrudeEnter = extrudeEnter,
+                reduced = reduced,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp),
@@ -311,7 +468,8 @@ internal fun BravaisSeamPoster(
                     .fillMaxWidth(0.5f)
                     .height(9.dp)
                     .graphicsLayer { rotationZ = -1f }
-                    .background(PosterAccent),
+                    .background(PosterAccent)
+                    .seamRuleIn(underlineEnter, vertical = false, reduced = reduced),
             )
 
             // 歌手 / 元数据 / 简介（最多一行）
@@ -330,18 +488,24 @@ internal fun BravaisSeamPoster(
                         fontWeight = FontWeight.Black,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = albumBottomEnter(0, reduced),
                     )
                 }
                 if (model.meta.isNotBlank()) {
-                    Text(
-                        text = model.meta,
-                        color = PosterPaper.copy(alpha = 0.72f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.78.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    BravaisSeamFlipText(
+                        flipKey = model.meta,
+                        modifier = albumBottomEnter(1, reduced),
+                    ) {
+                        Text(
+                            text = model.meta,
+                            color = PosterPaper.copy(alpha = 0.72f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.78.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 model.description?.takeIf { it.isNotBlank() }?.let { description ->
                     Text(
@@ -351,20 +515,26 @@ internal fun BravaisSeamPoster(
                         lineHeight = 18.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = albumBottomEnter(2, reduced),
                     )
                 }
                 model.status?.takeIf { it.isNotBlank() }?.let { status ->
-                    Text(
-                        text = status,
-                        color = PosterPaper.copy(alpha = 0.62f),
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    BravaisSeamFlipText(
+                        flipKey = status,
+                        modifier = albumBottomEnter(3, reduced),
+                    ) {
+                        Text(
+                            text = status,
+                            color = PosterPaper.copy(alpha = 0.62f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 // 歌手海报的热门三首（可点播）；专辑海报没有这一块。
                 if (poster.songs.isNotEmpty()) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.fillMaxWidth().then(albumBottomEnter(3, reduced))) {
                         poster.songs.take(3).forEachIndexed { index, song ->
                             Row(
                                 modifier = Modifier
@@ -401,7 +571,8 @@ internal fun BravaisSeamPoster(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp),
+                    .padding(top = 12.dp)
+                    .then(albumBottomEnter(3, reduced)),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -433,8 +604,26 @@ internal fun BravaisSeamPoster(
                 }
                 PosterMoreMenu(model = model, actions = actions)
             }
+            // 缝底的操作结果提示（major 集合菜单的 notice 也在海报动作格下方）。
+            BravaisSeamNoticeView(
+                notice = model.notice,
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                color = PosterPaper,
+            )
         }
     }
+}
+
+/** 海报底部信息 / 动作行的依次升起（`bravais-album-bottom > *`：560/620/680/740ms）。 */
+@Composable
+private fun albumBottomEnter(index: Int, reduced: Boolean): Modifier {
+    val enter = rememberSeamEntrance(
+        durationMs = BravaisMotion.ALBUM_BOTTOM_MS,
+        delayMs = 560 + 60 * index.coerceAtMost(3),
+        easing = seamEasing(BravaisMotion.ALBUM_KICKER_EASE),
+        reduced = reduced,
+    )
+    return Modifier.seamSlideIn(enter, fromY = BravaisMotion.ALBUM_KICKER_FROM_Y.dp, reduced = reduced)
 }
 
 @Composable
@@ -442,14 +631,29 @@ private fun PosterCover(
     poster: BravaisPosterUi,
     size: Dp,
     reducedMotion: Boolean,
+    coverEnter: State<Float>,
+    tapeEnter: State<Float>,
+    coverFlight: BravaisCoverFlightState,
 ) {
     val coverUrl = poster.coverUrl?.takeIf { it.isNotBlank() }
     Box(
         modifier = Modifier
             .size(size)
+            .onGloballyPositioned { coords ->
+                val r = coords.boundsInWindow()
+                if (r.width > 0f && r.height > 0f) {
+                    coverFlight.posterQuad = r.toFlightQuad(if (reducedMotion) 0f else -4f)
+                }
+            }
             .graphicsLayer {
                 rotationZ = if (reducedMotion) 0f else -4f
-            },
+            }
+            .seamScaleIn(
+                coverEnter,
+                fromScale = BravaisMotion.ALBUM_COVER_FROM_SCALE,
+                fromY = BravaisMotion.ALBUM_COVER_FROM_Y.dp,
+                reduced = reducedMotion,
+            ),
     ) {
         // 墨色硬阴影（offset 12,12）
         Box(
@@ -469,7 +673,9 @@ private fun PosterCover(
                     CoverRepository.load(poster.coverAlbumId, coverUrl, 512)
                 }
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = if (coverFlight.posterHidden) 0f else 1f },
             contentDescription = null,
             placeholder = PosterBlock,
         )
@@ -481,7 +687,8 @@ private fun PosterCover(
                 .fillMaxWidth(0.30f)
                 .height(24.dp)
                 .graphicsLayer { rotationZ = 3f }
-                .background(PosterTape.copy(alpha = 0.80f)),
+                .background(PosterTape.copy(alpha = 0.80f))
+                .seamScaleIn(tapeEnter, fromScale = BravaisMotion.ALBUM_TAPE_FROM_SCALE, reduced = reducedMotion),
         )
     }
 }
@@ -491,9 +698,23 @@ private fun PosterCover(
 private fun PosterTitle(
     title: String,
     size: Float,
+    wordEnter: State<Float>,
+    extrudeEnter: State<Float>,
+    reduced: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier = modifier) {
+    Box(
+        modifier = modifier.graphicsLayer {
+            val p = wordEnter.value.coerceIn(0f, 1f)
+            alpha = p
+            if (!reduced) {
+                translationX = (-0.5f * size).dp.toPx() * (1f - p)
+                translationY = (0.35f * size).dp.toPx() * (1f - p)
+                rotationZ = -8f * (1f - p)
+            }
+        },
+    ) {
+        // 四层错开残影对应 `bravais-album-extrude-in`（640ms 后 420ms 浮现）。
         PosterExtrude.forEachIndexed { index, color ->
             val shift = size * 0.025f * (index + 1)
             Text(
@@ -505,7 +726,9 @@ private fun PosterTitle(
                 fontWeight = FontWeight.Black,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.offset(x = shift.dp, y = shift.dp),
+                modifier = Modifier
+                    .offset(x = shift.dp, y = shift.dp)
+                    .seamFadeIn(extrudeEnter),
             )
         }
         Text(
@@ -550,6 +773,7 @@ private fun PosterMoreMenu(
                             icon = item.icon,
                             danger = item.danger,
                             disabled = item.disabled,
+                            checked = item.pressed,
                             dividerBefore = item.dividerBefore,
                             onClick = {
                                 open = false

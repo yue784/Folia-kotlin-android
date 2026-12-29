@@ -77,6 +77,7 @@ import dev.folia.domain.model.BravaisLayoutStyle
 import dev.folia.domain.model.BravaisScalePolicy
 import dev.folia.domain.model.BravaisSeamLevel
 import dev.folia.domain.model.BravaisSurface
+import dev.folia.domain.model.BravaisWallHandoff
 import dev.folia.domain.model.LatticeLayout
 import dev.folia.domain.model.RadioCardRole
 import dev.folia.domain.model.RadioMetrics
@@ -86,6 +87,7 @@ import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.Track
 import dev.folia.player.ui.PlayerViewModel
+import dev.folia.player.ui.feature.bravais.LocalBravaisHandoffIncoming
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
 import dev.folia.player.ui.feature.bravais.BravaisStage
 import dev.folia.player.ui.kit.FoliaCover
@@ -187,7 +189,9 @@ fun LatticeScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(FoliaTheme.colors.background),
+            .background(
+                if (LocalBravaisHandoffIncoming.current) Color.Transparent else FoliaTheme.colors.background,
+            ),
     ) {
         Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
         if (queue.isEmpty()) {
@@ -283,6 +287,8 @@ fun LatticeScreen(
             }
         }
 
+        // 交接翻进期间先不画暗角与顶部 chrome，免得盖住离开侧正在翻出的卡面。
+        if (!LocalBravaisHandoffIncoming.current) {
         if (vignette && queue.isNotEmpty()) {
             LatticeVignette()
         }
@@ -308,6 +314,7 @@ fun LatticeScreen(
             canOperate = queue.isNotEmpty(),
             onStopFm = if (fm != null) viewModel::stopPersonalFm else null,
         )
+        }
 
         // 私人 FM 起播失败（未登录 / 会员 / 网络）：说明一句就收，不让它一直压在墙上。
         fm?.error?.let { message ->
@@ -832,6 +839,7 @@ private fun LatticeBravaisWall(
         autoExpandCardId = currentTrackId,
         followPlayingSong = followPlayingSong,
         seam = {},
+        handoffSide = BravaisWallHandoff.Side.LATTICE,
     )
 }
 
@@ -1739,6 +1747,8 @@ private fun IconPlate(onClick: () -> Unit, content: @Composable () -> Unit) {   
 /** 拼贴暗角（`lattice_vignette`）：四周压暗，中心留亮，让海报墙有"灯光打在墙上"的层次。 */
 @Composable
 private fun LatticeVignette() {
+    // 交接翻进期间不压暗离开侧的卡面。
+    if (LocalBravaisHandoffIncoming.current) return
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val w = with(density) { maxWidth.toPx() }

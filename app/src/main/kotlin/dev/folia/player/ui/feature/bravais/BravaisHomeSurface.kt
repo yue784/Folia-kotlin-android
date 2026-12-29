@@ -24,11 +24,13 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import dev.folia.domain.model.BravaisDisplayRules
 import dev.folia.domain.model.BravaisSeamAxis
 import dev.folia.domain.model.BravaisSeamLevel
 import dev.folia.domain.model.BravaisSeamSpec
 import dev.folia.domain.model.BravaisSeamVariant
 import dev.folia.domain.model.BravaisSurface
+import dev.folia.domain.model.BravaisWallMode
 import dev.folia.domain.model.LibraryWallLookRules
 import dev.folia.domain.model.LibraryWallLookState
 import dev.folia.player.ui.icons.FoliaIcons
@@ -39,6 +41,15 @@ data class BravaisHomeSection(
     val label: String,
     /** 放不下时的一字短形（major `bravaisSeamTabLabels`）。 */
     val short: String = label,
+    /**
+     * 有限墙过滤身份里的 section 段（major `BravaisHomeDirectory` 的 `section`）：
+     * Folia 的两个页是 `folia` / `folia-tags`；本地三行是 folders / albums / artists。
+     */
+    val wallSection: String = key,
+    /** 一直是有限墙（不循环重复）：首页 Folia 的标签页签（major `bounded`）。 */
+    val bounded: Boolean = false,
+    /** 这一页的舞台层身份（major `home:<页签>`）：换页算换层走整墙波次；null = 继承组的 [BravaisHomeGroup.layerKey]。 */
+    val layerKey: String? = null,
     /**
      * 这一页没有卡片时缝里的状态（为空时回退到组级 [BravaisHomeGroup.emptyStatus]）。
      * Folia 的「标签」页用它说明为什么空（本端速记簿没有标签数据源，见 18 号记录）。
@@ -81,6 +92,8 @@ data class BravaisHomeGroup(
     val account: BravaisAccountUi? = null,
     /** 只在宽信息条里画的账户入口（Folia 等非在线组，major 的 `wideAccount`）；窄缝与横条不画。 */
     val wideAccount: BravaisAccountUi? = null,
+    /** 这一组的舞台层身份（major `home:<页签>`）：换组算换层，首页层之间走整墙波次。 */
+    val layerKey: String = "home:$key",
 )
 
 /** 首页目录的隐藏视图（major `LibraryDirectoryVisibilityMode`）：浏览 / 管理隐藏 / 只看隐藏。 */
@@ -114,10 +127,10 @@ fun BravaisHomeSurface(
     onSelectCard: (BravaisCardUi) -> Unit,
     /** 磁贴右上角眼睛按钮（管理隐藏）：切换该卡在当前作用域的隐藏状态。 */
     onToggleHidden: (BravaisCardUi) -> Unit = {},
-    /** 首页内批量：播放 / 入队 / 建歌单（传当前选中的卡片 id；由宿主解析成曲目并执行）。 */
+    /** 首页内批量：播放 / 入队 / 建歌单（传当前选中的卡片 id；由宿主解析成曲目并执行）。[onResult] 通知面板是否成功。 */
     onPlaySelectedCardIds: (List<String>) -> Unit = {},
     onEnqueueSelectedCardIds: (List<String>) -> Unit = {},
-    onCreatePlaylistFromCardIds: (String, List<String>) -> Unit = { _, _ -> },
+    onCreatePlaylistFromCardIds: (String, List<String>, (Boolean) -> Unit) -> Unit = { _, _, onResult -> onResult(true) },
     /** 全局搜索提交（trim 后非空）：跳到搜索页，由宿主执行搜索。 */
     onOpenSearch: (String) -> Unit = {},
     onOpenSettings: () -> Unit = {},
@@ -128,6 +141,8 @@ fun BravaisHomeSurface(
     onOpenQueue: () -> Unit = {},
     /** 「⋯」里的命令面板入口（保留已有能力）。 */
     onOpenCommands: () -> Unit = {},
+    /** 「⋯」里的「有限墙模式」：切换设置「首页只用有限墙」（全局，不分页签）。 */
+    onToggleHomeFinite: () -> Unit = {},
     initialGroupKey: String? = null,
     initialSectionKey: String? = null,
     /** 当前播放曲目所属专辑：用来给对应磁贴勾「正在播放」描边。 */
@@ -162,6 +177,8 @@ fun BravaisHomeSurface(
     var batchSelected by rememberSaveable { mutableStateOf(listOf<String>()) }
     var batchCreating by rememberSaveable { mutableStateOf(false) }
     var batchName by rememberSaveable { mutableStateOf("") }
+    // 批量面板底部的操作结果提示（major `BravaisDirectoryPanel` 的 `panel.notice`）。
+    var batchNotice by remember { mutableStateOf<BravaisSeamNotice?>(null) }
     // 墙上直接键入过滤：整面 surface 可聚焦，非编辑态下截获可打印字符（桌面 / 外接键盘；触屏用缝里的搜索 / ⋯ 过滤入口）。
     val keyFocusRequester = remember { FocusRequester() }
 
@@ -247,6 +264,22 @@ fun BravaisHomeSurface(
             }
         }
 
+        // 墙的模式与过滤身份（major `resolveHomeWallMode`）：批量 / 只看隐藏 / 过滤中恒有限；浏览与管理隐藏看设置
+        // 「首页只用有限墙」（标签页签一直有限，且只在来源有卡片时生效）。
+        val boundedSection = activeSection?.bounded == true
+        val wallSpec = BravaisDisplayRules.resolveHomeWallMode(
+            section = activeSection?.wallSection ?: group?.key.orEmpty(),
+            visibilityMode = when (visibilityMode) {
+                HomeVisibilityMode.BROWSE -> BravaisDisplayRules.HomeVisibility.BROWSE
+                HomeVisibilityMode.MANAGE -> BravaisDisplayRules.HomeVisibility.MANAGE
+                HomeVisibilityMode.MANAGE_HIDDEN_ONLY -> BravaisDisplayRules.HomeVisibility.MANAGE_HIDDEN_ONLY
+            },
+            batch = batchActive,
+            query = query,
+            finiteOnly = (wallLook.homeFinite || boundedSection) && totalCards.isNotEmpty(),
+        )
+        val stageLayerKey = activeSection?.layerKey ?: group?.layerKey ?: "home:"
+
         // 换组 / 换二级页：过滤词、编辑态与隐藏视图一起收掉（都是这一页的；major 的目录会话按页签 / section 分开）。
         LaunchedEffect(group?.key, sectionKey) {
             filterQuery = ""
@@ -256,6 +289,7 @@ fun BravaisHomeSurface(
             batchSelected = emptyList()
             batchCreating = false
             batchName = ""
+            batchNotice = null
         }
         // 搜索打开时结束过滤编辑。
         LaunchedEffect(searchOpen) {
@@ -346,11 +380,13 @@ fun BravaisHomeSurface(
                 id = "home-batch",
                 label = "批量",
                 icon = FoliaIcons.CircleCheck,
+                pressed = batchActive,
                 onClick = {
                     batchOpen = true
                     batchSelected = emptyList()
                     batchCreating = false
                     batchName = ""
+                    batchNotice = null
                 },
             )
         } else {
@@ -367,11 +403,13 @@ fun BravaisHomeSurface(
                         id = "home-batch",
                         label = "批量选择",
                         icon = FoliaIcons.CircleCheck,
+                        pressed = batchActive,
                         onClick = {
                             batchOpen = true
                             batchSelected = emptyList()
                             batchCreating = false
                             batchName = ""
+                            batchNotice = null
                         },
                     ),
                 )
@@ -384,12 +422,25 @@ fun BravaisHomeSurface(
                     onClick = { filterEditing = true },
                 ),
             )
+            // 「有限墙模式」：切换设置「首页只用有限墙」（全局，不分页签）。标签页本来就是有限墙，不给。
+            if (!boundedSection) {
+                add(
+                    BravaisMenuItem(
+                        id = "finite-wall",
+                        label = "有限墙模式",
+                        icon = FoliaIcons.GridView,
+                        pressed = wallLook.homeFinite,
+                        onClick = onToggleHomeFinite,
+                    ),
+                )
+            }
             if (hasHideable) {
                 add(
                     BravaisMenuItem(
                         id = "manage-hidden",
                         label = "管理隐藏",
                         icon = FoliaIcons.EyeOff,
+                        pressed = manageActive,
                         onClick = {
                             if (levelOverride == BravaisSeamLevel.HIDDEN.ordinal) levelOverride = -1
                             visibilityOrdinal = if (visibilityMode == HomeVisibilityMode.BROWSE) {
@@ -522,6 +573,7 @@ fun BravaisHomeSurface(
                 title = "批量选择",
                 meta = if (query.isNotEmpty()) "${filteredCards.size} / ${totalCards.size} 项" else "${totalCards.size} 项",
                 rows = rows,
+                notice = batchNotice,
                 creating = batchCreating,
                 name = batchName,
                 onNameChange = { batchName = it },
@@ -554,11 +606,18 @@ fun BravaisHomeSurface(
                     val name = batchName.trim()
                     val ids = batchSelected.filter { id -> filteredCards.any { it.id == id } }
                     if (name.isNotEmpty() && ids.isNotEmpty()) {
-                        onCreatePlaylistFromCardIds(name, ids)
-                        batchOpen = false
-                        batchSelected = emptyList()
-                        batchCreating = false
-                        batchName = ""
+                        batchNotice = null
+                        onCreatePlaylistFromCardIds(name, ids) { ok ->
+                            if (ok) {
+                                batchOpen = false
+                                batchSelected = emptyList()
+                                batchCreating = false
+                                batchName = ""
+                                batchNotice = null
+                            } else {
+                                batchNotice = BravaisSeamNotice("没有成功", BravaisSeamNoticeTone.ERROR)
+                            }
+                        }
                     }
                 },
                 onCancelCreate = {
@@ -570,6 +629,7 @@ fun BravaisHomeSurface(
                     batchSelected = emptyList()
                     batchCreating = false
                     batchName = ""
+                    batchNotice = null
                 },
             )
         } else {
@@ -581,6 +641,7 @@ fun BravaisHomeSurface(
             batchSelected = emptyList()
             batchCreating = false
             batchName = ""
+            batchNotice = null
         }
 
         BravaisStage(
@@ -611,6 +672,10 @@ fun BravaisHomeSurface(
             reducedMotion = reducedMotion,
             dynamicBackground = dynamicBackground,
             seamTarget = target,
+            mode = wallSpec.mode,
+            planCount = if (wallSpec.mode == BravaisWallMode.FINITE) visibleCards.size else null,
+            filterKey = wallSpec.filterKey,
+            layerKey = stageLayerKey,
             // 管理隐藏：眼睛常驻（Stage 读 managingHidden），已隐藏卡的 dimmed 由宿主投影时带上。
             managingHidden = manageActive,
             onToggleHiddenItem = onToggleHidden,
