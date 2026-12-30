@@ -1,7 +1,6 @@
 package dev.folia.player.ui.kit
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -12,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import dev.folia.player.ui.theme.FoliaEase
 import dev.folia.player.ui.theme.FoliaMotion
+import dev.folia.player.ui.theme.foliaMotionSpec
 
 /** 按压微缩：对齐原版全站按钮的 `active:scale-[0.97]`（不是 0.92，0.92 会「弹」）。 */
 private const val PRESS_SCALE = 0.97f
@@ -33,7 +33,7 @@ fun Modifier.foliaClickable(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) PRESS_SCALE else 1f,
-        animationSpec = tween(FoliaMotion.fastMs, easing = FoliaEase.out),
+        animationSpec = foliaMotionSpec(FoliaMotion.fastMs, FoliaEase.out),
         label = "pressScale",
     )
     return this

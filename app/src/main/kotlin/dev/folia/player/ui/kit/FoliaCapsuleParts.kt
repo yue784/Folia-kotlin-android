@@ -2,7 +2,6 @@ package dev.folia.player.ui.kit
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -50,6 +49,7 @@ import dev.folia.player.ui.player.ControlSlotUi
 import dev.folia.player.ui.theme.FoliaEase
 import dev.folia.player.ui.theme.FoliaPanelColors
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.foliaMotionSpec
 import kotlin.math.hypot
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -233,7 +233,7 @@ fun CapsuleSlotButton(
     var ringProgress by remember { mutableStateOf(0f) }
     val scale by animateFloatAsState(
         targetValue = if (pressing) 0.88f else 1f,
-        animationSpec = tween(
+        animationSpec = foliaMotionSpec(
             durationMillis = if (pressing) SLOT_LONG_PRESS_MS.toInt() - SLOT_PRESS_FEEDBACK_DELAY_MS else 180,
             delayMillis = if (pressing) SLOT_PRESS_FEEDBACK_DELAY_MS else 0,
             easing = FoliaEase.out,
@@ -334,8 +334,8 @@ fun CapsuleSlotButton(
         // 蓄力圈：用 Material 的 CircularProgressIndicator（从顶部顺时针画满），不自绘。
         AnimatedVisibility(
             visible = pressing && ringProgress > 0f,
-            enter = fadeIn(tween(durationMillis = 120, delayMillis = SLOT_PRESS_FEEDBACK_DELAY_MS)),
-            exit = fadeOut(tween(durationMillis = 150)),
+            enter = fadeIn(foliaMotionSpec(durationMillis = 120, delayMillis = SLOT_PRESS_FEEDBACK_DELAY_MS)),
+            exit = fadeOut(foliaMotionSpec(durationMillis = 150)),
         ) {
             CircularProgressIndicator(
                 progress = { ringProgress },

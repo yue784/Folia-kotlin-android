@@ -1,7 +1,6 @@
 package dev.folia.player.ui.kit
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -44,6 +43,7 @@ import dev.folia.player.ui.theme.FoliaEase
 import dev.folia.player.ui.theme.FoliaMotion
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
+import dev.folia.player.ui.theme.foliaMotionSpec
 import kotlin.math.roundToInt
 
 /** 分段控件外观。Kit 是设置页的 32 高分段；Pill 是墙面工具面板「开灯 / 关灯」的两段胶囊。 */
@@ -101,12 +101,12 @@ fun <T> FoliaSegmented(
 
     val animX by animateFloatAsState(
         targetValue = bounds[selectedIndex]?.left ?: 0f,
-        animationSpec = tween(FoliaMotion.moveMs, easing = FoliaEase.out),
+        animationSpec = foliaMotionSpec(FoliaMotion.moveMs, FoliaEase.out),
         label = "segmentMarkX",
     )
     val animWidth by animateFloatAsState(
         targetValue = bounds[selectedIndex]?.width ?: 0f,
-        animationSpec = tween(FoliaMotion.moveMs, easing = FoliaEase.out),
+        animationSpec = foliaMotionSpec(FoliaMotion.moveMs, FoliaEase.out),
         label = "segmentMarkWidth",
     )
 

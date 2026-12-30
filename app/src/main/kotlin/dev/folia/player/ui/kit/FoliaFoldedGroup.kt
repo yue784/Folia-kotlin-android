@@ -1,7 +1,6 @@
 package dev.folia.player.ui.kit
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import dev.folia.player.ui.theme.FoliaControl
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.foliaMotionSpec
 import dev.folia.player.ui.icons.FoliaIcons
 
 /**
@@ -112,8 +112,8 @@ fun FoliaFoldedGroup(
             }
             AnimatedVisibility(
                 visible = open,
-                enter = expandVertically(animationSpec = tween(180)) + fadeIn(tween(140)),
-                exit = shrinkVertically(animationSpec = tween(160)) + fadeOut(tween(120)),
+                enter = expandVertically(animationSpec = foliaMotionSpec(180)) + fadeIn(foliaMotionSpec(140)),
+                exit = shrinkVertically(animationSpec = foliaMotionSpec(160)) + fadeOut(foliaMotionSpec(120)),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) { content() }
             }

@@ -1,7 +1,6 @@
 package dev.folia.player.ui.kit
 
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import dev.folia.player.ui.theme.FoliaEase
 import dev.folia.player.ui.theme.FoliaMotion
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.foliaMotionSpec
 
 /** 开关尺寸。Regular 是设置 kit 的 40×24；Compact 是墙面工具面板的 30×18（major `.lattice-tools-toggle`）。 */
 enum class FoliaToggleSize { Regular, Compact }
@@ -61,7 +61,7 @@ fun FoliaToggle(
     // 按下时拇指变宽并回收一点行程（只给 Regular；Compact 没有按压形变）。
     val thumbWidth by animateDpAsState(
         targetValue = if (!compact && pressed && enabled) 22.dp else thumbSize,
-        animationSpec = tween(FoliaMotion.fastMs, easing = FoliaEase.out),
+        animationSpec = foliaMotionSpec(FoliaMotion.fastMs, FoliaEase.out),
         label = "toggleThumbWidth",
     )
     val thumbOffset by animateDpAsState(
@@ -70,7 +70,7 @@ fun FoliaToggle(
         } else {
             0.dp
         },
-        animationSpec = tween(if (compact) 160 else FoliaMotion.moveMs, easing = FoliaEase.out),
+        animationSpec = foliaMotionSpec(if (compact) 160 else FoliaMotion.moveMs, FoliaEase.out),
         label = "toggleThumbOffset",
     )
 
