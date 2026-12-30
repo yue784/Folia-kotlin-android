@@ -1,7 +1,6 @@
 package dev.folia.player.ui.kit
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +22,7 @@ import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
+import dev.folia.player.ui.theme.foliaMotionSpec
 
 /** 通用胶囊标签（对应 sonnet `Chips` 的单项）。选中态用主文字色底，未选中只有淡底。 */
 @Composable
@@ -36,12 +36,12 @@ fun FoliaChip(
     val colors = FoliaTheme.colors
     val background by animateColorAsState(
         targetValue = if (selected) colors.primary else colors.fill2,
-        animationSpec = tween(FoliaMotion.fastMs),
+        animationSpec = foliaMotionSpec(FoliaMotion.fastMs),
         label = "chipBackground",
     )
     val foreground by animateColorAsState(
         targetValue = if (selected) colors.background else colors.textSecondary,
-        animationSpec = tween(FoliaMotion.fastMs),
+        animationSpec = foliaMotionSpec(FoliaMotion.fastMs),
         label = "chipForeground",
     )
     Box(

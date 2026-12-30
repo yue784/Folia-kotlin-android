@@ -1,5 +1,6 @@
 package dev.folia.domain.config
 
+import dev.folia.domain.settings.MotionSettingsKeys
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Base64
@@ -35,11 +36,20 @@ object ConfigCodec {
         val isChange: Boolean get() = current != incoming
     }
 
-    /** 把设置表编成一段可复制的码。键排序，保证同一份设置每次编出来的码一致（便于比对）。 */
+    /**
+     * 把设置表编成一段可复制的码。键排序，保证同一份设置每次编出来的码一致（便于比对）。
+     *
+     * 键名输出为 `chthollyphile/folia-major` 兼容的命名（见 [MotionSettingsKeys.toMajor]），
+     * 这样导出的配置既能贴回本端（[decode] 会规范化回来），也能直接迁移到 PC 原版。
+     */
     fun encode(values: Map<String, String>): String {
-        val body = values.filterKeys { !isSecretKey(it) }.toSortedMap().entries.joinToString("\n") { (key, value) ->
-            encodeComponent(key) + "=" + encodeComponent(value)
-        }
+        val body = MotionSettingsKeys.toMajor(values)
+            .filterKeys { !isSecretKey(it) }
+            .toSortedMap()
+            .entries
+            .joinToString("\n") { (key, value) ->
+                encodeComponent(key) + "=" + encodeComponent(value)
+            }
         val bytes = Base64.getUrlEncoder().withoutPadding().encodeToString(body.toByteArray(Charsets.UTF_8))
         return PREFIX + bytes
     }
@@ -65,7 +75,8 @@ object ConfigCodec {
             val value = runCatching { decodeComponent(line.substring(sep + 1)) }.getOrNull() ?: return null
             if (!isSecretKey(key)) result[key] = value
         }
-        return result.takeIf { it.isNotEmpty() }
+        // 兼容上游 camelCase 降级键、static_mode 与单键帧率写法；本端键原样保留。
+        return MotionSettingsKeys.normalize(result).takeIf { it.isNotEmpty() }
     }
 
     /**

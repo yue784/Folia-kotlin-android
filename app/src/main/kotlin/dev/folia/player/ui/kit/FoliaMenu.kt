@@ -2,7 +2,6 @@ package dev.folia.player.ui.kit
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -49,6 +48,7 @@ import androidx.compose.ui.window.PopupProperties
 import dev.folia.domain.model.BravaisMotion
 import dev.folia.player.ui.theme.FoliaGridMotion
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.foliaMotionSpecOf
 import dev.folia.player.ui.theme.LocalReducedMorph
 import dev.folia.player.ui.theme.LocalReducedMotion
 import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
@@ -148,12 +148,12 @@ fun FoliaMenu(
                 }
                 val enterMs = if (kitPop) FoliaGridMotion.HEADER_MS else latestPop.value.enterMs
                 val enterEase = if (kitPop) FoliaGridMotion.pageEnterEase else popEasing(latestPop.value.enterEase)
-                progress.animateTo(1f, tween(enterMs, easing = enterEase))
+                progress.animateTo(1f, foliaMotionSpecOf(reducedMotion, enterMs, enterEase))
             } else if (alive) {
                 leaving = true
                 val leaveMs = if (kitPop) FoliaGridMotion.HEADER_MS else latestPop.value.leaveMs
                 val leaveEase = if (kitPop) FoliaGridMotion.pageEnterEase else popEasing(latestPop.value.leaveEase)
-                progress.animateTo(0f, tween(leaveMs, easing = leaveEase))
+                progress.animateTo(0f, foliaMotionSpecOf(reducedMotion, leaveMs, leaveEase))
                 alive = false
                 leaving = false
             }

@@ -102,6 +102,7 @@ import dev.folia.player.ui.themepark.ThemeQuickEditorSheet
 import dev.folia.player.ui.theme.FoliaSize
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.LocalReducedMotion
 import dev.folia.player.ui.theme.resolveTheme
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -426,8 +427,8 @@ fun PlayerScreen(
 
     var preMuteVolume by rememberSaveable { mutableStateOf(0.6f) }
     val muted = volume <= 0.001f
-    val reducedMotion = settings["reduce_motion_ui_micro_motion"].asBool() ||
-        settings["reduce_motion_follow_system"].asBool()
+    // 读根组合注入的统一判定，避免播放页和全局动效开关各自解释「跟随系统」。
+    val reducedMotion = LocalReducedMotion.current
 
     LaunchedEffect(settings["player_bottom_bar_offset"]) {
         val saved = settings["player_bottom_bar_offset"]?.toFloatOrNull()

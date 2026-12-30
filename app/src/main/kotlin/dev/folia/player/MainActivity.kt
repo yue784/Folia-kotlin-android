@@ -7,6 +7,7 @@ import android.graphics.drawable.ColorDrawable
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.view.WindowManager
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -23,6 +24,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
@@ -38,7 +40,9 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -154,7 +158,12 @@ import dev.folia.player.ui.theme.resolveTheme
 import dev.folia.player.ui.theme.LocalPerformanceMode
 import dev.folia.player.ui.theme.LocalReducedMorph
 import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
+import dev.folia.domain.settings.MotionSettingsKeys
+import dev.folia.player.ui.theme.FoliaFrameGateClock
 import dev.folia.player.ui.theme.LocalReducedMotion
+import dev.folia.player.ui.theme.resolveFrameRateCap
+import dev.folia.player.ui.theme.rememberSystemPrefersReducedMotion
+import dev.folia.player.ui.theme.resolveReducedMotionSurface
 
 @OptIn(UnstableApi::class)
 @AndroidEntryPoint
@@ -229,7 +238,19 @@ class MainActivity : ComponentActivity() {
         }
         // 契约 22 号 §5.1：边到边，控制系统栏透明；真正的避让交给 PhoneInsets。
         enableEdgeToEdge()
-        setContent {
+        // 全局动效帧率限制器：给根 Recomposer 装一个带闸门的 MonotonicFrameClock，
+        // 等价于上游 frameRateLimiter.ts 包装 window.requestAnimationFrame。
+        // Recomposer 的生命周期由 Activity 托管，ON_DESTROY 时自动 cancel。
+        val frameGateClock = FoliaFrameGateClock(
+            delegate = checkNotNull(AndroidUiDispatcher.CurrentThread[MonotonicFrameClock]) {
+                "AndroidUiDispatcher 必须提供 MonotonicFrameClock"
+            },
+        )
+        val rootCompositionContext = View(this).createLifecycleAwareWindowRecomposer(
+            coroutineContext = AndroidUiDispatcher.CurrentThread + frameGateClock,
+            lifecycle = this.lifecycle,
+        )
+        setContent(parent = rootCompositionContext) {
             // 根布局只订播放状态的离散变化（status）：整份 snapshot 每 50ms 发一次进度，
             // 在 setContent 里直接 collect 会让整个 App 壳跟着 20Hz 重组（主题、窗口 insets、AppNav 全部重算）。
             val playbackStatus by remember(viewModel) {
@@ -241,6 +262,13 @@ class MainActivity : ComponentActivity() {
             val overrideDualTheme by themeViewModel.overrideDualTheme.collectAsStateWithLifecycle()
             val deviceProfile by deviceViewModel.profile.collectAsStateWithLifecycle()
             val settings by settingsViewModel.values.collectAsStateWithLifecycle()
+            // 帧率上限改动即时生效，无需重建 Composition。
+            LaunchedEffect(
+                settings[MotionSettingsKeys.FRAME_RATE],
+                settings[MotionSettingsKeys.FRAME_RATE_VALUE],
+            ) {
+                frameGateClock.setMaxFps(resolveFrameRateCap(settings))
+            }
             // HUD 投影是窗口级效果（横屏 / 最亮 / 镜像），状态与播放页共用同一实例。
             val hudProjection: HudProjectionViewModel = hiltViewModel()
             val hudActive by hudProjection.active.collectAsStateWithLifecycle()
@@ -392,17 +420,24 @@ class MainActivity : ComponentActivity() {
 
             // 契约 18 号 §4.4：降级动效开关 → 波次同拍、翻牌淡化、整层不倾斜。
             // 静态模式是总闸：一次停掉所有动画与重装饰。
+            // 「跟随系统降低动态」对齐上游 useMotionSettingsStore：默认不跟随，
+            // 只有用户主动打开且系统动画缩放为 0× 时，才把 6 个动效面一起压住。
             val staticMode = settings["enable_static_mode"] == "true"
-            val reducedMotion = settings["reduce_motion_ui_micro_motion"] == "true" ||
-                settings["reduce_motion_follow_system"] == "true" ||
-                staticMode
+            val followSystemReducedMotion = settings["reduce_motion_follow_system"] == "true"
+            val systemPrefersReducedMotion = rememberSystemPrefersReducedMotion()
+            fun surfaceReduced(key: String): Boolean = resolveReducedMotionSurface(
+                surfaceReduced = settings[key] == "true",
+                followSystem = followSystemReducedMotion,
+                systemPrefersReducedMotion = systemPrefersReducedMotion,
+            ) || staticMode
+            val reducedMotion = surfaceReduced("reduce_motion_ui_micro_motion")
             // 契约 18 号 §5.1：精简装饰档 → 去噪点 / 暗角 / 大投影。
             val performanceMode = settings["transition_performance"] == "true" || staticMode
             // 「降低拼贴动态」只作用于 bravais 墙；「降低集合变形」只作用于 grid 级联 / morph；
             // 「降低转场覆盖」只作用于缝翻转与进出层。
-            val latticeReduced = settings["reduce_motion_lattice"] == "true" || staticMode
-            val reduceMorph = settings["reduce_motion_collection_morph"] == "true" || staticMode
-            val reduceOverlay = settings["reduce_motion_transition_overlay"] == "true" || staticMode
+            val latticeReduced = surfaceReduced("reduce_motion_lattice")
+            val reduceMorph = surfaceReduced("reduce_motion_collection_morph")
+            val reduceOverlay = surfaceReduced("reduce_motion_transition_overlay")
             val homeDynamicBackground = settings["disable_home_dynamic_background"] != "true"
             val openPlayerOnLaunch = settings["open_player_on_launch"] == "true" ||
                 settings["auto_jump_to_visualizer_on_launch"] == "true"
