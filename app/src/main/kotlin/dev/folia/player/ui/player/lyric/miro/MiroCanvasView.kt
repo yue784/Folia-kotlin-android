@@ -37,6 +37,8 @@ internal data class MiroSpec(
     val staticMode: Boolean,
     val showText: Boolean = true,
     val wordColors: List<WordColor>? = null,
+    /** 上游 #929 的位图分辨率倍数（1 = 视图原分辨率，>1 超采样，<1 降采样省电）。 */
+    val renderScale: Float = 1f,
 )
 
 private class PlacedGlyph(val timing: MiroTiming.Glyph, val x: Float, val key: String)
@@ -81,6 +83,8 @@ internal class MiroCanvasView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val rectPaint = Paint().apply { style = Paint.Style.FILL }
+    private val blitPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var offscreen: android.graphics.Bitmap? = null
 
     private var page: MiroPageData? = null
 
@@ -109,6 +113,34 @@ internal class MiroCanvasView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
+        // 上游 canvas.width = css 尺寸 × resolveLyricPixelRatio；本端等价实现是离屏位图，
+        // 倍率 = 1 时直接画在视图画布上，零开销。
+        val scale = s.renderScale
+        if (scale == 1f) {
+            drawContent(canvas, s, w, h)
+            return
+        }
+        val bw = (width * scale).roundToInt().coerceAtLeast(1)
+        val bh = (height * scale).roundToInt().coerceAtLeast(1)
+        val bmp = obtainOffscreen(bw, bh)
+        bmp.eraseColor(android.graphics.Color.TRANSPARENT)
+        val off = Canvas(bmp)
+        off.save()
+        off.scale(scale, scale)
+        drawContent(off, s, w, h)
+        off.restore()
+        canvas.drawBitmap(bmp, null, android.graphics.RectF(0f, 0f, w, h), blitPaint)
+    }
+
+    private fun obtainOffscreen(bw: Int, bh: Int): android.graphics.Bitmap {
+        val held = offscreen
+        if (held != null && held.width == bw && held.height == bh) return held
+        val next = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888)
+        offscreen = next
+        return next
+    }
+
+    private fun drawContent(canvas: Canvas, s: MiroSpec, w: Float, h: Float) {
         val tMs = timeMs.toDouble()
         val margin = w * 0.054f
         if (!s.showText) return

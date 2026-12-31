@@ -156,3 +156,75 @@ object MiniJson {
         }
     }
 }
+
+/** 最小 JSON 编码器：只覆盖设置值会出现的类型（对象 / 数组 / 字符串 / 数字 / 布尔 / null）。 */
+object MiniJsonWriter {
+    fun stringify(value: Any?): String {
+        val out = StringBuilder()
+        write(out, value)
+        return out.toString()
+    }
+
+    private fun write(out: StringBuilder, value: Any?) {
+        when (value) {
+            null -> out.append("null")
+            is Boolean -> out.append(if (value) "true" else "false")
+            is String -> writeString(out, value)
+            is Number -> {
+                val d = value.toDouble()
+                if (!d.isFinite()) {
+                    out.append("null")
+                } else {
+                    out.append(value.toString())
+                }
+            }
+            is Map<*, *> -> {
+                out.append('{')
+                var first = true
+                for ((key, item) in value) {
+                    if (!first) out.append(',')
+                    first = false
+                    writeString(out, key.toString())
+                    out.append(':')
+                    write(out, item)
+                }
+                out.append('}')
+            }
+            is Iterable<*> -> {
+                out.append('[')
+                var first = true
+                for (item in value) {
+                    if (!first) out.append(',')
+                    first = false
+                    write(out, item)
+                }
+                out.append(']')
+            }
+            else -> writeString(out, value.toString())
+        }
+    }
+
+    private fun writeString(out: StringBuilder, text: String) {
+        out.append('"')
+        for (ch in text) {
+            when (ch) {
+                '"' -> out.append("\\\"")
+                '\\' -> out.append("\\\\")
+                '\n' -> out.append("\\n")
+                '\r' -> out.append("\\r")
+                '\t' -> out.append("\\t")
+                '\b' -> out.append("\\b")
+                '\u000C' -> out.append("\\f")
+                else -> {
+                    if (ch < ' ') {
+                        out.append("\\u")
+                        out.append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        out.append(ch)
+                    }
+                }
+            }
+        }
+        out.append('"')
+    }
+}

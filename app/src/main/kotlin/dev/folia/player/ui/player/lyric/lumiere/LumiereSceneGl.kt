@@ -14,6 +14,8 @@ import dev.folia.domain.lyrics.lumiere.LumiereShot
 import dev.folia.domain.lyrics.lumiere.LumiereTextMeasurer
 import dev.folia.domain.lyrics.lumiere.LumiereTransform
 import dev.folia.domain.lyrics.lumiere.LumiereBurstTrigger
+import dev.folia.domain.lyrics.lumiere.IconAvoidRegion
+import dev.folia.domain.lyrics.lumiere.buildShotIconArts
 import dev.folia.domain.lyrics.lumiere.ResolvedBeam
 import dev.folia.domain.lyrics.lumiere.Rgb
 import dev.folia.domain.model.WordColor
@@ -61,6 +63,7 @@ class LumiereSceneGl(
     private val sections: List<LumiereSection>? = null,
     private val animationIntensity: String? = null,
     private val wordColors: List<WordColor> = emptyList(),
+    private val themeIcons: List<String> = emptyList(),
 ) {
 
     /** 一帧计算出来的共享状态。 */
@@ -103,6 +106,30 @@ class LumiereSceneGl(
             ),
             starTexture = sprites.star,
         )
+    }
+
+    private val iconArts: List<LumiereLineArt> = if (tuning.themeIcons && !tuning.textOnly) {
+        val names = LumiereLucide.resolveNames(themeIcons).filter { LumiereLucide.polylines(it) != null }
+        if (names.isEmpty()) {
+            emptyList()
+        } else {
+            buildShotIconArts(
+                names = names,
+                enabled = true,
+                shotKinds = shots.map { it.kind },
+                seed = seed,
+                aspect = aspect,
+                avoid = IconAvoidRegion(
+                    cx = lead.region.cx * aspect,
+                    cy = lead.region.cy,
+                    w = lead.region.w * aspect,
+                    h = lead.region.h,
+                ),
+                polylineOf = { LumiereLucide.polylines(it) },
+            ).map { LumiereLineArt(heightPx, it, sprites.star) }
+        }
+    } else {
+        emptyList()
     }
 
     private val motes: LumiereMotes = LumiereMotes(
@@ -375,13 +402,23 @@ class LumiereSceneGl(
         echo?.draw(batch, f.time, f.beams, f.color, lumiereSmooth(f.local / 1.2))
         starfall?.draw(batch, f.local + starOffset, f.time, f.beams, f.color, 1.0)
         // 线稿：每个镜头提前 0.6 秒开始描，镜头结束后 0.8 秒淡出。
-        for (i in shots.indices) {
+        if (tuning.lineArt) {
+            for (i in shots.indices) {
+                val begin = if (i == 0) paragraph.startTime + ignition - 0.6 else shots[i].startTime - 0.6
+                val out = if (i == shots.size - 1) 1.0 else 1 - lumiereSmooth((f.time - shots[i].endTime) / 0.8)
+                val base = lumiereSmooth((f.time - begin) / 1.2) * out
+                val fade = base * (LumiereCatalog.profileOf(shots[i].kind).artGain)
+                if (fade <= 0.003) continue
+                lineArts[i].draw(batch, f.time, (f.time - begin) / 3.6, fade, f.beams, f.color)
+            }
+        }
+        // 主题图标跟着同一个镜头的节奏（不乘线稿的亮度倍率）。
+        for (i in iconArts.indices) {
             val begin = if (i == 0) paragraph.startTime + ignition - 0.6 else shots[i].startTime - 0.6
             val out = if (i == shots.size - 1) 1.0 else 1 - lumiereSmooth((f.time - shots[i].endTime) / 0.8)
             val base = lumiereSmooth((f.time - begin) / 1.2) * out
-            val fade = base * (LumiereCatalog.profileOf(shots[i].kind).artGain)
-            if (fade <= 0.003) continue
-            lineArts[i].draw(batch, f.time, (f.time - begin) / 3.6, fade, f.beams, f.color)
+            if (base <= 0.003) continue
+            iconArts[i].draw(batch, f.time, (f.time - begin) / 3.6, base, f.beams, f.color)
         }
         // 高频让浮尘闪得更亮（最多 +50%）。
         motes.draw(batch, f.time, f.beams, f.color, 1 + 0.5 * min(1.0, treble) * tuning.audioResponse)

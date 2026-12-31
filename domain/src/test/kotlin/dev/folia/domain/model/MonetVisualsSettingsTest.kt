@@ -162,4 +162,26 @@ class MonetVisualsSettingsTest {
         assertEquals(MonetLyricFontStyle.MONO, MonetLyricFontStyle.fromKey("mono"))
         assertEquals(MonetLyricFontStyle.SERIF, MonetLyricFontStyle.fromKey(null))
     }
+
+    @Test
+    fun `自定义肖像与渲染分辨率键解析`() {
+        val custom = MonetVisuals.fromSettings(
+            mapOf(
+                MonetKeys.PORTRAIT_SOURCE to "custom",
+                MonetKeys.PORTRAIT_IMAGE to "content://example/portrait",
+                MonetKeys.RENDER_SCALE to "1.5",
+            ),
+        )
+        assertEquals(MonetPortraitSource.CUSTOM, custom.portraitSource)
+        assertEquals("content://example/portrait", custom.portraitImageUri)
+        assertEquals("1.5", custom.renderScale)
+
+        // 上游 resolveMonetPortraitCover：自定义来源但图为空时回退封面。
+        val missing = MonetVisuals.fromSettings(mapOf(MonetKeys.PORTRAIT_SOURCE to "custom"))
+        assertEquals(MonetPortraitSource.COVER, missing.portraitSource)
+        assertEquals(null, missing.portraitImageUri)
+
+        val invalid = MonetVisuals.fromSettings(mapOf(MonetKeys.RENDER_SCALE to "3"))
+        assertEquals("global", invalid.renderScale)
+    }
 }

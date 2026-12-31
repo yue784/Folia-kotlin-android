@@ -63,7 +63,14 @@ object NebbiaSceneCache {
         }
     }
 
-    fun keyOf(songToken: Int, widthDp: Double, heightDp: Double, fontScale: Double, typeface: Typeface?): Long {
+    fun keyOf(
+        songToken: Int,
+        widthDp: Double,
+        heightDp: Double,
+        fontScale: Double,
+        typeface: Typeface?,
+        params: NebbiaSceneParams = NebbiaSceneParams(),
+    ): Long {
         // 尺寸量化到 0.5dp 再入键：Compose 的 Float→Double 与 GL 侧 px/density 的末位不同，
         // 直接用 toRawBits() 会让「同一尺寸」算出两个键，首帧白烤一遍（见 15-剩余13种样式移植方案.md §16.5）。
         val w = (widthDp * 2.0).toLong()
@@ -75,6 +82,7 @@ object NebbiaSceneCache {
         k *= -0x3d4d51cb90ef72cbL
         k = k xor fontScale.toRawBits()
         k = k xor ((typeface?.hashCode() ?: 0).toLong() shl 17)
+        k = k * -0x61c8864680b583ebL xor params.hashCode().toLong()
         return k
     }
 
@@ -101,7 +109,7 @@ object NebbiaSceneCache {
         songToken: Int,
         params: NebbiaSceneParams = NebbiaSceneParams(),
     ): NebbiaPrepared {
-        val key = keyOf(songToken, widthDp, heightDp, fontScale, typeface)
+        val key = keyOf(songToken, widthDp, heightDp, fontScale, typeface, params)
         peek(key, widthDp, heightDp)?.let { return it }
         val started = System.nanoTime()
         val factory = NebbiaGlyphFactory(context.applicationContext ?: context, typeface)

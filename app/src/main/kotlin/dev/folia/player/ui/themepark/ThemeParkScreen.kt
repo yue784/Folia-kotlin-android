@@ -48,21 +48,23 @@ import dev.folia.domain.lyrics.LyricParsers
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.PreviewPlaceholder
 import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.model.BackgroundPreferences
 import dev.folia.domain.model.DualTheme
 import dev.folia.domain.model.FontStyle
 import dev.folia.domain.model.LucideIconCatalog
 import dev.folia.domain.model.LyricStyleKeys
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
-import dev.folia.domain.model.MonetBackgroundLayout
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RealtimeFrame
+import dev.folia.domain.model.SoraBackgroundTuning
 import dev.folia.domain.model.ThemeEditorPalette
 import dev.folia.domain.model.ThemeLimits
 import dev.folia.domain.model.ThemeSanitizer
 import dev.folia.domain.model.ThemeMode
 import dev.folia.domain.model.ThemeSource
 import dev.folia.domain.model.ThemeSpec
+import dev.folia.domain.model.UrlBackground
 import dev.folia.domain.model.WordColor
 import dev.folia.domain.model.toFoliaTheme
 import dev.folia.player.ui.kit.FoliaChip
@@ -75,7 +77,7 @@ import dev.folia.player.ui.kit.FoliaTextButton
 import dev.folia.player.ui.kit.FoliaTextField
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.player.lyric.LyricStage
-import dev.folia.player.ui.player.monet.MonetBackdrop
+import dev.folia.player.ui.player.background.VisualizerBackdrop
 import dev.folia.player.ui.player.monet.rememberMonetCover
 import dev.folia.player.ui.settings.ThemeSnapshot
 import dev.folia.player.ui.settings.ThemeViewModel
@@ -371,6 +373,7 @@ fun ThemeParkScreen(
                                 visuals = monetVisuals,
                                 styleSettings = lyricStyleSettings,
                                 staticMode = settingsValues["enable_static_mode"] == "true",
+                                settings = settingsValues,
                             )
 
                             Row(
@@ -464,6 +467,7 @@ private fun ThemeParkPreview(
     visuals: MonetVisuals,
     styleSettings: LyricStyleSettings,
     staticMode: Boolean,
+    settings: Map<String, String>,
 ) {
     val appColors = FoliaTheme.colors
     val spec = if (mode == EditMode.LIGHT) dual.light else dual.dark
@@ -587,18 +591,22 @@ private fun ThemeParkPreview(
                 .background(c.background)
                 .border(1.dp, c.outline, RoundedCornerShape(FoliaRadius.lg)),
         ) {
-            // 与播放页同一背景：莫奈取色/封面烘焙；静止与调谐不挂背景渲染器，露出主题底色。
+            // 与播放页同一背景宿主；静止与调谐不挂背景渲染器（上游 background: false），露出主题底色。
             if (style != LyricVisualStyle.STILL && style != LyricVisualStyle.TUNE) {
-                val stageVisuals = if (style == LyricVisualStyle.SONNET || style == LyricVisualStyle.TEMPERA) {
-                    visuals.copy(backgroundLayout = MonetBackgroundLayout.FULL_OVERLAY)
-                } else {
-                    visuals
-                }
-                MonetBackdrop(
-                    cover = cover,
+                VisualizerBackdrop(
+                    preferences = remember(settings) { BackgroundPreferences.fromSettings(settings) },
+                    visuals = visuals,
+                    soraTuning = remember(settings) { SoraBackgroundTuning.fromSettings(settings) },
+                    urlItems = remember(settings) { UrlBackground.fromSettings(settings) },
+                    urlSelectedId = remember(settings) { UrlBackground.selectedIdFromSettings(settings) },
                     colors = c,
-                    visuals = stageVisuals,
+                    isDaylight = mode != EditMode.DARK,
+                    cover = cover,
                     frames = frameState,
+                    songKey = "park-${target.name}-${source.name}",
+                    lyricsIcons = spec.lyricsIcons,
+                    staticMode = staticMode,
+                    paused = !playing,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

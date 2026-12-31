@@ -89,6 +89,7 @@ import dev.folia.domain.model.FontStyle as FoliaFontStyle
 import dev.folia.domain.model.MonetChromeVisibility
 import dev.folia.domain.model.MonetPortraitStyle
 import dev.folia.domain.model.MonetPortraitSource
+import dev.folia.domain.model.LyricRenderQuality
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.WordColor
@@ -188,6 +189,8 @@ fun MonetPoster(
     coverKey: String,
     wordColors: List<WordColor>,
     frames: State<RealtimeFrame>?,
+    /** 莫奈音频条的渲染倍数（上游 #929，只在音频条这条 canvas 上生效）。 */
+    audioRenderQuality: LyricRenderQuality = LyricRenderQuality.DEFAULT,
     onSeek: (Long) -> Unit,
     onPortraitOffsetChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
@@ -499,6 +502,7 @@ fun MonetPoster(
                     colors = colors,
                     visuals = visuals,
                     staticMode = frames == null,
+                    quality = audioRenderQuality,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

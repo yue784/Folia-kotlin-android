@@ -45,16 +45,20 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.model.BackgroundKeys
+import dev.folia.domain.model.BackgroundMode
+import dev.folia.domain.model.BackgroundPreferences
 import dev.folia.domain.model.LyricStyleKeys
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
-import dev.folia.domain.model.MonetBackgroundLayout
 import dev.folia.domain.model.MonetKeys
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.PlayerControlSlotAction
+import dev.folia.domain.model.SoraBackgroundTuning
 import dev.folia.domain.model.SubtitleSettings
 import dev.folia.domain.model.ThemeMode
+import dev.folia.domain.model.UrlBackground
 import dev.folia.domain.model.forMode
 import dev.folia.domain.playerpanel.CapsuleGeometry
 import dev.folia.domain.playerpanel.PanelGeometry
@@ -89,10 +93,9 @@ import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.player.lyric.LyricStage
 import dev.folia.player.ui.player.lyrics.rememberLyricClock
 import dev.folia.player.ui.player.lyric.NextSong
-import dev.folia.player.ui.player.monet.MonetBackdrop
+import dev.folia.player.ui.player.background.VisualizerBackdrop
 import dev.folia.player.tone.ToneViewModel
 import dev.folia.player.ui.player.monet.MonetLyricsViewModel
-import dev.folia.player.ui.player.monet.rememberCustomBackground
 import dev.folia.player.ui.player.monet.rememberMonetCover
 import dev.folia.player.ui.screen.command.LocalPanelSurface
 import dev.folia.player.ui.screen.command.PanelAction
@@ -424,6 +427,10 @@ fun PlayerScreen(
     }
     val lyricStyleSettings = remember(settings) { LyricStyleSettings.fromSettings(settings) }
     val subtitleSettings = remember(settings) { SubtitleSettings.fromSettings(settings) }
+    val backgroundPreferences = remember(settings) { BackgroundPreferences.fromSettings(settings) }
+    val soraBackgroundTuning = remember(settings) { SoraBackgroundTuning.fromSettings(settings) }
+    val urlBackgroundItems = remember(settings) { UrlBackground.fromSettings(settings) }
+    val urlBackgroundSelectedId = remember(settings) { UrlBackground.selectedIdFromSettings(settings) }
 
     var preMuteVolume by rememberSaveable { mutableStateOf(0.6f) }
     val muted = volume <= 0.001f
@@ -470,22 +477,24 @@ fun PlayerScreen(
             // ---- z-0 视觉层：背景与歌词始终铺满整屏（面板只是盖在上面的浮层）----
             val monetCover = rememberMonetCover(track, viewModel::loadCover)
             Box(modifier = Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
+                // 透明背景或样式自身不挂背景（上游 `background: false`：静止 / 调谐）时不画背景。
                 if (!transparentBackground && lyricStyle != LyricVisualStyle.STILL &&
                     lyricStyle != LyricVisualStyle.TUNE
                 ) {
-                    val customBackground = rememberCustomBackground(monetVisuals.customBackgroundUri)
-                    val stageVisuals = if (lyricStyle == LyricVisualStyle.SONNET ||
-                        lyricStyle == LyricVisualStyle.TEMPERA
-                    ) {
-                        monetVisuals.copy(backgroundLayout = MonetBackgroundLayout.FULL_OVERLAY)
-                    } else {
-                        monetVisuals
-                    }
-                    MonetBackdrop(
+                    VisualizerBackdrop(
+                        preferences = backgroundPreferences,
+                        visuals = monetVisuals,
+                        soraTuning = soraBackgroundTuning,
+                        urlItems = urlBackgroundItems,
+                        urlSelectedId = urlBackgroundSelectedId,
+                        colors = FoliaTheme.colors,
+                        isDaylight = isDaylight,
                         cover = monetCover,
-                        customImage = customBackground,
-                        visuals = stageVisuals,
                         frames = realtimeFrames,
+                        songKey = monetLyricsReady?.trackId ?: track?.id.orEmpty(),
+                        lyricsIcons = activeTheme.lyricsIcons,
+                        staticMode = false,
+                        paused = snapshot.status != PlaybackStatus.PLAYING,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -498,6 +507,7 @@ fun PlayerScreen(
                         style = lyricStyle,
                         visuals = monetVisuals,
                         styleSettings = lyricStyleSettings,
+                        lyricRenderQuality = dev.folia.domain.model.LyricRenderQuality.fromSettings(settings),
                         subtitleSettings = subtitleSettings,
                         intensity = animationIntensity,
                         title = track?.title.orEmpty(),
@@ -624,11 +634,10 @@ fun PlayerScreen(
                             }
                             settingsViewModel.set("theme_animation_intensity", next.name.lowercase())
                         },
-                        onSelectBackgroundLayout = { layout ->
-                            settingsViewModel.set(
-                                MonetKeys.BACKGROUND_LAYOUT,
-                                if (layout == MonetBackgroundLayout.FULL_OVERLAY) "full" else "half",
-                            )
+                        backgroundPreferences = backgroundPreferences,
+                        soraBackgroundTuning = soraBackgroundTuning,
+                        onSelectBackgroundMode = { mode ->
+                            settingsViewModel.set(BackgroundKeys.MODE, mode.key)
                         },
                         onOpenLyricStyleSettings = { lyricSettingsTab = LyricSettingsTab.STYLE.name },
                         onOpenBackgroundSettings = { lyricSettingsTab = LyricSettingsTab.BACKGROUND.name },
@@ -820,6 +829,11 @@ fun PlayerScreen(
                     onDismiss = { lyricSettingsTab = null },
                     smartBeat = smartBeat,
                     subtitle = subtitleSettings,
+                    backgroundPreferences = backgroundPreferences,
+                    soraTuning = soraBackgroundTuning,
+                    urlItems = urlBackgroundItems,
+                    urlSelectedId = urlBackgroundSelectedId,
+                    playerTransparent = transparentBackground,
                 )
             }
 

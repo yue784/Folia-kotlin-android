@@ -42,6 +42,24 @@ import com.composables.icons.lucide.ListPlus
 import com.composables.icons.lucide.LocateFixed
 import com.composables.icons.lucide.LogOut
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.AlignLeft
+import com.composables.icons.lucide.Aperture
+import com.composables.icons.lucide.AudioWaveform
+import com.composables.icons.lucide.Columns3
+import com.composables.icons.lucide.Cone
+import com.composables.icons.lucide.Contrast
+import com.composables.icons.lucide.Frame
+import com.composables.icons.lucide.Ghost
+import com.composables.icons.lucide.Highlighter
+import com.composables.icons.lucide.ImagePlus
+import com.composables.icons.lucide.Orbit
+import com.composables.icons.lucide.PenLine
+import com.composables.icons.lucide.Scan
+import com.composables.icons.lucide.Scissors
+import com.composables.icons.lucide.SeparatorVertical
+import com.composables.icons.lucide.Smile
+import com.composables.icons.lucide.Spline
+import com.composables.icons.lucide.Square
 import com.composables.icons.lucide.Map
 import com.composables.icons.lucide.Maximize2
 import com.composables.icons.lucide.Expand
@@ -328,6 +346,32 @@ object FoliaIcons {
     val RepeatOff: ImageVector get() = repeatOffIcon
     /** 雪花（米偌雪夜快捷开关；lucide `Snowflake` 同路径）。 */
     val Snowflake: ImageVector get() = snowflakeIcon
+
+
+    // —— 背景与歌词样式快捷控件（上游 lucide 同名图标）——
+    val Square: ImageVector get() = Lucide.Square
+    val Cone: ImageVector get() = Lucide.Cone
+    val Aperture: ImageVector get() = Lucide.Aperture
+    val AlignLeft: ImageVector get() = Lucide.AlignLeft
+    val AudioWaveform: ImageVector get() = Lucide.AudioWaveform
+    val Frame: ImageVector get() = Lucide.Frame
+    val Highlighter: ImageVector get() = Lucide.Highlighter
+    val Ghost: ImageVector get() = Lucide.Ghost
+    val Spline: ImageVector get() = Lucide.Spline
+    val Scan: ImageVector get() = Lucide.Scan
+    val SeparatorVertical: ImageVector get() = Lucide.SeparatorVertical
+    val Columns3: ImageVector get() = Lucide.Columns3
+    val Orbit: ImageVector get() = Lucide.Orbit
+    val Contrast: ImageVector get() = Lucide.Contrast
+    val Scissors: ImageVector get() = Lucide.Scissors
+    val PenLine: ImageVector get() = Lucide.PenLine
+    val ImagePlus: ImageVector get() = Lucide.ImagePlus
+    val Smile: ImageVector get() = Lucide.Smile
+    val Disc3: ImageVector get() = Lucide.Disc3
+    val Sparkles: ImageVector get() = Lucide.Sparkles
+    val Wind: ImageVector get() = Lucide.Wind
+    val RotateCw: ImageVector get() = Lucide.RotateCw
+    val WandSparkles: ImageVector get() = Lucide.WandSparkles
 
     private val favoriteFilledIcon: ImageVector by lazy {
         ImageVector.Builder(

@@ -4,7 +4,6 @@ import android.graphics.LinearGradient as AndroidLinearGradient
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Path as AndroidPath
 import android.graphics.Shader as AndroidShader
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -20,6 +19,8 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import dev.folia.domain.model.LyricRenderQuality
+import dev.folia.player.ui.player.lyric.LyricQualityCanvas
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.player.ui.theme.FoliaColors
@@ -183,6 +184,8 @@ internal fun MonetAudioOverlay(
     colors: FoliaColors,
     visuals: MonetVisuals,
     staticMode: Boolean = false,
+    /** 上游 `AudioOverlay.tsx` 的 `renderScale`：全局挡位叠样式的覆盖（#929）。 */
+    quality: LyricRenderQuality = LyricRenderQuality.DEFAULT,
     modifier: Modifier = Modifier,
 ) {
     val densityValue = LocalDensity.current.density
@@ -198,10 +201,10 @@ internal fun MonetAudioOverlay(
     val primary = colors.primary.toArgb().toLong() and 0xFFFFFFFFL
     val mode = visuals.audioStyle
 
-    Canvas(modifier.fillMaxSize()) {
+    LyricQualityCanvas(quality = quality, modifier = modifier.fillMaxSize()) {
         val width = size.width / densityValue
         val height = size.height / densityValue
-        if (width <= 0f || height <= 0f) return@Canvas
+        if (width <= 0f || height <= 0f) return@LyricQualityCanvas
 
         val frame = if (live) frames?.value else null
         val signal = if (live) resolveMonetAudioSignal(frame) else MonetAudioSignal(0f, FloatArray(5))

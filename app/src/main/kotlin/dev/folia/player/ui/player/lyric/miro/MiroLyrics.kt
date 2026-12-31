@@ -23,6 +23,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.folia.domain.lyrics.miro.MiroTiming
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.model.FontStyle as FoliaFontStyle
+import dev.folia.domain.model.LyricRenderQuality
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RealtimeFrame
@@ -69,6 +70,7 @@ internal fun MiroLyrics(
     isPreviewMode: Boolean,
     staticMode: Boolean,
     realtime: State<RealtimeFrame>? = null,
+    quality: LyricRenderQuality = LyricRenderQuality.DEFAULT,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -105,10 +107,11 @@ internal fun MiroLyrics(
     }
     val sans = remember { Typeface.SANS_SERIF }
 
+    val renderScale = quality.scaleFactor.toFloat()
     val spec = remember(
         lines, palette, snowNight, transparent, tuning.keywordColors, visuals.fontScale,
         subtitleSettings, title, artist, lyricsTypeface, serifItalic, sansMedium, sans,
-        staticMode, wordColors,
+        staticMode, wordColors, renderScale,
     ) {
         MiroSpec(
             lines = lines,
@@ -130,6 +133,7 @@ internal fun MiroLyrics(
             frozen = staticMode,
             staticMode = staticMode,
             wordColors = if (wordColors.isEmpty()) null else wordColors,
+            renderScale = renderScale,
         )
     }
 
@@ -198,7 +202,10 @@ internal fun MiroLyrics(
         if (!transparent) {
             AndroidView(
                 factory = { paperView },
-                update = { view -> view.updateSpec(palette, staticMode) },
+                update = { view ->
+                    view.updateSpec(palette, staticMode)
+                    view.renderScale = renderScale
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }

@@ -23,6 +23,7 @@ import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.FontStyle as FoliaFontStyle
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
+import dev.folia.domain.model.MonetPortraitSource
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.SubtitleSettings
@@ -30,6 +31,7 @@ import dev.folia.domain.model.WordColor
 import dev.folia.domain.playback.AudioClock
 import dev.folia.player.ui.player.lyrics.rememberLyricClock
 import dev.folia.player.ui.player.monet.MonetPoster
+import dev.folia.player.ui.player.monet.rememberCustomBackground
 import dev.folia.player.ui.player.lyric.diorama.DioramaLyrics
 import dev.folia.player.ui.player.lyric.hanabi.HanabiLyrics
 import dev.folia.player.ui.player.lyric.lumiere.LumiereLyrics
@@ -63,6 +65,8 @@ fun LyricStage(
     style: LyricVisualStyle,
     visuals: MonetVisuals,
     styleSettings: LyricStyleSettings,
+    /** 全局歌词画布分辨率与抗锯齿（「动画与性能」），各样式可单独覆盖。 */
+    lyricRenderQuality: dev.folia.domain.model.LyricRenderQuality = dev.folia.domain.model.LyricRenderQuality.DEFAULT,
     /** 共享底部字幕的样式与显隐配置（隐藏 / 内容档 / 档位 / 不透明度 / 柔光底 / 下一句模糊 / 缩放）。 */
     subtitleSettings: SubtitleSettings = SubtitleSettings.DEFAULT,
     intensity: AnimationIntensity,
@@ -124,6 +128,11 @@ fun LyricStage(
     // 歌词层统一走主题有色基字色：整句字色跟随主题，而不是永远近白的 primary。
     val stageColors = colors.forLyrics()
     if (style == LyricVisualStyle.MONET) {
+        val customPortrait = rememberCustomBackground(
+            if (visuals.portraitSource == MonetPortraitSource.CUSTOM) visuals.portraitImageUri else null,
+            maxPx = 1080,
+        )
+        val useCustomPortrait = visuals.portraitSource == MonetPortraitSource.CUSTOM && customPortrait != null
         MonetPoster(
             lyrics = lyrics,
             clock = clock,
@@ -138,10 +147,15 @@ fun LyricStage(
             fontWeight = fontWeight,
             animationIntensity = intensity,
             lyricsIcons = lyricsIcons,
-            cover = coverImage,
-            coverKey = songKey + "|" + coverUrl.orEmpty(),
+            cover = if (useCustomPortrait) customPortrait else coverImage,
+            coverKey = if (useCustomPortrait) {
+                songKey + "|" + visuals.portraitImageUri.orEmpty()
+            } else {
+                songKey + "|" + coverUrl.orEmpty()
+            },
             wordColors = wordColors,
             frames = realtime,
+            audioRenderQuality = lyricRenderQuality,
             onSeek = onSeek,
             onPortraitOffsetChange = onPortraitOffsetChange,
             modifier = modifier.fillMaxSize(),
@@ -204,6 +218,7 @@ fun LyricStage(
                         playing = playing,
                         audioClock = audioClock,
                         visuals = stageVisuals,
+                        settings = styleSettings,
                         title = title,
                         artist = artist,
                         colors = stageColors,
@@ -261,6 +276,7 @@ fun LyricStage(
                         beatsMs = beatsMs,
                         downbeatsMs = downbeatsMs,
                         beatStrength = smartBeat.strengthOf(BeatEffectIds.SONNET_LENS_TEAR),
+                        lyricRenderQuality = lyricRenderQuality,
                     )
 
                     LyricVisualStyle.TEMPERA -> TemperaLyrics(
@@ -274,6 +290,7 @@ fun LyricStage(
                         wordColors = wordColors,
                         intensity = intensity,
                         settings = styleSettings,
+                        globalRenderScale = lyricRenderQuality.scale,
                         title = title,
                         artist = artist,
                         album = album,
@@ -345,6 +362,7 @@ fun LyricStage(
                         isPreviewMode = isPreviewMode,
                         staticMode = staticMode,
                         realtime = realtime,
+                        quality = lyricRenderQuality,
                     )
 
                     else -> LumiereLyrics(
@@ -357,6 +375,8 @@ fun LyricStage(
                         colors = stageColors,
                         wordColors = wordColors,
                         keywordColoring = visuals.keywordColoringEnabled,
+                        lyricsIcons = lyricsIcons,
+                        globalRenderQuality = lyricRenderQuality,
                         intensity = intensity,
                         settings = styleSettings,
                         durationMs = durationMs,
@@ -500,6 +520,7 @@ fun LyricStage(
                         colors = stageColors,
                         fontFamily = fontFamily,
                         wordColors = wordColors,
+                        quality = lyricRenderQuality,
                     )
                 }
 
@@ -562,6 +583,7 @@ fun LyricStage(
                         colors = stageColors,
                         fontFamily = fontFamily,
                         wordColors = wordColors,
+                        quality = lyricRenderQuality,
                     )
                 }
 
@@ -583,6 +605,8 @@ fun LyricStage(
                         wordColors = wordColors,
                         beatStrength = smartBeat.strengthOf(BeatEffectIds.PENDOLO_DRUMHEAD),
                         drumHits = drumHits,
+                        coverImage = coverImage,
+                        quality = lyricRenderQuality,
                     )
                 }
 

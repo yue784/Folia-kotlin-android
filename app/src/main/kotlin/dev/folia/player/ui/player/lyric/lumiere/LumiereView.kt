@@ -10,6 +10,7 @@ import dev.folia.domain.lyrics.lumiere.LumiereProgram
 import dev.folia.domain.lyrics.lumiere.LumiereSceneTuning
 import dev.folia.domain.lyrics.lumiere.LumiereSection
 import dev.folia.domain.lyrics.lumiere.LumierePalette
+import dev.folia.domain.model.LyricRenderQuality
 import dev.folia.domain.model.WordColor
 import dev.folia.domain.lyrics.lumiere.Rgb
 import dev.folia.gl.GlBloom
@@ -21,6 +22,7 @@ import dev.folia.gl.GlTextAtlas
 import dev.folia.player.ui.player.lyric.LyricPlaybackClock
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * 绘光的 GL 视图：一个 GLES 3.0 表面、自己的渲染循环。
@@ -120,6 +122,10 @@ class LumierePrepared(
     val sections: List<LumiereSection>?,
     /** 主题词色（已按开关过滤）；空表 = 只走调色板 lit / unlit。 */
     val wordColors: List<WordColor> = emptyList(),
+    /** 主题 lyricsIcons（原始名字，场景按镜头解析并散落）。 */
+    val themeIcons: List<String> = emptyList(),
+    /** 全局叠样式覆盖后的分辨率/抗锯齿。 */
+    val renderQuality: LyricRenderQuality = LyricRenderQuality.DEFAULT,
 )
 
 private class LumiereRenderer(
@@ -177,7 +183,10 @@ private class LumiereRenderer(
 
     private var widthPx = 1
     private var heightPx = 1
+    private var surfaceWidth = 1
+    private var surfaceHeight = 1
     private var density = 1f
+    private var activeQuality: LyricRenderQuality? = null
 
     /** GL 线程上出过一次不可恢复的错误：之后只清屏，不再每帧重试（否则会持续刷异常日志）。 */
     private var broken = false
@@ -228,17 +237,24 @@ private class LumiereRenderer(
 
     override fun onSurfaceChanged(width: Int, height: Int) {
         try {
-            resize(width, height)
+            resize(width, height, view.prepared?.renderQuality ?: LyricRenderQuality.DEFAULT)
         } catch (t: Throwable) {
             Log.e(TAG, "绘光重建渲染目标失败", t)
             broken = true
         }
     }
 
-    private fun resize(width: Int, height: Int) {
+    private fun resize(width: Int, height: Int, quality: LyricRenderQuality) {
+        surfaceWidth = max(1, width)
+        surfaceHeight = max(1, height)
         density = view.context.resources.displayMetrics.density
-        widthPx = max(1, width)
-        heightPx = max(1, height)
+        // 上游 `resolveLumiereScaledRenderResolution`：dpr 先钳在 1..2，再乘全局/覆盖的分辨率倍数。
+        val base = min(2.0, max(1.0, density.toDouble()))
+        val ratio = quality.resolvePixelRatio(base, max = 3.0)
+        val scale = ratio / max(0.0001, density.toDouble())
+        widthPx = max(1, (surfaceWidth * scale).roundToInt())
+        heightPx = max(1, (surfaceHeight * scale).roundToInt())
+        activeQuality = quality
         releaseTargets()
         gTarget = GlRenderTarget(widthPx, heightPx, GLES30.GL_RGBA8, GLES20.GL_UNSIGNED_BYTE)
         tTarget = GlRenderTarget(widthPx, heightPx, GLES30.GL_RGBA8, GLES20.GL_UNSIGNED_BYTE)
@@ -276,7 +292,7 @@ private class LumiereRenderer(
 
     private fun clearScreen() {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        GLES20.glViewport(0, 0, widthPx, heightPx)
+        GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
     }
@@ -286,6 +302,9 @@ private class LumiereRenderer(
             // 程序未就绪时也要提交一帧透明清屏：否则 TextureView 会保留上一首/上一帧的内容。
             clearScreen()
             return
+        }
+        if (prepared.renderQuality != activeQuality) {
+            resize(surfaceWidth, surfaceHeight, prepared.renderQuality)
         }
         val g = gTarget ?: return
         val t = tTarget ?: return
@@ -388,7 +407,7 @@ private class LumiereRenderer(
 
         // ── 屏幕：暗场底 → 图形组 → 文字组 → 前景 ──
         GlRenderTarget.unbind()
-        GLES20.glViewport(0, 0, widthPx, heightPx)
+        GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
@@ -496,6 +515,7 @@ private class LumiereRenderer(
                             sections = prepared.sections,
                             animationIntensity = prepared.animationIntensity,
                             wordColors = prepared.wordColors,
+                            themeIcons = prepared.themeIcons,
                         )
                     }
                 } catch (t: Throwable) {
@@ -545,6 +565,7 @@ private class LumiereRenderer(
             sections = prepared.sections,
             animationIntensity = prepared.animationIntensity,
             wordColors = prepared.wordColors,
+            themeIcons = prepared.themeIcons,
         )
     }
 

@@ -18,6 +18,7 @@ import dev.folia.domain.lyrics.tune.TuneBanner
 import dev.folia.domain.lyrics.tune.TuneBannerPainter
 import dev.folia.domain.lyrics.tune.TuneCharacter
 import dev.folia.domain.lyrics.tune.TuneEngine
+import dev.folia.domain.lyrics.tune.TuneShownScene
 import dev.folia.domain.lyrics.tune.TuneFallbackGlyph
 import dev.folia.domain.lyrics.tune.TuneGlyphFallback
 import dev.folia.domain.lyrics.tune.TuneLyricLayout
@@ -708,6 +709,7 @@ internal class TuneView(context: Context) : GlTextureView(context) {
         }
 
         fun release() {
+            engine?.let { TuneShownScene.withdrawShownScene(it) }
             releaseSlots()
             spriteBatch?.release()
             spriteBatch = null

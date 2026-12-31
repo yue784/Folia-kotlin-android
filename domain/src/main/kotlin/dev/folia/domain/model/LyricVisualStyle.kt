@@ -140,6 +140,11 @@ object LyricStyleKeys {
     const val CLASSIC_WORD_SPACING = "classic_word_spacing"
     const val CLASSIC_AVOID_OVERLAP = "classic_avoid_overlap"
     const val CLASSIC_LEGACY_LAYOUT = "classic_legacy_layout"
+    const val CLASSIC_HANDWRITING = "classic_handwriting"
+
+    // ---- cadenza（上游 `cadenza_tuning`）----
+    const val CADENZA_HANDWRITING = "cadenza_handwriting"
+    const val CADENZA_RENDER_SCALE = "cadenza_render_scale"
 
     // ---- tilt（上游 `tilt_tuning`）----
     const val TILT_SPLIT_PROBABILITY = "tilt_split_probability"
@@ -152,6 +157,7 @@ object LyricStyleKeys {
     const val PARTITA_STAGGER_MIN = "partita_stagger_min"
     const val PARTITA_STAGGER_MAX = "partita_stagger_max"
     const val PARTITA_AVOID_OVERLAP = "partita_avoid_overlap"
+    const val PARTITA_HANDWRITING = "partita_handwriting"
 
     // ---- lumiere（上游 `lumiere_tuning`）----
     const val LUMIERE_LIGHT_INTENSITY = "lumiere_light_intensity"
@@ -168,6 +174,77 @@ object LyricStyleKeys {
     const val LUMIERE_OVERLAY_FRAME = "lumiere_overlay_frame"
     const val LUMIERE_TEXT_ONLY = "lumiere_text_only"
     const val LUMIERE_THEME_COLOR_MIX = "lumiere_theme_color_mix"
+    const val LUMIERE_HIDE_TRAILS = "lumiere_hide_trails"
+    const val LUMIERE_FOG_OCTAVES = "lumiere_fog_octaves"
+    const val LUMIERE_MOTE_AMOUNT = "lumiere_mote_amount"
+    const val LUMIERE_WINDOW_NEIGHBORS = "lumiere_window_neighbors"
+    const val LUMIERE_TRAILS = "lumiere_trails"
+    const val LUMIERE_SEAMLESS_TRANSITIONS = "lumiere_seamless_transitions"
+    const val LUMIERE_KEYWORD_COLORS = "lumiere_keyword_colors"
+    const val LUMIERE_THEME_ICONS = "lumiere_theme_icons"
+    const val LUMIERE_RENDER_QUALITY = "lumiere_render_quality"
+    const val LUMIERE_RENDER_SCALE = "lumiere_render_scale"
+    const val LUMIERE_RENDER_ANTIALIAS = "lumiere_render_antialias"
+
+    // ---- claddagh（上游 `claddagh_tuning` 的扁平化键）----
+    const val CLADDAGH_FOCUS_SCALE_RATIO = "claddagh_focus_scale_ratio"
+    const val CLADDAGH_RADIUS_SCALE = "claddagh_radius_scale"
+    const val CLADDAGH_ELLIPSE_TILT_DEG = "claddagh_ellipse_tilt_deg"
+    const val CLADDAGH_SHOW_AXIS_LINE = "claddagh_show_axis_line"
+    const val CLADDAGH_LETTER_SPACING_OFFSET = "claddagh_letter_spacing_offset"
+    const val CLADDAGH_POSITION_X = "claddagh_position_x"
+    const val CLADDAGH_POSITION_Y = "claddagh_position_y"
+    const val CLADDAGH_SHOW_TRANSLATION = "claddagh_show_translation"
+    const val CLADDAGH_TRANSLATION_SCALE = "claddagh_translation_scale"
+    const val CLADDAGH_TRANSLATION_LETTER_SPACING_OFFSET = "claddagh_translation_letter_spacing_offset"
+
+    // ---- fume（上游 `fume_tuning` 的扁平化键）----
+    const val FUME_HIDE_PRINT_SYMBOLS = "fume_hide_print_symbols"
+    const val FUME_DISABLE_GEOMETRIC_BACKGROUND = "fume_disable_geometric_background"
+    const val FUME_BACKGROUND_OBJECT_OPACITY = "fume_background_object_opacity"
+    const val FUME_TEXT_HOLD_RATIO = "fume_text_hold_ratio"
+    const val FUME_CAMERA_TRACKING_MODE = "fume_camera_tracking_mode"
+    const val FUME_CAMERA_SPEED = "fume_camera_speed"
+    const val FUME_GLOW_INTENSITY = "fume_glow_intensity"
+    const val FUME_HERO_SCALE = "fume_hero_scale"
+    const val FUME_HANDWRITING = "fume_handwriting"
+
+    // ---- nebbia（上游 `nebbia_tuning` 的扁平化键）----
+    const val NEBBIA_APPEAR = "nebbia_appear"
+    const val NEBBIA_FADE = "nebbia_fade"
+    const val NEBBIA_LAYOUTS = "nebbia_layouts"
+    const val NEBBIA_BEHIND = "nebbia_behind"
+    const val NEBBIA_GLASS = "nebbia_glass"
+    const val NEBBIA_SCENERY = "nebbia_scenery"
+    const val NEBBIA_RAIN = "nebbia_rain"
+    const val NEBBIA_CREDITS = "nebbia_credits"
+    const val NEBBIA_DIRECT_WRITE = "nebbia_direct_write"
+    const val NEBBIA_JITTER = "nebbia_jitter"
+    const val NEBBIA_WARP = "nebbia_warp"
+    const val NEBBIA_MIST = "nebbia_mist"
+    const val NEBBIA_HOLD = "nebbia_hold"
+    const val NEBBIA_REFOG = "nebbia_refog"
+    const val NEBBIA_STROKE_WIDTH = "nebbia_stroke_width"
+    const val NEBBIA_WRITE_SPEED = "nebbia_write_speed"
+    const val NEBBIA_DOODLE = "nebbia_doodle"
+    const val NEBBIA_BUS_SPEED = "nebbia_bus_speed"
+    const val NEBBIA_NEON = "nebbia_neon"
+    const val NEBBIA_SPOT = "nebbia_spot"
+    const val NEBBIA_SPOT_X = "nebbia_spot_x"
+    const val NEBBIA_RAIN_HIT = "nebbia_rain_hit"
+    const val NEBBIA_RAIN_BIG = "nebbia_rain_big"
+    const val NEBBIA_BUMP = "nebbia_bump"
+    const val NEBBIA_JELLIES = "nebbia_jellies"
+    const val NEBBIA_JELLY_SIZE = "nebbia_jelly_size"
+    const val NEBBIA_BUBBLES = "nebbia_bubbles"
+    const val NEBBIA_DEW = "nebbia_dew"
+    const val NEBBIA_DEW_SIZE = "nebbia_dew_size"
+    const val NEBBIA_DEW_GLINT = "nebbia_dew_glint"
+    const val NEBBIA_SNOW = "nebbia_snow"
+    const val NEBBIA_SNOW_SIZE = "nebbia_snow_size"
+    const val NEBBIA_SNOW_MELT = "nebbia_snow_melt"
+    const val NEBBIA_SNOW_GROUND_MELT = "nebbia_snow_ground_melt"
+    const val NEBBIA_SNOW_GROUND_LIGHT = "nebbia_snow_ground_light"
 
     // ---- tempera（上游 `tempera_tuning` 的扁平化键）----
     const val TEMPERA_RENDER_SCALE = "tempera_render_scale"
@@ -237,6 +314,15 @@ object LyricStyleKeys {
     const val SONNET_SHOW_GIANT_DECORATIVE_TEXT = "sonnet_show_giant_decorative_text"
     const val SONNET_SHOW_BACKGROUND_DECOR = "sonnet_show_background_decor"
     const val SONNET_ENABLE_TRANSITIONS = "sonnet_enable_transitions"
+    const val SONNET_TEXTURE_RESOLUTION = "sonnet_texture_resolution"
+    const val SONNET_POST_PROCESS_ENABLED = "sonnet_post_process_enabled"
+    const val SONNET_POST_PROCESS_GRAIN = "sonnet_post_process_grain"
+    const val SONNET_POST_PROCESS_CONTRAST = "sonnet_post_process_contrast"
+    const val SONNET_POST_PROCESS_RGB_SHIFT = "sonnet_post_process_rgb_shift"
+    const val SONNET_POST_PROCESS_HALFTONE = "sonnet_post_process_halftone"
+    const val SONNET_POST_PROCESS_VIGNETTE = "sonnet_post_process_vignette"
+    const val SONNET_POST_PROCESS_LENS_DISTORTION = "sonnet_post_process_lens_distortion"
+    const val SONNET_POST_PROCESS_LENS_DISPERSION = "sonnet_post_process_lens_dispersion"
 
     // ---- hanabi（上游 `hanabi_tuning` 的扁平化键）----
     const val HANABI_COLOR_MODE = "hanabi_color_mode"
@@ -259,9 +345,22 @@ object LyricStyleKeys {
 
     // ---- pendolo（上游 `pendolo_tuning` 的扁平化键）----
     const val PENDOLO_WHEEL_CENTER_X = "pendolo_wheel_center_x"
+    const val PENDOLO_WHEEL_CENTER_Y = "pendolo_wheel_center_y"
     const val PENDOLO_ARC_RADIUS = "pendolo_arc_radius"
     const val PENDOLO_ARC_ANGLE_DEG = "pendolo_arc_angle_deg"
     const val PENDOLO_TICK_SNAPPINESS = "pendolo_tick_snappiness"
+    const val PENDOLO_ACTIVE_SCALE = "pendolo_active_scale"
+    const val PENDOLO_SHOW_GEAR_DECOR = "pendolo_show_gear_decor"
+    const val PENDOLO_SHOW_CENTER_GRADIENT = "pendolo_show_center_gradient"
+    const val PENDOLO_SHOW_COVER_ON_WATCH_FACE = "pendolo_show_cover_on_watch_face"
+    const val PENDOLO_ENABLE_LINE_GLOW = "pendolo_enable_line_glow"
+    const val PENDOLO_MIRROR_LAYOUT = "pendolo_mirror_layout"
+    const val PENDOLO_TILT_DEG = "pendolo_tilt_deg"
+    const val PENDOLO_TILT_AXIS_DEG = "pendolo_tilt_axis_deg"
+    const val PENDOLO_PARALLAX_DEPTH = "pendolo_parallax_depth"
+    const val PENDOLO_HUB_VIEW = "pendolo_hub_view"
+    const val PENDOLO_HUB_VIEW_HEIGHT = "pendolo_hub_view_height"
+    const val PENDOLO_HUB_VIEW_BACK = "pendolo_hub_view_back"
 
     // ---- cappella（上游 `cappella_tuning` 的扁平化键）----
     const val CAPPELLA_SHOW_EMO_MESSAGES = "cappella_show_emo_messages"
@@ -361,10 +460,10 @@ object TemperaStyleCodec {
 
 /** tilt 的四种配色（上游 `TiltColorScheme`），取值与上游一致。 */
 enum class TiltColorScheme(val key: String, val label: String) {
-    DEFAULT("default", "主色 / 强调"),
-    SWAP("swap", "强调 / 主色"),
-    ACCENT_ALL("accentAll", "全强调色"),
-    PRIMARY_ALL("primaryAll", "全主色"),
+    DEFAULT("default", "双色1"),
+    SWAP("swap", "双色2"),
+    ACCENT_ALL("accentAll", "单色1"),
+    PRIMARY_ALL("primaryAll", "单色2"),
     ;
 
     companion object {
@@ -372,6 +471,41 @@ enum class TiltColorScheme(val key: String, val label: String) {
             entries.firstOrNull { it.key == key } ?: DEFAULT
     }
 }
+
+/** 时计的齿轮饰线档位（上游 `PendoloTuning.showGearDecor`）。 */
+enum class PendoloGearDecor(val key: String) {
+    NONE("none"),
+    SUBTLE("subtle"),
+    FULL("full"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): PendoloGearDecor? = entries.firstOrNull { it.key == key }
+    }
+}
+
+/** 浮名的相机追焦方式（上游 `FumeTuning.cameraTrackingMode`）。 */
+enum class FumeCameraTrackingMode(val key: String) {
+    STEPPED("stepped"),
+    SMOOTH("smooth"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): FumeCameraTrackingMode =
+            entries.firstOrNull { it.key == key } ?: SMOOTH
+    }
+}
+
+/** 雾笺的多选项常量（与上游 `nebbia/types.ts` 同名单、同顺序）。 */
+val NEBBIA_APPEAR_STYLES: List<String> = listOf("write", "fade", "breath")
+val NEBBIA_FADE_STYLES: List<String> = listOf("fog", "fingers")
+val NEBBIA_LAYOUTS: List<String> = listOf(
+    "ribbon", "lines2", "lines3", "cross", "pillar", "header", "badge", "columns", "orbit",
+)
+val NEBBIA_BEHIND: List<String> = listOf("night", "snowNight", "aquarium", "backdrop")
+val NEBBIA_GLASS: List<String> = listOf("rain", "dew", "snow")
+val NEBBIA_SCENERY: List<String> = listOf("spot", "buildings", "lights", "cars", "road")
+val NEBBIA_RAIN: List<String> = listOf("slant", "straight", "off")
 
 /**
  * 非莫奈样式的调参快照。
@@ -388,6 +522,7 @@ data class LyricStyleSettings(
     val classicWordSpacing: Float = 0.7f,
     val classicAvoidOverlap: Boolean = false,
     val classicLegacyLayout: Boolean = false,
+    val classicHandwriting: Boolean = false,
     val tiltSplitProbability: Float = 0.75f,
     val tiltStyleProbability: Float = 0.35f,
     val tiltColorScheme: TiltColorScheme = TiltColorScheme.DEFAULT,
@@ -402,6 +537,7 @@ data class LyricStyleSettings(
     val partitaStaggerMax: Float = 100f,
     /** 打开后块与块之间按词的旋转包围盒补间距（上游 `avoidOverlap`，默认关）。 */
     val partitaAvoidOverlap: Boolean = false,
+    val partitaHandwriting: Boolean = false,
 
     // ---- lumiere ----
     /** 光强倍率（上游默认 1）。 */
@@ -432,6 +568,51 @@ data class LyricStyleSettings(
     val lumiereTextOnly: Boolean = false,
     /** 主题色占比 0..1：0 = 香槟金光，越高光色越接近强调色、字色越接近主色 / 次色。 */
     val lumiereThemeColorMix: Float = 0.3f,
+    /** 隐藏所有歌词换位的轨迹线（上游 `hideTrails`，默认关）。 */
+    val lumiereHideTrails: Boolean = false,
+    /** 烟雾噪声倍频数 2..6（上游默认 5）。 */
+    val lumiereFogOctaves: Float = 5f,
+    /** 浮尘数量倍率（上游默认 1）。 */
+    val lumiereMoteAmount: Float = 1f,
+    /** 当前行之外显示几行：1 = 上一行，2 = 上一行 + 当前行 + 下一行（上游默认 2）。 */
+    val lumiereWindowNeighbors: Int = 2,
+    /** 所有换位都走轨迹线（上游默认开）。 */
+    val lumiereTrails: Boolean = true,
+    /** 轨迹过渡：段落之间也在同一束光里交接（上游默认开）。 */
+    val lumiereSeamlessTransitions: Boolean = true,
+    /** 关键字着色（上游默认开）。 */
+    val lumiereKeywordColors: Boolean = true,
+    /** 主题图标（上游默认开）。 */
+    val lumiereThemeIcons: Boolean = true,
+    /** 画质档：full / balanced / low（上游默认 full）。 */
+    val lumiereRenderQuality: String = "full",
+    /** 分辨率覆盖：global / 0.5 / 0.75 / 1 / 1.5 / 2。 */
+    val lumiereRenderScale: String = "global",
+    /** 抗锯齿覆盖：global / on / off。 */
+    val lumiereRenderAntialias: String = "global",
+
+    // ---- claddagh（默认值逐项取自上游 `DEFAULT_CLADDAGH_TUNING`）----
+    val claddaghFocusScaleRatio: Float = 0.65f,
+    val claddaghRadiusScale: Float = 1f,
+    val claddaghEllipseTiltDeg: Float = 45f,
+    val claddaghShowAxisLine: Boolean = true,
+    val claddaghLetterSpacingOffset: Float = 0f,
+    val claddaghPositionX: Float = 0f,
+    val claddaghPositionY: Float = 0f,
+    val claddaghShowTranslation: Boolean = false,
+    val claddaghTranslationScale: Float = 1f,
+    val claddaghTranslationLetterSpacingOffset: Float = 0f,
+
+    // ---- fume（默认值逐项取自上游 `DEFAULT_FUME_TUNING`）----
+    val fumeHidePrintSymbols: Boolean = false,
+    val fumeDisableGeometricBackground: Boolean = true,
+    val fumeBackgroundObjectOpacity: Float = 0.5f,
+    val fumeTextHoldRatio: Float = 1f,
+    val fumeCameraTrackingMode: FumeCameraTrackingMode = FumeCameraTrackingMode.SMOOTH,
+    val fumeCameraSpeed: Float = 1f,
+    val fumeGlowIntensity: Float = 1f,
+    val fumeHeroScale: Float = 1f,
+    val fumeHandwriting: Boolean = false,
 
     // ---- tempera（默认值逐项取自上游 `DEFAULT_TEMPERA_TUNING`）----
     val temperaRenderScale: String = "global",
@@ -501,6 +682,15 @@ data class LyricStyleSettings(
     val sonnetShowGiantDecorativeText: Boolean = true,
     val sonnetShowBackgroundDecor: Boolean = true,
     val sonnetEnableTransitions: Boolean = true,
+    val sonnetTextureResolution: Float = 1.5f,
+    val sonnetPostProcessEnabled: Boolean = false,
+    val sonnetPostProcessGrain: Float = 0.2f,
+    val sonnetPostProcessContrast: Float = 0f,
+    val sonnetPostProcessRgbShift: Float = 0f,
+    val sonnetPostProcessHalftone: Float = 0f,
+    val sonnetPostProcessVignette: Float = 0.85f,
+    val sonnetPostProcessLensDistortion: Float = 0.3f,
+    val sonnetPostProcessLensDispersion: Float = 0.6f,
 
     // ---- hanabi（默认值逐项取自上游 `DEFAULT_HANABI_TUNING`）----
     val hanabiColorMode: HanabiColorMode = HanabiColorMode.MIXED,
@@ -524,9 +714,61 @@ data class LyricStyleSettings(
 
     // ---- pendolo（默认值逐项取自上游 `DEFAULT_PENDOLO_TUNING`）----
     val pendoloWheelCenterX: Float = 0f,
+    val pendoloWheelCenterY: Float = 0.5f,
     val pendoloArcRadius: Float = 0.42f,
     val pendoloArcAngleDeg: Float = 100f,
     val pendoloTickSnappiness: Float = 2f,
+    val pendoloActiveScale: Float = 1.25f,
+    val pendoloShowGearDecor: PendoloGearDecor = PendoloGearDecor.SUBTLE,
+    val pendoloShowCenterGradient: Boolean = true,
+    val pendoloShowCoverOnWatchFace: Boolean = false,
+    val pendoloEnableLineGlow: Boolean = false,
+    val pendoloMirrorLayout: Boolean = false,
+    val pendoloTiltDeg: Float = 0f,
+    val pendoloTiltAxisDeg: Float = 0f,
+    val pendoloParallaxDepth: Float = 1f,
+    val pendoloHubView: Boolean = false,
+    val pendoloHubViewHeight: Float = 1.4f,
+    val pendoloHubViewBack: Float = 1.2f,
+
+    // ---- nebbia（默认值逐项取自上游 `DEFAULT_NEBBIA_TUNING`）----
+    val nebbiaAppear: List<String> = listOf("write", "fade"),
+    val nebbiaFade: List<String> = listOf("fog"),
+    val nebbiaLayouts: List<String> = listOf(
+        "ribbon", "lines2", "lines3", "cross", "pillar", "header", "badge", "columns", "orbit",
+    ),
+    val nebbiaBehind: String = "night",
+    val nebbiaGlass: String = "rain",
+    val nebbiaScenery: List<String> = listOf("spot", "buildings", "lights", "cars", "road"),
+    val nebbiaRain: String = "slant",
+    val nebbiaCredits: Boolean = true,
+    val nebbiaDirectWrite: Boolean = false,
+    val nebbiaJitter: Float = 0.6f,
+    val nebbiaWarp: Float = 0.6f,
+    val nebbiaMist: Float = 0.75f,
+    val nebbiaHold: Float = 1.2f,
+    val nebbiaRefog: Float = 4f,
+    val nebbiaStrokeWidth: Float = 0.09f,
+    val nebbiaWriteSpeed: Float = 1f,
+    val nebbiaDoodle: Float = 0.3f,
+    val nebbiaBusSpeed: Float = 1f,
+    val nebbiaNeon: Float = 1f,
+    val nebbiaSpot: Float = 0.5f,
+    val nebbiaSpotX: Float = 0.8f,
+    val nebbiaRainHit: Float = 1f,
+    val nebbiaRainBig: Float = 1f,
+    val nebbiaBump: Float = 1f,
+    val nebbiaJellies: Int = 16,
+    val nebbiaJellySize: Float = 1f,
+    val nebbiaBubbles: Float = 0.6f,
+    val nebbiaDew: Float = 1f,
+    val nebbiaDewSize: Float = 1f,
+    val nebbiaDewGlint: Float = 1f,
+    val nebbiaSnow: Float = 1f,
+    val nebbiaSnowSize: Float = 1f,
+    val nebbiaSnowMelt: Float = 1f,
+    val nebbiaSnowGroundMelt: Float = 1f,
+    val nebbiaSnowGroundLight: Float = 0.55f,
 
     // ---- tune（默认值逐项取自上游 `DEFAULT_TUNE_TUNING`）----
     val tuneCharacter: TuneCharacter = TuneCharacter.ORIGINAL,
@@ -547,6 +789,10 @@ data class LyricStyleSettings(
     val cappellaCustomAvatarImages: List<CappellaPackImage> = emptyList(),
     val cappellaCustomEmojiImages: List<CappellaPackImage> = emptyList(),
 
+    // ---- cadenza（上游 `CadenzaSettingsPanel`）----
+    val cadenzaHandwriting: Boolean = false,
+    val cadenzaRenderScale: String = "global",
+
     /** 底部共享字幕的档位字符串（见 `SubtitleLayout`），默认 `translation`。 */
     val subtitleOverlayLayout: String = "translation",
 ) {
@@ -559,10 +805,11 @@ data class LyricStyleSettings(
         customEmojiImages = cappellaCustomEmojiImages,
     )
 
-    /** 转成凝彩渲染用的 [TemperaTuning]。 */
-    fun toTemperaTuning(): TemperaTuning = TemperaTuning(
+    /** 转成凝彩渲染用的 [TemperaTuning]；[globalRenderScale] 为「动画与性能」里的全局倍率。 */
+    fun toTemperaTuning(globalRenderScale: String = "1"): TemperaTuning = TemperaTuning(
         render = TemperaRenderOverride(
-            scale = temperaRenderScale,
+            scale = TemperaStyleCodec.normalizeRenderScale(temperaRenderScale)
+                .takeIf { it != "global" } ?: globalRenderScale,
             antialias = temperaRenderAntialias,
         ),
         cameraIntensity = temperaCameraIntensity,
@@ -604,6 +851,15 @@ data class LyricStyleSettings(
         enableTransitions = sonnetEnableTransitions,
         outerFrameMode = sonnetOuterFrameMode,
         mgDensity = sonnetMgDensity.toDouble(),
+        textureResolution = sonnetTextureResolution.toDouble(),
+        postProcessEnabled = sonnetPostProcessEnabled,
+        postProcessGrain = sonnetPostProcessGrain.toDouble(),
+        postProcessContrast = sonnetPostProcessContrast.toDouble(),
+        postProcessRgbShift = sonnetPostProcessRgbShift.toDouble(),
+        postProcessHalftone = sonnetPostProcessHalftone.toDouble(),
+        postProcessVignette = sonnetPostProcessVignette.toDouble(),
+        postProcessLensDistortion = sonnetPostProcessLensDistortion.toDouble(),
+        postProcessLensDispersion = sonnetPostProcessLensDispersion.toDouble(),
     )
 
     /** 转成花火渲染用的 [HanabiTuning]；[renderQuality] 由调用方决定（设置 > 性能模式）。 */
@@ -693,6 +949,12 @@ data class LyricStyleSettings(
             fun range(key: String, fallback: Float) = numberOr(key, fallback, 0f, 2f)
             fun rangeIn(key: String, fallback: Float, min: Float, max: Float) =
                 numberOr(key, fallback, min, max)
+            fun listOr(key: String, fallback: List<String>, allowed: List<String>? = null): List<String> {
+                val raw = settings[key] ?: return fallback
+                val items = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                val picked = if (allowed == null) items else allowed.filter { it in items }
+                return picked.ifEmpty { fallback }
+            }
             // 上游 normalize：snowNight 只在背景透明未开启时成立。
             val miroTransparent = boolOr(LyricStyleKeys.MIRO_TRANSPARENT, base.miroTransparent)
             return LyricStyleSettings(
@@ -709,6 +971,10 @@ data class LyricStyleSettings(
                 classicLegacyLayout = flag(
                     LyricStyleKeys.CLASSIC_LEGACY_LAYOUT,
                     base.classicLegacyLayout,
+                ),
+                classicHandwriting = flag(
+                    LyricStyleKeys.CLASSIC_HANDWRITING,
+                    base.classicHandwriting,
                 ),
                 tiltSplitProbability = settings[LyricStyleKeys.TILT_SPLIT_PROBABILITY]
                     ?.toFloatOrNull()?.coerceIn(0f, 1f) ?: base.tiltSplitProbability,
@@ -728,6 +994,10 @@ data class LyricStyleSettings(
                 partitaAvoidOverlap = flag(
                     LyricStyleKeys.PARTITA_AVOID_OVERLAP,
                     base.partitaAvoidOverlap,
+                ),
+                partitaHandwriting = flag(
+                    LyricStyleKeys.PARTITA_HANDWRITING,
+                    base.partitaHandwriting,
                 ),
                 lumiereLightIntensity = rangeIn(
                     LyricStyleKeys.LUMIERE_LIGHT_INTENSITY,
@@ -763,6 +1033,45 @@ data class LyricStyleSettings(
                     0f,
                     1f,
                 ),
+                lumiereHideTrails = flag(LyricStyleKeys.LUMIERE_HIDE_TRAILS, base.lumiereHideTrails),
+                lumiereFogOctaves = rangeIn(
+                    LyricStyleKeys.LUMIERE_FOG_OCTAVES,
+                    base.lumiereFogOctaves,
+                    2f,
+                    6f,
+                ).let { kotlin.math.round(it) },
+                lumiereMoteAmount = rangeIn(
+                    LyricStyleKeys.LUMIERE_MOTE_AMOUNT,
+                    base.lumiereMoteAmount,
+                    0f,
+                    2f,
+                ),
+                lumiereWindowNeighbors = when (settings[LyricStyleKeys.LUMIERE_WINDOW_NEIGHBORS]?.trim()) {
+                    "1" -> 1
+                    "2" -> 2
+                    else -> base.lumiereWindowNeighbors
+                },
+                lumiereTrails = flag(LyricStyleKeys.LUMIERE_TRAILS, base.lumiereTrails),
+                lumiereSeamlessTransitions = flag(
+                    LyricStyleKeys.LUMIERE_SEAMLESS_TRANSITIONS,
+                    base.lumiereSeamlessTransitions,
+                ),
+                lumiereKeywordColors = flag(
+                    LyricStyleKeys.LUMIERE_KEYWORD_COLORS,
+                    base.lumiereKeywordColors,
+                ),
+                lumiereThemeIcons = flag(LyricStyleKeys.LUMIERE_THEME_ICONS, base.lumiereThemeIcons),
+                lumiereRenderQuality = settings[LyricStyleKeys.LUMIERE_RENDER_QUALITY]
+                    ?.takeIf { it == "full" || it == "balanced" || it == "low" }
+                    ?: base.lumiereRenderQuality,
+                lumiereRenderScale = TemperaStyleCodec.normalizeRenderScale(
+                    settings[LyricStyleKeys.LUMIERE_RENDER_SCALE],
+                ),
+                lumiereRenderAntialias = TemperaStyleCodec.normalizeRenderAntialias(
+                    settings[LyricStyleKeys.LUMIERE_RENDER_ANTIALIAS],
+                ),
+                cadenzaHandwriting = flag(LyricStyleKeys.CADENZA_HANDWRITING, base.cadenzaHandwriting),
+                cadenzaRenderScale = TemperaStyleCodec.normalizeRenderScale(settings[LyricStyleKeys.CADENZA_RENDER_SCALE]),
                 temperaRenderScale = TemperaStyleCodec.normalizeRenderScale(settings[LyricStyleKeys.TEMPERA_RENDER_SCALE]),
                 temperaRenderAntialias = TemperaStyleCodec.normalizeRenderAntialias(
                     settings[LyricStyleKeys.TEMPERA_RENDER_ANTIALIAS],
@@ -1023,6 +1332,58 @@ data class LyricStyleSettings(
                     LyricStyleKeys.SONNET_ENABLE_TRANSITIONS,
                     base.sonnetEnableTransitions,
                 ),
+                sonnetTextureResolution = rangeIn(
+                    LyricStyleKeys.SONNET_TEXTURE_RESOLUTION,
+                    base.sonnetTextureResolution,
+                    0.5f,
+                    4f,
+                ),
+                sonnetPostProcessEnabled = boolOr(
+                    LyricStyleKeys.SONNET_POST_PROCESS_ENABLED,
+                    base.sonnetPostProcessEnabled,
+                ),
+                sonnetPostProcessGrain = rangeIn(
+                    LyricStyleKeys.SONNET_POST_PROCESS_GRAIN,
+                    base.sonnetPostProcessGrain,
+                    0f,
+                    1f,
+                ),
+                sonnetPostProcessContrast = rangeIn(
+                    LyricStyleKeys.SONNET_POST_PROCESS_CONTRAST,
+                    base.sonnetPostProcessContrast,
+                    0f,
+                    1f,
+                ),
+                sonnetPostProcessRgbShift = rangeIn(
+                    LyricStyleKeys.SONNET_POST_PROCESS_RGB_SHIFT,
+                    base.sonnetPostProcessRgbShift,
+                    0f,
+                    1f,
+                ),
+                sonnetPostProcessHalftone = rangeIn(
+                    LyricStyleKeys.SONNET_POST_PROCESS_HALFTONE,
+                    base.sonnetPostProcessHalftone,
+                    0f,
+                    1f,
+                ),
+                sonnetPostProcessVignette = rangeIn(
+                    LyricStyleKeys.SONNET_POST_PROCESS_VIGNETTE,
+                    base.sonnetPostProcessVignette,
+                    0f,
+                    2f,
+                ),
+                sonnetPostProcessLensDistortion = rangeIn(
+                    LyricStyleKeys.SONNET_POST_PROCESS_LENS_DISTORTION,
+                    base.sonnetPostProcessLensDistortion,
+                    0f,
+                    2f,
+                ),
+                sonnetPostProcessLensDispersion = rangeIn(
+                    LyricStyleKeys.SONNET_POST_PROCESS_LENS_DISPERSION,
+                    base.sonnetPostProcessLensDispersion,
+                    0f,
+                    1f,
+                ),
                 hanabiColorMode = settings[LyricStyleKeys.HANABI_COLOR_MODE]
                     ?.let { key -> HanabiColorMode.entries.firstOrNull { it.key == key } }
                     ?: base.hanabiColorMode,
@@ -1090,8 +1451,14 @@ data class LyricStyleSettings(
                 pendoloWheelCenterX = rangeIn(
                     LyricStyleKeys.PENDOLO_WHEEL_CENTER_X,
                     base.pendoloWheelCenterX,
-                    -0.2f,
-                    0.4f,
+                    -0.3f,
+                    0.5f,
+                ),
+                pendoloWheelCenterY = rangeIn(
+                    LyricStyleKeys.PENDOLO_WHEEL_CENTER_Y,
+                    base.pendoloWheelCenterY,
+                    0.2f,
+                    0.8f,
                 ),
                 pendoloArcRadius = rangeIn(
                     LyricStyleKeys.PENDOLO_ARC_RADIUS,
@@ -1110,6 +1477,53 @@ data class LyricStyleSettings(
                     base.pendoloTickSnappiness,
                     0.5f,
                     2f,
+                ),
+                pendoloActiveScale = rangeIn(
+                    LyricStyleKeys.PENDOLO_ACTIVE_SCALE,
+                    base.pendoloActiveScale,
+                    1f,
+                    1.6f,
+                ),
+                pendoloShowGearDecor = PendoloGearDecor.fromKey(settings[LyricStyleKeys.PENDOLO_SHOW_GEAR_DECOR])
+                    ?: base.pendoloShowGearDecor,
+                pendoloShowCenterGradient = flag(
+                    LyricStyleKeys.PENDOLO_SHOW_CENTER_GRADIENT,
+                    base.pendoloShowCenterGradient,
+                ),
+                pendoloShowCoverOnWatchFace = flag(
+                    LyricStyleKeys.PENDOLO_SHOW_COVER_ON_WATCH_FACE,
+                    base.pendoloShowCoverOnWatchFace,
+                ),
+                pendoloEnableLineGlow = flag(
+                    LyricStyleKeys.PENDOLO_ENABLE_LINE_GLOW,
+                    base.pendoloEnableLineGlow,
+                ),
+                pendoloMirrorLayout = flag(LyricStyleKeys.PENDOLO_MIRROR_LAYOUT, base.pendoloMirrorLayout),
+                pendoloTiltDeg = rangeIn(LyricStyleKeys.PENDOLO_TILT_DEG, base.pendoloTiltDeg, -70f, 70f),
+                pendoloTiltAxisDeg = rangeIn(
+                    LyricStyleKeys.PENDOLO_TILT_AXIS_DEG,
+                    base.pendoloTiltAxisDeg,
+                    -90f,
+                    90f,
+                ),
+                pendoloParallaxDepth = rangeIn(
+                    LyricStyleKeys.PENDOLO_PARALLAX_DEPTH,
+                    base.pendoloParallaxDepth,
+                    0f,
+                    2f,
+                ),
+                pendoloHubView = flag(LyricStyleKeys.PENDOLO_HUB_VIEW, base.pendoloHubView),
+                pendoloHubViewHeight = rangeIn(
+                    LyricStyleKeys.PENDOLO_HUB_VIEW_HEIGHT,
+                    base.pendoloHubViewHeight,
+                    0.4f,
+                    3f,
+                ),
+                pendoloHubViewBack = rangeIn(
+                    LyricStyleKeys.PENDOLO_HUB_VIEW_BACK,
+                    base.pendoloHubViewBack,
+                    0.2f,
+                    3f,
                 ),
                 tuneCharacter = settings[LyricStyleKeys.TUNE_CHARACTER]
                     ?.let { TuneCharacter.fromId(it) } ?: base.tuneCharacter,
@@ -1155,6 +1569,183 @@ data class LyricStyleSettings(
                 } else {
                     base.cappellaCustomEmojiImages
                 },
+                // ---- claddagh ----
+                claddaghFocusScaleRatio = rangeIn(
+                    LyricStyleKeys.CLADDAGH_FOCUS_SCALE_RATIO,
+                    base.claddaghFocusScaleRatio,
+                    0f,
+                    1.5f,
+                ),
+                claddaghRadiusScale = rangeIn(
+                    LyricStyleKeys.CLADDAGH_RADIUS_SCALE,
+                    base.claddaghRadiusScale,
+                    0.5f,
+                    1.5f,
+                ),
+                claddaghEllipseTiltDeg = rangeIn(
+                    LyricStyleKeys.CLADDAGH_ELLIPSE_TILT_DEG,
+                    base.claddaghEllipseTiltDeg,
+                    0f,
+                    60f,
+                ),
+                claddaghShowAxisLine = flag(
+                    LyricStyleKeys.CLADDAGH_SHOW_AXIS_LINE,
+                    base.claddaghShowAxisLine,
+                ),
+                claddaghLetterSpacingOffset = rangeIn(
+                    LyricStyleKeys.CLADDAGH_LETTER_SPACING_OFFSET,
+                    base.claddaghLetterSpacingOffset,
+                    -5f,
+                    20f,
+                ),
+                claddaghPositionX = rangeIn(
+                    LyricStyleKeys.CLADDAGH_POSITION_X,
+                    base.claddaghPositionX,
+                    -40f,
+                    40f,
+                ),
+                claddaghPositionY = rangeIn(
+                    LyricStyleKeys.CLADDAGH_POSITION_Y,
+                    base.claddaghPositionY,
+                    -40f,
+                    40f,
+                ),
+                claddaghShowTranslation = flag(
+                    LyricStyleKeys.CLADDAGH_SHOW_TRANSLATION,
+                    base.claddaghShowTranslation,
+                ),
+                claddaghTranslationScale = rangeIn(
+                    LyricStyleKeys.CLADDAGH_TRANSLATION_SCALE,
+                    base.claddaghTranslationScale,
+                    0.5f,
+                    2f,
+                ),
+                claddaghTranslationLetterSpacingOffset = rangeIn(
+                    LyricStyleKeys.CLADDAGH_TRANSLATION_LETTER_SPACING_OFFSET,
+                    base.claddaghTranslationLetterSpacingOffset,
+                    -5f,
+                    20f,
+                ),
+                // ---- fume ----
+                fumeHidePrintSymbols = flag(
+                    LyricStyleKeys.FUME_HIDE_PRINT_SYMBOLS,
+                    base.fumeHidePrintSymbols,
+                ),
+                fumeDisableGeometricBackground = flag(
+                    LyricStyleKeys.FUME_DISABLE_GEOMETRIC_BACKGROUND,
+                    base.fumeDisableGeometricBackground,
+                ),
+                fumeBackgroundObjectOpacity = rangeIn(
+                    LyricStyleKeys.FUME_BACKGROUND_OBJECT_OPACITY,
+                    base.fumeBackgroundObjectOpacity,
+                    0f,
+                    1f,
+                ),
+                fumeTextHoldRatio = rangeIn(
+                    LyricStyleKeys.FUME_TEXT_HOLD_RATIO,
+                    base.fumeTextHoldRatio,
+                    0f,
+                    1f,
+                ),
+                fumeCameraTrackingMode = FumeCameraTrackingMode.fromKey(
+                    settings[LyricStyleKeys.FUME_CAMERA_TRACKING_MODE],
+                ),
+                fumeCameraSpeed = rangeIn(
+                    LyricStyleKeys.FUME_CAMERA_SPEED,
+                    base.fumeCameraSpeed,
+                    0.55f,
+                    1.85f,
+                ),
+                fumeGlowIntensity = rangeIn(
+                    LyricStyleKeys.FUME_GLOW_INTENSITY,
+                    base.fumeGlowIntensity,
+                    0f,
+                    1.8f,
+                ),
+                fumeHeroScale = rangeIn(
+                    LyricStyleKeys.FUME_HERO_SCALE,
+                    base.fumeHeroScale,
+                    0.82f,
+                    1.32f,
+                ),
+                fumeHandwriting = flag(LyricStyleKeys.FUME_HANDWRITING, base.fumeHandwriting),
+                // ---- nebbia ----
+                nebbiaAppear = listOr(
+                    LyricStyleKeys.NEBBIA_APPEAR,
+                    base.nebbiaAppear,
+                    NEBBIA_APPEAR_STYLES,
+                ),
+                nebbiaFade = listOr(LyricStyleKeys.NEBBIA_FADE, base.nebbiaFade, NEBBIA_FADE_STYLES),
+                nebbiaLayouts = listOr(LyricStyleKeys.NEBBIA_LAYOUTS, base.nebbiaLayouts, NEBBIA_LAYOUTS),
+                nebbiaBehind = settings[LyricStyleKeys.NEBBIA_BEHIND]
+                    ?.takeIf { it in NEBBIA_BEHIND } ?: base.nebbiaBehind,
+                nebbiaGlass = settings[LyricStyleKeys.NEBBIA_GLASS]
+                    ?.takeIf { it in NEBBIA_GLASS } ?: base.nebbiaGlass,
+                nebbiaScenery = if (settings.containsKey(LyricStyleKeys.NEBBIA_SCENERY)) {
+                    val raw = settings[LyricStyleKeys.NEBBIA_SCENERY].orEmpty()
+                    val chosen = raw.split(',').map { it.trim() }.filter { it in NEBBIA_SCENERY }
+                    chosen
+                } else {
+                    base.nebbiaScenery
+                },
+                nebbiaRain = settings[LyricStyleKeys.NEBBIA_RAIN]
+                    ?.takeIf { it in NEBBIA_RAIN } ?: base.nebbiaRain,
+                nebbiaCredits = flag(LyricStyleKeys.NEBBIA_CREDITS, base.nebbiaCredits),
+                nebbiaDirectWrite = flag(LyricStyleKeys.NEBBIA_DIRECT_WRITE, base.nebbiaDirectWrite),
+                nebbiaJitter = rangeIn(LyricStyleKeys.NEBBIA_JITTER, base.nebbiaJitter, 0f, 1.5f),
+                nebbiaWarp = rangeIn(LyricStyleKeys.NEBBIA_WARP, base.nebbiaWarp, 0f, 1.5f),
+                nebbiaMist = rangeIn(LyricStyleKeys.NEBBIA_MIST, base.nebbiaMist, 0.2f, 1f),
+                nebbiaHold = rangeIn(LyricStyleKeys.NEBBIA_HOLD, base.nebbiaHold, 0f, 6f),
+                nebbiaRefog = rangeIn(LyricStyleKeys.NEBBIA_REFOG, base.nebbiaRefog, 0.5f, 12f),
+                nebbiaStrokeWidth = rangeIn(
+                    LyricStyleKeys.NEBBIA_STROKE_WIDTH,
+                    base.nebbiaStrokeWidth,
+                    0.04f,
+                    0.16f,
+                ),
+                nebbiaWriteSpeed = rangeIn(
+                    LyricStyleKeys.NEBBIA_WRITE_SPEED,
+                    base.nebbiaWriteSpeed,
+                    0.4f,
+                    2.5f,
+                ),
+                nebbiaDoodle = rangeIn(LyricStyleKeys.NEBBIA_DOODLE, base.nebbiaDoodle, 0f, 1f),
+                nebbiaBusSpeed = rangeIn(LyricStyleKeys.NEBBIA_BUS_SPEED, base.nebbiaBusSpeed, 0f, 3f),
+                nebbiaNeon = rangeIn(LyricStyleKeys.NEBBIA_NEON, base.nebbiaNeon, 0f, 2f),
+                nebbiaSpot = rangeIn(LyricStyleKeys.NEBBIA_SPOT, base.nebbiaSpot, 0f, 2f),
+                nebbiaSpotX = rangeIn(LyricStyleKeys.NEBBIA_SPOT_X, base.nebbiaSpotX, 0f, 1f),
+                nebbiaRainHit = rangeIn(LyricStyleKeys.NEBBIA_RAIN_HIT, base.nebbiaRainHit, 0f, 3f),
+                nebbiaRainBig = rangeIn(LyricStyleKeys.NEBBIA_RAIN_BIG, base.nebbiaRainBig, 0f, 2f),
+                nebbiaBump = rangeIn(LyricStyleKeys.NEBBIA_BUMP, base.nebbiaBump, 0f, 2.5f),
+                nebbiaJellies = settings[LyricStyleKeys.NEBBIA_JELLIES]
+                    ?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() }
+                    ?.let { kotlin.math.round(it.coerceIn(0f, 24f)).toInt() }
+                    ?: base.nebbiaJellies,
+                nebbiaJellySize = rangeIn(
+                    LyricStyleKeys.NEBBIA_JELLY_SIZE,
+                    base.nebbiaJellySize,
+                    0.5f,
+                    1.8f,
+                ),
+                nebbiaBubbles = rangeIn(LyricStyleKeys.NEBBIA_BUBBLES, base.nebbiaBubbles, 0f, 1f),
+                nebbiaDew = rangeIn(LyricStyleKeys.NEBBIA_DEW, base.nebbiaDew, 0f, 1.5f),
+                nebbiaDewSize = rangeIn(LyricStyleKeys.NEBBIA_DEW_SIZE, base.nebbiaDewSize, 0.5f, 2f),
+                nebbiaDewGlint = rangeIn(LyricStyleKeys.NEBBIA_DEW_GLINT, base.nebbiaDewGlint, 0f, 2f),
+                nebbiaSnow = rangeIn(LyricStyleKeys.NEBBIA_SNOW, base.nebbiaSnow, 0f, 3f),
+                nebbiaSnowSize = rangeIn(LyricStyleKeys.NEBBIA_SNOW_SIZE, base.nebbiaSnowSize, 0.5f, 2f),
+                nebbiaSnowMelt = rangeIn(LyricStyleKeys.NEBBIA_SNOW_MELT, base.nebbiaSnowMelt, 0.25f, 3f),
+                nebbiaSnowGroundMelt = rangeIn(
+                    LyricStyleKeys.NEBBIA_SNOW_GROUND_MELT,
+                    base.nebbiaSnowGroundMelt,
+                    0.2f,
+                    3f,
+                ),
+                nebbiaSnowGroundLight = rangeIn(
+                    LyricStyleKeys.NEBBIA_SNOW_GROUND_LIGHT,
+                    base.nebbiaSnowGroundLight,
+                    0f,
+                    1f,
+                ),
             )
         }
     }

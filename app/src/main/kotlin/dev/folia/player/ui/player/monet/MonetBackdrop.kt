@@ -38,6 +38,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import dev.folia.domain.model.MonetBackgroundLayout
+import dev.folia.domain.model.MonetBackgroundSource
+import dev.folia.domain.model.MonetBackgroundWashColorMode
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.Track
@@ -72,7 +74,12 @@ fun MonetBackdrop(
     modifier: Modifier = Modifier,
 ) {
     val reducedMotion = LocalReducedMotion.current
-    val source = customImage ?: cover
+    // 上游 `resolveMonetSourceUrl`：uploaded 优先用上传图（没有才回落封面），否则封面优先。
+    val source = if (visuals.backgroundSource == MonetBackgroundSource.UPLOADED_GLOBAL) {
+        customImage ?: cover
+    } else {
+        cover ?: customImage
+    }
     val strength = visuals.backgroundDriftStrength.coerceIn(0f, 1f)
     val driftEnabled = visuals.backgroundDriftEnabled && !reducedMotion && strength > 0f
     val track = remember(strength) { MonetDrift.build(if (driftEnabled) strength else 0f) }
@@ -89,6 +96,8 @@ fun MonetBackdrop(
         visuals.backgroundGrayscale,
         visuals.backgroundSaturation,
         visuals.backgroundWash,
+        visuals.backgroundWashColorMode,
+        visuals.backgroundWashCustomColor,
         visuals.backgroundStreaksEnabled,
     ) {
         val src = source
@@ -105,6 +114,8 @@ fun MonetBackdrop(
                         grayscale = visuals.backgroundGrayscale,
                         saturation = visuals.backgroundSaturation,
                         wash = visuals.backgroundWash,
+                        washColorMode = visuals.backgroundWashColorMode,
+                        washCustomColor = visuals.backgroundWashCustomColor,
                         streaksEnabled = visuals.backgroundStreaksEnabled,
                     ).asImageBitmap()
                 }.getOrNull()
@@ -295,6 +306,8 @@ private fun bakeMonetBackground(
     grayscale: Float,
     saturation: Float,
     wash: Float,
+    washColorMode: MonetBackgroundWashColorMode,
+    washCustomColor: String,
     streaksEnabled: Boolean,
 ): Bitmap {
     val width = MONET_BG_W
@@ -348,7 +361,7 @@ private fun bakeMonetBackground(
     }
 
     // 2. 逐像素后处理（灰度 / 饱和度 / 主题洗色）
-    applyMonetPostProcess(out, width, height, colors, grayscale, saturation, wash)
+    applyMonetPostProcess(out, width, height, colors, grayscale, saturation, wash, washColorMode, washCustomColor)
 
     // 3. overlay
     val overlay = overlayOpacity.coerceIn(0f, 1f)
@@ -410,6 +423,8 @@ private fun applyMonetPostProcess(
     grayscale: Float,
     saturation: Float,
     wash: Float,
+    washColorMode: MonetBackgroundWashColorMode,
+    washCustomColor: String,
 ) {
     val grayAmt = grayscale.coerceIn(0f, 1f)
     val sat = saturation.coerceIn(0f, 2f)
@@ -418,7 +433,12 @@ private fun applyMonetPostProcess(
 
     val bg = colors.background.toRgb()
     val primary = colors.primary.toRgb()
-    val accent = colors.accent.toRgb()
+    // 上游 `resolveWashColor`：custom 模式用自定义洗色（解析失败回落主题强调色）。
+    val accent = if (washColorMode == MonetBackgroundWashColorMode.CUSTOM) {
+        parseHexRgb(washCustomColor) ?: colors.accent.toRgb()
+    } else {
+        colors.accent.toRgb()
+    }
     val bgLum = luminance(bg[0], bg[1], bg[2])
     val primaryLum = luminance(primary[0], primary[1], primary[2])
     val shadow = if (bgLum <= primaryLum) bg else primary
@@ -475,6 +495,17 @@ private fun applyMonetPostProcess(
 }
 
 private fun luminance(r: Float, g: Float, b: Float) = 0.2126f * r + 0.7152f * g + 0.0722f * b
+
+private fun parseHexRgb(raw: String): FloatArray? {
+    val hex = raw.trim().removePrefix("#")
+    if (hex.length != 6 || hex.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) return null
+    val value = hex.toInt(16)
+    return floatArrayOf(
+        ((value shr 16) and 0xFF).toFloat(),
+        ((value shr 8) and 0xFF).toFloat(),
+        (value and 0xFF).toFloat(),
+    )
+}
 
 private fun Color.toRgb(): FloatArray = floatArrayOf(red * 255f, green * 255f, blue * 255f)
 

@@ -1,6 +1,5 @@
 package dev.folia.player.ui.player.lyric
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -27,8 +26,10 @@ import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.style.SemanticLayout
 import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.model.FumeCameraTrackingMode
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.LyricRenderQuality
 import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
@@ -75,6 +76,7 @@ internal fun FumeLyrics(
     colors: FoliaColors,
     fontFamily: FontFamily,
     wordColors: List<WordColor> = emptyList(),
+    quality: LyricRenderQuality = LyricRenderQuality.DEFAULT,
 ) {
     if (lyrics == null || lyrics.lines.isEmpty()) {
         LyricWaiting(colors, widthPx)
@@ -109,7 +111,7 @@ internal fun FumeLyrics(
 
     val blocks = remember(
         lines, columns, paperWidth, gap, horizontalMargin, verticalMargin, fontFamily, visuals.fontScale,
-        colors.primary, wordColors, visuals.keywordColoringEnabled,
+        colors.primary, wordColors, visuals.keywordColoringEnabled, settings.fumeHeroScale,
     ) {
         buildFumeBlocks(
             lines = lines,
@@ -127,6 +129,7 @@ internal fun FumeLyrics(
             baseColor = colors.primary,
             wordColors = wordColors,
             keywordColoring = visuals.keywordColoringEnabled,
+            heroScale = settings.fumeHeroScale,
         )
     }
     // 相机：x, y, scale（dp / 无量纲），跨帧保留。
@@ -151,23 +154,45 @@ internal fun FumeLyrics(
     val targetLineHeightDp = (minSideDp * 0.115f)
         .coerceIn(min(64f, minSideDp * 0.10f), min(124f, minSideDp * 0.16f))
 
-    Canvas(modifier = Modifier.fillMaxSize()) {
+    LyricQualityCanvas(quality = quality) {
         val now = clock.value
         if (lastMs[0] == 0L) lastMs[0] = now
         val dt = ((now - lastMs[0]) / 1000f).coerceIn(1f / 240f, 0.05f)
         lastMs[0] = now
 
         val focus = blocks.firstOrNull { it.lineIndex == index }
-        val targetX = focus?.let { it.x + it.widthDp / 2f } ?: camera[0]
-        val targetY = focus?.let { it.y + it.heightDp / 2f } ?: camera[1]
+        // 焦点：步进模式跟当前已打印字素的位置，平滑模式跟已打印进度（`fumeCamera.ts:17-84`）。
+        val focusProgress = focus?.let { block ->
+            val text = block.line.text
+            val total = SemanticLayout.splitGraphemes(text).size.coerceAtLeast(1)
+            val printed = SemanticLayout.splitGraphemes(resolveFumePrintedText(block.line, now)).size
+            (printed.toFloat() / total).coerceIn(0f, 1f)
+        } ?: 0f
+        val stepped = settings.fumeCameraTrackingMode == FumeCameraTrackingMode.STEPPED
+        val targetX = focus?.let { block ->
+            if (stepped) {
+                // 步进：只跟当前已打印字素的横向位置（`fumeCamera.ts:17-45` 的第一行近似）。
+                block.x + block.widthDp * focusProgress
+            } else {
+                block.x + block.widthDp / 2f
+            }
+        } ?: camera[0]
+        val targetY = focus?.let { block ->
+            if (stepped) {
+                block.y + min(block.heightDp, block.lineHeightDp) * 0.5f
+            } else {
+                block.y + block.heightDp / 2f
+            }
+        } ?: camera[1]
         val targetScale = focus
             ?.let { (targetLineHeightDp / it.lineHeightDp.coerceAtLeast(0.001f)).coerceIn(0.88f, 2.2f) }
             ?: 1f
 
         // 指数逼近（`fumeCameraStep.ts:334`）。切行时上游会把系数提到 20..54，这里取 2.2 倍的
-        // retargetBoost 做同样的「加速追赶」。
+        // retargetBoost 做同样的「加速追赶」；相机速度倍率同时缩放基准速率。
+        val cameraSpeed = settings.fumeCameraSpeed.coerceIn(0.55f, 1.85f)
         val retargeting = abs(targetY - camera[1]) > heightDp * 0.35f
-        val rate = if (retargeting) 11.2f * 2.2f else 11.2f
+        val rate = (if (retargeting) 11.2f * 2.2f else 11.2f) * cameraSpeed
         val catchUp = 1f - exp(-rate * dt)
         camera[0] += (targetX - camera[0]) * catchUp
         camera[1] += (targetY - camera[1]) * catchUp
@@ -196,7 +221,11 @@ internal fun FumeLyrics(
                 val isPassed = block.lineIndex < index
                 val alpha = when {
                     isFocus -> 1f
-                    isPassed -> 0.42f
+                    isPassed -> {
+                        val standard = if (block.isHero) 0.74f else 0.58f
+                        val dimmed = if (block.isHero) 0.11f else 0.075f
+                        if (settings.fumeTextHoldRatio.coerceIn(0f, 1f) >= 1f) standard else dimmed
+                    }
                     else -> 0.18f
                 }
                 if (isFocus) {
@@ -228,14 +257,17 @@ internal fun FumeLyrics(
                                 constraints = Constraints(maxWidth = bw.toInt().coerceAtLeast(1)),
                             ).also { printedLayoutCache[block.lineIndex] = printed to it }
                         }
+                        val glowShadow = Shadow(
+                            color = colors.accent.copy(
+                                alpha = (0.45f * settings.fumeGlowIntensity.coerceIn(0f, 1.8f)).coerceIn(0f, 1f),
+                            ),
+                            blurRadius = glowRadiusPx * settings.fumeGlowIntensity.coerceIn(0f, 1.8f).coerceAtLeast(0.2f),
+                        )
                         drawText(
                             textLayoutResult = printedLayout,
                             topLeft = Offset(bx, by),
                             color = Color.Unspecified,
-                            shadow = Shadow(
-                                color = colors.accent.copy(alpha = 0.45f),
-                                blurRadius = glowRadiusPx,
-                            ),
+                            shadow = glowShadow,
                         )
                     }
                 } else {
@@ -269,6 +301,7 @@ private fun buildFumeBlocks(
     measurer: TextMeasurer,
     fontFamily: FontFamily,
     fontScale: Float,
+    heroScale: Float,
     densityScale: Float,
     paperWidth: Float,
     columns: Int,
@@ -316,7 +349,7 @@ private fun buildFumeBlocks(
         var bestDp: Float? = null
         repeat(8) {
             val mid = (low + high) / 2f
-            val candidate = mid * fontScale
+            val candidate = mid * fontScale * (if (isHero) heroScale else 1f)
             val fits = measurer.measure(
                 text = line.text,
                 style = TextStyle(fontFamily = fontFamily, fontSize = candidate.sp),
@@ -330,7 +363,7 @@ private fun buildFumeBlocks(
                 high = mid
             }
         }
-        val fontDp = bestDp ?: ((if (isHero) 18f else 10f) * fontScale)
+        val fontDp = bestDp ?: ((if (isHero) 18f else 10f) * fontScale * (if (isHero) heroScale else 1f))
         val style = TextStyle(
             fontFamily = fontFamily,
             fontSize = fontDp.sp,
@@ -500,3 +533,4 @@ private fun resolveFumePrintedText(line: ParsedLyricLine, nowMs: Long): String {
     }
     return graphemes.take(printed.coerceIn(0, graphemes.size)).joinToString("")
 }
+

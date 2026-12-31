@@ -3,7 +3,6 @@ package dev.folia.player.ui.player.lyric
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -14,7 +13,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -28,11 +29,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
+import dev.folia.domain.model.PendoloGearDecor
 import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.LyricRenderQuality
 import dev.folia.domain.model.WordColor
 import dev.folia.domain.lyrics.pendolo.PendoloBeatFx
 import dev.folia.domain.lyrics.tempera.TemperaDrumHits
@@ -86,6 +91,9 @@ internal fun PendoloLyrics(
     beatStrength: Float = 0f,
     /** 整曲鼓点时间线：表盘当鼓面（底鼓鼓起、军鼓倾、镲片亮刻度）。 */
     drumHits: TemperaDrumHits? = null,
+    /** 当前曲目封面（表盘显示专辑封面用）。 */
+    coverImage: ImageBitmap? = null,
+    quality: LyricRenderQuality = LyricRenderQuality.DEFAULT,
 ) {
     if (lyrics == null || lyrics.lines.isEmpty()) {
         LyricWaiting(colors, widthPx)
@@ -102,12 +110,22 @@ internal fun PendoloLyrics(
     val densityScale = density.density
 
     // 上游 `DEFAULT_PENDOLO_TUNING`：wheelCenterX=0、wheelCenterY=0.5、arcRadius=0.42、arcAngleDeg=100。
-    val centerX = widthDp * settings.pendoloWheelCenterX
-    val centerY = heightDp * 0.5f
+    val mirrored = settings.pendoloMirrorLayout
+    val centerX = if (mirrored) {
+        widthDp * (1f - settings.pendoloWheelCenterX)
+    } else {
+        widthDp * settings.pendoloWheelCenterX
+    }
+    val sideSign = if (mirrored) -1f else 1f
+    val centerY = heightDp * settings.pendoloWheelCenterY.coerceIn(0.2f, 0.8f)
     val baseRadius = min(widthDp, heightDp) * settings.pendoloArcRadius
     val lyricRadius = baseRadius + min(widthDp, heightDp) * 0.06f
-    val maxItemX = centerX + baseRadius
-    val availableTextWidth = max(140f, min(widthDp * 0.46f, widthDp - maxItemX - 48f))
+    val maxItemX = centerX + sideSign * baseRadius
+    val availableTextWidth = if (mirrored) {
+        max(140f, min(widthDp * 0.46f, maxItemX - 48f))
+    } else {
+        max(140f, min(widthDp * 0.46f, widthDp - maxItemX - 48f))
+    }
 
     val arcRad = (settings.pendoloArcAngleDeg * PI / 180f).toFloat()
     val stepRad = arcRad / 8f
@@ -134,6 +152,7 @@ internal fun PendoloLyrics(
         else -> Quad(1f, 1f, 1f, 1f)
     }
 
+    val activeScale = settings.pendoloActiveScale.coerceIn(1f, 1.6f)
     val focalSize = 28f * visuals.fontScale
     val otherSize = 22f * visuals.fontScale
 
@@ -146,8 +165,8 @@ internal fun PendoloLyrics(
 
     // 行块高度：一律按焦点态（28sp、宽 availableTextWidth/1.25）测量并 ×1.25 预留，
     // 防止放大瞬间行间重叠（`VisualizerPendolo.tsx:458-489`）。
-    val lineBlockHeights = remember(lines, availableTextWidth, focalSize, fontFamily, densityScale) {
-        val measureWidthPx = (availableTextWidth / 1.25f * densityScale).toInt().coerceAtLeast(1)
+    val lineBlockHeights = remember(lines, availableTextWidth, focalSize, fontFamily, densityScale, activeScale) {
+        val measureWidthPx = (availableTextWidth / activeScale * densityScale).toInt().coerceAtLeast(1)
         FloatArray(lines.size) { i ->
             val layout = measurer.measure(
                 text = lines[i].text,
@@ -161,7 +180,7 @@ internal fun PendoloLyrics(
                 softWrap = true,
                 constraints = Constraints(maxWidth = measureWidthPx),
             )
-            layout.size.height * 1.25f
+            layout.size.height * activeScale
         }
     }
 
@@ -177,7 +196,7 @@ internal fun PendoloLyrics(
         HashMap<Long, androidx.compose.ui.text.TextLayoutResult>(64)
     }
 
-    Canvas(modifier = Modifier.fillMaxSize()) {
+    LyricQualityCanvas(quality = quality) {
         val now = clock.value
         if (lastMs[0] == 0L) lastMs[0] = now
         val dt = ((now - lastMs[0]) / 1000f).coerceIn(1f / 240f, 0.05f)
@@ -227,19 +246,86 @@ internal fun PendoloLyrics(
             scale(drumFx.swellScale.toFloat(), drumFx.swellScale.toFloat())
             translate(-cx, -cy)
         }) {
-        drawPendoloClockwork(
-            centerX = cx,
-            centerY = cy,
-            baseRadius = r,
-            lyricRadius = lyricRadius * densityScale,
-            escapementAngle = escapement,
-            phase = motion.phase,
-            bassOscillation = bassOsc,
-            secondGearAngle = motion.secondAngle,
-            colors = colors,
-            densityScale = densityScale,
-            tickLight = drumFx.tickLight.toFloat(),
-        )
+        val showGearDecor = settings.pendoloShowGearDecor
+        val showCenterGradient = settings.pendoloShowCenterGradient
+        val showCover = settings.pendoloShowCoverOnWatchFace && coverImage != null
+        if (showGearDecor == PendoloGearDecor.NONE && !showCenterGradient && !showCover) {
+            // 与上游 `PendoloClockworkCanvas.tsx:503` 一致：三者全关时整个表盘都不画。
+        } else {
+            if (showCenterGradient) {
+                // 中心暗色径向渐变（`pendoloClockworkDraw2d.ts:198-212`）：背景色 0.72→0.52→0.20→0。
+                val gradientR = r * 1.65f
+                val bg = colors.background
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0f to bg.copy(alpha = 0.72f),
+                            0.35f to bg.copy(alpha = 0.52f),
+                            0.7f to bg.copy(alpha = 0.20f),
+                            1f to bg.copy(alpha = 0f),
+                        ),
+                        center = Offset(cx, cy),
+                        radius = gradientR,
+                    ),
+                    radius = gradientR,
+                    center = Offset(cx, cy),
+                )
+            }
+            if (showCover) {
+                // 表盘封面（`pendoloClockworkDraw2d.ts:214-232`）：圆裁剪、0.42×(完整?1:0.6)。
+                val coverRadius = r * 0.88f
+                val coverAlpha = 0.42f * (if (showGearDecor == PendoloGearDecor.FULL) 1f else 0.6f)
+                val clip = Path().apply {
+                    addOval(
+                        androidx.compose.ui.geometry.Rect(
+                            cx - coverRadius, cy - coverRadius, cx + coverRadius, cy + coverRadius,
+                        ),
+                    )
+                }
+                clipPath(clip) {
+                    drawImage(
+                        image = coverImage!!,
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(coverImage.width, coverImage.height),
+                        dstOffset = IntOffset((cx - coverRadius).toInt(), (cy - coverRadius).toInt()),
+                        dstSize = IntSize((coverRadius * 2f).toInt(), (coverRadius * 2f).toInt()),
+                        alpha = coverAlpha,
+                    )
+                }
+            }
+            if (showGearDecor != PendoloGearDecor.NONE) {
+                if (settings.pendoloEnableLineGlow) {
+                    // 上游用 CSS drop-shadow（0 0 4px 0.65 + 0 0 12px 0.3）；2D 画布等价画一圈柔和外晕。
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                colors.accent.copy(alpha = 0.16f),
+                                colors.accent.copy(alpha = 0.06f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(cx, cy),
+                            radius = r * 1.2f,
+                        ),
+                        radius = r * 1.2f,
+                        center = Offset(cx, cy),
+                    )
+                }
+                drawPendoloClockwork(
+                    centerX = cx,
+                    centerY = cy,
+                    baseRadius = r,
+                    lyricRadius = lyricRadius * densityScale,
+                    escapementAngle = escapement,
+                    phase = motion.phase,
+                    bassOscillation = bassOsc,
+                    secondGearAngle = motion.secondAngle,
+                    colors = colors,
+                    densityScale = densityScale,
+                    tickLight = drumFx.tickLight.toFloat(),
+                    showGearDecor = showGearDecor,
+                )
+            }
+        }
 
         // 歌词：以整数句为锚构建防重叠角度表（`pendoloGeometry.ts:63-79`）：
         // spacing = max(angleStep, (前行高+当前行高+24) / (2*lyricRingRadius))，向两侧累加；
@@ -270,8 +356,8 @@ internal fun PendoloLyrics(
             val dist = abs(i - index)
             // alpha 按静态 spread 角算（上游 rawAngle 不含 rail 旋转），过渡中不闪变
             val alpha = max(0.12f, cos(spread[i] * 0.75f).pow(2.5f) * (1f - dist * 0.18f))
-            val scale = if (isFocal) 1.25f else max(0.7f, 1f - dist * 0.08f)
-            val x = centerX + lyricRadius * cos(angleRad)
+            val scale = if (isFocal) activeScale else max(0.7f, 1f - dist * 0.08f)
+            val x = centerX + sideSign * lyricRadius * cos(angleRad)
             val y = centerY + lyricRadius * sin(angleRad)
             val style = if (isFocal) focalStyle else otherStyle
             val textWidth = availableTextWidth / scale
@@ -299,6 +385,7 @@ internal fun PendoloLyrics(
                 scale = scale,
                 layoutCache = layoutCache,
                 layoutKey = layoutKey,
+                alignRight = mirrored,
             )
         }
         }
@@ -326,6 +413,7 @@ private fun DrawScope.drawPendoloLine(
     scale: Float,
     layoutCache: HashMap<Long, androidx.compose.ui.text.TextLayoutResult>,
     layoutKey: Long,
+    alignRight: Boolean = false,
 ) {
     val layout = layoutCache[layoutKey] ?: measurer.measure(
         text = text,
@@ -345,7 +433,7 @@ private fun DrawScope.drawPendoloLine(
     }) {
         drawText(
             textLayoutResult = layout,
-            topLeft = Offset(0f, -h / 2f),
+            topLeft = Offset(if (alignRight) -layout.size.width.toFloat() else 0f, -h / 2f),
             color = Color.Unspecified,
         )
     }
@@ -368,11 +456,12 @@ private fun DrawScope.drawPendoloClockwork(
     colors: FoliaColors,
     densityScale: Float,
     tickLight: Float = 0f,
+    showGearDecor: PendoloGearDecor = PendoloGearDecor.SUBTLE,
 ) {
-    val m = 0.6f // showGearDecor 默认 'subtle'
+    // 调色板（`pendoloClockworkScene.ts:71-101`）：subtle 0.6 / full 1.0。
+    val m = if (showGearDecor == PendoloGearDecor.FULL) 1f else 0.6f
     fun primary(a: Float) = colors.primary.copy(alpha = a * m)
     fun accent(a: Float) = colors.accent.copy(alpha = a * m)
-
     val hair = 1f * densityScale
 
     // 1. 同心参考圆

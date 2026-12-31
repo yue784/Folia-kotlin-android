@@ -35,7 +35,20 @@ internal class MiroPaperView(context: Context) : View(context) {
     var powerRatio: Float = 0f
         private set
 
+    /** 上游 #929 的位图分辨率倍数；纸面与歌词画布共用同一倍率（上游是同一张 canvas）。 */
+    @Volatile
+    var renderScale: Float = 1f
+        set(value) {
+            if (field != value) {
+                field = value
+                lastDrawMs = -1L
+                invalidate()
+            }
+        }
+
     private val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val blitPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var offscreen: android.graphics.Bitmap? = null
     private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f
@@ -79,6 +92,24 @@ internal class MiroPaperView(context: Context) : View(context) {
         if (w <= 0f || h <= 0f) return
         val time = if (frozen) 74.0 else timeMs / 1000.0
         val power = if (frozen) 0f else powerRatio.coerceIn(0f, 1f)
+        val scale = renderScale
+        if (scale == 1f) {
+            drawPaperScaled(canvas, time, power, p, w, h)
+            return
+        }
+        val bw = (width * scale).roundToInt().coerceAtLeast(1)
+        val bh = (height * scale).roundToInt().coerceAtLeast(1)
+        val held = offscreen
+        val bmp = if (held != null && held.width == bw && held.height == bh) held
+        else android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888)
+            .also { offscreen = it }
+        bmp.eraseColor(android.graphics.Color.TRANSPARENT)
+        val off = Canvas(bmp)
+        drawPaperScaled(off, time, power, p, w, h)
+        canvas.drawBitmap(bmp, null, android.graphics.RectF(0f, 0f, w, h), blitPaint)
+    }
+
+    private fun drawPaperScaled(canvas: Canvas, time: Double, power: Float, p: MiroPalette, w: Float, h: Float) {
         canvas.save()
         canvas.scale(w / 1600f, h / 900f)
         drawPaper(canvas, time, power, p)

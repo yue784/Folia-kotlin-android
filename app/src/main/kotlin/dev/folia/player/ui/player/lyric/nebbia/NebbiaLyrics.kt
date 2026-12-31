@@ -18,7 +18,9 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.folia.domain.lyrics.ParsedLyrics
+import dev.folia.domain.lyrics.nebbia.NebbiaSceneParams
 import dev.folia.domain.playback.AudioClock
+import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyric.NextSong
 import dev.folia.player.ui.player.monet.toFontFamily
@@ -46,6 +48,7 @@ fun NebbiaLyrics(
     playing: Boolean,
     audioClock: AudioClock? = null,
     visuals: dev.folia.domain.model.MonetVisuals,
+    settings: LyricStyleSettings = LyricStyleSettings.DEFAULT,
     title: String,
     artist: String,
     colors: FoliaColors,
@@ -63,7 +66,15 @@ fun NebbiaLyrics(
             resolver.resolve(fontFamily, FontWeight(600), FontStyle.Normal).value as? Typeface ?: Typeface.DEFAULT_BOLD
         }.getOrElse { Typeface.DEFAULT_BOLD }
     }
-    val palette = remember(colors, wordColors) { paletteOf(colors, wordColors) }
+    // 上游 `nebbiaRenderTuning`：直接手写时固定「手指书写 + 起雾」。
+    val params = remember(settings) { settings.toNebbiaSceneParams() }
+    // 上游 `nebbiaDayMode`：浅色主题下雨夜街景画白天阴天、风雪街道画白天雪景；水族箱与共用背景不换。
+    val dayMode = if (!colors.isDark) when (params.behind) {
+        "snowNight" -> "snow"
+        "night" -> "rain"
+        else -> "none"
+    } else "none"
+    val palette = remember(colors, wordColors, dayMode) { paletteOf(colors, wordColors, dayMode) }
 
     // 缓存键要区分「还没有歌词」和「歌词已到」：同一首歌的空场景与完整场景不能互相命中，
     // 否则歌词加载完成时会被空缓存挡住，画面永远停在片尾。
@@ -86,7 +97,7 @@ fun NebbiaLyrics(
     LaunchedEffect(Unit) { NebbiaPreload.warm(context) }
 
     // 组合阶段就开始排版：此时 GL 表面多半还没建好，等它就绪时场景已经算完了。
-    LaunchedEffect(lyrics, songToken, typeface, fontScale, buildWidth, buildHeight) {
+    LaunchedEffect(lyrics, songToken, typeface, fontScale, buildWidth, buildHeight, params) {
         if (buildWidth <= 1 || buildHeight <= 1) {
             prepared = null
             view?.submit(null)
@@ -95,7 +106,7 @@ fun NebbiaLyrics(
         // 没有歌词（加载中 / 纯音乐 / 加载失败）也要构建：片尾的曲名与歌手不依赖歌词，
         // 至少让玻璃上写出这首歌叫什么，而不是一扇空窗。
         val source = lyrics ?: EMPTY_LYRICS
-        val key = NebbiaSceneCache.keyOf(songToken, buildWidth, buildHeight, fontScale.toDouble(), typeface)
+        val key = NebbiaSceneCache.keyOf(songToken, buildWidth, buildHeight, fontScale.toDouble(), typeface, params)
         NebbiaSceneCache.peek(key, buildWidth, buildHeight)?.let {
             prepared = it
             view?.submit(it)
@@ -116,6 +127,7 @@ fun NebbiaLyrics(
                     heightDp = buildHeight,
                     fontScale = fontScale.toDouble(),
                     songToken = songToken,
+                    params = params,
                 )
             } catch (c: CancellationException) {
                 throw c
@@ -130,12 +142,12 @@ fun NebbiaLyrics(
     }
 
     // 下一首：只填缓存，不参与当前画面。切歌时 peek 直接命中。
-    LaunchedEffect(next?.songKey, typeface, fontScale, buildWidth, buildHeight) {
+    LaunchedEffect(next?.songKey, typeface, fontScale, buildWidth, buildHeight, params) {
         val n = next ?: return@LaunchedEffect
         if (buildWidth <= 1 || buildHeight <= 1) return@LaunchedEffect
         // 与主歌同一套算法，否则预取烤好的场景在切歌时命中不了。
         val token = sceneTokenOf(n.songKey, n.lyrics.hashCode(), n.title, n.artist)
-        if (NebbiaSceneCache.peek(NebbiaSceneCache.keyOf(token, buildWidth, buildHeight, fontScale.toDouble(), typeface), buildWidth, buildHeight) != null) {
+        if (NebbiaSceneCache.peek(NebbiaSceneCache.keyOf(token, buildWidth, buildHeight, fontScale.toDouble(), typeface, params), buildWidth, buildHeight) != null) {
             return@LaunchedEffect
         }
         withContext(Dispatchers.Default) {
@@ -150,6 +162,7 @@ fun NebbiaLyrics(
                     heightDp = buildHeight,
                     fontScale = fontScale.toDouble(),
                     songToken = token,
+                    params = params,
                 )
             } catch (c: CancellationException) {
                 throw c
@@ -176,11 +189,15 @@ fun NebbiaLyrics(
                     }
                 }
                 it.audioClock = audioClock
+                it.params = params
+                it.daylight = !colors.isDark
                 prepared?.let(it::submit)
             }
         },
         update = { v ->
             v.audioClock = audioClock
+            v.params = params
+            v.daylight = !colors.isDark
             v.update(positionMs, playing, palette)
             prepared?.let(v::submit)
         },
@@ -206,8 +223,37 @@ private fun sceneTokenOf(songKey: String, lyricsHash: Int, title: String, artist
 /** 没有歌词时用它走同一条排版链路：结果是只有曲名与歌手的片尾。 */
 private val EMPTY_LYRICS = ParsedLyrics(emptyList(), isWordByWord = false)
 
+/** 设置快照 → 雾笺场景参数（上游 `nebbiaRenderTuning` 覆盖后交给场景与渲染器）。 */
+private fun LyricStyleSettings.toNebbiaSceneParams(): NebbiaSceneParams {
+    val direct = nebbiaDirectWrite
+    return NebbiaSceneParams(
+        appear = if (direct) listOf("write") else nebbiaAppear,
+        fade = if (direct) listOf("fog") else nebbiaFade,
+        layouts = nebbiaLayouts,
+        credits = nebbiaCredits,
+        jitter = nebbiaJitter.toDouble(),
+        warp = nebbiaWarp.toDouble(),
+        mist = nebbiaMist.toDouble(),
+        hold = nebbiaHold.toDouble(),
+        refog = nebbiaRefog.toDouble(),
+        strokeWidth = nebbiaStrokeWidth.toDouble(),
+        writeSpeed = nebbiaWriteSpeed.toDouble(),
+        busSpeed = nebbiaBusSpeed.toDouble(),
+        neon = nebbiaNeon.toDouble(),
+        spot = nebbiaSpot.toDouble(),
+        spotX = nebbiaSpotX.toDouble(),
+        rainHit = nebbiaRainHit.toDouble(),
+        rainBig = nebbiaRainBig.toDouble(),
+        bump = nebbiaBump.toDouble(),
+        scenery = nebbiaScenery,
+        behind = nebbiaBehind,
+        glass = nebbiaGlass,
+        rain = nebbiaRain,
+    )
+}
+
 /** 主题 → 夜景配色（逐行对齐上游 `nebbiaPalette.ts`）。 */
-internal fun paletteOf(colors: FoliaColors, wordColors: List<WordColor>): NebbiaPalette {
+internal fun paletteOf(colors: FoliaColors, wordColors: List<WordColor>, dayMode: String = "none"): NebbiaPalette {
     val accent = rgb(colors.accent)
     val bg = rgb(colors.background)
     val vivid = buildList {
@@ -222,9 +268,12 @@ internal fun paletteOf(colors: FoliaColors, wordColors: List<WordColor>): Nebbia
     val lb = vivid.getOrNull(0) ?: fromHsl(doubleArrayOf((ah[0] + 0.55) % 1.0, ah[1], ah[2]))
     val lc = vivid.getOrNull(1) ?: fromHsl(doubleArrayOf((ah[0] + 0.9) % 1.0, ah[1], ah[2]))
     val mixed = doubleArrayOf(bg[0] * 0.7 + accent[0] * 0.3, bg[1] * 0.7 + accent[1] * 0.3, bg[2] * 0.7 + accent[2] * 0.3)
+    // 上游 `RAIN_DAY_SKY`：细雨都市白天的阴天冷灰，刻意不跟主题色走；风雪街道白天用亮天光。
+    val sky0 = if (dayMode == "rain") floatArrayOf(0.30f, 0.33f, 0.37f) else asSky(bg, if (dayMode == "snow") 0.62 else 0.05)
+    val sky1 = if (dayMode == "rain") floatArrayOf(0.54f, 0.56f, 0.59f) else asSky(mixed, if (dayMode == "snow") 0.80 else 0.14)
     return NebbiaPalette(
-        sky0 = asSky(bg, 0.05),
-        sky1 = asSky(mixed, 0.14),
+        sky0 = sky0,
+        sky1 = sky1,
         la = asLight(accent),
         lb = asLight(lb),
         lc = asLight(lc),

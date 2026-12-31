@@ -1,6 +1,7 @@
 package dev.folia.player.ui.player.lyric.sonnet
 
 import android.graphics.Paint
+import android.os.Build
 import android.graphics.Path
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import dev.folia.domain.lyrics.ParsedLyrics
@@ -46,6 +48,7 @@ import dev.folia.domain.lyrics.sonnet.SonnetParagraph
 import dev.folia.domain.lyrics.sonnet.SonnetParagraphKind
 import dev.folia.domain.lyrics.sonnet.SonnetPlacement
 import dev.folia.domain.lyrics.sonnet.SonnetProgram
+import dev.folia.domain.lyrics.sonnet.SonnetPostProfile
 import dev.folia.domain.lyrics.sonnet.SonnetProgramCompiler
 import dev.folia.domain.lyrics.sonnet.SonnetRandom
 import dev.folia.domain.lyrics.sonnet.SonnetRole
@@ -53,6 +56,7 @@ import dev.folia.domain.lyrics.sonnet.SonnetSegment
 import dev.folia.domain.lyrics.sonnet.SonnetShot
 import dev.folia.domain.lyrics.sonnet.SonnetShotKind
 import dev.folia.domain.lyrics.sonnet.SonnetTransitions
+import dev.folia.domain.lyrics.sonnet.SonnetTransitionFrame
 import dev.folia.domain.lyrics.sonnet.SonnetTuning
 import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.domain.model.AnimationIntensity
@@ -61,6 +65,7 @@ import java.util.IdentityHashMap
 import com.composables.icons.lucide.Flower
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Speaker
+import dev.folia.domain.model.LyricRenderQuality
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.player.ui.player.monet.toFontFamily
 import dev.folia.player.ui.theme.FoliaColors
@@ -105,6 +110,8 @@ fun SonnetLyrics(
     beatsMs: List<Long> = emptyList(),
     downbeatsMs: List<Long> = emptyList(),
     beatStrength: Float = 0f,
+    /** 全局渲染分辨率与抗锯齿（由 LyricStage 透传，乘在 textureResolution 上）。 */
+    lyricRenderQuality: LyricRenderQuality = LyricRenderQuality.DEFAULT,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -278,12 +285,12 @@ fun SonnetLyrics(
     // 真机上带 alpha 的全屏离屏层在部分机型（HONOR / Android 17）会让整个图层区域合成成纯黑，
     // 正好覆盖「退场 + 入场」约 0.4s 的转场窗口；换成 RenderNode 图层 alpha 后，淡出时正常
     // 露出下层 MonetBackdrop，语义仍与上游一致（只淡出场景，外框/主题标签保持不透明）。
-    val sceneAlpha = remember(
+    val transition = remember(
         program, paragraphIndex, shotIndex, transitionSeed,
         tuning.enableTransitions, clock,
     ) {
         derivedStateOf {
-            val p = program ?: return@derivedStateOf 1f
+            val p = program ?: return@derivedStateOf SonnetTransitionFrame()
             SonnetTransitions.sceneFrame(
                 program = p,
                 paragraphIndex = paragraphIndex,
@@ -291,9 +298,23 @@ fun SonnetLyrics(
                 time = clock.value / 1000.0,
                 enabled = tuning.enableTransitions,
                 seed = transitionSeed,
-            ).alpha.toFloat().coerceIn(0f, 1f)
+            )
         }
     }
+    val sceneAlpha = remember(transition) {
+        derivedStateOf { transition.value.alpha.toFloat().coerceIn(0f, 1f) }
+    }
+    // 后处理链（1:1 上游 sonnetPostProcess.ts）；总开关关时全 0，但仍可应用转场模糊/撕裂。
+    val postProfile = remember(tuning, themeAnimationScale) {
+        SonnetPostProfile.resolve(tuning, staticMode = false, themeAnimationScale = themeAnimationScale)
+    }
+    val postScale = lyricRenderQuality.resolvePixelRatio(tuning.textureResolution, max = 4.0)
+    // Robolectric 没有真实 EGL 与 TextureView 硬件层，单测里跳过 GL 后处理视图，
+    // 场景绘制本身照常走 Compose Canvas（真机上不受影响）。
+    val hasGlSurface = !Build.FINGERPRINT.contains("robolectric", ignoreCase = true)
+    val usePost = hasGlSurface && !tuning.showOnlyText &&
+        (postProfile.active || transition.value.blur > 0 || transition.value.glitch > 0)
+    var postView by remember { mutableStateOf<SonnetPostGl?>(null) }
     // 逐字宽度缓存：drawPlacement 每帧画多份字层，不再反复 measureText。
     val glyphWidthCache = remember { HashMap<Long, Float>() }
     Box(modifier = modifier.fillMaxSize()) {
@@ -302,6 +323,7 @@ fun SonnetLyrics(
             .matchParentSize()
             .graphicsLayer { alpha = sceneAlpha.value },
     ) {
+        val drawScene: DrawScope.() -> Unit = drawScene@{
         val now = clock.value / 1000.0
         val beatFrame = if (beatStrength > 0f) {
             SonnetBeatFx.frame(beatsMs, downbeatsMs, now, beatStrength)
@@ -333,7 +355,7 @@ fun SonnetLyrics(
         }
 
         if (active == null || shot == null || prepared == null) {
-            return@Canvas
+            return@drawScene
         }
         val scene = prepared
 
@@ -496,6 +518,36 @@ fun SonnetLyrics(
                 center = Offset(cx, cy),
             )
         }
+        }
+        if (usePost) {
+            val view = postView
+            if (view != null) {
+                val bmp = SonnetOffscreen.draw(
+                    widthPx, heightPx, postScale.toFloat(), density.density, drawScene,
+                )
+                val tr = transition.value
+                view.submit(
+                    SonnetPostFrame(
+                        bitmap = bmp,
+                        profile = postProfile,
+                        seed = sceneSeed,
+                        blur = tr.blur,
+                        glitch = tr.glitch,
+                        glitchSeed = tr.glitchSeed,
+                    ),
+                )
+            } else {
+                drawScene()
+            }
+        } else {
+            drawScene()
+        }
+    }
+    if (usePost) {
+        AndroidView(
+            factory = { ctx -> SonnetPostGl(ctx).also { postView = it } },
+            modifier = Modifier.matchParentSize().graphicsLayer { alpha = sceneAlpha.value },
+        )
     }
     // 外框与主题标签属于常显舞台框架，不随场景转场淡出（与上游一致）。
     // 单独一层 Canvas 绘制，避免被场景层的 graphicsLayer alpha 波及。
