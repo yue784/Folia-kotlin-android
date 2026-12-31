@@ -26,6 +26,7 @@ import dev.folia.domain.lyrics.lumiere.resolveLumiereDarkField
 import dev.folia.domain.lyrics.lumiere.resolveLumierePalette
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.playback.AudioClock
+import dev.folia.domain.model.LyricRenderQuality
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.WordColor
 import dev.folia.domain.model.RealtimeFrame
@@ -60,13 +61,21 @@ fun LumiereLyrics(
     wordColors: List<WordColor> = emptyList(),
     /** 关键词着色开关（全局 + 样式）；关闭时词色不影响文字，仍走 lit / unlit 主题色。 */
     keywordColoring: Boolean = true,
+    /** 主题 lyricsIcons：绘光把图标画成线稿散落在文字区外。 */
+    lyricsIcons: List<String> = emptyList(),
+    /** 全局歌词渲染画质（分辨率倍数 + 抗锯齿）；样式覆盖叠在它上面。 */
+    globalRenderQuality: LyricRenderQuality = LyricRenderQuality.DEFAULT,
     /** 歌曲总时长（毫秒）：尾奏与纯音乐的间奏镜头按它铺满，0 表示未知。 */
     durationMs: Long = 0L,
     /** 实时频谱：用 `snapshotFlow` 在组合之外读，避免每帧重组整棵歌词层。 */
     realtime: State<RealtimeFrame>? = null,
     modifier: Modifier = Modifier,
 ) {
-    val tuning = remember(settings) { settings.toLumiereTuning() }
+    val renderQuality = remember(settings, globalRenderQuality) {
+        LyricRenderQuality.resolve(globalRenderQuality, settings.lumiereRenderScale, settings.lumiereRenderAntialias)
+    }
+    val seamless = remember(settings) { settings.lumiereSeamlessTransitions }
+    val tuning = remember(settings, renderQuality) { settings.toLumiereTuning(renderQuality) }
     val accent = remember(colors) { hexOf(colors.accent) }
     val primary = remember(colors) { hexOf(colors.primary) }
     val secondary = remember(colors) { hexOf(colors.secondary) }
@@ -84,7 +93,7 @@ fun LumiereLyrics(
     var view by remember { mutableStateOf<LumiereView?>(null) }
     var prepared by remember { mutableStateOf<LumierePrepared?>(null) }
 
-    LaunchedEffect(lyrics, songKey, palette, dark, tuning, motion, durationMs, effectiveWordColors) {
+    LaunchedEffect(lyrics, songKey, palette, dark, tuning, motion, durationMs, effectiveWordColors, lyricsIcons, renderQuality, seamless) {
         val source = lyrics ?: EMPTY_LYRICS
         // 先把旧程序撤掉，避免用上一首的段落硬画一帧。
         prepared = null
@@ -93,8 +102,9 @@ fun LumiereLyrics(
         val seconds = if (durationMs > 0) durationMs / 1000.0 else null
         val built = withContext(Dispatchers.Default) {
             try {
+                val program = LumiereProgramCache.get(seed, source, seconds, seamless)
                 LumierePrepared(
-                    program = LumiereProgramCache.get(seed, source, seconds),
+                    program = program,
                     palette = palette,
                     tuning = tuning,
                     darkField = dark.color,
@@ -102,8 +112,9 @@ fun LumiereLyrics(
                     seed = seed,
                     animationIntensity = motion,
                     wordColors = effectiveWordColors,
-                    // 本版按「一段一单元」编译，不需要跨段的相机进度表。
-                    sections = null,
+                    themeIcons = lyricsIcons,
+                    sections = program.paragraphs.firstOrNull()?.sections,
+                    renderQuality = renderQuality,
                 )
             } catch (c: CancellationException) {
                 throw c
@@ -122,7 +133,7 @@ fun LumiereLyrics(
     }
 
     // 下一首：只填程序缓存，不参与当前画面。切歌时 get 直接命中，省掉编译。
-    LaunchedEffect(next?.songKey, next?.lyrics) {
+    LaunchedEffect(next?.songKey, next?.lyrics, seamless) {
         val n = next ?: return@LaunchedEffect
         withContext(Dispatchers.Default) {
             runCatching {
@@ -130,6 +141,7 @@ fun LumiereLyrics(
                     seed = n.songKey.ifEmpty { "lumiere" },
                     lyrics = n.lyrics,
                     duration = if (n.durationMs > 0) n.durationMs / 1000.0 else null,
+                    seamless = seamless,
                 )
             }
         }
@@ -172,8 +184,15 @@ private fun animationIntensityKey(intensity: AnimationIntensity): String = when 
     AnimationIntensity.NORMAL -> "normal"
 }
 
-/** 设置面板的 13 个键 → 绘光场景的调参。 */
-private fun LyricStyleSettings.toLumiereTuning(): LumiereSceneTuning = LumiereSceneTuning(
+/** 设置面板的 13 个键 → 绘光场景的调参（画质档折进倍频上限与浮尘数量）。 */
+private fun LyricStyleSettings.toLumiereTuning(quality: LyricRenderQuality = LyricRenderQuality.DEFAULT): LumiereSceneTuning {
+    val maxFogOctaves = when (lumiereRenderQuality) {
+        "balanced" -> 4.0
+        "low" -> 3.0
+        else -> 6.0
+    }
+    val moteScale = if (lumiereRenderQuality == "low") 0.6 else 1.0
+    return LumiereSceneTuning(
     lightIntensity = lumiereLightIntensity.toDouble(),
     audioResponse = lumiereAudioResponse.toDouble(),
     fogDensity = lumiereFogDensity.toDouble(),
@@ -188,10 +207,15 @@ private fun LyricStyleSettings.toLumiereTuning(): LumiereSceneTuning = LumiereSc
     overlayFrame = lumiereOverlayFrame,
     textOnly = lumiereTextOnly,
     themeColorMix = lumiereThemeColorMix.toDouble(),
-    // 上游用户层默认 trails = true（`src/types.ts:990`）；本端场景默认 false，
-    // 但设置面板未暴露这一项，按上游默认接上，字换位时才有径迹。
-    trails = true,
+    fogOctaves = minOf(lumiereFogOctaves.toDouble(), maxFogOctaves),
+    moteAmount = lumiereMoteAmount.toDouble() * moteScale,
+    windowNeighbors = lumiereWindowNeighbors,
+    trails = lumiereTrails,
+    hideTrails = lumiereHideTrails,
+    keywordColors = lumiereKeywordColors,
+    themeIcons = lumiereThemeIcons,
 )
+}
 
 /** Compose 颜色 → `#AARRGGBB`（`rgbOf` 认这个格式，取其中的 RGB）。 */
 private fun hexOf(color: Color): String = String.format("#%08X", color.toArgb())
@@ -208,10 +232,10 @@ private object LumiereProgramCache {
             size > CAPACITY
     }
 
-    fun get(seed: String, lyrics: ParsedLyrics, duration: Double?): LumiereProgram {
+    fun get(seed: String, lyrics: ParsedLyrics, duration: Double?, seamless: Boolean = false): LumiereProgram {
         // 分词指纹单独进 key：窗口几何/词形按公共分词切词，重分词后必须重编译。
         val segmentationKey = lyrics.lines.joinToString("|") { LyricWordSegmentation.wordSegmentationKey(it) }
-        val key = "$seed|${duration ?: 0.0}|$segmentationKey|${lyrics.hashCode()}"
+        val key = "$seed|${duration ?: 0.0}|$segmentationKey|${lyrics.hashCode()}|$seamless"
         synchronized(entries) { entries[key]?.let { return it } }
         // 编译放在锁外：几毫秒的纯计算，别让并发的预编译互相等。
         val program = compileLumiereProgram(
@@ -219,6 +243,7 @@ private object LumiereProgramCache {
             seed = seed,
             params = LumiereParams(),
             duration = duration,
+            seamless = seamless,
         )
         synchronized(entries) { entries[key] = program }
         return program

@@ -96,14 +96,19 @@ internal fun CladdaghLyrics(
     // （下面是同样的比例），合起来 0.797*Rx 必须落在内容区半高内，否则横屏会把字画到字幕上。
     // 竖屏 Rx 只有 150 上下，这条约束不起作用。
     val rxByWidth = min(widthDp * 0.44f, 560f)
-    val rx = min(rxByWidth, heightDp / 2f / 0.7971f)
+    val radiusScale = settings.claddaghRadiusScale.coerceIn(0.5f, 1.5f)
+    val rx = min(rxByWidth, heightDp / 2f / 0.7971f) * radiusScale
     val rMinor = rx * 0.09f
     // 上游字号固定 72px（`CladdaghRingLine.tsx:140`），是**按 1280 宽、Rx=560 的桌面视口**定的：
     // 一行 8 字约摊 1.2 弧度。手机上 Rx 只有 150 上下，同样 72px 会把整行折过 ±90°（`sin` 回折，
     // 字素叠在一起）。这里按半径等比收字号，保持与桌面相同的角度密度，折角永远发生在
     // ±90° 之前；桌面宽（Rx≥560）时系数为 1，与源码完全一致。
     val baseFontPx = 72f * visuals.fontScale * (rx / 560f).coerceAtMost(1f)
-    val tiltDeg = 45f
+    val focusScaleRatio = settings.claddaghFocusScaleRatio.coerceIn(0f, 1.5f)
+    // 上游 `VisualizerCladdagh.tsx:183-184`：活动行字距倍率随主歌词放大倍率变化。
+    val focusSpacingScale = (1f + focusScaleRatio) / 1.65f
+    val letterSpacingOffsetPx = settings.claddaghLetterSpacingOffset.coerceIn(-5f, 20f) * (baseFontPx / 72f)
+    val tiltDeg = settings.claddaghEllipseTiltDeg.coerceIn(0f, 60f)
     val tiltRad = (-tiltDeg * PI / 180f).toFloat()
     val cosTilt = cos(tiltRad)
     val sinTilt = sin(tiltRad)
@@ -142,29 +147,70 @@ internal fun CladdaghLyrics(
     val glyphLayoutCache = remember(style) { HashMap<String, TextLayoutResult>() }
     val glowRadiusPx = with(density) { 12.dp.toPx() }
     val densityScale = density.density
+    val showRingTranslation = settings.claddaghShowTranslation
+    val translationScale = settings.claddaghTranslationScale.coerceIn(0.5f, 2f)
+    val translationFontPx = baseFontPx * 0.5f * translationScale
+    val translationLetterSpacingOffsetPx =
+        settings.claddaghTranslationLetterSpacingOffset.coerceIn(-5f, 20f) * (translationFontPx / 72f)
+    val translationStyle = remember(translationFontPx, fontFamily) {
+        TextStyle(
+            fontFamily = fontFamily,
+            fontSize = translationFontPx.sp,
+            fontWeight = FontWeight.SemiBold,
+            lineHeight = (translationFontPx * 1.1f).sp,
+        )
+    }
 
     // 逐字素量宽（只量一次，按行缓存）；字素时间轴按上游 `buildLineGraphemeTimeline`：
     // 有词表就按词匹配回映射（词内按字素均分），无词表整行均分，再过 `adjustCladdaghTimeline`
     // 平滑零时长间隙——出字速度跟歌声走，不再固定均分。
-    val perLine = remember(lines, style, rx, baseFontPx) {
+    val perLine = remember(
+        lines, style, rx, baseFontPx, focusSpacingScale, letterSpacingOffsetPx,
+        showRingTranslation, translationStyle, translationFontPx, translationLetterSpacingOffsetPx,
+    ) {
         lines.map { line ->
             val chars = SemanticLayout.splitGraphemes(line.text)
             val offsets = FloatArray(chars.size + 1)
             var acc = 0f
-            // `claddaghLayout.ts:42-59`：每个字符间隙累加 BASE_TRACKING_EM=0.18*fontPx。
+            // `claddaghLayout.ts:42-59`：每个字符间隙累加 BASE_TRACKING_EM=0.18*fontPx 与字距偏移。
             chars.forEachIndexed { i, ch ->
                 val w = measurer.measure(ch, style, maxLines = 1, softWrap = false).size.width / density.density
                 offsets[i] = acc
                 acc += w + baseFontPx * 0.18f
+                if (i < chars.size - 1) acc += max(0f, letterSpacingOffsetPx)
             }
             offsets[chars.size] = acc
-            val totalWidth = acc
+            val totalWidth = acc * focusSpacingScale
             val totalSpan = totalWidth / max(rx, baseFontPx * 2f)
             val scaleFactor = if (totalSpan > 4.25f) 4.25f / totalSpan else 1f
             val angles = FloatArray(chars.size)
             chars.indices.forEach { i ->
-                val centerPx = (offsets[i] + offsets[i + 1]) / 2f
+                val centerPx = ((offsets[i] + offsets[i + 1]) / 2f) * focusSpacingScale
                 angles[i] = (centerPx / max(rx, baseFontPx * 2f) - totalSpan / 2f) * scaleFactor
+            }
+            // 译文环（同一条椭圆，沿短轴向外挪开；无逐字时间，跟主歌词进度填色）。
+            val transText = line.translation?.trim().orEmpty()
+            val transChars = if (showRingTranslation && transText.isNotEmpty()) {
+                SemanticLayout.splitGraphemes(transText)
+            } else emptyList()
+            val transAngles = FloatArray(transChars.size)
+            var transScaleFactor = 1f
+            if (transChars.isNotEmpty()) {
+                val tOffsets = FloatArray(transChars.size + 1)
+                var tAcc = 0f
+                transChars.forEachIndexed { i, ch ->
+                    val w = measurer.measure(ch, translationStyle, maxLines = 1, softWrap = false).size.width / density.density
+                    tOffsets[i] = tAcc
+                    tAcc += w + translationFontPx * 0.18f
+                    if (i < transChars.size - 1) tAcc += max(0f, translationLetterSpacingOffsetPx)
+                }
+                tOffsets[transChars.size] = tAcc
+                val tSpan = tAcc / max(rx, translationFontPx * 2f)
+                transScaleFactor = if (tSpan > 4.25f) 4.25f / tSpan else 1f
+                transChars.indices.forEach { i ->
+                    val centerPx = (tOffsets[i] + tOffsets[i + 1]) / 2f
+                    transAngles[i] = (centerPx / max(rx, translationFontPx * 2f) - tSpan / 2f) * transScaleFactor
+                }
             }
             val timeline = LyricGraphemeTiming.adjustCladdaghTimeline(
                 LyricGraphemeTiming.buildLineGraphemeTimeline(line),
@@ -176,18 +222,25 @@ internal fun CladdaghLyrics(
                 line.endMs,
                 line.words.lastOrNull()?.endMs ?: line.endMs,
             )
-            CladLineData(chars, angles, scaleFactor, timeline, hints, line.isChorus)
+            CladLineData(
+                chars, angles, scaleFactor, timeline, hints, line.isChorus,
+                transChars, transAngles, transScaleFactor,
+            )
         }
     }
 
     Canvas(modifier = Modifier.fillMaxSize()) {
         val now = clock.value
         val curOffset = animIndex.value * PI.toFloat()
-        val cx = widthDp / 2f
-        val cy = heightDp / 2f
+        val positionX = settings.claddaghPositionX.coerceIn(-40f, 40f)
+        val positionY = settings.claddaghPositionY.coerceIn(-40f, 40f)
+        val cx = widthDp / 2f + widthDp * positionX / 100f
+        val cy = heightDp / 2f + heightDp * positionY / 100f
 
-        // 轴线（`VisualizerCladdagh.tsx:269-283`）：300px 长、4px 粗，转 90-tilt 度。
-        drawCladdaghAxis(cx * densityScale, cy * densityScale, densityScale, 90f - tiltDeg, baseColor)
+        // 轴线（`VisualizerCladdagh.tsx:269-283`）：300px 长、4px 粗，转 90-tilt 度；随开关与位置。
+        if (settings.claddaghShowAxisLine) {
+            drawCladdaghAxis(cx * densityScale, cy * densityScale, densityScale, 90f - tiltDeg, baseColor)
+        }
 
         // 活动行的逐字状态（`CladdaghRingLine.tsx:283-326`，renderBaseIndex 即当前行）：
         // renderEnd 用 renderHints.renderEndTime（含退场窗口），**不**再延续到下一行起点。
@@ -265,7 +318,7 @@ internal fun CladdaghLyrics(
                 if (opacity <= 0.01f) return@forEachIndexed
 
                 val scale = (0.22f + 0.98f * depth.pow(1.5f)) *
-                    (1f + 0.65f * focus) * scaleFactor
+                    (1f + focusScaleRatio * focus) * scaleFactor
                 val tilt = (tangentAngle * (0.4f + 0.6f * depth)).coerceIn(-38f, 38f)
 
                 // 字素进度（`CladdaghRingLine.tsx:435-469`）：用真实逐字时间轴（词内均分 +
@@ -304,6 +357,72 @@ internal fun CladdaghLyrics(
                     scaleDensity = densityScale,
                 )
             }
+
+            // 译文环（上游 `CladdaghRingLine.tsx:525-620`）：同椭圆、沿短轴外移，按主歌词进度填色。
+            if (per.transChars.isNotEmpty()) {
+                val transProgress = claddaghPlaybackProgress(per.timeline, now, ownRenderEnd)
+                val sungGlyphs = transProgress * per.transChars.size
+                val gapPx = baseFontPx * 0.62f * (1f + focusScaleRatio * 0.5f) + translationFontPx * 0.8f
+                per.transChars.forEachIndexed { i, ch ->
+                    val psi = li * PI.toFloat() + per.transAngles[i] - curOffset - wordOffset
+                    val deltaDist = psi * rx
+                    val thetaCurve = psi
+                    val localCos = cos(thetaCurve)
+                    val depth = (localCos + 1f) / 2f
+                    val depthScale = 0.22f + 0.98f * depth.pow(1.5f)
+                    val spacingFactor = 0.35f + 0.65f * depth.pow(1.2f)
+                    val rawX = sin(thetaCurve) * rx * spacingFactor
+                    val rawY = localCos * rMinor + gapPx * depthScale
+                    val x = rawX * cosTilt - rawY * sinTilt
+                    val y = rawX * sinTilt + rawY * cosTilt
+                    val tangentX = cos(thetaCurve) * rx
+                    val tangentY = -sin(thetaCurve) * rMinor
+                    val rotTanX = tangentX * cosTilt - tangentY * sinTilt
+                    val rotTanY = tangentX * sinTilt + tangentY * cosTilt
+                    val tangentAngle = normalizeReadableAngle(atan2(rotTanY, rotTanX) * 180f / PI.toFloat())
+                    val maxVisibleDist = rx * 0.48f
+                    val distRatio = min(1f, abs(deltaDist) / max(maxVisibleDist, 1f))
+                    val focus = activeLineFactor * (1f - distRatio).pow(1.8f)
+                    var opacity = (0.35f + 0.65f * depth.pow(1.5f) * (0.35f + 0.65f * focus)) *
+                        (0.68f + 0.32f * depth.pow(1.9f))
+                    opacity *= lineWindowFade * 0.9f
+                    if (isPast) opacity *= (1f - lineDiff).coerceAtLeast(0f)
+                    if (isUpcoming) {
+                        val entryLead = 0.34f
+                        val progress = ((now / 1000f - (line.startMs / 1000f - entryLead)) / entryLead).coerceIn(0f, 1f)
+                        opacity *= 0.18f + 0.82f * progress
+                    }
+                    if (lineDiff > 0.02f) {
+                        val cosThreshold = 1f - 1.2f * ((lineDiff - 0.3f) / 0.6f).coerceIn(0f, 1f)
+                        if (localCos > cosThreshold) {
+                            opacity *= (1f - (localCos - cosThreshold) / 0.15f).coerceIn(0f, 1f)
+                        }
+                    }
+                    if (opacity <= 0.01f) return@forEachIndexed
+                    val scale = depthScale * (1f + focusScaleRatio * 0.35f * focus) * per.transScaleFactor
+                    val tilt = (tangentAngle * (0.4f + 0.6f * depth)).coerceIn(-38f, 38f)
+                    val sung = (sungGlyphs - i).coerceIn(0f, 1f)
+                    val color = if (sung > 0f) {
+                        lerpColor(baseColor, highlight, sung).copy(alpha = 0.55f + 0.3f * sung)
+                    } else baseColor
+                    val layout = glyphLayoutCache.getOrPut("t:$ch") {
+                        measurer.measure(ch, translationStyle, maxLines = 1, softWrap = false)
+                    }
+                    drawCladdaghGlyph(
+                        layout = layout,
+                        centerX = (cx + x) * densityScale,
+                        centerY = (cy + y) * densityScale,
+                        rotate = tilt,
+                        scale = scale,
+                        alpha = opacity,
+                        color = color,
+                        glow = 0f,
+                        glowColor = highlight,
+                        glowRadiusPx = glowRadiusPx,
+                        scaleDensity = densityScale,
+                    )
+                }
+            }
         }
     }
 }
@@ -324,6 +443,9 @@ private data class CladLineData(
     val timeline: List<LyricGraphemeTiming.GraphemeTiming>,
     val hints: LyricGraphemeTiming.LineRenderHints,
     val isChorus: Boolean,
+    val transChars: List<String>,
+    val transAngles: FloatArray,
+    val transScaleFactor: Float,
 )
 
 // ---- 逐字转动的时间轴（`claddaghTimeline.ts:101-191`）。----

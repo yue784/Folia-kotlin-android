@@ -15,6 +15,8 @@ data class NebbiaSourceLine(
     val t: Double,
     val end: Double,
     val next: Double,
+    /** 这一句歌词本身唱完的时刻（上游 `writeEnd`）：直接手写时按它收笔，不跟片尾渲染余量走。 */
+    val writeEnd: Double = end,
     /** 片尾的曲名（"title"）或歌手（"artist"）；普通歌词为 null。 */
     val credits: String? = null,
 )

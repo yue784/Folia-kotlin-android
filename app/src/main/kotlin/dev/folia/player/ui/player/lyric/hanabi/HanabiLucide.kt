@@ -44,11 +44,17 @@ object HanabiLucide {
     fun canonicalName(name: String): String? {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null
-        return nameCache.getOrPut(trimmed) {
+        synchronized(nameCache) {
+            nameCache[trimmed]?.let { return it }
             val candidates = listOf(toPascal(trimmed), trimmed).distinct()
-            candidates.firstOrNull { vectorOf(it) != null }
+            val resolved = candidates.firstOrNull { vectorOf(it) != null }
+            nameCache[trimmed] = resolved
+            return resolved
         }
     }
+
+    /** 供同一套 lucide 路径数据的其它转场/线稿复用：取到 24×24 的 ImageVector。 */
+    fun imageVector(name: String): ImageVector? = canonicalName(name)?.let { vectorOf(it) }
 
     /** 解析某个图标名到 24×24 坐标系下的 Android `Path`；取不到返回 null（调用方退回花）。 */
     fun path(name: String): Path? {
@@ -79,17 +85,18 @@ object HanabiLucide {
 
     private fun vectorOf(pascal: String): ImageVector? {
         if (pascal.isEmpty()) return null
-        vectorCache[pascal]?.let { return it }
-        if (vectorCache.containsKey(pascal)) return vectorCache[pascal]
-        val vector = try {
-            val kt = Class.forName("com.composables.icons.lucide.${pascal}Kt")
-            val getter = kt.getMethod("get$pascal", Lucide::class.java)
-            getter.invoke(Lucide) as? ImageVector
-        } catch (t: Throwable) {
-            null
+        synchronized(vectorCache) {
+            if (vectorCache.containsKey(pascal)) return vectorCache[pascal]
+            val vector = try {
+                val kt = Class.forName("com.composables.icons.lucide.${pascal}Kt")
+                val getter = kt.getMethod("get$pascal", Lucide::class.java)
+                getter.invoke(Lucide) as? ImageVector
+            } catch (t: Throwable) {
+                null
+            }
+            vectorCache[pascal] = vector
+            return vector
         }
-        vectorCache[pascal] = vector
-        return vector
     }
 
     private fun collectGroup(group: VectorGroup, parent: Matrix, out: Path) {

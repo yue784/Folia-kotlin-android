@@ -21,12 +21,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.model.AnimationIntensity
+import dev.folia.domain.model.BackgroundMode
+import dev.folia.domain.model.BackgroundPreferences
 import dev.folia.domain.model.FoliaTheme as DomainTheme
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
-import dev.folia.domain.model.MonetBackgroundLayout
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.RepeatMode
+import dev.folia.domain.model.SoraBackgroundTuning
 import dev.folia.domain.model.ThemeSource
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaButton
@@ -66,7 +68,9 @@ fun PanelControlsTab(
     onSetting: (String, String) -> Unit,
     animationIntensity: AnimationIntensity,
     onCycleAnimationIntensity: () -> Unit,
-    onSelectBackgroundLayout: (MonetBackgroundLayout) -> Unit,
+    backgroundPreferences: BackgroundPreferences,
+    soraBackgroundTuning: SoraBackgroundTuning,
+    onSelectBackgroundMode: (BackgroundMode) -> Unit,
     onOpenLyricStyleSettings: (() -> Unit)? = null,
     onOpenBackgroundSettings: (() -> Unit)? = null,
     themeSource: ThemeSource,
@@ -132,7 +136,9 @@ fun PanelControlsTab(
                     onSetting = onSetting,
                     animationIntensity = animationIntensity,
                     onCycleAnimationIntensity = onCycleAnimationIntensity,
-                    onSelectBackgroundLayout = onSelectBackgroundLayout,
+                    backgroundPreferences = backgroundPreferences,
+                    soraBackgroundTuning = soraBackgroundTuning,
+                    onSelectBackgroundMode = onSelectBackgroundMode,
                     onOpenLyricStyleSettings = onOpenLyricStyleSettings,
                     onOpenBackgroundSettings = onOpenBackgroundSettings,
                     transparentBackground = transparentBackground,
@@ -166,7 +172,9 @@ fun PanelControlsTab(
                 onSetting = onSetting,
                 animationIntensity = animationIntensity,
                 onCycleAnimationIntensity = onCycleAnimationIntensity,
-                onSelectBackgroundLayout = onSelectBackgroundLayout,
+                backgroundPreferences = backgroundPreferences,
+                soraBackgroundTuning = soraBackgroundTuning,
+                onSelectBackgroundMode = onSelectBackgroundMode,
                 onOpenLyricStyleSettings = onOpenLyricStyleSettings,
                 onOpenBackgroundSettings = onOpenBackgroundSettings,
                 transparentBackground = transparentBackground,
@@ -293,7 +301,9 @@ private fun ControlsAppearance(
     onSetting: (String, String) -> Unit,
     animationIntensity: AnimationIntensity,
     onCycleAnimationIntensity: () -> Unit,
-    onSelectBackgroundLayout: (MonetBackgroundLayout) -> Unit,
+    backgroundPreferences: BackgroundPreferences,
+    soraBackgroundTuning: SoraBackgroundTuning,
+    onSelectBackgroundMode: (BackgroundMode) -> Unit,
     onOpenLyricStyleSettings: (() -> Unit)?,
     onOpenBackgroundSettings: (() -> Unit)?,
     transparentBackground: Boolean,
@@ -309,10 +319,11 @@ private fun ControlsAppearance(
         onCycleAnimationIntensity = onCycleAnimationIntensity,
         onOpenMore = onOpenLyricStyleSettings,
     )
-    BackgroundLayoutStepper(
-        layout = monetVisuals.backgroundLayout,
+    BackgroundModeStepper(
+        preferences = backgroundPreferences,
         visuals = monetVisuals,
-        onSelect = onSelectBackgroundLayout,
+        soraTuning = soraBackgroundTuning,
+        onSelect = onSelectBackgroundMode,
         onSetting = onSetting,
         onOpenMore = onOpenBackgroundSettings,
     )

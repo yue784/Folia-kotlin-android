@@ -121,10 +121,10 @@ class PanelControlInteractionTest {
         }
         compose.waitForIdle()
 
-        // 二级页签切到「背景」：三级分组卡片换成背景类型 + 背景参数。
+        // 二级页签切到「背景」：三级分组卡片换成背景图片网格 + 背景参数。
         compose.onNodeWithText("背景").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("背景类型").assertIsDisplayed()
+        compose.onNodeWithText("通用").assertIsDisplayed()
 
         // 切到「排版」：字体与字幕分组。
         compose.onNodeWithText("排版").performClick()
@@ -138,10 +138,11 @@ class PanelControlInteractionTest {
         compose.waitForIdle()
         assertEquals(LyricVisualStyle.CLASSIC.key, settings[LyricStyleKeys.STYLE])
 
-        // 标题栏「恢复默认」整组写回默认值。
-        compose.onNodeWithText("恢复默认").performClick()
+        // 标题栏「默认」按上游改为页签级：只重置当前样式调参，不改样式选择。
+        compose.onNodeWithText("默认").performClick()
         compose.waitForIdle()
-        assertEquals(LyricVisualStyle.MONET.key, settings[LyricStyleKeys.STYLE])
+        assertEquals(LyricVisualStyle.CLASSIC.key, settings[LyricStyleKeys.STYLE])
+        assertEquals("true", settings[LyricStyleKeys.CLASSIC_WORD_ROTATION])
     }
 
     @Test
@@ -163,7 +164,7 @@ class PanelControlInteractionTest {
             }
         }
 
-        compose.onNodeWithContentDescription("逐词旋转").performClick()
+        compose.onNodeWithContentDescription("逐字旋转").performClick()
         compose.waitForIdle()
         assertEquals("false", settings[LyricStyleKeys.CLASSIC_WORD_ROTATION])
     }

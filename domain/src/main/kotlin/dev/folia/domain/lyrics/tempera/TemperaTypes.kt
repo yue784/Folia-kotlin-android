@@ -223,9 +223,9 @@ enum class TemperaShotKind(val key: String) {
 // ─── 调参（上游 `TemperaTuning` / `DEFAULT_TEMPERA_TUNING`） ─────────────────
 
 enum class TemperaColorMode(val key: String, val label: String) {
-    DUO("duo", "双色"),
-    MONO("mono", "单色"),
-    GRADIENT("gradient", "渐变"),
+    DUO("duo", "主题双色"),
+    MONO("mono", "黑白灰"),
+    GRADIENT("gradient", "封面渐变"),
     ;
 
     companion object {

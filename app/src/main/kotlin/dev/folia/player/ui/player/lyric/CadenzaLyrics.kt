@@ -9,7 +9,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +42,7 @@ import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.LyricRenderQuality
 import dev.folia.domain.model.WordColor
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
@@ -88,6 +88,7 @@ internal fun CadenzaLyrics(
     colors: FoliaColors,
     fontFamily: FontFamily,
     wordColors: List<WordColor> = emptyList(),
+    quality: LyricRenderQuality = LyricRenderQuality.DEFAULT,
 ) {
     if (lyrics == null || lyrics.lines.isEmpty()) {
         LyricWaiting(colors, widthPx)
@@ -143,6 +144,7 @@ internal fun CadenzaLyrics(
                 cache = modelCache,
                 measurer = measurer,
                 density = density,
+                quality = quality,
             )
         }
     }
@@ -480,6 +482,7 @@ private fun CadenzaLine(
     cache: CadenzaLineModelCache,
     measurer: TextMeasurer,
     density: Density,
+    quality: LyricRenderQuality,
 ) {
     if (widthPx <= 0 || heightPx <= 0) return
     val spec = CadenzaLineSpec(
@@ -507,7 +510,7 @@ private fun CadenzaLine(
     val focusY = heightDp * CADENZA_FOCUS_RATIO
     val densityScale = density.density
 
-    Canvas(modifier = Modifier.fillMaxSize()) {
+    LyricQualityCanvas(quality = quality) {
         val now = clock.value
         val tSec = now / 1000f
         val pause = sin(tSec * 2.3f) * 3f

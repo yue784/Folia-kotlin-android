@@ -193,6 +193,16 @@ class NebbiaGlassMotion {
         }
     }
 
+    /** 这一帧的车身颠簸能量（上游 `nebbiaDrops.ts` 的 `jolt()`）。 */
+    fun jolt(): Double {
+        var e = 0.0
+        for (b in bumps) {
+            val dt = now - b.t
+            if (dt >= 0) e += b.a * exp(-dt * 6)
+        }
+        return e * bump
+    }
+
     /** 这一帧的车身位移（dp）。 */
     fun shake(): DoubleArray = shakeAt(now)
 

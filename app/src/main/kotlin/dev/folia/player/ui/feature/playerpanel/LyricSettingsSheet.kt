@@ -52,10 +52,25 @@ import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.domain.model.LyricStyleKeys
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
+import dev.folia.domain.model.FumeCameraTrackingMode
+import dev.folia.domain.model.PendoloGearDecor
+import dev.folia.domain.model.NEBBIA_APPEAR_STYLES
+import dev.folia.domain.model.NEBBIA_FADE_STYLES
+import dev.folia.domain.model.NEBBIA_LAYOUTS
+import dev.folia.domain.model.NEBBIA_BEHIND
+import dev.folia.domain.model.NEBBIA_GLASS
+import dev.folia.domain.model.NEBBIA_SCENERY
+import dev.folia.domain.model.NEBBIA_RAIN
+import dev.folia.domain.model.BackgroundKeys
+import dev.folia.domain.model.BackgroundMode
+import dev.folia.domain.model.BackgroundPreferences
+import dev.folia.domain.model.SoraBackgroundTuning
+import dev.folia.domain.model.UrlBackgroundItem
 import dev.folia.domain.model.MonetBackgroundLayout
 import dev.folia.domain.model.MonetAudioStyle
 import dev.folia.domain.model.MonetChromeVisibility
 import dev.folia.domain.model.MonetPortraitStyle
+import dev.folia.domain.model.MonetPortraitSource
 import dev.folia.domain.model.MonetKeys
 import dev.folia.domain.model.TiltColorScheme
 import dev.folia.domain.model.MonetLyricFontStyle
@@ -90,10 +105,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.folia.player.ui.kit.FoliaButton
+import dev.folia.player.ui.kit.FoliaButtonVariant
 import dev.folia.player.ui.kit.FoliaSegmented
 import dev.folia.player.ui.kit.FoliaSelect
 import dev.folia.player.ui.kit.FoliaSelectOption
 import dev.folia.player.ui.kit.FoliaSlider
+import dev.folia.player.ui.kit.FoliaStatus
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.CircleShape
 import dev.folia.player.ui.kit.FoliaTextField
 import dev.folia.player.ui.kit.FoliaTextButton
 import dev.folia.player.ui.kit.FoliaToggle
@@ -162,6 +182,11 @@ fun LyricSettingsSheet(
     modifier: Modifier = Modifier,
     smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
     subtitle: SubtitleSettings = SubtitleSettings.DEFAULT,
+    backgroundPreferences: BackgroundPreferences = BackgroundPreferences.DEFAULT,
+    soraTuning: SoraBackgroundTuning = SoraBackgroundTuning.DEFAULT,
+    urlItems: List<UrlBackgroundItem> = emptyList(),
+    urlSelectedId: String? = null,
+    playerTransparent: Boolean = false,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -196,6 +221,11 @@ fun LyricSettingsSheet(
                     .fillMaxHeight(if (tight) 0.96f else 0.88f),
                 smartBeat = smartBeat,
                 subtitle = subtitle,
+                backgroundPreferences = backgroundPreferences,
+                soraTuning = soraTuning,
+                urlItems = urlItems,
+                urlSelectedId = urlSelectedId,
+                playerTransparent = playerTransparent,
             )
         }
     }
@@ -213,6 +243,11 @@ internal fun LyricSettingsCard(
     modifier: Modifier = Modifier,
     smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
     subtitle: SubtitleSettings = SubtitleSettings.DEFAULT,
+    backgroundPreferences: BackgroundPreferences = BackgroundPreferences.DEFAULT,
+    soraTuning: SoraBackgroundTuning = SoraBackgroundTuning.DEFAULT,
+    urlItems: List<UrlBackgroundItem> = emptyList(),
+    urlSelectedId: String? = null,
+    playerTransparent: Boolean = false,
 ) {
     val colors = FoliaTheme.colors
     var tabName by rememberSaveable(initialTab) { mutableStateOf(initialTab.name) }
@@ -240,9 +275,19 @@ internal fun LyricSettingsCard(
                     fontSize = FoliaType.tag,
                 )
             }
+            val canReset = activeTab != LyricSettingsTab.BACKGROUND || backgroundPreferences.mode != BackgroundMode.URL
             FoliaTextButton(
-                text = "恢复默认",
-                onClick = { resetLyricAppearanceSettings(onSetting) },
+                text = "默认",
+                enabled = canReset,
+                onClick = {
+                    when (activeTab) {
+                        LyricSettingsTab.STYLE -> resetStyleTuning(style, onSetting)
+                        LyricSettingsTab.BACKGROUND -> resetBackgroundSettings(backgroundPreferences.mode, onSetting)
+                        LyricSettingsTab.TYPOGRAPHY -> resetTypographySettings(onSetting)
+                        LyricSettingsTab.SUBTITLE -> resetSubtitleSettings(onSetting)
+                        LyricSettingsTab.MOTION -> resetMotionSettings(onSetting)
+                    }
+                },
                 color = colors.textSecondary,
             )
             FoliaIconButton(
@@ -272,8 +317,15 @@ internal fun LyricSettingsCard(
                 .padding(bottom = FoliaSpacing.md),
         ) {
             when (activeTab) {
-                LyricSettingsTab.STYLE -> StyleSettingsPage(style, styleSettings, visuals, onSetting)
-                LyricSettingsTab.BACKGROUND -> BackgroundSettingsPage(visuals, onSetting)
+                LyricSettingsTab.STYLE -> StyleSettingsPage(style, styleSettings, visuals, onSetting, playerTransparent)
+                LyricSettingsTab.BACKGROUND -> BackgroundSettingsPage(
+                    preferences = backgroundPreferences,
+                    visuals = visuals,
+                    soraTuning = soraTuning,
+                    urlItems = urlItems,
+                    urlSelectedId = urlSelectedId,
+                    onSetting = onSetting,
+                )
                 LyricSettingsTab.TYPOGRAPHY -> TypographySettingsPage(style, styleSettings, visuals, onSetting)
                 LyricSettingsTab.SUBTITLE -> SubtitleSettingsPage(subtitle, onSetting)
                 LyricSettingsTab.MOTION -> MotionSettingsPage(style, smartBeat, onSetting)
@@ -282,13 +334,14 @@ internal fun LyricSettingsCard(
     }
 }
 
-/** 样式页签：图片网格选样式 + 当前样式专属参数。 */
+/** 样式页签：图片网格选样式 + 当前样式专属参数（按上游各 SettingsPanel 的分组逐项对齐）。 */
 @Composable
 private fun StyleSettingsPage(
     style: LyricVisualStyle,
     styleSettings: LyricStyleSettings,
     visuals: MonetVisuals,
     onSetting: (String, String) -> Unit,
+    playerTransparent: Boolean = false,
 ) {
     val colors = FoliaTheme.colors
     FoliaSettingsGroup(title = "歌词样式", first = true) {
@@ -313,1219 +366,2953 @@ private fun StyleSettingsPage(
             )
         }
     }
-    FoliaSettingsGroup(title = "${style.label} · 参数") {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
-            verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
-        ) {
-        when (style) {
-            LyricVisualStyle.CLASSIC -> {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                ToggleRow(
-                    label = "逐词旋转",
-                    checked = styleSettings.classicWordRotation,
-                    onCheckedChange = { onSetting(LyricStyleKeys.CLASSIC_WORD_ROTATION, it.toString()) },
+    when (style) {
+        LyricVisualStyle.CLASSIC -> ClassicSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.TILT -> TiltSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.PARTITA -> PartitaSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.LUMIERE -> LumiereSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.TEMPERA -> TemperaSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.DIORAMA -> DioramaSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.TUNE -> TuneSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.HANABI -> HanabiSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.SONNET -> SonnetSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.CAPPELLA -> CappellaTuningSection(styleSettings, onSetting)
+        LyricVisualStyle.MIRO -> MiroSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.PENDOLO -> PendoloSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.CLADDAGH -> CladdaghSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.FUME -> FumeSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.NEBBIA -> NebbiaSettingsPanel(styleSettings, onSetting, playerTransparent)
+        LyricVisualStyle.MONET -> MonetSettingsPanel(visuals, onSetting)
+        LyricVisualStyle.CADENZA -> CadenzaSettingsPanel(styleSettings, onSetting)
+        LyricVisualStyle.STILL -> Unit
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 设置面板通用行（套设置套件，对齐上游 settings/kit 的 Row / Slider / Segmented / Toggle）
+// ---------------------------------------------------------------------------
+
+private fun styleTimes(value: Float): String = String.format(Locale.US, "%.2fx", value)
+private fun stylePlain(value: Float): String = String.format(Locale.US, "%.2f", value)
+private fun stylePercent(value: Float): String = "${(value * 100f).roundToInt()}%"
+private fun styleDegrees(value: Float): String = "${value.roundToInt()}°"
+private fun styleSignedPercent(value: Float): String =
+    (if (value > 0f) "+" else "") + "${value.roundToInt()}%"
+private fun styleSpacingPx(value: Float): String =
+    (if (value > 0f) "+" else "") + String.format(Locale.US, "%.1fpx", value)
+
+@Composable
+private fun StyleToggleRow(
+    title: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    sub: Boolean = false,
+    first: Boolean = false,
+) {
+    FoliaSettingRow(
+        title = title,
+        subtitle = subtitle,
+        enabled = enabled,
+        sub = sub,
+        first = first,
+        trailing = {
+            FoliaToggle(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        },
+    )
+}
+
+@Composable
+private fun StyleSliderRow(
+    title: String,
+    key: String,
+    value: Float,
+    min: Float,
+    max: Float,
+    step: Float,
+    format: (Float) -> String,
+    onSetting: (String, String) -> Unit,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    sub: Boolean = false,
+    first: Boolean = false,
+) {
+    BackgroundSliderBlock(
+        title = title,
+        value = value,
+        range = min..max,
+        step = step,
+        format = format,
+        onCommit = { onSetting(key, it.toString()) },
+        subtitle = subtitle,
+        enabled = enabled,
+        first = first,
+        sub = sub,
+    )
+}
+
+@Composable
+private fun StyleSegmentedRow(
+    title: String,
+    options: List<Any>,
+    selected: Any,
+    label: (Any) -> String,
+    onSelect: (Any) -> Unit,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    sub: Boolean = false,
+    first: Boolean = false,
+) {
+    FoliaSettingRow(
+        title = title,
+        subtitle = subtitle,
+        enabled = enabled,
+        sub = sub,
+        first = first,
+        stacked = true,
+        trailing = {
+            FoliaSegmented(
+                options = options,
+                selected = selected,
+                onSelect = onSelect,
+                label = label,
+                enabled = enabled,
+            )
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 莫奈（monet，上游 MonetSettingsPanel 的歌词 / 肖像 / 音频 / 渲染四组）
+// ---------------------------------------------------------------------------
+@Composable
+private fun MonetSettingsPanel(
+    visuals: MonetVisuals,
+    onSetting: (String, String) -> Unit,
+) {
+    val context = LocalContext.current
+    var feedback by remember { mutableStateOf<String?>(null) }
+    val portraitPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) {
+            feedback = null
+            return@rememberLauncherForActivityResult
+        }
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        onSetting(MonetKeys.PORTRAIT_IMAGE, uri.toString())
+        onSetting(MonetKeys.PORTRAIT_SOURCE, MonetPortraitSource.CUSTOM.key)
+        feedback = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
+            ?.takeIf { it.isNotBlank() } ?: "已选择肖像图"
+    }
+    val visibilityOptions = listOf(
+        MonetChromeVisibility.AUTO,
+        MonetChromeVisibility.ALWAYS,
+        MonetChromeVisibility.HIDDEN,
+    )
+    val visibilityLabel: (Any) -> String = {
+        when (it) {
+            MonetChromeVisibility.ALWAYS -> "常显"
+            MonetChromeVisibility.HIDDEN -> "隐藏"
+            else -> "自动隐藏"
+        }
+    }
+    val showsPortrait = visuals.portraitSource != MonetPortraitSource.NONE
+    val hasPortraitImage = visuals.portraitImageUri != null
+
+    FoliaSettingsGroup(title = "歌词样式") {
+        BackgroundSliderBlock(
+            title = "字体缩放",
+            value = visuals.fontScale,
+            range = 0.7f..1.5f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onCommit = { onSetting(MonetKeys.LYRIC_FONT_SCALE, it.toString()) },
+            first = true,
+        )
+        StyleToggleRow(
+            title = "歌词左右镜像",
+            checked = visuals.mirrorLayout,
+            onChange = { onSetting(MonetKeys.MIRROR_LAYOUT, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "关键字着色",
+            checked = visuals.keywordColoringEnabled,
+            onChange = { onSetting(MonetKeys.KEYWORD_COLORING, it.toString()) },
+        )
+        StyleSegmentedRow(
+            title = "歌曲描述",
+            options = visibilityOptions,
+            selected = visuals.descriptionVisibility,
+            label = visibilityLabel,
+            onSelect = { onSetting(MonetKeys.DESCRIPTION_VISIBILITY, (it as MonetChromeVisibility).key) },
+        )
+        if (visuals.descriptionVisibility != MonetChromeVisibility.HIDDEN) {
+            FoliaSettingRow(
+                title = "自定义描述",
+                sub = true,
+                stacked = true,
+            ) {
+                FoliaTextField(
+                    value = visuals.customDescription,
+                    onValueChange = { value ->
+                        onSetting(MonetKeys.CUSTOM_DESCRIPTION, value.take(MonetVisuals.CUSTOM_DESCRIPTION_MAX_LENGTH))
+                    },
+                    placeholder = "留空显示原来的描述",
                 )
-                SliderRow(
-                    label = "词间距",
-                    valueText = String.format("%.2f", styleSettings.classicWordSpacing),
-                    value = styleSettings.classicWordSpacing,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.CLASSIC_WORD_SPACING, it.toString()) },
-                )
-                SliderRow(
-                    label = "呼吸浮动",
-                    valueText = "${(styleSettings.classicBreathingFloat * 100).toInt()}%",
-                    value = styleSettings.classicBreathingFloat,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.CLASSIC_BREATHING_FLOAT, it.toString()) },
-                )
-                ToggleRow(
-                    label = "避免词重叠",
-                    checked = styleSettings.classicAvoidOverlap,
-                    onCheckedChange = { onSetting(LyricStyleKeys.CLASSIC_AVOID_OVERLAP, it.toString()) },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(text = "排版模式", color = colors.primary, fontSize = FoliaType.row)
-                Spacer(Modifier.height(4.dp))
+            }
+        }
+    }
+    FoliaSettingsGroup(title = "头像来源") {
+        FoliaSettingRow(
+            title = if (visuals.mirrorLayout) "左侧肖像来源" else "右侧肖像来源",
+            first = true,
+            trailing = {
                 FoliaSegmented(
-                    options = listOf(false, true),
-                    selected = styleSettings.classicLegacyLayout,
-                    onSelect = { legacy -> onSetting(LyricStyleKeys.CLASSIC_LEGACY_LAYOUT, legacy.toString()) },
-                    label = { legacy -> if (legacy) "旧版" else "自适应" },
-                )
-            }
-
-            LyricVisualStyle.TILT -> {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                SliderRow(
-                    label = "断行概率",
-                    valueText = "${(styleSettings.tiltSplitProbability * 100).toInt()}%",
-                    value = styleSettings.tiltSplitProbability,
-                    range = 0f..1f,
-                    onCommit = { onSetting(LyricStyleKeys.TILT_SPLIT_PROBABILITY, it.toString()) },
-                )
-                SliderRow(
-                    label = "斜体行概率",
-                    valueText = "${(styleSettings.tiltStyleProbability * 100).toInt()}%",
-                    value = styleSettings.tiltStyleProbability,
-                    range = 0f..1f,
-                    onCommit = { onSetting(LyricStyleKeys.TILT_STYLE_PROBABILITY, it.toString()) },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                FoliaSegmented(
-                    options = TiltColorScheme.entries,
-                    selected = styleSettings.tiltColorScheme,
-                    onSelect = { scheme -> onSetting(LyricStyleKeys.TILT_COLOR_SCHEME, scheme.key) },
-                    label = { scheme -> scheme.label },
-                )
-            }
-
-            LyricVisualStyle.PARTITA -> {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                ToggleRow(
-                    label = "引导线",
-                    checked = styleSettings.partitaGuideLines,
-                    onCheckedChange = { onSetting(LyricStyleKeys.PARTITA_GUIDE_LINES, it.toString()) },
-                )
-                ToggleRow(
-                    label = "语义合词",
-                    checked = styleSettings.partitaSemanticLayout,
-                    onCheckedChange = { onSetting(LyricStyleKeys.PARTITA_SEMANTIC_LAYOUT, it.toString()) },
-                )
-                SliderRow(
-                    label = "交错幅度 · 下限",
-                    valueText = "${styleSettings.partitaStaggerMin.toInt()}",
-                    value = styleSettings.partitaStaggerMin,
-                    range = 0f..180f,
-                    onCommit = { onSetting(LyricStyleKeys.PARTITA_STAGGER_MIN, it.toString()) },
-                )
-                SliderRow(
-                    label = "交错幅度 · 上限",
-                    valueText = "${styleSettings.partitaStaggerMax.toInt()}",
-                    value = styleSettings.partitaStaggerMax,
-                    range = 0f..180f,
-                    onCommit = { onSetting(LyricStyleKeys.PARTITA_STAGGER_MAX, it.toString()) },
-                )
-                ToggleRow(
-                    label = "避免块重叠",
-                    checked = styleSettings.partitaAvoidOverlap,
-                    onCheckedChange = { onSetting(LyricStyleKeys.PARTITA_AVOID_OVERLAP, it.toString()) },
-                )
-            }
-
-            LyricVisualStyle.LUMIERE -> {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                SliderRow(
-                    label = "光强",
-                    valueText = "${(styleSettings.lumiereLightIntensity * 100).toInt()}%",
-                    value = styleSettings.lumiereLightIntensity,
-                    range = 0.4f..1.8f,
-                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_LIGHT_INTENSITY, it.toString()) },
-                )
-                SliderRow(
-                    label = "图形辉光",
-                    valueText = String.format("%.2f", styleSettings.lumiereBloom),
-                    value = styleSettings.lumiereBloom,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_BLOOM, it.toString()) },
-                )
-                SliderRow(
-                    label = "文字辉光",
-                    valueText = String.format("%.2f", styleSettings.lumiereTextBloom),
-                    value = styleSettings.lumiereTextBloom,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_TEXT_BLOOM, it.toString()) },
-                )
-                SliderRow(
-                    label = "随低频变亮",
-                    valueText = "${(styleSettings.lumiereAudioResponse * 100).toInt()}%",
-                    value = styleSettings.lumiereAudioResponse,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_AUDIO_RESPONSE, it.toString()) },
-                )
-                SliderRow(
-                    label = "烟雾浓度",
-                    valueText = "${(styleSettings.lumiereFogDensity * 100).toInt()}%",
-                    value = styleSettings.lumiereFogDensity,
-                    range = 0f..1.8f,
-                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_FOG_DENSITY, it.toString()) },
-                )
-                SliderRow(
-                    label = "暗场强度",
-                    valueText = "${(styleSettings.lumiereDarkField * 100).toInt()}%",
-                    value = styleSettings.lumiereDarkField,
-                    range = 0f..1f,
-                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_DARK_FIELD, it.toString()) },
-                )
-                SliderRow(
-                    label = "主题色占比",
-                    valueText = "${(styleSettings.lumiereThemeColorMix * 100).toInt()}%",
-                    value = styleSettings.lumiereThemeColorMix,
-                    range = 0f..1f,
-                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_THEME_COLOR_MIX, it.toString()) },
-                )
-                SliderRow(
-                    label = "未唱字透明",
-                    valueText = "${(styleSettings.lumiereUnlitOpacity * 100).toInt()}%",
-                    value = styleSettings.lumiereUnlitOpacity,
-                    range = 0f..0.8f,
-                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_UNLIT_OPACITY, it.toString()) },
-                )
-                SliderRow(
-                    label = "崩解强度",
-                    valueText = "${(styleSettings.lumiereDecay * 100).toInt()}%",
-                    value = styleSettings.lumiereDecay,
-                    range = 0f..1.6f,
-                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_DECAY, it.toString()) },
-                )
-                SliderRow(
-                    label = "背景字碎片",
-                    valueText = "${(styleSettings.lumiereEcho * 100).toInt()}%",
-                    value = styleSettings.lumiereEcho,
-                    range = 0f..1.6f,
-                    onCommit = { onSetting(LyricStyleKeys.LUMIERE_ECHO, it.toString()) },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                ToggleRow(
-                    label = "线稿",
-                    checked = styleSettings.lumiereLineArt,
-                    onCheckedChange = { onSetting(LyricStyleKeys.LUMIERE_LINE_ART, it.toString()) },
-                )
-                ToggleRow(
-                    label = "前景散景",
-                    checked = styleSettings.lumiereFrontBokeh,
-                    onCheckedChange = { onSetting(LyricStyleKeys.LUMIERE_FRONT_BOKEH, it.toString()) },
-                )
-                ToggleRow(
-                    label = "取景框",
-                    checked = styleSettings.lumiereOverlayFrame,
-                    onCheckedChange = { onSetting(LyricStyleKeys.LUMIERE_OVERLAY_FRAME, it.toString()) },
-                )
-                ToggleRow(
-                    label = "仅显示歌词",
-                    checked = styleSettings.lumiereTextOnly,
-                    onCheckedChange = { onSetting(LyricStyleKeys.LUMIERE_TEXT_ONLY, it.toString()) },
-                )
-            }
-
-            LyricVisualStyle.TEMPERA -> {
-                val ctx = LocalContext.current
-                val scope = rememberCoroutineScope()
-                val images = styleSettings.temperaLayerImages
-                fun setImages(next: List<TemperaLayerImage>) {
-                    onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGES, TemperaStyleCodec.encodeLayerImages(next))
-                }
-                val tPickImage = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.OpenDocument(),
-                ) { uri ->
-                    if (uri != null) {
-                        val id = "img_${System.currentTimeMillis()}"
-                        val name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "图片"
-                        scope.launch {
-                            val ok = withContext(Dispatchers.IO) {
-                                TemperaImageStore.importFromUri(ctx, uri, id)
-                            }
-                            if (ok) {
-                                val next = images + TemperaLayerImage(id = id, name = name)
-                                setImages(next)
-                            }
+                    options = listOf(
+                        MonetPortraitSource.COVER,
+                        MonetPortraitSource.CUSTOM,
+                        MonetPortraitSource.NONE,
+                    ),
+                    selected = visuals.portraitSource,
+                    onSelect = { source -> onSetting(MonetKeys.PORTRAIT_SOURCE, source.key) },
+                    label = { source ->
+                        when (source) {
+                            MonetPortraitSource.CUSTOM -> "自定义图片"
+                            MonetPortraitSource.NONE -> "关闭"
+                            else -> "封面"
                         }
-                    }
-                }
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(
-                    text = "图片池（${images.size}/16）",
-                    color = colors.primary,
-                    fontSize = FoliaType.row,
+                    },
+                    fill = false,
+                    optionEnabled = { source -> source != MonetPortraitSource.CUSTOM || hasPortraitImage },
                 )
-                images.forEach { image ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
+            },
+        )
+        FoliaSettingRow(
+            title = "上传肖像图",
+            subtitle = feedback ?: visuals.portraitImageUri
+                ?.substringAfterLast('/')?.substringAfterLast(':')
+                ?.takeIf { it.isNotBlank() } ?: "-",
+            trailing = {
+                FoliaButton(
+                    text = "上传肖像图",
+                    icon = FoliaIcons.ImagePlus,
+                    onClick = { portraitPicker.launch(arrayOf("image/*")) },
+                )
+                Spacer(Modifier.width(6.dp))
+                FoliaButton(
+                    text = "清空肖像图",
+                    icon = FoliaIcons.Trash2,
+                    enabled = hasPortraitImage,
+                    onClick = {
+                        onSetting(MonetKeys.PORTRAIT_IMAGE, "")
+                        if (visuals.portraitSource == MonetPortraitSource.CUSTOM) {
+                            onSetting(MonetKeys.PORTRAIT_SOURCE, MonetPortraitSource.COVER.key)
+                        }
+                        feedback = null
+                    },
+                )
+            },
+        )
+        if (showsPortrait) {
+            FoliaSettingRow(title = "封面形状", stacked = true) {
+                FoliaPictureChoice(
+                    options = MonetPortraitStyle.entries.toList(),
+                    selected = visuals.portraitStyle,
+                    onSelect = { style -> onSetting(MonetKeys.PORTRAIT_STYLE, style.key) },
+                    label = { style ->
+                        if (style == MonetPortraitStyle.SQUARE) "正方形" else "长方形"
+                    },
+                    columns = 4,
+                    preview = { style -> MonetPortraitStylePicture(style) },
+                )
+            }
+            StyleSegmentedRow(
+                title = "拖拽调整按钮",
+                options = visibilityOptions,
+                selected = visuals.portraitHangerVisibility,
+                label = visibilityLabel,
+                onSelect = { onSetting(MonetKeys.PORTRAIT_HANGER_VISIBILITY, (it as MonetChromeVisibility).key) },
+            )
+        }
+    }
+    FoliaSettingsGroup(title = "频谱样式") {
+        StyleToggleRow(
+            title = "音频图案",
+            checked = visuals.showAudioVisualization,
+            onChange = { onSetting(MonetKeys.SHOW_AUDIO_VISUALIZATION, it.toString()) },
+            first = true,
+        )
+        if (visuals.showAudioVisualization) {
+            FoliaSettingRow(title = "频谱样式", sub = true, stacked = true) {
+                FoliaPictureChoice(
+                    options = MonetAudioStyle.entries.toList(),
+                    selected = visuals.audioStyle,
+                    onSelect = { style -> onSetting(MonetKeys.AUDIO_STYLE, style.key) },
+                    label = { style -> if (style == MonetAudioStyle.LINE) "线条" else "柱状" },
+                    columns = 4,
+                    preview = { style -> MonetAudioStylePicture(style) },
+                )
+            }
+        }
+    }
+    FoliaSettingsGroup(title = "渲染") {
+        StyleSegmentedRow(
+            title = "歌词画布分辨率",
+            subtitle = "这个样式按几倍分辨率画，高于 1× 是超采样。跟随全局时用「动画与性能」里的挡位。",
+            options = listOf("global", "0.5", "0.75", "1", "1.5", "2"),
+            selected = visuals.renderScale,
+            label = { if (it == "global") "跟随全局" else "${it}×" },
+            onSelect = { onSetting(MonetKeys.RENDER_SCALE, it.toString()) },
+            first = true,
+        )
+    }
+}
+
+@Composable
+private fun MonetPortraitStylePicture(style: MonetPortraitStyle) {
+    val colors = FoliaTheme.colors
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .background(colors.textSecondary, RoundedCornerShape(2.dp))
+                .let { base ->
+                    if (style == MonetPortraitStyle.SQUARE) {
+                        base.fillMaxHeight(0.56f).aspectRatio(1f)
+                    } else {
+                        base.fillMaxHeight(0.76f).aspectRatio(3f / 4f)
+                    }
+                },
+        )
+    }
+}
+
+@Composable
+private fun MonetAudioStylePicture(style: MonetAudioStyle) {
+    val colors = FoliaTheme.colors
+    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+        val sx = size.width / 64f
+        val sy = size.height / 40f
+        val color = colors.textSecondary
+        if (style == MonetAudioStyle.BAR) {
+            val bars = listOf(14f to 22f, 22f to 14f, 30f to 19f, 38f to 10f, 46f to 17f, 54f to 24f)
+            bars.forEach { (x, top) ->
+                drawLine(
+                    color = color,
+                    start = androidx.compose.ui.geometry.Offset(x * sx, 30f * sy),
+                    end = androidx.compose.ui.geometry.Offset(x * sx, top * sy),
+                    strokeWidth = 3f * minOf(sx, sy),
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+            }
+        } else {
+            val points = listOf(10f to 26f, 18f to 21f, 26f to 24f, 34f to 12f, 42f to 19f, 50f to 15f, 56f to 23f)
+            for (i in 0 until points.size - 1) {
+                drawLine(
+                    color = color,
+                    start = androidx.compose.ui.geometry.Offset(points[i].first * sx, points[i].second * sy),
+                    end = androidx.compose.ui.geometry.Offset(points[i + 1].first * sx, points[i + 1].second * sy),
+                    strokeWidth = 2f * minOf(sx, sy),
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 心象（cadenza，上游 CadenzaSettingsPanel）
+// ---------------------------------------------------------------------------
+@Composable
+private fun CadenzaSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    FoliaSettingsGroup(title = "心象参数") {
+        StyleToggleRow(
+            title = "手写笔画",
+            subtitle = "按笔顺写出正在唱的汉字和假名，用笔顺模型生成",
+            checked = settings.cadenzaHandwriting,
+            onChange = { onSetting(LyricStyleKeys.CADENZA_HANDWRITING, it.toString()) },
+            first = true,
+        )
+    }
+    FoliaSettingsGroup(title = "渲染") {
+        StyleSegmentedRow(
+            title = "歌词画布分辨率",
+            subtitle = "这个样式按几倍分辨率画，高于 1× 是超采样。跟随全局时用「动画与性能」里的挡位。",
+            options = listOf("global", "0.5", "0.75", "1", "1.5", "2"),
+            selected = settings.cadenzaRenderScale,
+            label = { if (it == "global") "跟随全局" else "${it}×" },
+            onSelect = { onSetting(LyricStyleKeys.CADENZA_RENDER_SCALE, it.toString()) },
+            first = true,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 流光（classic）
+// ---------------------------------------------------------------------------
+@Composable
+private fun ClassicSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    FoliaSettingsGroup(title = "流光参数") {
+        StyleToggleRow(
+            title = "逐字旋转",
+            checked = settings.classicWordRotation,
+            onChange = { onSetting(LyricStyleKeys.CLASSIC_WORD_ROTATION, it.toString()) },
+            first = true,
+        )
+        StyleSegmentedRow(
+            title = "排版模式",
+            options = listOf(false, true),
+            selected = settings.classicLegacyLayout,
+            label = { legacy -> if (legacy == true) "旧版" else "自适应" },
+            onSelect = { legacy -> onSetting(LyricStyleKeys.CLASSIC_LEGACY_LAYOUT, legacy.toString()) },
+        )
+        StyleSliderRow(
+            title = "呼吸浮动范围",
+            key = LyricStyleKeys.CLASSIC_BREATHING_FLOAT,
+            value = settings.classicBreathingFloat,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        if (!settings.classicLegacyLayout) {
+            StyleSliderRow(
+                title = "单词间距",
+                key = LyricStyleKeys.CLASSIC_WORD_SPACING,
+                value = settings.classicWordSpacing,
+                min = 0f,
+                max = 2f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+            )
+            StyleToggleRow(
+                title = "防止文字重叠",
+                subtitle = "按字放大、旋转后的大小留出间距",
+                checked = settings.classicAvoidOverlap,
+                onChange = { onSetting(LyricStyleKeys.CLASSIC_AVOID_OVERLAP, it.toString()) },
+            )
+        }
+        StyleToggleRow(
+            title = "手写笔画",
+            subtitle = "按笔顺写出正在唱的汉字和假名，用笔顺模型生成",
+            checked = settings.classicHandwriting,
+            onChange = { onSetting(LyricStyleKeys.CLASSIC_HANDWRITING, it.toString()) },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 倾诉（tilt）
+// ---------------------------------------------------------------------------
+@Composable
+private fun TiltSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    val colors = FoliaTheme.colors
+    fun drawPair(scheme: TiltColorScheme): Pair<Color, Color> {
+        val accent = colors.accent
+        val primary = colors.primary
+        val upright = if (scheme == TiltColorScheme.SWAP || scheme == TiltColorScheme.ACCENT_ALL) accent else primary
+        val slanted = if (scheme == TiltColorScheme.DEFAULT || scheme == TiltColorScheme.ACCENT_ALL) accent else primary
+        return upright to slanted
+    }
+    FoliaSettingsGroup(title = "倾诉参数") {
+        FoliaSettingRow(
+            title = "配色方案",
+            first = true,
+            stacked = true,
+            trailing = {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = image.name,
-                                color = colors.primary,
-                                fontSize = FoliaType.row,
-                                modifier = Modifier.weight(1f),
+                        TiltColorScheme.entries.forEach { scheme ->
+                            val active = scheme == settings.tiltColorScheme
+                            val (upright, slanted) = drawPair(scheme)
+                            val background by animateColorAsState(
+                                targetValue = if (active) colors.raise else colors.fill,
+                                animationSpec = tween(FoliaMotion.fastMs),
+                                label = "tiltSchemeBackground",
                             )
-                            FoliaTextButton(
-                                text = "移除",
-                                onClick = {
-                                    scope.launch(Dispatchers.IO) { TemperaImageStore.delete(ctx, image.id) }
-                                    setImages(images.filter { it.id != image.id })
-                                },
-                                color = colors.textSecondary,
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(FoliaControl.segmentItemRadius))
+                                    .background(background)
+                                    .foliaClickable {
+                                        onSetting(LyricStyleKeys.TILT_COLOR_SCHEME, scheme.key)
+                                    }
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(22.dp)
+                                        .background(colors.background),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .width(14.dp)
+                                            .height(5.dp)
+                                            .background(upright, RoundedCornerShape(1.dp)),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Box(
+                                        Modifier
+                                            .width(14.dp)
+                                            .height(5.dp)
+                                            .rotate(-18f)
+                                            .background(slanted, RoundedCornerShape(1.dp)),
+                                    )
+                                }
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = scheme.label,
+                                    color = if (active) colors.primary else colors.textSecondary,
+                                    fontSize = FoliaType.tag,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            }
                         }
-                        FoliaSegmented(
-                            options = TemperaLayerImageAlign.entries,
-                            selected = image.align,
-                            onSelect = { align ->
-                                setImages(images.map { if (it.id == image.id) it.copy(align = align) else it })
-                            },
-                            label = { align ->
-                                when (align) {
-                                    TemperaLayerImageAlign.LEFT -> "左"
-                                    TemperaLayerImageAlign.CENTER -> "中"
-                                    TemperaLayerImageAlign.RIGHT -> "右"
-                                    TemperaLayerImageAlign.FREE -> "自由"
-                                }
-                            },
-                        )
-                        FoliaSegmented(
-                            options = TemperaLayerImageVerticalAlign.entries,
-                            selected = image.verticalAlign,
-                            onSelect = { v ->
-                                setImages(images.map { if (it.id == image.id) it.copy(verticalAlign = v) else it })
-                            },
-                            label = { v ->
-                                when (v) {
-                                    TemperaLayerImageVerticalAlign.TOP -> "上"
-                                    TemperaLayerImageVerticalAlign.CENTER -> "中"
-                                    TemperaLayerImageVerticalAlign.BOTTOM -> "下"
-                                    TemperaLayerImageVerticalAlign.FREE -> "自由"
-                                }
-                            },
-                        )
-                        SliderRow(
-                            label = "图片大小",
-                            valueText = String.format("%.2f", image.scale),
-                            value = image.scale,
-                            range = 0.05f..2f,
-                            onCommit = { value ->
-                                setImages(images.map { if (it.id == image.id) it.copy(scale = value) else it })
-                            },
-                        )
-                        SliderRow(
-                            label = "图片不透明度",
-                            valueText = "${(image.opacity * 100).toInt()}%",
-                            value = image.opacity,
-                            range = 0f..1f,
-                            onCommit = { value ->
-                                setImages(images.map { if (it.id == image.id) it.copy(opacity = value) else it })
-                            },
-                        )
                     }
                 }
-                if (images.size < 16) {
+            },
+        )
+        StyleSliderRow(
+            title = "分行概率",
+            key = LyricStyleKeys.TILT_SPLIT_PROBABILITY,
+            value = settings.tiltSplitProbability,
+            min = 0f,
+            max = 1f,
+            step = 0.05f,
+            format = ::stylePercent,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "斜体强调概率",
+            key = LyricStyleKeys.TILT_STYLE_PROBABILITY,
+            value = settings.tiltStyleProbability,
+            min = 0f,
+            max = 1f,
+            step = 0.05f,
+            format = ::stylePercent,
+            onSetting = onSetting,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 云阶（partita）
+// ---------------------------------------------------------------------------
+@Composable
+private fun PartitaSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    val min = settings.partitaStaggerMin.coerceIn(0f, 180f)
+    val max = settings.partitaStaggerMax.coerceIn(0f, 180f)
+    val staggerLow = minOf(min, max)
+    val staggerHigh = maxOf(min, max)
+    FoliaSettingsGroup(title = "云阶参数") {
+        StyleToggleRow(
+            title = "引导线",
+            checked = settings.partitaGuideLines,
+            onChange = { onSetting(LyricStyleKeys.PARTITA_GUIDE_LINES, it.toString()) },
+            first = true,
+        )
+        StyleToggleRow(
+            title = "语义排列",
+            checked = settings.partitaSemanticLayout,
+            onChange = { onSetting(LyricStyleKeys.PARTITA_SEMANTIC_LAYOUT, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "防止文字重叠",
+            subtitle = "按字放大、旋转后的大小留出间距",
+            checked = settings.partitaAvoidOverlap,
+            onChange = { onSetting(LyricStyleKeys.PARTITA_AVOID_OVERLAP, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "手写笔画",
+            subtitle = "按笔顺写出正在唱的汉字和假名，用笔顺模型生成",
+            checked = settings.partitaHandwriting,
+            onChange = { onSetting(LyricStyleKeys.PARTITA_HANDWRITING, it.toString()) },
+        )
+        // 两个交错值互相推：越过另一端时同时把另一端带过去（上游 settingsPanels.tsx:122-140）。
+        StyleSliderRow(
+            title = "错位最小值",
+            key = LyricStyleKeys.PARTITA_STAGGER_MIN,
+            value = staggerLow,
+            min = 0f,
+            max = 180f,
+            step = 5f,
+            format = { "${it.roundToInt()}px" },
+            onSetting = { _, value ->
+                val next = value.toFloatOrNull()?.coerceIn(0f, 180f)
+                if (next != null) {
+                    onSetting(LyricStyleKeys.PARTITA_STAGGER_MIN, next.toString())
+                    onSetting(LyricStyleKeys.PARTITA_STAGGER_MAX, maxOf(next, staggerHigh).toString())
+                }
+            },
+        )
+        StyleSliderRow(
+            title = "错位最大值",
+            key = LyricStyleKeys.PARTITA_STAGGER_MAX,
+            value = staggerHigh,
+            min = 0f,
+            max = 180f,
+            step = 5f,
+            format = { "${it.roundToInt()}px" },
+            onSetting = { _, value ->
+                val next = value.toFloatOrNull()?.coerceIn(0f, 180f)
+                if (next != null) {
+                    onSetting(LyricStyleKeys.PARTITA_STAGGER_MIN, minOf(staggerLow, next).toString())
+                    onSetting(LyricStyleKeys.PARTITA_STAGGER_MAX, next.toString())
+                }
+            },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 绘光（lumiere）
+// ---------------------------------------------------------------------------
+@Composable
+private fun LumiereSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    FoliaSettingsGroup(title = "光") {
+        StyleSliderRow(
+            title = "光强",
+            key = LyricStyleKeys.LUMIERE_LIGHT_INTENSITY,
+            value = settings.lumiereLightIntensity,
+            min = 0.3f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+            first = true,
+        )
+        StyleSliderRow(
+            title = "随音乐变亮",
+            subtitle = "0 = 光强不随音乐变化；数值越大，光束随音乐起伏越明显。",
+            key = LyricStyleKeys.LUMIERE_AUDIO_RESPONSE,
+            value = settings.lumiereAudioResponse,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "图形辉光",
+            key = LyricStyleKeys.LUMIERE_BLOOM,
+            value = settings.lumiereBloom,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "文字辉光",
+            key = LyricStyleKeys.LUMIERE_TEXT_BLOOM,
+            value = settings.lumiereTextBloom,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+    }
+    FoliaSettingsGroup(title = "氛围") {
+        StyleSliderRow(
+            title = "暗场强度",
+            subtitle = "暗场强度压暗光后面的共享背景，让光束像打在烟里的光；0 = 背景原样透出。浅色主题始终保留暗场。",
+            key = LyricStyleKeys.LUMIERE_DARK_FIELD,
+            value = settings.lumiereDarkField,
+            min = 0f,
+            max = 1f,
+            step = 0.01f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+            first = true,
+        )
+        StyleSliderRow(
+            title = "烟雾浓度",
+            key = LyricStyleKeys.LUMIERE_FOG_DENSITY,
+            value = settings.lumiereFogDensity,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "烟雾细节",
+            key = LyricStyleKeys.LUMIERE_FOG_OCTAVES,
+            value = settings.lumiereFogOctaves,
+            min = 2f,
+            max = 6f,
+            step = 1f,
+            format = { "${it.roundToInt()}" },
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "浮尘数量",
+            key = LyricStyleKeys.LUMIERE_MOTE_AMOUNT,
+            value = settings.lumiereMoteAmount,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleToggleRow(
+            title = "前景散景",
+            checked = settings.lumiereFrontBokeh,
+            onChange = { onSetting(LyricStyleKeys.LUMIERE_FRONT_BOKEH, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "线稿",
+            checked = settings.lumiereLineArt,
+            onChange = { onSetting(LyricStyleKeys.LUMIERE_LINE_ART, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "画框",
+            checked = settings.lumiereOverlayFrame,
+            onChange = { onSetting(LyricStyleKeys.LUMIERE_OVERLAY_FRAME, it.toString()) },
+        )
+    }
+    FoliaSettingsGroup(title = "文字") {
+        StyleToggleRow(
+            title = "仅显示歌词文字",
+            subtitle = "仅显示歌词文字：只画歌词和字上的点亮、光晕、闪点等效果，光源、烟雾、星空、线稿、浮尘、背景歌词、主题图标与画框都不画。字的明暗仍随（不可见的）光束变化。",
+            checked = settings.lumiereTextOnly,
+            onChange = { onSetting(LyricStyleKeys.LUMIERE_TEXT_ONLY, it.toString()) },
+            first = true,
+        )
+        StyleSliderRow(
+            title = "未唱字透明度",
+            key = LyricStyleKeys.LUMIERE_UNLIT_OPACITY,
+            value = settings.lumiereUnlitOpacity,
+            min = 0.05f,
+            max = 0.6f,
+            step = 0.01f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleSegmentedRow(
+            title = "邻行",
+            options = listOf(1, 2),
+            selected = settings.lumiereWindowNeighbors,
+            label = { if (it == 1) "上一行 + 当前行" else "上一行 + 当前行 + 下一行" },
+            onSelect = { onSetting(LyricStyleKeys.LUMIERE_WINDOW_NEIGHBORS, it.toString()) },
+        )
+        StyleSliderRow(
+            title = "崩解强度",
+            key = LyricStyleKeys.LUMIERE_DECAY,
+            value = settings.lumiereDecay,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "背景歌词",
+            subtitle = "背景歌词调到 0 即关闭光束里漂下的分词碎片。",
+            key = LyricStyleKeys.LUMIERE_ECHO,
+            value = settings.lumiereEcho,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleToggleRow(
+            title = "所有换位都走轨迹线",
+            checked = settings.lumiereTrails,
+            onChange = { onSetting(LyricStyleKeys.LUMIERE_TRAILS, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "隐藏轨迹线",
+            subtitle = "隐藏所有歌词换位的轨迹线，包括纵横交错和横竖切换。字仍沿原路径飞行，轨迹过渡照常生效。",
+            checked = settings.lumiereHideTrails,
+            onChange = { onSetting(LyricStyleKeys.LUMIERE_HIDE_TRAILS, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "轨迹过渡",
+            subtitle = "轨迹过渡：段落之间也像段内换镜头一样在同一束光里交接（光束摆到新角度、线稿擦除重描、字沿轨迹飞到新位置），不再熄灯、闪白或交叉渐变。",
+            checked = settings.lumiereSeamlessTransitions,
+            onChange = { onSetting(LyricStyleKeys.LUMIERE_SEAMLESS_TRANSITIONS, it.toString()) },
+        )
+    }
+    FoliaSettingsGroup(title = "主题") {
+        StyleSliderRow(
+            title = "主题色占比",
+            subtitle = "主题色占比：0 是绘光原本的香槟金光；调高后光束、烟雾与线稿跟随主题强调色，点亮的字跟随主色，未唱的字跟随次色。",
+            key = LyricStyleKeys.LUMIERE_THEME_COLOR_MIX,
+            value = settings.lumiereThemeColorMix,
+            min = 0f,
+            max = 1f,
+            step = 0.01f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+            first = true,
+        )
+        StyleToggleRow(
+            title = "关键字着色",
+            checked = settings.lumiereKeywordColors,
+            onChange = { onSetting(LyricStyleKeys.LUMIERE_KEYWORD_COLORS, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "主题图标",
+            checked = settings.lumiereThemeIcons,
+            onChange = { onSetting(LyricStyleKeys.LUMIERE_THEME_ICONS, it.toString()) },
+        )
+    }
+    FoliaSettingsGroup(title = "性能") {
+        StyleSegmentedRow(
+            title = "画质",
+            subtitle = "均衡 / 省电会降低光场与辉光的分辨率并限制烟雾细节，画面略软但更省电。",
+            options = listOf("full", "balanced", "low"),
+            selected = settings.lumiereRenderQuality,
+            label = {
+                when (it) {
+                    "balanced" -> "均衡"
+                    "low" -> "省电"
+                    else -> "全分辨率"
+                }
+            },
+            onSelect = { onSetting(LyricStyleKeys.LUMIERE_RENDER_QUALITY, it.toString()) },
+            first = true,
+        )
+    }
+    FoliaSettingsGroup(title = "渲染") {
+        StyleSegmentedRow(
+            title = "歌词画布分辨率",
+            subtitle = "这个样式按几倍分辨率画，高于 1× 是超采样。跟随全局时用「动画与性能」里的挡位。",
+            options = listOf("global", "0.5", "0.75", "1", "1.5", "2"),
+            selected = settings.lumiereRenderScale,
+            label = { if (it == "global") "跟随全局" else "${it}×" },
+            onSelect = { onSetting(LyricStyleKeys.LUMIERE_RENDER_SCALE, it.toString()) },
+            first = true,
+        )
+        StyleSegmentedRow(
+            title = "歌词画布抗锯齿",
+            subtitle = "跟随全局时用「动画与性能」里的挡位。",
+            options = listOf("global", "on", "off"),
+            selected = settings.lumiereRenderAntialias,
+            label = {
+                when (it) {
+                    "on" -> "开"
+                    "off" -> "关"
+                    else -> "跟随全局"
+                }
+            },
+            onSelect = { onSetting(LyricStyleKeys.LUMIERE_RENDER_ANTIALIAS, it.toString()) },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 凝彩（tempera）
+// ---------------------------------------------------------------------------
+@Composable
+private fun TemperaSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    val colors = FoliaTheme.colors
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val images = settings.temperaLayerImages
+    fun setImages(next: List<TemperaLayerImage>) {
+        onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGES, TemperaStyleCodec.encodeLayerImages(next))
+    }
+    val pickImage = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val id = "img_${System.currentTimeMillis()}"
+            val name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "图片"
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    TemperaImageStore.importFromUri(ctx, uri, id)
+                }
+                if (ok) setImages(images + TemperaLayerImage(id = id, name = name))
+            }
+        }
+    }
+    FoliaSettingsGroup(title = "画布图片") {
+        if (images.isEmpty()) {
+            FoliaSettingRow(
+                title = "还没有图片。加入立绘、logo 或纹理后，每个分镜会随机取用。",
+                first = true,
+            )
+        } else {
+            images.forEachIndexed { index, image ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = FoliaSpacing.md, vertical = 6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = image.name,
+                            color = colors.primary,
+                            fontSize = FoliaType.rowEmphasis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FoliaTextButton(
+                            text = "移除图片",
+                            onClick = {
+                                scope.launch(Dispatchers.IO) { TemperaImageStore.delete(ctx, image.id) }
+                                setImages(images.filter { it.id != image.id })
+                            },
+                            color = colors.textSecondary,
+                        )
+                    }
+                    FoliaSegmented(
+                        options = TemperaLayerImageAlign.entries,
+                        selected = image.align,
+                        onSelect = { align ->
+                            setImages(images.map { if (it.id == image.id) it.copy(align = align) else it })
+                        },
+                        label = { align ->
+                            when (align) {
+                                TemperaLayerImageAlign.LEFT -> "偏左"
+                                TemperaLayerImageAlign.CENTER -> "居中"
+                                TemperaLayerImageAlign.RIGHT -> "偏右"
+                                TemperaLayerImageAlign.FREE -> "不限"
+                            }
+                        },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    FoliaSegmented(
+                        options = TemperaLayerImageVerticalAlign.entries,
+                        selected = image.verticalAlign,
+                        onSelect = { v ->
+                            setImages(images.map { if (it.id == image.id) it.copy(verticalAlign = v) else it })
+                        },
+                        label = { v ->
+                            when (v) {
+                                TemperaLayerImageVerticalAlign.TOP -> "顶部"
+                                TemperaLayerImageVerticalAlign.CENTER -> "中部"
+                                TemperaLayerImageVerticalAlign.BOTTOM -> "底部"
+                                TemperaLayerImageVerticalAlign.FREE -> "不限"
+                            }
+                        },
+                    )
+                    Spacer(Modifier.height(4.dp))
                     Row {
+                        Text("大小", color = colors.primary, fontSize = FoliaType.tag, modifier = Modifier.weight(1f))
+                        Text(stylePlain(image.scale), color = colors.textSecondary, fontSize = FoliaType.tag)
+                    }
+                    var scaleDraft by remember(image.scale) { mutableStateOf(image.scale) }
+                    FoliaSlider(
+                        value = scaleDraft,
+                        onValueChange = { scaleDraft = it },
+                        onValueChangeFinished = {
+                            setImages(images.map { if (it.id == image.id) it.copy(scale = scaleDraft) else it })
+                        },
+                        valueRange = 0.05f..2f,
+                        steps = ((2f - 0.05f) / 0.05f).roundToInt() - 1,
+                    )
+                    Row {
+                        Text("不透明度", color = colors.primary, fontSize = FoliaType.tag, modifier = Modifier.weight(1f))
+                        Text(stylePercent(image.opacity), color = colors.textSecondary, fontSize = FoliaType.tag)
+                    }
+                    var opacityDraft by remember(image.opacity) { mutableStateOf(image.opacity) }
+                    FoliaSlider(
+                        value = opacityDraft,
+                        onValueChange = { opacityDraft = it },
+                        onValueChangeFinished = {
+                            setImages(images.map { if (it.id == image.id) it.copy(opacity = opacityDraft) else it })
+                        },
+                        valueRange = 0f..1f,
+                        steps = 19,
+                    )
+                }
+            }
+        }
+        FoliaSettingRow(
+            title = "每个分镜会从图片池里随机取一张，位置由对齐倾向决定。",
+            sub = images.isNotEmpty(),
+            trailing = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (images.isNotEmpty()) {
+                        FoliaTextButton(
+                            text = "清空全部",
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    images.forEach { TemperaImageStore.delete(ctx, it.id) }
+                                }
+                                setImages(emptyList())
+                            },
+                            color = colors.textSecondary,
+                        )
+                    }
+                    if (images.size < 16) {
                         FoliaTextButton(
                             text = "添加图片",
-                            onClick = { tPickImage.launch(arrayOf("image/*")) },
+                            onClick = { pickImage.launch(arrayOf("image/*")) },
                             color = colors.accent,
                         )
                     }
                 }
-                FoliaSegmented(
-                    options = TemperaLayerImageDepth.entries,
-                    selected = styleSettings.temperaLayerImageDepth,
-                    onSelect = { depth ->
-                        onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGE_DEPTH, depth.key)
+            },
+        )
+        StyleSegmentedRow(
+            title = "图层位置",
+            options = TemperaLayerImageDepth.entries.toList(),
+            selected = settings.temperaLayerImageDepth,
+            label = { if (it == TemperaLayerImageDepth.BACK) "歌词之后" else "歌词之前" },
+            onSelect = { onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGE_DEPTH, (it as TemperaLayerImageDepth).key) },
+        )
+        StyleSliderRow(
+            title = "出现频率",
+            key = LyricStyleKeys.TEMPERA_LAYER_IMAGE_FREQUENCY,
+            value = settings.temperaLayerImageFrequency,
+            min = 0f,
+            max = 1f,
+            step = 0.05f,
+            format = ::stylePercent,
+            onSetting = onSetting,
+        )
+    }
+    FoliaSettingsGroup(title = "渲染质量") {
+        StyleSliderRow(
+            title = "纹理分辨率",
+            key = LyricStyleKeys.TEMPERA_TEXTURE_RESOLUTION,
+            value = settings.temperaTextureResolution,
+            min = 0.5f,
+            max = 4f,
+            step = 0.25f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+            first = true,
+        )
+        FoliaSettingRow(
+            title = "提高纹理分辨率会增加 GPU 显存占用和渲染负载，可能影响性能。",
+        )
+    }
+    FoliaSettingsGroup(title = "渲染") {
+        StyleSegmentedRow(
+            title = "歌词画布分辨率",
+            options = listOf("global", "0.5", "0.75", "1", "1.5", "2"),
+            selected = settings.temperaRenderScale,
+            label = { if (it == "global") "跟随全局" else "${it}×" },
+            onSelect = { onSetting(LyricStyleKeys.TEMPERA_RENDER_SCALE, it.toString()) },
+            first = true,
+        )
+        StyleSegmentedRow(
+            title = "歌词画布抗锯齿",
+            options = listOf("global", "on", "off"),
+            selected = settings.temperaRenderAntialias,
+            label = {
+                when (it) {
+                    "on" -> "开"
+                    "off" -> "关"
+                    else -> "跟随全局"
+                }
+            },
+            onSelect = { onSetting(LyricStyleKeys.TEMPERA_RENDER_ANTIALIAS, it.toString()) },
+        )
+    }
+    FoliaSettingsGroup(title = "动态与调色") {
+        StyleSliderRow(
+            title = "镜头运动强度",
+            key = LyricStyleKeys.TEMPERA_CAMERA_INTENSITY,
+            value = settings.temperaCameraIntensity,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+            first = true,
+        )
+        StyleSliderRow(
+            title = "逐字动势",
+            key = LyricStyleKeys.TEMPERA_GLYPH_MOTION,
+            value = settings.temperaGlyphMotion,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "逐字入场时序",
+            subtitle = "0 = 每字用同样的短窗口快速落位，切镜前画面已静止，适合快歌；1 = 整个分镜的字精确落在歌词结束那一刻，全程都在动，适合慢歌。",
+            key = LyricStyleKeys.TEMPERA_GLYPH_SETTLE_STRETCH,
+            value = settings.temperaGlyphSettleStretch,
+            min = 0f,
+            max = 1f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        FoliaSettingRow(
+            title = "墨染奥行强度",
+            subtitle = "需在智能动感里开启「墨染奥行」；墨渍浓淡用那里的效果强度。",
+        )
+        StyleSliderRow(
+            title = "景深",
+            key = LyricStyleKeys.TEMPERA_DEPTH_OF_FIELD,
+            value = settings.temperaDepthOfField,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+            sub = true,
+        )
+        StyleSliderRow(
+            title = "镜头平移",
+            key = LyricStyleKeys.TEMPERA_DEPTH_PAN,
+            value = settings.temperaDepthPan,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+            sub = true,
+        )
+        StyleSliderRow(
+            title = "歌词远近",
+            key = LyricStyleKeys.TEMPERA_GLYPH_DEPTH,
+            value = settings.temperaGlyphDepth,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+            sub = true,
+        )
+        FoliaSettingRow(
+            title = "色彩模式",
+            stacked = true,
+            trailing = {
+                FoliaPictureChoice(
+                    options = TemperaColorMode.entries.toList(),
+                    selected = settings.temperaColorMode,
+                    onSelect = { onSetting(LyricStyleKeys.TEMPERA_COLOR_MODE, it.key) },
+                    label = { it.label },
+                    columns = 3,
+                    preview = { mode ->
+                        val paper = colors.background
+                        val ink = colors.primary
+                        val blockA = if (mode == TemperaColorMode.MONO) colors.textSecondary else colors.accent
+                        val blockB = if (mode == TemperaColorMode.MONO) colors.fill else colors.primary
+                        val blockC = if (mode == TemperaColorMode.GRADIENT) colors.secondary else colors.fill2
+                        Box(Modifier.fillMaxSize().background(paper)) {
+                            Box(
+                                Modifier
+                                    .padding(start = 8.dp, top = 8.dp)
+                                    .width(22.dp)
+                                    .height(3.dp)
+                                    .background(ink, RoundedCornerShape(1.dp)),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxSize().padding(top = 20.dp),
+                                verticalAlignment = Alignment.Bottom,
+                            ) {
+                                Box(Modifier.weight(1f).fillMaxWidth().height(22.dp).background(blockA))
+                                Box(Modifier.weight(1f).fillMaxWidth().height(28.dp).background(blockB))
+                                Box(Modifier.weight(1f).fillMaxWidth().height(34.dp).background(blockC))
+                            }
+                        }
                     },
-                    label = { depth -> if (depth == TemperaLayerImageDepth.BACK) "后景" else "前景" },
                 )
-                SliderRow(
-                    label = "图片出现频率",
-                    valueText = "${(styleSettings.temperaLayerImageFrequency * 100).toInt()}%",
-                    value = styleSettings.temperaLayerImageFrequency,
-                    range = 0f..1f,
-                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGE_FREQUENCY, it.toString()) },
+            },
+        )
+    }
+    FoliaSettingsGroup(title = "后处理") {
+        StyleToggleRow(
+            title = "整体后处理滤镜",
+            checked = settings.temperaPostProcessEnabled,
+            onChange = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_ENABLED, it.toString()) },
+            first = true,
+        )
+        if (settings.temperaPostProcessEnabled) {
+            StyleToggleRow(
+                title = "后处理纹理压缩",
+                subtitle = "开启后后处理在 1x 纹理上运算再拉伸到画布，降低GPU和显存压力",
+                checked = settings.temperaPostProcessTextureCompression,
+                onChange = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_TEXTURE_COMPRESSION, it.toString()) },
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "胶片颗粒",
+                key = LyricStyleKeys.TEMPERA_POST_PROCESS_GRAIN,
+                value = settings.temperaPostProcessGrain,
+                min = 0f,
+                max = 1f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "对比度增强",
+                key = LyricStyleKeys.TEMPERA_POST_PROCESS_CONTRAST,
+                value = settings.temperaPostProcessContrast,
+                min = 0f,
+                max = 1f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "RGB 色差",
+                key = LyricStyleKeys.TEMPERA_POST_PROCESS_RGB_SHIFT,
+                value = settings.temperaPostProcessRgbShift,
+                min = 0f,
+                max = 1f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "暗角",
+                key = LyricStyleKeys.TEMPERA_POST_PROCESS_VIGNETTE,
+                value = settings.temperaPostProcessVignette,
+                min = 0f,
+                max = 2f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "透镜扭曲",
+                key = LyricStyleKeys.TEMPERA_POST_PROCESS_LENS_DISTORTION,
+                value = settings.temperaPostProcessLensDistortion,
+                min = 0f,
+                max = 2f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+        }
+    }
+    FoliaSettingsGroup(title = "歌词分镜") {
+        StyleToggleRow(
+            title = "整句显示歌词",
+            subtitle = "关闭时一句歌词按 2~4 词切成多个分镜，字号可以放得很大；开启后整句留在同一个分镜里，长句会自动缩小字号。",
+            checked = settings.temperaWholeLineLyrics,
+            onChange = { onSetting(LyricStyleKeys.TEMPERA_WHOLE_LINE_LYRICS, it.toString()) },
+            first = true,
+        )
+    }
+    FoliaSettingsGroup(title = "显示内容") {
+        StyleToggleRow(
+            title = "色块场景",
+            checked = settings.temperaShowBlocks,
+            onChange = { onSetting(LyricStyleKeys.TEMPERA_SHOW_BLOCKS, it.toString()) },
+            first = true,
+        )
+        StyleToggleRow(
+            title = "装饰元素",
+            checked = settings.temperaShowDecor,
+            onChange = { onSetting(LyricStyleKeys.TEMPERA_SHOW_DECOR, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "边角线框",
+            checked = settings.temperaShowCornerMarks,
+            onChange = { onSetting(LyricStyleKeys.TEMPERA_SHOW_CORNER_MARKS, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "文字动态反色",
+            checked = settings.temperaTextInversion,
+            onChange = { onSetting(LyricStyleKeys.TEMPERA_TEXT_INVERSION, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "场景转场",
+            checked = settings.temperaEnableTransitions,
+            onChange = { onSetting(LyricStyleKeys.TEMPERA_ENABLE_TRANSITIONS, it.toString()) },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 镜台（diorama）
+// ---------------------------------------------------------------------------
+@Composable
+private fun DioramaSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    FoliaSettingsGroup(title = "镜台参数") {
+        StyleSliderRow(
+            title = "镜头速度",
+            key = LyricStyleKeys.DIORAMA_CAMERA_SPEED,
+            value = settings.dioramaCameraSpeed,
+            min = 0.55f,
+            max = 1.85f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+            first = true,
+        )
+        StyleSliderRow(
+            title = "运动幅度",
+            key = LyricStyleKeys.DIORAMA_MOTION_AMOUNT,
+            value = settings.dioramaMotionAmount,
+            min = 0.4f,
+            max = 1.6f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "点云音频响应",
+            key = LyricStyleKeys.DIORAMA_AUDIO_REACTIVITY,
+            value = settings.dioramaAudioReactivity,
+            min = 0f,
+            max = 1.5f,
+            step = 0.05f,
+            format = ::stylePercent,
+            onSetting = onSetting,
+        )
+        DioramaEffectRow(
+            label = "普通辉光跟唱",
+            enabled = settings.dioramaGlowEnabled,
+            intensity = settings.dioramaGlowIntensity,
+            onEnabledChange = { onSetting(LyricStyleKeys.DIORAMA_GLOW_ENABLED, it.toString()) },
+            onIntensityChange = { onSetting(LyricStyleKeys.DIORAMA_GLOW_INTENSITY, it.toString()) },
+        )
+        DioramaEffectRow(
+            label = "灵魂出窍跟唱",
+            enabled = settings.dioramaSoulEnabled,
+            intensity = settings.dioramaSoulIntensity,
+            onEnabledChange = { onSetting(LyricStyleKeys.DIORAMA_SOUL_ENABLED, it.toString()) },
+            onIntensityChange = { onSetting(LyricStyleKeys.DIORAMA_SOUL_INTENSITY, it.toString()) },
+            subEffect = Triple("当前字出窍", settings.dioramaSoulActiveEnabled) {
+                onSetting(LyricStyleKeys.DIORAMA_SOUL_ACTIVE_ENABLED, it.toString())
+            },
+        )
+        DioramaEffectRow(
+            label = "渐变跟唱",
+            enabled = settings.dioramaGradientEnabled,
+            intensity = settings.dioramaGradientIntensity,
+            onEnabledChange = { onSetting(LyricStyleKeys.DIORAMA_GRADIENT_ENABLED, it.toString()) },
+            onIntensityChange = { onSetting(LyricStyleKeys.DIORAMA_GRADIENT_INTENSITY, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "关键字着色",
+            checked = settings.dioramaKeywordColoringEnabled,
+            onChange = { onSetting(LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED, it.toString()) },
+        )
+        DioramaFoldRow(
+            label = "点云几何",
+            checked = settings.dioramaGeometryEnabled,
+            onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_ENABLED, it.toString()) },
+        ) {
+            StyleSegmentedRow(
+                title = "几何形态",
+                options = DioramaGeometryMode.entries.toList(),
+                selected = settings.dioramaGeometryMode,
+                label = { (it as DioramaGeometryMode).label },
+                onSelect = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_MODE, (it as DioramaGeometryMode).key) },
+                enabled = settings.dioramaGeometryEnabled,
+                sub = true,
+            )
+            if (settings.dioramaGeometryMode == DioramaGeometryMode.CLOUDS) {
+                StyleToggleRow(
+                    title = "点云立方体",
+                    checked = settings.dioramaGeometryStrands,
+                    onChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_STRANDS, it.toString()) },
+                    enabled = settings.dioramaGeometryEnabled,
+                    sub = true,
                 )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                SliderRow(
-                    label = "纹理分辨率",
-                    valueText = String.format("%.2f×", styleSettings.temperaTextureResolution),
-                    value = styleSettings.temperaTextureResolution,
-                    range = 0.5f..4f,
-                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_TEXTURE_RESOLUTION, it.toString()) },
+                StyleToggleRow(
+                    title = "点云圆柱体",
+                    checked = settings.dioramaGeometryBlobs,
+                    onChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_BLOBS, it.toString()) },
+                    enabled = settings.dioramaGeometryEnabled,
+                    sub = true,
                 )
-                Text(
-                    text = "分辨率与抗锯齿覆盖",
-                    color = colors.primary,
-                    fontSize = FoliaType.row,
+                StyleToggleRow(
+                    title = "三角晶体",
+                    checked = settings.dioramaGeometryRibbons,
+                    onChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RIBBONS, it.toString()) },
+                    enabled = settings.dioramaGeometryEnabled,
+                    sub = true,
                 )
-                FoliaSegmented(
-                    options = listOf("global", "0.5", "0.75", "1", "1.5", "2"),
-                    selected = styleSettings.temperaRenderScale,
-                    onSelect = { onSetting(LyricStyleKeys.TEMPERA_RENDER_SCALE, it) },
-                    label = { if (it == "global") "跟随全局" else "${it}×" },
-                )
-                FoliaSegmented(
-                    options = listOf("global", "on", "off"),
-                    selected = styleSettings.temperaRenderAntialias,
-                    onSelect = { onSetting(LyricStyleKeys.TEMPERA_RENDER_ANTIALIAS, it) },
-                    label = { when (it) {
-                        "on" -> "抗锯齿开"
-                        "off" -> "抗锯齿关"
-                        else -> "跟随全局"
-                    } },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                SliderRow(
-                    label = "运镜强度",
-                    valueText = String.format("%.2f", styleSettings.temperaCameraIntensity),
-                    value = styleSettings.temperaCameraIntensity,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_CAMERA_INTENSITY, it.toString()) },
-                )
-                SliderRow(
-                    label = "字形动势",
-                    valueText = String.format("%.2f", styleSettings.temperaGlyphMotion),
-                    value = styleSettings.temperaGlyphMotion,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_GLYPH_MOTION, it.toString()) },
-                )
-                SliderRow(
-                    label = "字形停顿拉伸",
-                    valueText = String.format("%.2f", styleSettings.temperaGlyphSettleStretch),
-                    value = styleSettings.temperaGlyphSettleStretch,
-                    range = 0f..1f,
-                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_GLYPH_SETTLE_STRETCH, it.toString()) },
-                )
-                Text(
-                    text = "墨染奥行",
-                    color = colors.primary,
-                    fontSize = FoliaType.row,
-                )
-                SliderRow(
-                    label = "景深",
-                    valueText = String.format("%.2f", styleSettings.temperaDepthOfField),
-                    value = styleSettings.temperaDepthOfField,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_DEPTH_OF_FIELD, it.toString()) },
-                )
-                SliderRow(
-                    label = "镜头位移",
-                    valueText = String.format("%.2f", styleSettings.temperaDepthPan),
-                    value = styleSettings.temperaDepthPan,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_DEPTH_PAN, it.toString()) },
-                )
-                SliderRow(
-                    label = "字形远近",
-                    valueText = String.format("%.2f", styleSettings.temperaGlyphDepth),
-                    value = styleSettings.temperaGlyphDepth,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.TEMPERA_GLYPH_DEPTH, it.toString()) },
-                )
-                FoliaSegmented(
-                    options = TemperaColorMode.entries,
-                    selected = styleSettings.temperaColorMode,
-                    onSelect = { mode -> onSetting(LyricStyleKeys.TEMPERA_COLOR_MODE, mode.key) },
-                    label = { it.label },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                ToggleRow(
-                    label = "后处理",
-                    checked = styleSettings.temperaPostProcessEnabled,
-                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_ENABLED, it.toString()) },
-                )
-                if (styleSettings.temperaPostProcessEnabled) {
-                    ToggleRow(
-                        label = "后处理纹理压缩",
-                        checked = styleSettings.temperaPostProcessTextureCompression,
-                        onCheckedChange = {
-                            onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_TEXTURE_COMPRESSION, it.toString())
-                        },
-                    )
-                    SliderRow(
-                        label = "颗粒",
-                        valueText = String.format("%.2f", styleSettings.temperaPostProcessGrain),
-                        value = styleSettings.temperaPostProcessGrain,
-                        range = 0f..1f,
-                        onCommit = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_GRAIN, it.toString()) },
-                    )
-                    SliderRow(
-                        label = "对比度",
-                        valueText = String.format("%.2f", styleSettings.temperaPostProcessContrast),
-                        value = styleSettings.temperaPostProcessContrast,
-                        range = 0f..1f,
-                        onCommit = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_CONTRAST, it.toString()) },
-                    )
-                    SliderRow(
-                        label = "色散",
-                        valueText = String.format("%.2f", styleSettings.temperaPostProcessRgbShift),
-                        value = styleSettings.temperaPostProcessRgbShift,
-                        range = 0f..1f,
-                        onCommit = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_RGB_SHIFT, it.toString()) },
-                    )
-                    SliderRow(
-                        label = "暗角",
-                        valueText = String.format("%.2f", styleSettings.temperaPostProcessVignette),
-                        value = styleSettings.temperaPostProcessVignette,
-                        range = 0f..2f,
-                        onCommit = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_VIGNETTE, it.toString()) },
-                    )
-                    SliderRow(
-                        label = "镜头畸变",
-                        valueText = String.format("%.2f", styleSettings.temperaPostProcessLensDistortion),
-                        value = styleSettings.temperaPostProcessLensDistortion,
-                        range = 0f..2f,
-                        onCommit = { onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_LENS_DISTORTION, it.toString()) },
-                    )
-                }
-                ToggleRow(
-                    label = "整行歌词",
-                    checked = styleSettings.temperaWholeLineLyrics,
-                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_WHOLE_LINE_LYRICS, it.toString()) },
-                )
-                ToggleRow(
-                    label = "色块构图",
-                    checked = styleSettings.temperaShowBlocks,
-                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_SHOW_BLOCKS, it.toString()) },
-                )
-                ToggleRow(
-                    label = "装饰碎片",
-                    checked = styleSettings.temperaShowDecor,
-                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_SHOW_DECOR, it.toString()) },
-                )
-                ToggleRow(
-                    label = "四角角标",
-                    checked = styleSettings.temperaShowCornerMarks,
-                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_SHOW_CORNER_MARKS, it.toString()) },
-                )
-                ToggleRow(
-                    label = "文字反色",
-                    checked = styleSettings.temperaTextInversion,
-                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_TEXT_INVERSION, it.toString()) },
-                )
-                ToggleRow(
-                    label = "段落转场",
-                    checked = styleSettings.temperaEnableTransitions,
-                    onCheckedChange = { onSetting(LyricStyleKeys.TEMPERA_ENABLE_TRANSITIONS, it.toString()) },
+                StyleToggleRow(
+                    title = "点云圆环",
+                    checked = settings.dioramaGeometryRings,
+                    onChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RINGS, it.toString()) },
+                    enabled = settings.dioramaGeometryEnabled,
+                    sub = true,
                 )
             }
-
-            LyricVisualStyle.DIORAMA -> {
-                // 顺序严格对齐上游 settingsPanels.tsx 的 DIORAMA_GROUP（vis-diorama）。
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                SliderRow(
-                    label = "镜头速度",
-                    valueText = String.format("%.2fx", styleSettings.dioramaCameraSpeed),
-                    value = styleSettings.dioramaCameraSpeed,
-                    range = 0.55f..1.85f,
-                    steps = 26,
-                    onCommit = { onSetting(LyricStyleKeys.DIORAMA_CAMERA_SPEED, it.toString()) },
-                )
-                SliderRow(
-                    label = "运动幅度",
-                    valueText = String.format("%.2fx", styleSettings.dioramaMotionAmount),
-                    value = styleSettings.dioramaMotionAmount,
-                    range = 0.4f..1.6f,
-                    steps = 24,
-                    onCommit = { onSetting(LyricStyleKeys.DIORAMA_MOTION_AMOUNT, it.toString()) },
-                )
-                SliderRow(
-                    label = "点云音频响应",
-                    valueText = "${(styleSettings.dioramaAudioReactivity * 100).toInt()}%",
-                    value = styleSettings.dioramaAudioReactivity,
-                    range = 0f..1.5f,
-                    steps = 30,
-                    onCommit = { onSetting(LyricStyleKeys.DIORAMA_AUDIO_REACTIVITY, it.toString()) },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                // 三个相互独立、可叠加的跟唱效果，各自「开关 + 强度」；灵魂出窍多一个「当前字出窍」子开关。
-                DioramaEffectRow(
-                    label = "普通辉光跟唱",
-                    enabled = styleSettings.dioramaGlowEnabled,
-                    intensity = styleSettings.dioramaGlowIntensity,
-                    onEnabledChange = { onSetting(LyricStyleKeys.DIORAMA_GLOW_ENABLED, it.toString()) },
-                    onIntensityChange = { onSetting(LyricStyleKeys.DIORAMA_GLOW_INTENSITY, it.toString()) },
-                )
-                DioramaEffectRow(
-                    label = "灵魂出窍跟唱",
-                    enabled = styleSettings.dioramaSoulEnabled,
-                    intensity = styleSettings.dioramaSoulIntensity,
-                    onEnabledChange = { onSetting(LyricStyleKeys.DIORAMA_SOUL_ENABLED, it.toString()) },
-                    onIntensityChange = { onSetting(LyricStyleKeys.DIORAMA_SOUL_INTENSITY, it.toString()) },
-                    subEffect = Triple(
-                        "当前字出窍",
-                        styleSettings.dioramaSoulActiveEnabled,
-                    ) { onSetting(LyricStyleKeys.DIORAMA_SOUL_ACTIVE_ENABLED, it.toString()) },
-                )
-                DioramaEffectRow(
-                    label = "渐变跟唱",
-                    enabled = styleSettings.dioramaGradientEnabled,
-                    intensity = styleSettings.dioramaGradientIntensity,
-                    onEnabledChange = { onSetting(LyricStyleKeys.DIORAMA_GRADIENT_ENABLED, it.toString()) },
-                    onIntensityChange = { onSetting(LyricStyleKeys.DIORAMA_GRADIENT_INTENSITY, it.toString()) },
-                )
-                ToggleRow(
-                    label = "关键字着色",
-                    checked = styleSettings.dioramaKeywordColoringEnabled,
-                    onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED, it.toString()) },
-                )
-
-                DioramaFoldRow(
-                    label = "点云几何",
-                    checked = styleSettings.dioramaGeometryEnabled,
-                    onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_ENABLED, it.toString()) },
-                ) {
-                    // 整体互斥的形态：每行点云 / 一条长廊通道。
-                    Text(
-                        text = "几何形态",
-                        color = colors.primary,
-                        fontSize = FoliaType.row,
-                    )
-                    FoliaSegmented(
-                        options = DioramaGeometryMode.entries.toList(),
-                        selected = styleSettings.dioramaGeometryMode,
-                        onSelect = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_MODE, it.key) },
-                        label = { it.label },
-                        enabled = styleSettings.dioramaGeometryEnabled,
-                    )
-                    // 四族只在「点云」形态下生效（上游 Reveal when mode === 'clouds'）。
-                    if (styleSettings.dioramaGeometryMode == DioramaGeometryMode.CLOUDS) {
-                        ToggleRow(
-                            label = "点云立方体",
-                            checked = styleSettings.dioramaGeometryStrands,
-                            onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_STRANDS, it.toString()) },
-                            enabled = styleSettings.dioramaGeometryEnabled,
-                        )
-                        ToggleRow(
-                            label = "点云圆柱体",
-                            checked = styleSettings.dioramaGeometryBlobs,
-                            onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_BLOBS, it.toString()) },
-                            enabled = styleSettings.dioramaGeometryEnabled,
-                        )
-                        ToggleRow(
-                            label = "三角晶体",
-                            checked = styleSettings.dioramaGeometryRibbons,
-                            onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RIBBONS, it.toString()) },
-                            enabled = styleSettings.dioramaGeometryEnabled,
-                        )
-                        ToggleRow(
-                            label = "点云圆环",
-                            checked = styleSettings.dioramaGeometryRings,
-                            onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RINGS, it.toString()) },
-                            enabled = styleSettings.dioramaGeometryEnabled,
-                        )
-                    }
-                    SliderRow(
-                        label = "点云密度",
-                        valueText = "${styleSettings.dioramaParticleDensity}",
-                        value = styleSettings.dioramaParticleDensity.toFloat(),
-                        range = DioramaConst.PARTICLE_DENSITY_MIN.toFloat()..DioramaConst.PARTICLE_DENSITY_MAX.toFloat(),
-                        steps = (DioramaConst.PARTICLE_DENSITY_MAX - DioramaConst.PARTICLE_DENSITY_MIN) / DioramaConst.PARTICLE_DENSITY_STEP - 1,
-                        enabled = styleSettings.dioramaGeometryEnabled,
-                        onCommit = { onSetting(LyricStyleKeys.DIORAMA_PARTICLE_DENSITY, it.roundToInt().toString()) },
-                    )
-                    SliderRow(
-                        label = "点云整体体积",
-                        valueText = String.format("%.2fx", styleSettings.dioramaParticleScale),
-                        value = styleSettings.dioramaParticleScale,
-                        range = DioramaConst.PARTICLE_SCALE_MIN.toFloat()..DioramaConst.PARTICLE_SCALE_MAX.toFloat(),
-                        steps = round((DioramaConst.PARTICLE_SCALE_MAX - DioramaConst.PARTICLE_SCALE_MIN) / DioramaConst.PARTICLE_SCALE_STEP).toInt() - 1,
-                        enabled = styleSettings.dioramaGeometryEnabled,
-                        onCommit = { onSetting(LyricStyleKeys.DIORAMA_PARTICLE_SCALE, it.toString()) },
-                    )
-                    ToggleRow(
-                        label = "点云整体辉光",
-                        checked = styleSettings.dioramaParticleGlowEnabled,
-                        onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_PARTICLE_GLOW_ENABLED, it.toString()) },
-                        enabled = styleSettings.dioramaGeometryEnabled,
-                    )
-                    if (styleSettings.dioramaParticleGlowEnabled) {
-                        SliderRow(
-                            label = "辉光强度",
-                            valueText = "${(styleSettings.dioramaParticleGlowIntensity * 100).toInt()}%",
-                            value = styleSettings.dioramaParticleGlowIntensity,
-                            range = DioramaConst.PARTICLE_GLOW_INTENSITY_MIN.toFloat()..DioramaConst.PARTICLE_GLOW_INTENSITY_MAX.toFloat(),
-                            steps = round((DioramaConst.PARTICLE_GLOW_INTENSITY_MAX - DioramaConst.PARTICLE_GLOW_INTENSITY_MIN) / DioramaConst.PARTICLE_GLOW_INTENSITY_STEP).toInt() - 1,
-                            enabled = styleSettings.dioramaGeometryEnabled,
-                            onCommit = { onSetting(LyricStyleKeys.DIORAMA_PARTICLE_GLOW_INTENSITY, it.toString()) },
-                        )
-                    }
-                }
-
-                DioramaFoldRow(
-                    label = "背景粒子",
-                    checked = styleSettings.dioramaShowParticles,
-                    onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_SHOW_PARTICLES, it.toString()) },
-                ) {
-                    SliderRow(
-                        label = "圆周密度",
-                        valueText = "${styleSettings.dioramaBackgroundParticleCircumference}",
-                        value = styleSettings.dioramaBackgroundParticleCircumference.toFloat(),
-                        range = DioramaConst.MOTE_CIRCUMFERENCE_MIN.toFloat()..DioramaConst.MOTE_CIRCUMFERENCE_MAX.toFloat(),
-                        steps = (DioramaConst.MOTE_CIRCUMFERENCE_MAX - DioramaConst.MOTE_CIRCUMFERENCE_MIN) / DioramaConst.MOTE_CIRCUMFERENCE_STEP - 1,
-                        enabled = styleSettings.dioramaShowParticles,
-                        onCommit = { onSetting(LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_CIRCUMFERENCE, it.roundToInt().toString()) },
-                    )
-                    SliderRow(
-                        label = "径向密度",
-                        valueText = "${styleSettings.dioramaBackgroundParticleRadial}",
-                        value = styleSettings.dioramaBackgroundParticleRadial.toFloat(),
-                        range = DioramaConst.MOTE_RADIAL_MIN.toFloat()..DioramaConst.MOTE_RADIAL_MAX.toFloat(),
-                        steps = DioramaConst.MOTE_RADIAL_MAX - DioramaConst.MOTE_RADIAL_MIN - 1,
-                        enabled = styleSettings.dioramaShowParticles,
-                        onCommit = { onSetting(LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_RADIAL, it.roundToInt().toString()) },
-                    )
-                }
-
-                // 上游 DIORAMA_RENDER_GROUP：分辨率与抗锯齿覆盖（与 TEMPERA 同构）。
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(
-                    text = "分辨率与抗锯齿覆盖",
-                    color = colors.primary,
-                    fontSize = FoliaType.row,
-                )
-                FoliaSegmented(
-                    options = listOf("global", "0.5", "0.75", "1", "1.5", "2"),
-                    selected = styleSettings.dioramaRenderScale,
-                    onSelect = { onSetting(LyricStyleKeys.DIORAMA_RENDER_SCALE, it) },
-                    label = { if (it == "global") "跟随全局" else "${it}×" },
-                )
-                FoliaSegmented(
-                    options = listOf("global", "on", "off"),
-                    selected = styleSettings.dioramaRenderAntialias,
-                    onSelect = { onSetting(LyricStyleKeys.DIORAMA_RENDER_ANTIALIAS, it) },
-                    label = { when (it) {
-                        "on" -> "抗锯齿开"
-                        "off" -> "抗锯齿关"
-                        else -> "跟随全局"
-                    } },
+            StyleSliderRow(
+                title = "点云密度",
+                key = LyricStyleKeys.DIORAMA_PARTICLE_DENSITY,
+                value = settings.dioramaParticleDensity.toFloat(),
+                min = DioramaConst.PARTICLE_DENSITY_MIN.toFloat(),
+                max = DioramaConst.PARTICLE_DENSITY_MAX.toFloat(),
+                step = DioramaConst.PARTICLE_DENSITY_STEP.toFloat(),
+                format = { "${it.roundToInt()}" },
+                onSetting = { key, value -> onSetting(key, value.toFloatOrNull()?.roundToInt().toString()) },
+                enabled = settings.dioramaGeometryEnabled,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "点云整体体积",
+                key = LyricStyleKeys.DIORAMA_PARTICLE_SCALE,
+                value = settings.dioramaParticleScale,
+                min = DioramaConst.PARTICLE_SCALE_MIN.toFloat(),
+                max = DioramaConst.PARTICLE_SCALE_MAX.toFloat(),
+                step = DioramaConst.PARTICLE_SCALE_STEP.toFloat(),
+                format = ::styleTimes,
+                onSetting = onSetting,
+                enabled = settings.dioramaGeometryEnabled,
+                sub = true,
+            )
+            StyleToggleRow(
+                title = "点云整体辉光",
+                checked = settings.dioramaParticleGlowEnabled,
+                onChange = { onSetting(LyricStyleKeys.DIORAMA_PARTICLE_GLOW_ENABLED, it.toString()) },
+                enabled = settings.dioramaGeometryEnabled,
+                sub = true,
+            )
+            if (settings.dioramaParticleGlowEnabled) {
+                StyleSliderRow(
+                    title = "辉光强度",
+                    key = LyricStyleKeys.DIORAMA_PARTICLE_GLOW_INTENSITY,
+                    value = settings.dioramaParticleGlowIntensity,
+                    min = DioramaConst.PARTICLE_GLOW_INTENSITY_MIN.toFloat(),
+                    max = DioramaConst.PARTICLE_GLOW_INTENSITY_MAX.toFloat(),
+                    step = DioramaConst.PARTICLE_GLOW_INTENSITY_STEP.toFloat(),
+                    format = ::stylePercent,
+                    onSetting = onSetting,
+                    enabled = settings.dioramaGeometryEnabled,
+                    sub = true,
                 )
             }
+        }
+        DioramaFoldRow(
+            label = "背景粒子",
+            checked = settings.dioramaShowParticles,
+            onCheckedChange = { onSetting(LyricStyleKeys.DIORAMA_SHOW_PARTICLES, it.toString()) },
+        ) {
+            StyleSliderRow(
+                title = "圆周密度",
+                key = LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_CIRCUMFERENCE,
+                value = settings.dioramaBackgroundParticleCircumference.toFloat(),
+                min = DioramaConst.MOTE_CIRCUMFERENCE_MIN.toFloat(),
+                max = DioramaConst.MOTE_CIRCUMFERENCE_MAX.toFloat(),
+                step = DioramaConst.MOTE_CIRCUMFERENCE_STEP.toFloat(),
+                format = { "${it.roundToInt()}" },
+                onSetting = { key, value -> onSetting(key, value.toFloatOrNull()?.roundToInt().toString()) },
+                enabled = settings.dioramaShowParticles,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "径向密度",
+                key = LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_RADIAL,
+                value = settings.dioramaBackgroundParticleRadial.toFloat(),
+                min = DioramaConst.MOTE_RADIAL_MIN.toFloat(),
+                max = DioramaConst.MOTE_RADIAL_MAX.toFloat(),
+                step = DioramaConst.MOTE_RADIAL_STEP.toFloat(),
+                format = { "${it.roundToInt()}" },
+                onSetting = { key, value -> onSetting(key, value.toFloatOrNull()?.roundToInt().toString()) },
+                enabled = settings.dioramaShowParticles,
+                sub = true,
+            )
+        }
+    }
+    FoliaSettingsGroup(title = "渲染") {
+        StyleSegmentedRow(
+            title = "歌词画布分辨率",
+            options = listOf("global", "0.5", "0.75", "1", "1.5", "2"),
+            selected = settings.dioramaRenderScale,
+            label = { if (it == "global") "跟随全局" else "${it}×" },
+            onSelect = { onSetting(LyricStyleKeys.DIORAMA_RENDER_SCALE, it.toString()) },
+            first = true,
+        )
+        StyleSegmentedRow(
+            title = "歌词画布抗锯齿",
+            options = listOf("global", "on", "off"),
+            selected = settings.dioramaRenderAntialias,
+            label = {
+                when (it) {
+                    "on" -> "开"
+                    "off" -> "关"
+                    else -> "跟随全局"
+                }
+            },
+            onSelect = { onSetting(LyricStyleKeys.DIORAMA_RENDER_ANTIALIAS, it.toString()) },
+        )
+    }
+}
 
-
-            LyricVisualStyle.TUNE -> {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(text = "场景", color = colors.primary, fontSize = FoliaType.row)
-                Spacer(Modifier.height(4.dp))
-                FoliaSegmented(
-                    options = TuneSceneChoice.entries,
-                    selected = styleSettings.tuneScene,
-                    onSelect = { onSetting(LyricStyleKeys.TUNE_SCENE, it.key) },
-                    label = { it.label },
-                )
-                Text(
-                    text = "「自动」按歌曲挑场景；选定一个以后每首歌都用它。",
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.tag,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                ToggleRow(
-                    label = "关键字着色",
-                    checked = styleSettings.tuneKeywordColors,
-                    onCheckedChange = { onSetting(LyricStyleKeys.TUNE_KEYWORD_COLORS, it.toString()) },
-                )
-                Text(
-                    text = "主题里的关键字在歌词横幅上各用自己的颜色；关掉后和别的字一样是墨色。",
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.tag,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                Spacer(Modifier.height(FoliaSpacing.md))
-                Text(text = "角色与场景装饰", color = colors.primary, fontSize = FoliaType.row)
-                Spacer(Modifier.height(4.dp))
-                TuneCharacterGrid(
-                    selected = styleSettings.tuneCharacter,
-                    onSelect = { onSetting(LyricStyleKeys.TUNE_CHARACTER, it.id) },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                val uriHandler = LocalUriHandler.current
-                Text(
-                    text = "像素歌词用的是基于 Fusion Pixel Font 的子集（合并了 Ark Pixel、Galmuri、BoutiqueBitmap9x9），按 SIL Open Font License 1.1 授权。",
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.tag,
-                )
+// ---------------------------------------------------------------------------
+// 调谐（tune）
+// ---------------------------------------------------------------------------
+@Composable
+private fun TuneSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    val uriHandler = LocalUriHandler.current
+    FoliaSettingsGroup(title = "场景") {
+        StyleSegmentedRow(
+            title = "场景",
+            subtitle = "「自动」按歌曲挑场景；选定一个以后每首歌都用它。",
+            options = TuneSceneChoice.entries.toList(),
+            selected = settings.tuneScene,
+            label = { (it as TuneSceneChoice).label },
+            onSelect = { onSetting(LyricStyleKeys.TUNE_SCENE, (it as TuneSceneChoice).key) },
+            first = true,
+        )
+        StyleToggleRow(
+            title = "关键字着色",
+            subtitle = "主题里的关键字在歌词横幅上各用自己的颜色；关掉后和别的字一样是墨色。",
+            checked = settings.tuneKeywordColors,
+            onChange = { onSetting(LyricStyleKeys.TUNE_KEYWORD_COLORS, it.toString()) },
+        )
+    }
+    FoliaSettingsGroup(
+        title = "角色与场景装饰",
+        foot = "像素歌词用的是基于 Fusion Pixel Font 的子集（合并了 Ark Pixel、Galmuri、BoutiqueBitmap9x9），按 SIL Open Font License 1.1 授权。",
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
+        ) {
+            FoliaPictureChoice(
+                options = TuneCharacter.entries.toList(),
+                selected = settings.tuneCharacter,
+                onSelect = { onSetting(LyricStyleKeys.TUNE_CHARACTER, it.id) },
+                label = { it.label },
+                columns = 4,
+                preview = { character ->
+                    Image(
+                        bitmap = rememberTunePortrait(character),
+                        contentDescription = character.label,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.None,
+                    )
+                },
+            )
+        }
+    }
+    FoliaSettingsGroup(bare = true) {
+        FoliaSettingRow(
+            first = true,
+            trailing = {
                 FoliaTextButton(
                     text = "字体主页",
                     onClick = { uriHandler.openUri("https://github.com/TakWolf/fusion-pixel-font") },
-                    color = colors.accent,
+                    color = FoliaTheme.colors.accent,
                 )
-            }
+            },
+        )
+    }
+}
 
-            LyricVisualStyle.HANABI -> {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(text = "配色", color = colors.primary, fontSize = FoliaType.row)
-                Spacer(Modifier.height(4.dp))
-                FoliaSegmented(
-                    options = HanabiColorMode.entries,
-                    selected = styleSettings.hanabiColorMode,
-                    onSelect = { mode -> onSetting(LyricStyleKeys.HANABI_COLOR_MODE, mode.key) },
-                    label = { mode ->
-                        when (mode) {
-                            HanabiColorMode.MIXED -> "混合"
-                            HanabiColorMode.VIVID -> "鲜艳"
-                            HanabiColorMode.THEME -> "主题"
-                        }
-                    },
-                )
-                SliderRow(
-                    label = "火花数量",
-                    valueText = String.format("%.2f", styleSettings.hanabiSparkAmount),
-                    value = styleSettings.hanabiSparkAmount,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_SPARK_AMOUNT, it.toString()) },
-                )
-                SliderRow(
-                    label = "烟花辉光",
-                    valueText = String.format("%.2f", styleSettings.hanabiGlow),
-                    value = styleSettings.hanabiGlow,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_GLOW, it.toString()) },
-                )
-                SliderRow(
-                    label = "副歌辉光",
-                    valueText = String.format("%.2f", styleSettings.hanabiChorusBloom),
-                    value = styleSettings.hanabiChorusBloom,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_CHORUS_BLOOM, it.toString()) },
-                )
-                SliderRow(
-                    label = "整体辉光",
-                    valueText = String.format("%.2f", styleSettings.hanabiBloom),
-                    value = styleSettings.hanabiBloom,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_BLOOM, it.toString()) },
-                )
-                ToggleRow(
-                    label = "升空尾迹",
-                    checked = styleSettings.hanabiLaunches,
-                    onCheckedChange = { onSetting(LyricStyleKeys.HANABI_LAUNCHES, it.toString()) },
-                )
-                SliderRow(
-                    label = "夜空",
-                    valueText = String.format("%.2f", styleSettings.hanabiSky),
-                    value = styleSettings.hanabiSky,
-                    range = 0f..1f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_SKY, it.toString()) },
-                )
-                SliderRow(
-                    label = "上升",
-                    valueText = String.format("%.2f", styleSettings.hanabiRiseSpeed),
-                    value = styleSettings.hanabiRiseSpeed,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_RISE_SPEED, it.toString()) },
-                )
-                SliderRow(
-                    label = "旋转",
-                    valueText = String.format("%.2f", styleSettings.hanabiSpin),
-                    value = styleSettings.hanabiSpin,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_SPIN, it.toString()) },
-                )
-                SliderRow(
-                    label = "环境火星",
-                    valueText = String.format("%.2f", styleSettings.hanabiAmbient),
-                    value = styleSettings.hanabiAmbient,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_AMBIENT, it.toString()) },
-                )
-                ToggleRow(
-                    label = "画框",
-                    checked = styleSettings.hanabiOverlayFrame,
-                    onCheckedChange = { onSetting(LyricStyleKeys.HANABI_OVERLAY_FRAME, it.toString()) },
-                )
-                ToggleRow(
-                    label = "仅显示歌词文字",
-                    checked = styleSettings.hanabiTextOnly,
-                    onCheckedChange = { onSetting(LyricStyleKeys.HANABI_TEXT_ONLY, it.toString()) },
-                )
-                SliderRow(
-                    label = "文字动作",
-                    valueText = String.format("%.2f", styleSettings.hanabiTextMotion),
-                    value = styleSettings.hanabiTextMotion,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_TEXT_MOTION, it.toString()) },
-                )
-                SliderRow(
-                    label = "字底色块",
-                    valueText = String.format("%.2f", styleSettings.hanabiBlockOpacity),
-                    value = styleSettings.hanabiBlockOpacity,
-                    range = 0f..1f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_BLOCK_OPACITY, it.toString()) },
-                )
-                SliderRow(
-                    label = "PV 拼贴",
-                    valueText = String.format("%.2f", styleSettings.hanabiCollage),
-                    value = styleSettings.hanabiCollage,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_COLLAGE, it.toString()) },
-                )
-                SliderRow(
-                    label = "MG 装饰件",
-                    valueText = String.format("%.2f", styleSettings.hanabiOrnamentAmount),
-                    value = styleSettings.hanabiOrnamentAmount,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.HANABI_ORNAMENT_AMOUNT, it.toString()) },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(text = "画质", color = colors.primary, fontSize = FoliaType.row)
-                Spacer(Modifier.height(4.dp))
-                FoliaSegmented(
-                    options = listOf("", "full", "balanced", "low"),
-                    selected = styleSettings.hanabiRenderQuality,
-                    onSelect = { key -> onSetting(LyricStyleKeys.HANABI_RENDER_QUALITY, key) },
-                    label = { key ->
-                        when (key) {
-                            "full" -> "全分辨率"
-                            "balanced" -> "均衡"
-                            "low" -> "省电"
-                            else -> "跟随性能"
-                        }
-                    },
-                )
-            }
+// ---------------------------------------------------------------------------
+// 花火（hanabi）
+// ---------------------------------------------------------------------------
+@Composable
+private fun HanabiSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    FoliaSettingsGroup(title = "烟花") {
+        StyleSliderRow(
+            title = "火花数量",
+            key = LyricStyleKeys.HANABI_SPARK_AMOUNT,
+            value = settings.hanabiSparkAmount,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+            first = true,
+        )
+        StyleSliderRow(
+            title = "烟花辉光",
+            key = LyricStyleKeys.HANABI_GLOW,
+            value = settings.hanabiGlow,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "副歌辉光",
+            subtitle = "副歌时整个画面亮起一层辉光，副歌开始时慢慢亮起、结束时收回。副歌按歌词判断：歌词自带的标记，或按重复的歌词识别。",
+            key = LyricStyleKeys.HANABI_CHORUS_BLOOM,
+            value = settings.hanabiChorusBloom,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "整体辉光",
+            subtitle = "整首歌常驻的全屏辉光，叠在副歌辉光下面。0 时只有副歌亮。",
+            key = LyricStyleKeys.HANABI_BLOOM,
+            value = settings.hanabiBloom,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleToggleRow(
+            title = "升空尾迹",
+            subtitle = "每发烟花先从画面底边升空再开花，把一个镜头接到下一个镜头。",
+            checked = settings.hanabiLaunches,
+            onChange = { onSetting(LyricStyleKeys.HANABI_LAUNCHES, it.toString()) },
+        )
+    }
+    FoliaSettingsGroup(title = "画面") {
+        StyleSliderRow(
+            title = "夜空",
+            subtitle = "烟花底下的一层夜空渐变。调低会透出共享背景；低于一半时配色按主题背景色取。",
+            key = LyricStyleKeys.HANABI_SKY,
+            value = settings.hanabiSky,
+            min = 0f,
+            max = 1f,
+            step = 0.01f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+            first = true,
+        )
+        StyleSliderRow(
+            title = "上升",
+            subtitle = "镜头之间摄影机往上走多远。0 时每个镜头原地切换。",
+            key = LyricStyleKeys.HANABI_RISE_SPEED,
+            value = settings.hanabiRiseSpeed,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "旋转",
+            subtitle = "镜头之间整个画面随上升一起大角度转过去，段落转场也带着转。0 时不转。",
+            key = LyricStyleKeys.HANABI_SPIN,
+            value = settings.hanabiSpin,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "环境火星",
+            key = LyricStyleKeys.HANABI_AMBIENT,
+            value = settings.hanabiAmbient,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleToggleRow(
+            title = "画框",
+            checked = settings.hanabiOverlayFrame,
+            onChange = { onSetting(LyricStyleKeys.HANABI_OVERLAY_FRAME, it.toString()) },
+        )
+    }
+    FoliaSettingsGroup(title = "文字") {
+        StyleToggleRow(
+            title = "仅显示歌词文字",
+            subtitle = "只画歌词和它的字底色块、逐字动画；烟花、贴纸、夜空和画框都不画。",
+            checked = settings.hanabiTextOnly,
+            onChange = { onSetting(LyricStyleKeys.HANABI_TEXT_ONLY, it.toString()) },
+            first = true,
+        )
+        StyleSliderRow(
+            title = "文字动作",
+            key = LyricStyleKeys.HANABI_TEXT_MOTION,
+            value = settings.hanabiTextMotion,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "字底色块",
+            key = LyricStyleKeys.HANABI_BLOCK_OPACITY,
+            value = settings.hanabiBlockOpacity,
+            min = 0f,
+            max = 1f,
+            step = 0.01f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+    }
+    FoliaSettingsGroup(title = "装饰") {
+        StyleSliderRow(
+            title = "PV 拼贴",
+            subtitle = "歌词周围的电影胶片、剪切线、蕾丝花边、重复字、贴纸、胶带和主题图标。",
+            key = LyricStyleKeys.HANABI_COLLAGE,
+            value = settings.hanabiCollage,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+            first = true,
+        )
+        StyleSliderRow(
+            title = "MG 装饰件",
+            key = LyricStyleKeys.HANABI_ORNAMENT_AMOUNT,
+            value = settings.hanabiOrnamentAmount,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::stylePlain,
+            onSetting = onSetting,
+        )
+    }
+    FoliaSettingsGroup(title = "配色") {
+        StyleSegmentedRow(
+            title = "配色",
+            subtitle = "混合会把每个镜头的鲜艳配色往主题强调色偏。",
+            options = HanabiColorMode.entries.toList(),
+            selected = settings.hanabiColorMode,
+            label = {
+                when (it) {
+                    HanabiColorMode.MIXED -> "混合"
+                    HanabiColorMode.VIVID -> "鲜艳"
+                    else -> "主题"
+                }
+            },
+            onSelect = { onSetting(LyricStyleKeys.HANABI_COLOR_MODE, (it as HanabiColorMode).key) },
+            first = true,
+        )
+    }
+    FoliaSettingsGroup(title = "性能") {
+        StyleSegmentedRow(
+            title = "画质",
+            subtitle = "均衡 / 省电会降低烟花辉光的分辨率，省电还会少画一些环境火星；歌词和全屏辉光仍是全分辨率。集成显卡上卡顿时可以试试。",
+            options = listOf("", "full", "balanced", "low"),
+            selected = settings.hanabiRenderQuality,
+            label = {
+                when (it) {
+                    "full" -> "全分辨率"
+                    "balanced" -> "均衡"
+                    "low" -> "省电"
+                    else -> "跟随性能"
+                }
+            },
+            onSelect = { onSetting(LyricStyleKeys.HANABI_RENDER_QUALITY, it.toString()) },
+            first = true,
+        )
+    }
+}
 
-            LyricVisualStyle.SONNET -> {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                SliderRow(
-                    label = "镜头运动强度",
-                    valueText = String.format("%.2f", styleSettings.sonnetCameraIntensity),
-                    value = styleSettings.sonnetCameraIntensity,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.SONNET_CAMERA_INTENSITY, it.toString()) },
-                )
-                SliderRow(
-                    label = "文字动势",
-                    valueText = String.format("%.2f", styleSettings.sonnetTypographyMotion),
-                    value = styleSettings.sonnetTypographyMotion,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.SONNET_TYPOGRAPHY_MOTION, it.toString()) },
-                )
-                SliderRow(
-                    label = "背景短线密度",
-                    valueText = String.format("%.2f", styleSettings.sonnetMgDensity),
-                    value = styleSettings.sonnetMgDensity,
-                    range = 0f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.SONNET_MG_DENSITY, it.toString()) },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(text = "外层边框", color = colors.primary, fontSize = FoliaType.row)
-                Spacer(Modifier.height(4.dp))
-                FoliaSegmented(
-                    options = listOf("none", "frame", "full"),
-                    selected = styleSettings.sonnetOuterFrameMode,
-                    onSelect = { mode -> onSetting(LyricStyleKeys.SONNET_OUTER_FRAME_MODE, mode) },
-                    label = { mode ->
-                        when (mode) {
-                            "none" -> "完全隐藏"
-                            "frame" -> "仅显示框架"
-                            else -> "完全显示"
-                        }
-                    },
-                )
-                ToggleRow(
-                    label = "仅显示文字",
-                    checked = styleSettings.sonnetShowOnlyText,
-                    onCheckedChange = { onSetting(LyricStyleKeys.SONNET_SHOW_ONLY_TEXT, it.toString()) },
-                )
-                ToggleRow(
-                    label = "轨迹线",
-                    checked = styleSettings.sonnetShowGuide,
-                    onCheckedChange = { onSetting(LyricStyleKeys.SONNET_SHOW_GUIDE, it.toString()) },
-                )
-                ToggleRow(
-                    label = "主场景",
-                    checked = styleSettings.sonnetShowBackgroundMg,
-                    onCheckedChange = { onSetting(LyricStyleKeys.SONNET_SHOW_BACKGROUND_MG, it.toString()) },
-                )
-                ToggleRow(
-                    label = "文字浮标",
-                    checked = styleSettings.sonnetShowFixedGeo,
-                    onCheckedChange = { onSetting(LyricStyleKeys.SONNET_SHOW_FIXED_GEO, it.toString()) },
-                )
-                ToggleRow(
-                    label = "巨型装饰镂空文字",
-                    checked = styleSettings.sonnetShowGiantDecorativeText,
-                    onCheckedChange = { onSetting(LyricStyleKeys.SONNET_SHOW_GIANT_DECORATIVE_TEXT, it.toString()) },
-                )
-                ToggleRow(
-                    label = "背景装饰",
-                    checked = styleSettings.sonnetShowBackgroundDecor,
-                    onCheckedChange = { onSetting(LyricStyleKeys.SONNET_SHOW_BACKGROUND_DECOR, it.toString()) },
-                )
-                ToggleRow(
-                    label = "场景转场",
-                    checked = styleSettings.sonnetEnableTransitions,
-                    onCheckedChange = { onSetting(LyricStyleKeys.SONNET_ENABLE_TRANSITIONS, it.toString()) },
-                )
-            }
-
-            LyricVisualStyle.CAPPELLA -> {
-                CappellaTuningSection(
-                    styleSettings = styleSettings,
-                    onSetting = onSetting,
-                )
-            }
-
-            LyricVisualStyle.MIRO -> {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                ToggleRow(
-                    label = "雾笺 · 雪夜街道",
-                    checked = styleSettings.miroSnowNight,
-                    onCheckedChange = { checked ->
-                        if (checked) {
-                            // 上游合并补丁：打开雪夜同时关闭背景透明。
-                            onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "false")
-                            onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "true")
-                        } else {
-                            onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "false")
-                        }
-                    },
-                )
-                Text(
-                    text = "用轻量版雾笺街景和飘雪替换纸面。与背景透明互斥，播放页透明时透出桌面。",
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.tag,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                ToggleRow(
-                    label = "主歌词与译文互换",
-                    checked = styleSettings.miroSwapTranslation,
-                    onCheckedChange = {
-                        onSetting(LyricStyleKeys.MIRO_SWAP_TRANSLATION, it.toString())
-                    },
-                )
-                Text(
-                    text = "逐笔书写译文，原文放在下方。没有译文的行照常书写原文。",
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.tag,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                ToggleRow(
-                    label = "背景透明",
-                    checked = styleSettings.miroTransparent,
-                    onCheckedChange = { checked ->
-                        if (checked) {
-                            // 上游 normalize：透明与雪夜互斥，打开透明同时关掉雪夜。
-                            onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "false")
-                            onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "true")
-                        } else {
-                            onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "false")
-                        }
-                    },
-                )
-                Text(
-                    text = "隐藏米偌的纸面和波纹，显示所选背景。播放页透明时透出桌面。",
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.tag,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                ToggleRow(
-                    label = "关键字着色",
-                    checked = styleSettings.miroKeywordColors,
-                    onCheckedChange = {
-                        onSetting(LyricStyleKeys.MIRO_KEYWORD_COLORS, it.toString())
-                    },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                SliderRow(
-                    label = "主题色占比",
-                    valueText = "${(styleSettings.miroThemeColorMix * 100).roundToInt()}%",
-                    value = styleSettings.miroThemeColorMix,
-                    range = 0f..1f,
-                    enabled = !styleSettings.miroSnowNight,
-                    steps = 99,
-                    onCommit = { onSetting(LyricStyleKeys.MIRO_THEME_COLOR_MIX, it.toString()) },
-                )
-                Text(
-                    text = "0% 使用米偌原色，100% 让纸面、波纹、歌词和字幕跟随主题。",
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.tag,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-
-            LyricVisualStyle.PENDOLO -> {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                SliderRow(
-                    label = "轮盘水平位置 (0 = 左边缘)",
-                    valueText = String.format("%.2f", styleSettings.pendoloWheelCenterX),
-                    value = styleSettings.pendoloWheelCenterX,
-                    range = -0.2f..0.4f,
-                    onCommit = { onSetting(LyricStyleKeys.PENDOLO_WHEEL_CENTER_X, it.toString()) },
-                )
-                SliderRow(
-                    label = "轮盘半径",
-                    valueText = String.format("%.2f", styleSettings.pendoloArcRadius),
-                    value = styleSettings.pendoloArcRadius,
-                    range = 0.25f..0.8f,
-                    onCommit = { onSetting(LyricStyleKeys.PENDOLO_ARC_RADIUS, it.toString()) },
-                )
-                SliderRow(
-                    label = "弧度角度",
-                    valueText = "${styleSettings.pendoloArcAngleDeg.roundToInt()}°",
-                    value = styleSettings.pendoloArcAngleDeg,
-                    range = 40f..160f,
-                    onCommit = { onSetting(LyricStyleKeys.PENDOLO_ARC_ANGLE_DEG, it.toString()) },
-                )
-                SliderRow(
-                    label = "擒纵咬合力度",
-                    valueText = String.format("%.1fx", styleSettings.pendoloTickSnappiness),
-                    value = styleSettings.pendoloTickSnappiness,
-                    range = 0.5f..2f,
-                    onCommit = { onSetting(LyricStyleKeys.PENDOLO_TICK_SNAPPINESS, it.toString()) },
-                )
-            }
-
-            else -> Unit
+// ---------------------------------------------------------------------------
+// 商籁（sonnet）
+// ---------------------------------------------------------------------------
+@Composable
+private fun SonnetSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    FoliaSettingsGroup(title = "渲染质量") {
+        StyleSliderRow(
+            title = "纹理分辨率",
+            key = LyricStyleKeys.SONNET_TEXTURE_RESOLUTION,
+            value = settings.sonnetTextureResolution,
+            min = 0.5f,
+            max = 4f,
+            step = 0.25f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+            first = true,
+        )
+        FoliaSettingRow(
+            title = "提高纹理分辨率会增加 GPU 显存占用和渲染负载，可能影响性能。",
+        )
+    }
+    FoliaSettingsGroup(title = "动态与构图") {
+        StyleSliderRow(
+            title = "镜头运动强度",
+            key = LyricStyleKeys.SONNET_CAMERA_INTENSITY,
+            value = settings.sonnetCameraIntensity,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+            first = true,
+        )
+        StyleSliderRow(
+            title = "文字动势",
+            key = LyricStyleKeys.SONNET_TYPOGRAPHY_MOTION,
+            value = settings.sonnetTypographyMotion,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "背景短线密度",
+            key = LyricStyleKeys.SONNET_MG_DENSITY,
+            value = settings.sonnetMgDensity,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+    }
+    FoliaSettingsGroup(title = "后处理") {
+        StyleToggleRow(
+            title = "整体后处理滤镜",
+            checked = settings.sonnetPostProcessEnabled,
+            onChange = { onSetting(LyricStyleKeys.SONNET_POST_PROCESS_ENABLED, it.toString()) },
+            first = true,
+        )
+        if (settings.sonnetPostProcessEnabled) {
+            StyleSliderRow(
+                title = "胶片颗粒",
+                key = LyricStyleKeys.SONNET_POST_PROCESS_GRAIN,
+                value = settings.sonnetPostProcessGrain,
+                min = 0f,
+                max = 1f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "对比度增强",
+                key = LyricStyleKeys.SONNET_POST_PROCESS_CONTRAST,
+                value = settings.sonnetPostProcessContrast,
+                min = 0f,
+                max = 1f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "RGB 色差",
+                key = LyricStyleKeys.SONNET_POST_PROCESS_RGB_SHIFT,
+                value = settings.sonnetPostProcessRgbShift,
+                min = 0f,
+                max = 1f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "暗角",
+                key = LyricStyleKeys.SONNET_POST_PROCESS_VIGNETTE,
+                value = settings.sonnetPostProcessVignette,
+                min = 0f,
+                max = 2f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "透镜扭曲",
+                key = LyricStyleKeys.SONNET_POST_PROCESS_LENS_DISTORTION,
+                value = settings.sonnetPostProcessLensDistortion,
+                min = 0f,
+                max = 2f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "透镜色散",
+                key = LyricStyleKeys.SONNET_POST_PROCESS_LENS_DISPERSION,
+                value = settings.sonnetPostProcessLensDispersion,
+                min = 0f,
+                max = 1f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "半调网点",
+                key = LyricStyleKeys.SONNET_POST_PROCESS_HALFTONE,
+                value = settings.sonnetPostProcessHalftone,
+                min = 0f,
+                max = 1f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
         }
+    }
+    FoliaSettingsGroup(title = "显示内容") {
+        StyleSegmentedRow(
+            title = "外层边框",
+            options = listOf("none", "frame", "full"),
+            selected = settings.sonnetOuterFrameMode,
+            label = {
+                when (it) {
+                    "none" -> "完全隐藏"
+                    "frame" -> "仅显示框架"
+                    else -> "完全显示"
+                }
+            },
+            onSelect = { onSetting(LyricStyleKeys.SONNET_OUTER_FRAME_MODE, it.toString()) },
+            first = true,
+        )
+        StyleToggleRow(
+            title = "仅显示文字",
+            checked = settings.sonnetShowOnlyText,
+            onChange = { onSetting(LyricStyleKeys.SONNET_SHOW_ONLY_TEXT, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "轨迹线",
+            checked = settings.sonnetShowGuide,
+            onChange = { onSetting(LyricStyleKeys.SONNET_SHOW_GUIDE, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "主场景",
+            checked = settings.sonnetShowBackgroundMg,
+            onChange = { onSetting(LyricStyleKeys.SONNET_SHOW_BACKGROUND_MG, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "文字浮标",
+            checked = settings.sonnetShowFixedGeo,
+            onChange = { onSetting(LyricStyleKeys.SONNET_SHOW_FIXED_GEO, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "巨型装饰镂空文字",
+            checked = settings.sonnetShowGiantDecorativeText,
+            onChange = { onSetting(LyricStyleKeys.SONNET_SHOW_GIANT_DECORATIVE_TEXT, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "背景装饰",
+            checked = settings.sonnetShowBackgroundDecor,
+            onChange = { onSetting(LyricStyleKeys.SONNET_SHOW_BACKGROUND_DECOR, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "场景转场",
+            checked = settings.sonnetEnableTransitions,
+            onChange = { onSetting(LyricStyleKeys.SONNET_ENABLE_TRANSITIONS, it.toString()) },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 米偌（miro）
+// ---------------------------------------------------------------------------
+@Composable
+private fun MiroSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    FoliaSettingsGroup(title = "米偌") {
+        StyleToggleRow(
+            title = "雾笺 · 雪夜街道",
+            subtitle = "用轻量版雾笺街景和飘雪替换纸面。与背景透明互斥，播放页透明时透出桌面。",
+            checked = settings.miroSnowNight,
+            onChange = { checked ->
+                if (checked) {
+                    onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "false")
+                    onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "true")
+                } else {
+                    onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "false")
+                }
+            },
+            first = true,
+        )
+        StyleToggleRow(
+            title = "主歌词与译文互换",
+            subtitle = "逐笔书写译文，原文放在下方。没有译文的行照常书写原文。",
+            checked = settings.miroSwapTranslation,
+            onChange = { onSetting(LyricStyleKeys.MIRO_SWAP_TRANSLATION, it.toString()) },
+        )
+        StyleToggleRow(
+            title = "背景透明",
+            subtitle = "隐藏米偌的纸面和波纹，显示所选背景。播放页透明时透出桌面。",
+            checked = settings.miroTransparent,
+            onChange = { checked ->
+                if (checked) {
+                    onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "false")
+                    onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "true")
+                } else {
+                    onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "false")
+                }
+            },
+        )
+        StyleToggleRow(
+            title = "关键字着色",
+            checked = settings.miroKeywordColors,
+            onChange = { onSetting(LyricStyleKeys.MIRO_KEYWORD_COLORS, it.toString()) },
+        )
+        StyleSliderRow(
+            title = "主题色占比",
+            subtitle = "0% 使用米偌原色，100% 让纸面、波纹、歌词和字幕跟随主题。",
+            key = LyricStyleKeys.MIRO_THEME_COLOR_MIX,
+            value = settings.miroThemeColorMix,
+            min = 0f,
+            max = 1f,
+            step = 0.01f,
+            format = ::stylePercent,
+            onSetting = onSetting,
+            enabled = !settings.miroSnowNight,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 回环（claddagh）
+// ---------------------------------------------------------------------------
+@Composable
+private fun CladdaghSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    FoliaSettingsGroup(title = "回环参数") {
+        StyleSliderRow(
+            title = "主歌词放大倍率",
+            key = LyricStyleKeys.CLADDAGH_FOCUS_SCALE_RATIO,
+            value = settings.claddaghFocusScaleRatio,
+            min = 0f,
+            max = 1.5f,
+            step = 0.05f,
+            format = { styleTimes(it + 1f) },
+            onSetting = onSetting,
+            first = true,
+        )
+        StyleSliderRow(
+            title = "轨道半径",
+            key = LyricStyleKeys.CLADDAGH_RADIUS_SCALE,
+            value = settings.claddaghRadiusScale,
+            min = 0.5f,
+            max = 1.5f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "左右位置",
+            key = LyricStyleKeys.CLADDAGH_POSITION_X,
+            value = settings.claddaghPositionX,
+            min = -40f,
+            max = 40f,
+            step = 1f,
+            format = ::styleSignedPercent,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "上下位置",
+            key = LyricStyleKeys.CLADDAGH_POSITION_Y,
+            value = settings.claddaghPositionY,
+            min = -40f,
+            max = 40f,
+            step = 1f,
+            format = ::styleSignedPercent,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "轨道倾斜度",
+            key = LyricStyleKeys.CLADDAGH_ELLIPSE_TILT_DEG,
+            value = settings.claddaghEllipseTiltDeg,
+            min = 0f,
+            max = 60f,
+            step = 1f,
+            format = ::styleDegrees,
+            onSetting = onSetting,
+        )
+        StyleToggleRow(
+            title = "中间轴线",
+            checked = settings.claddaghShowAxisLine,
+            onChange = { onSetting(LyricStyleKeys.CLADDAGH_SHOW_AXIS_LINE, it.toString()) },
+        )
+        StyleSliderRow(
+            title = "主歌词字符间距",
+            key = LyricStyleKeys.CLADDAGH_LETTER_SPACING_OFFSET,
+            value = settings.claddaghLetterSpacingOffset,
+            min = -5f,
+            max = 20f,
+            step = 0.5f,
+            format = ::styleSpacingPx,
+            onSetting = onSetting,
+        )
+        StyleToggleRow(
+            title = "显示翻译",
+            checked = settings.claddaghShowTranslation,
+            onChange = { onSetting(LyricStyleKeys.CLADDAGH_SHOW_TRANSLATION, it.toString()) },
+        )
+        if (settings.claddaghShowTranslation) {
+            StyleSliderRow(
+                title = "翻译放大倍率",
+                key = LyricStyleKeys.CLADDAGH_TRANSLATION_SCALE,
+                value = settings.claddaghTranslationScale,
+                min = 0.5f,
+                max = 2f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+                sub = true,
+            )
+            StyleSliderRow(
+                title = "翻译字符间距",
+                key = LyricStyleKeys.CLADDAGH_TRANSLATION_LETTER_SPACING_OFFSET,
+                value = settings.claddaghTranslationLetterSpacingOffset,
+                min = -5f,
+                max = 20f,
+                step = 0.5f,
+                format = ::styleSpacingPx,
+                onSetting = onSetting,
+                sub = true,
+            )
         }
     }
 }
 
-/** 背景页签：背景类型 + 背景参数（含自定义背景图）。 */
+// ---------------------------------------------------------------------------
+// 浮名（fume）
+// ---------------------------------------------------------------------------
 @Composable
-private fun BackgroundSettingsPage(
-    visuals: MonetVisuals,
-    onSetting: (String, String) -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    FoliaSettingsGroup(title = "背景类型", first = true) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
-        ) {
-        FoliaSegmented(
-            options = listOf(MonetBackgroundLayout.HALF_PANE_GRADIENT, MonetBackgroundLayout.FULL_OVERLAY),
-            selected = visuals.backgroundLayout,
-            onSelect = { layout ->
-                onSetting(
-                    MonetKeys.BACKGROUND_LAYOUT,
-                    if (layout == MonetBackgroundLayout.FULL_OVERLAY) "full" else "half",
-                )
-            },
-            label = { layout ->
-                when (layout) {
-                    MonetBackgroundLayout.HALF_PANE_GRADIENT -> "莫奈"
-                    MonetBackgroundLayout.FULL_OVERLAY -> "整幅"
-                }
+private fun FumeSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    FoliaSettingsGroup(title = "浮名参数") {
+        StyleToggleRow(
+            title = "隐藏打印方块",
+            checked = settings.fumeHidePrintSymbols,
+            onChange = { onSetting(LyricStyleKeys.FUME_HIDE_PRINT_SYMBOLS, it.toString()) },
+            first = true,
+        )
+        StyleToggleRow(
+            title = "通用几何图形",
+            checked = !settings.fumeDisableGeometricBackground,
+            onChange = { onSetting(LyricStyleKeys.FUME_DISABLE_GEOMETRIC_BACKGROUND, (!it).toString()) },
+        )
+        StyleSliderRow(
+            title = "世界背景物体透明度",
+            key = LyricStyleKeys.FUME_BACKGROUND_OBJECT_OPACITY,
+            value = settings.fumeBackgroundObjectOpacity,
+            min = 0f,
+            max = 1f,
+            step = 0.05f,
+            format = ::stylePercent,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "文字停留比例",
+            key = LyricStyleKeys.FUME_TEXT_HOLD_RATIO,
+            value = settings.fumeTextHoldRatio,
+            min = 0f,
+            max = 1f,
+            step = 0.05f,
+            format = ::stylePercent,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "摄影机移动速度",
+            key = LyricStyleKeys.FUME_CAMERA_SPEED,
+            value = settings.fumeCameraSpeed,
+            min = 0.55f,
+            max = 1.85f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        StyleSegmentedRow(
+            title = "摄影机追焦方式",
+            options = FumeCameraTrackingMode.entries.toList(),
+            selected = settings.fumeCameraTrackingMode,
+            label = { if (it == FumeCameraTrackingMode.STEPPED) "定格" else "平滑" },
+            onSelect = {
+                onSetting(LyricStyleKeys.FUME_CAMERA_TRACKING_MODE, (it as FumeCameraTrackingMode).key)
             },
         )
+        StyleSliderRow(
+            title = "当前句辉光强度",
+            key = LyricStyleKeys.FUME_GLOW_INTENSITY,
+            value = settings.fumeGlowIntensity,
+            min = 0f,
+            max = 1.8f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "大标题比例",
+            key = LyricStyleKeys.FUME_HERO_SCALE,
+            value = settings.fumeHeroScale,
+            min = 0.82f,
+            max = 1.32f,
+            step = 0.02f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        StyleToggleRow(
+            title = "手写笔画",
+            subtitle = "按笔顺写出正在唱的汉字和假名，用笔顺模型生成",
+            checked = settings.fumeHandwriting,
+            onChange = { onSetting(LyricStyleKeys.FUME_HANDWRITING, it.toString()) },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 时计（pendolo）
+// ---------------------------------------------------------------------------
+@Composable
+private fun PendoloSettingsPanel(settings: LyricStyleSettings, onSetting: (String, String) -> Unit) {
+    val defaults = LyricStyleSettings.DEFAULT
+    val mirrored = settings.pendoloMirrorLayout
+    val hubView = settings.pendoloHubView
+
+    fun matches(target: Map<String, Any>): Boolean = target.all { (name, expected) ->
+        when (name) {
+            "mirrorLayout" -> settings.pendoloMirrorLayout == expected
+            "wheelCenterX" -> kotlin.math.abs(settings.pendoloWheelCenterX - (expected as Float)) < 1e-6f
+            "wheelCenterY" -> kotlin.math.abs(settings.pendoloWheelCenterY - (expected as Float)) < 1e-6f
+            "arcRadius" -> kotlin.math.abs(settings.pendoloArcRadius - (expected as Float)) < 1e-6f
+            "arcAngleDeg" -> kotlin.math.abs(settings.pendoloArcAngleDeg - (expected as Float)) < 1e-6f
+            "tickSnappiness" -> kotlin.math.abs(settings.pendoloTickSnappiness - (expected as Float)) < 1e-6f
+            "activeScale" -> kotlin.math.abs(settings.pendoloActiveScale - (expected as Float)) < 1e-6f
+            "showGearDecor" -> settings.pendoloShowGearDecor == expected
+            "showCenterGradient" -> settings.pendoloShowCenterGradient == expected
+            "showCoverOnWatchFace" -> settings.pendoloShowCoverOnWatchFace == expected
+            "enableLineGlow" -> settings.pendoloEnableLineGlow == expected
+            "tiltDeg" -> kotlin.math.abs(settings.pendoloTiltDeg - (expected as Float)) < 1e-6f
+            "tiltAxisDeg" -> kotlin.math.abs(settings.pendoloTiltAxisDeg - (expected as Float)) < 1e-6f
+            "parallaxDepth" -> kotlin.math.abs(settings.pendoloParallaxDepth - (expected as Float)) < 1e-6f
+            "hubView" -> settings.pendoloHubView == expected
+            "hubViewHeight" -> kotlin.math.abs(settings.pendoloHubViewHeight - (expected as Float)) < 1e-6f
+            "hubViewBack" -> kotlin.math.abs(settings.pendoloHubViewBack - (expected as Float)) < 1e-6f
+            else -> true
         }
     }
-    FoliaSettingsGroup(title = "背景参数") {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
-            verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
-        ) {
-        Spacer(Modifier.height(FoliaSpacing.sm))
-        ToggleRow(
-            label = "缓慢漂移",
-            checked = visuals.backgroundDriftEnabled,
-            onCheckedChange = { onSetting(MonetKeys.BACKGROUND_DRIFT, it.toString()) },
+    val groupDefaults = mapOf<String, Any>(
+        "arcRadius" to defaults.pendoloArcRadius,
+        "arcAngleDeg" to defaults.pendoloArcAngleDeg,
+        "wheelCenterX" to defaults.pendoloWheelCenterX,
+        "wheelCenterY" to defaults.pendoloWheelCenterY,
+        "tickSnappiness" to defaults.pendoloTickSnappiness,
+        "activeScale" to defaults.pendoloActiveScale,
+        "showGearDecor" to defaults.pendoloShowGearDecor,
+        "showCenterGradient" to defaults.pendoloShowCenterGradient,
+        "showCoverOnWatchFace" to defaults.pendoloShowCoverOnWatchFace,
+        "enableLineGlow" to defaults.pendoloEnableLineGlow,
+        "mirrorLayout" to defaults.pendoloMirrorLayout,
+        "tiltDeg" to defaults.pendoloTiltDeg,
+        "tiltAxisDeg" to defaults.pendoloTiltAxisDeg,
+        "parallaxDepth" to defaults.pendoloParallaxDepth,
+        "hubView" to defaults.pendoloHubView,
+        "hubViewHeight" to defaults.pendoloHubViewHeight,
+        "hubViewBack" to defaults.pendoloHubViewBack,
+    )
+    val presetForward = groupDefaults + mapOf<String, Any>(
+        "arcRadius" to 0.5f,
+        "wheelCenterX" to 0.3f,
+        "tickSnappiness" to 1.8f,
+        "tiltDeg" to 40f,
+        "tiltAxisDeg" to -10f,
+        "parallaxDepth" to 2f,
+        "mirrorLayout" to mirrored,
+    )
+    val presetTilt = groupDefaults + mapOf<String, Any>(
+        "arcRadius" to 0.5f,
+        "wheelCenterX" to 0.3f,
+        "tiltDeg" to -53f,
+        "tiltAxisDeg" to 66f,
+        "parallaxDepth" to 1.65f,
+        "mirrorLayout" to mirrored,
+    )
+    val presetHub = groupDefaults + mapOf<String, Any>(
+        "hubView" to true,
+        "hubViewHeight" to 1.4f,
+        "hubViewBack" to 1.2f,
+        "parallaxDepth" to 1f,
+        "mirrorLayout" to mirrored,
+    )
+    fun applyPreset(target: Map<String, Any>) {
+        fun f(name: String) = target[name] as Float
+        fun b(name: String) = target[name] as Boolean
+        onSetting(LyricStyleKeys.PENDOLO_MIRROR_LAYOUT, b("mirrorLayout").toString())
+        onSetting(LyricStyleKeys.PENDOLO_WHEEL_CENTER_X, f("wheelCenterX").toString())
+        onSetting(LyricStyleKeys.PENDOLO_ARC_RADIUS, f("arcRadius").toString())
+        onSetting(LyricStyleKeys.PENDOLO_ARC_ANGLE_DEG, f("arcAngleDeg").toString())
+        onSetting(LyricStyleKeys.PENDOLO_HUB_VIEW, b("hubView").toString())
+        onSetting(LyricStyleKeys.PENDOLO_HUB_VIEW_HEIGHT, f("hubViewHeight").toString())
+        onSetting(LyricStyleKeys.PENDOLO_HUB_VIEW_BACK, f("hubViewBack").toString())
+        onSetting(LyricStyleKeys.PENDOLO_TILT_DEG, f("tiltDeg").toString())
+        onSetting(LyricStyleKeys.PENDOLO_TILT_AXIS_DEG, f("tiltAxisDeg").toString())
+        onSetting(LyricStyleKeys.PENDOLO_PARALLAX_DEPTH, f("parallaxDepth").toString())
+        onSetting(LyricStyleKeys.PENDOLO_TICK_SNAPPINESS, f("tickSnappiness").toString())
+        onSetting(LyricStyleKeys.PENDOLO_ACTIVE_SCALE, f("activeScale").toString())
+        onSetting(LyricStyleKeys.PENDOLO_SHOW_GEAR_DECOR, (target["showGearDecor"] as PendoloGearDecor).key)
+        onSetting(LyricStyleKeys.PENDOLO_SHOW_CENTER_GRADIENT, b("showCenterGradient").toString())
+        onSetting(LyricStyleKeys.PENDOLO_SHOW_COVER_ON_WATCH_FACE, b("showCoverOnWatchFace").toString())
+        onSetting(LyricStyleKeys.PENDOLO_ENABLE_LINE_GLOW, b("enableLineGlow").toString())
+    }
+    FoliaSettingsGroup(
+        title = "时计参数",
+        action = {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                FoliaButton(
+                    onClick = { applyPreset(groupDefaults) },
+                    text = "默认",
+                    variant = FoliaButtonVariant.Quiet,
+                    enabled = !matches(groupDefaults),
+                )
+                FoliaButton(
+                    onClick = { applyPreset(presetForward) },
+                    text = "预设 1",
+                    variant = FoliaButtonVariant.Quiet,
+                    enabled = !matches(presetForward),
+                )
+                FoliaButton(
+                    onClick = { applyPreset(presetTilt) },
+                    text = "预设 2",
+                    variant = FoliaButtonVariant.Quiet,
+                    enabled = !matches(presetTilt),
+                )
+                FoliaButton(
+                    onClick = { applyPreset(presetHub) },
+                    text = "预设 3",
+                    variant = FoliaButtonVariant.Quiet,
+                    enabled = !matches(presetHub),
+                )
+            }
+        },
+    ) {
+        StyleToggleRow(
+            title = "歌词左右镜像",
+            checked = mirrored,
+            onChange = { onSetting(LyricStyleKeys.PENDOLO_MIRROR_LAYOUT, it.toString()) },
+            first = true,
         )
-        if (visuals.backgroundDriftEnabled) {
-            SliderRow(
-                label = "漂移强度",
-                valueText = "${(visuals.backgroundDriftStrength * 100).toInt()}%",
-                value = visuals.backgroundDriftStrength,
-                range = 0f..1f,
-                onCommit = { onSetting(MonetKeys.BACKGROUND_DRIFT_STRENGTH, it.toString()) },
+        StyleSliderRow(
+            title = if (mirrored) "轮盘水平位置 (0 = 右边缘)" else "轮盘水平位置 (0 = 左边缘)",
+            key = LyricStyleKeys.PENDOLO_WHEEL_CENTER_X,
+            value = settings.pendoloWheelCenterX,
+            min = -0.2f,
+            max = 0.4f,
+            step = 0.01f,
+            format = { (if (it > 0f) "+" else "") + stylePercent(it) },
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "轮盘半径",
+            key = LyricStyleKeys.PENDOLO_ARC_RADIUS,
+            value = settings.pendoloArcRadius,
+            min = 0.25f,
+            max = 0.8f,
+            step = 0.01f,
+            format = ::stylePercent,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "弧度角度",
+            key = LyricStyleKeys.PENDOLO_ARC_ANGLE_DEG,
+            value = settings.pendoloArcAngleDeg,
+            min = 40f,
+            max = 160f,
+            step = 5f,
+            format = ::styleDegrees,
+            onSetting = onSetting,
+        )
+        StyleToggleRow(
+            title = "轮心视角（顺着刻度针看）",
+            checked = hubView,
+            onChange = { onSetting(LyricStyleKeys.PENDOLO_HUB_VIEW, it.toString()) },
+        )
+        if (hubView) {
+            StyleSliderRow(
+                title = "视角高度",
+                key = LyricStyleKeys.PENDOLO_HUB_VIEW_HEIGHT,
+                value = settings.pendoloHubViewHeight,
+                min = 0.4f,
+                max = 3f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+            )
+            StyleSliderRow(
+                title = "视角后退距离",
+                key = LyricStyleKeys.PENDOLO_HUB_VIEW_BACK,
+                value = settings.pendoloHubViewBack,
+                min = 0.2f,
+                max = 3f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+            )
+        } else {
+            StyleSliderRow(
+                title = "表盘倾斜",
+                key = LyricStyleKeys.PENDOLO_TILT_DEG,
+                value = settings.pendoloTiltDeg,
+                min = -70f,
+                max = 70f,
+                step = 1f,
+                format = ::styleDegrees,
+                onSetting = onSetting,
+            )
+            StyleSliderRow(
+                title = "倾斜轴方向 (0 = 水平)",
+                key = LyricStyleKeys.PENDOLO_TILT_AXIS_DEG,
+                value = settings.pendoloTiltAxisDeg,
+                min = -90f,
+                max = 90f,
+                step = 1f,
+                format = ::styleDegrees,
+                onSetting = onSetting,
             )
         }
-        ToggleRow(
-            label = "斜纹质感",
-            checked = visuals.backgroundStreaksEnabled,
-            onCheckedChange = { onSetting(MonetKeys.BACKGROUND_STREAKS, it.toString()) },
+        StyleSliderRow(
+            title = "分层视差（倾斜或轮心视角时生效）",
+            key = LyricStyleKeys.PENDOLO_PARALLAX_DEPTH,
+            value = settings.pendoloParallaxDepth,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
         )
-        SliderRow(
-            label = "背景模糊",
-            valueText = "${visuals.backgroundBlurPx.roundToInt()} px",
-            value = visuals.backgroundBlurPx,
-            range = 0f..60f,
-            onCommit = { onSetting(MonetKeys.BACKGROUND_BLUR, it.toString()) },
+        StyleSliderRow(
+            title = "擒纵咬合力度",
+            key = LyricStyleKeys.PENDOLO_TICK_SNAPPINESS,
+            value = settings.pendoloTickSnappiness,
+            min = 0.5f,
+            max = 2f,
+            step = 0.1f,
+            format = { String.format(Locale.US, "%.1fx", it) },
+            onSetting = onSetting,
         )
-        SliderRow(
-            label = "图片叠加",
-            valueText = "${(visuals.backgroundOverlayOpacity * 100).roundToInt()}%",
-            value = visuals.backgroundOverlayOpacity,
-            range = 0f..1f,
-            onCommit = { onSetting(MonetKeys.BACKGROUND_OVERLAY_OPACITY, it.toString()) },
+        StyleSliderRow(
+            title = "聚焦句缩放",
+            key = LyricStyleKeys.PENDOLO_ACTIVE_SCALE,
+            value = settings.pendoloActiveScale,
+            min = 1f,
+            max = 1.6f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
         )
-        SliderRow(
-            label = "灰度",
-            valueText = "${(visuals.backgroundGrayscale * 100).roundToInt()}%",
-            value = visuals.backgroundGrayscale,
-            range = 0f..1f,
-            onCommit = { onSetting(MonetKeys.BACKGROUND_GRAYSCALE, it.toString()) },
+        StyleSegmentedRow(
+            title = "机械齿轮饰线",
+            options = PendoloGearDecor.entries.toList(),
+            selected = settings.pendoloShowGearDecor,
+            label = {
+                when (it) {
+                    PendoloGearDecor.NONE -> "无"
+                    PendoloGearDecor.SUBTLE -> "半透明"
+                    else -> "完整"
+                }
+            },
+            onSelect = { onSetting(LyricStyleKeys.PENDOLO_SHOW_GEAR_DECOR, (it as PendoloGearDecor).key) },
         )
-        SliderRow(
-            label = "饱和度",
-            valueText = String.format("%.2f", visuals.backgroundSaturation),
-            value = visuals.backgroundSaturation,
-            range = 0f..2f,
-            onCommit = { onSetting(MonetKeys.BACKGROUND_SATURATION, it.toString()) },
+        StyleToggleRow(
+            title = "齿轮中央深色渐变",
+            checked = settings.pendoloShowCenterGradient,
+            onChange = { onSetting(LyricStyleKeys.PENDOLO_SHOW_CENTER_GRADIENT, it.toString()) },
         )
-        SliderRow(
-            label = "主题洗色",
-            valueText = "${(visuals.backgroundWash * 100).roundToInt()}%",
-            value = visuals.backgroundWash,
-            range = 0f..1f,
-            onCommit = { onSetting(MonetKeys.BACKGROUND_WASH, it.toString()) },
+        StyleToggleRow(
+            title = "表盘显示专辑封面",
+            checked = settings.pendoloShowCoverOnWatchFace,
+            onChange = { onSetting(LyricStyleKeys.PENDOLO_SHOW_COVER_ON_WATCH_FACE, it.toString()) },
         )
-        if (visuals.backgroundLayout == MonetBackgroundLayout.HALF_PANE_GRADIENT) {
-            SliderRow(
-                label = "半屏偏移",
-                valueText = "${visuals.backgroundHalfPaneOffsetX.roundToInt()}%",
-                value = visuals.backgroundHalfPaneOffsetX,
-                range = -40f..40f,
-                onCommit = { onSetting(MonetKeys.BACKGROUND_HALF_PANE_OFFSET_X, it.toString()) },
-            )
-        }
+        StyleToggleRow(
+            title = "线条发光效果",
+            checked = settings.pendoloEnableLineGlow,
+            onChange = { onSetting(LyricStyleKeys.PENDOLO_ENABLE_LINE_GLOW, it.toString()) },
+        )
+    }
+}
 
-        // 自定义背景图：不选就用当前曲目封面。选过的图会被持久授权，重启后仍能读。
-        Spacer(Modifier.height(FoliaSpacing.sm))
-        val context = LocalContext.current
-        val pickImage = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.OpenDocument(),
-        ) { uri ->
-            if (uri != null) {
-                runCatching {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+// ---------------------------------------------------------------------------
+// 雾笺（nebbia）
+// ---------------------------------------------------------------------------
+private fun toggledNebbia(choices: List<String>, on: List<String>, item: String, next: Boolean): List<String>? {
+    val out = choices.filter { if (it == item) next else it in on }
+    return out.ifEmpty { null }
+}
+
+@Composable
+private fun NebbiaSettingsPanel(
+    settings: LyricStyleSettings,
+    onSetting: (String, String) -> Unit,
+    playerTransparent: Boolean,
+) {
+    val aquarium = settings.nebbiaBehind == "aquarium"
+    val snowNight = settings.nebbiaBehind == "snowNight"
+    val sceneryKey = if (aquarium) "aqua" else "normal"
+    fun sceneryLabel(part: String): String = when (sceneryKey to part) {
+        "aqua" to "spot" -> "水面打下来的光"
+        "aqua" to "buildings" -> "礁石和水草"
+        "aqua" to "lights" -> "水草上的荧光粒子"
+        "aqua" to "cars" -> "大气泡"
+        "aqua" to "road" -> "沙底"
+        "normal" to "spot" -> "聚光灯"
+        "normal" to "buildings" -> "楼群"
+        "normal" to "lights" -> "光斑"
+        "normal" to "cars" -> "车灯"
+        else -> "马路"
+    }
+    val layoutLabels = mapOf(
+        "ribbon" to "横条",
+        "lines2" to "两行错落",
+        "lines3" to "三行错落",
+        "cross" to "十字",
+        "pillar" to "竖柱",
+        "header" to "刊头",
+        "badge" to "徽章",
+        "columns" to "竖排几列",
+        "orbit" to "环绕",
+    )
+    val appearLabels = mapOf("write" to "手指书写", "fade" to "慢慢显现", "breath" to "哈气后书写")
+    val fadeLabels = mapOf("fog" to "慢慢起雾", "fingers" to "手指抹掉")
+
+    // 窗外
+    FoliaSettingsGroup(
+        title = "窗外",
+        foot = if (aquarium) {
+            "水族箱里每样都能单独关掉，水和水面照下来的光一直都在。水母和荧光粒子的亮度跟着上面的「霓虹」。"
+        } else {
+            "窗外每样都能单独关掉，全关时只剩天色。光斑是霓虹、路灯和招牌；关掉马路时车灯和光斑也没有倒影。玻璃上的雨点在上面的滑块里调。"
+        },
+    ) {
+        StyleSegmentedRow(
+            title = "窗外",
+            subtitle = if (playerTransparent) {
+                "播放页透明时窗外固定透出后面；这里选的只决定水珠里折射什么（选共用背景时折射街景），关掉透明后照常画。"
+            } else {
+                "雨夜街景、梦海流萤（水族箱），或者用共用背景。用背景时雾变成一层半透明的雾（日间主题是白雾、夜间主题是深色的雾），擦开的字透出后面的背景；播放页透明时总是这样，透出的是桌面。"
+            },
+            options = NEBBIA_BEHIND,
+            selected = settings.nebbiaBehind,
+            label = {
+                when (it) {
+                    "night" -> "雨夜街景"
+                    "snowNight" -> "雪夜街道"
+                    "aquarium" -> "梦海流萤"
+                    else -> "背景"
+                }
+            },
+            onSelect = { onSetting(LyricStyleKeys.NEBBIA_BEHIND, it.toString()) },
+            first = true,
+        )
+        if (aquarium) {
+            StyleSliderRow(
+                title = "水母数量",
+                key = LyricStyleKeys.NEBBIA_JELLIES,
+                value = settings.nebbiaJellies.toFloat(),
+                min = 0f,
+                max = 24f,
+                step = 1f,
+                format = { "${it.roundToInt()}" },
+                onSetting = { key, value -> onSetting(key, value.toFloatOrNull()?.roundToInt().toString()) },
+            )
+            StyleSliderRow(
+                title = "水母大小",
+                key = LyricStyleKeys.NEBBIA_JELLY_SIZE,
+                value = settings.nebbiaJellySize,
+                min = 0.5f,
+                max = 1.8f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+            )
+            StyleSliderRow(
+                title = "气泡多少",
+                key = LyricStyleKeys.NEBBIA_BUBBLES,
+                value = settings.nebbiaBubbles,
+                min = 0f,
+                max = 1f,
+                step = 0.05f,
+                format = ::stylePercent,
+                onSetting = onSetting,
+            )
+        }
+        NEBBIA_SCENERY.forEachIndexed { index, part ->
+            StyleToggleRow(
+                title = sceneryLabel(part),
+                checked = part in settings.nebbiaScenery,
+                onChange = { next ->
+                    val updated = NEBBIA_SCENERY.filter { c -> if (c == part) next else c in settings.nebbiaScenery }
+                    onSetting(LyricStyleKeys.NEBBIA_SCENERY, updated.joinToString(","))
+                },
+                enabled = !(settings.nebbiaBehind == "backdrop" && part != "spot"),
+                first = !aquarium && index == 0,
+            )
+        }
+        val rainDisabled = settings.nebbiaBehind == "backdrop" ||
+            (!aquarium && ((!settings.nebbiaDirectWrite && settings.nebbiaGlass == "snow") ||
+                snowNight || "spot" !in settings.nebbiaScenery || settings.nebbiaSpot <= 0f))
+        StyleSegmentedRow(
+            title = if (aquarium) "细气泡" else "窗外的雨",
+            subtitle = if (aquarium) {
+                "海底几个泉眼一直往上冒细泡；斜着冒时被水流带偏。"
+            } else {
+                "窗外的雨只在聚光灯的光柱里、玻璃擦干净的地方看得见；斜着落时随车速倾斜。玻璃选融雪时窗外不下雨，这项不管用。"
+            },
+            options = NEBBIA_RAIN,
+            selected = settings.nebbiaRain,
+            label = {
+                when (it) {
+                    "slant" -> "斜着"
+                    "straight" -> "竖直"
+                    else -> if (aquarium) "不冒" else "不下"
+                }
+            },
+            onSelect = { onSetting(LyricStyleKeys.NEBBIA_RAIN, it.toString()) },
+            enabled = !rainDisabled,
+        )
+    }
+
+    // 雾上写字
+    FoliaSettingsGroup(title = "雾上写字") {
+        StyleToggleRow(
+            title = "直接手写",
+            subtitle = "在柔焦玻璃上逐笔写出歌词，保留背景模糊，不显示擦痕和水滴。关闭后恢复原来的玻璃和出入场效果。",
+            checked = settings.nebbiaDirectWrite,
+            onChange = { onSetting(LyricStyleKeys.NEBBIA_DIRECT_WRITE, it.toString()) },
+            first = true,
+        )
+        val hideMist = settings.nebbiaDirectWrite && playerTransparent
+        StyleSliderRow(
+            title = "笔画粗细",
+            key = LyricStyleKeys.NEBBIA_STROKE_WIDTH,
+            value = settings.nebbiaStrokeWidth,
+            min = 0.04f,
+            max = 0.16f,
+            step = 0.005f,
+            format = ::stylePercent,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "书写速度",
+            key = LyricStyleKeys.NEBBIA_WRITE_SPEED,
+            value = settings.nebbiaWriteSpeed,
+            min = 0.4f,
+            max = 2.5f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "手写歪斜",
+            key = LyricStyleKeys.NEBBIA_JITTER,
+            value = settings.nebbiaJitter,
+            min = 0f,
+            max = 1.5f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "手写变形",
+            key = LyricStyleKeys.NEBBIA_WARP,
+            value = settings.nebbiaWarp,
+            min = 0f,
+            max = 1.5f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "句尾画图标",
+            key = LyricStyleKeys.NEBBIA_DOODLE,
+            value = settings.nebbiaDoodle,
+            min = 0f,
+            max = 1f,
+            step = 0.05f,
+            format = ::stylePercent,
+            onSetting = onSetting,
+        )
+        if (!hideMist) {
+            StyleSliderRow(
+                title = "雾气浓度",
+                key = LyricStyleKeys.NEBBIA_MIST,
+                value = settings.nebbiaMist,
+                min = 0.2f,
+                max = 1f,
+                step = 0.01f,
+                format = ::stylePercent,
+                onSetting = onSetting,
+            )
+        }
+        StyleSliderRow(
+            title = "下一句开始后保持",
+            key = LyricStyleKeys.NEBBIA_HOLD,
+            value = settings.nebbiaHold,
+            min = 0f,
+            max = 6f,
+            step = 0.1f,
+            format = { String.format(Locale.US, "%.1fs", it) },
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = if (settings.nebbiaDirectWrite) "淡出" else "重新起雾用时",
+            key = LyricStyleKeys.NEBBIA_REFOG,
+            value = settings.nebbiaRefog,
+            min = 0.5f,
+            max = 12f,
+            step = 0.5f,
+            format = { String.format(Locale.US, "%.1fs", it) },
+            onSetting = onSetting,
+        )
+        StyleToggleRow(
+            title = "片尾写曲名和歌手",
+            subtitle = "最后一句唱完后，在玻璃正中手写出曲名，下面写歌手，一直留到歌曲结束。",
+            checked = settings.nebbiaCredits,
+            onChange = { onSetting(LyricStyleKeys.NEBBIA_CREDITS, it.toString()) },
+        )
+    }
+
+    if (!settings.nebbiaDirectWrite) {
+        FoliaSettingsGroup(
+            title = "出现",
+            foot = "书写的两种开着几种就每句随机挑一种；慢慢显现和书写一起开时，只用在来不及写完的句子上。屏上写满时的哈气不受这里影响。",
+        ) {
+            NEBBIA_APPEAR_STYLES.forEachIndexed { index, item ->
+                val checked = item in settings.nebbiaAppear
+                val onlyOne = settings.nebbiaAppear.size == 1 && settings.nebbiaAppear.first() == item
+                StyleToggleRow(
+                    title = appearLabels[item] ?: item,
+                    checked = checked,
+                    onChange = { next ->
+                        val list = toggledNebbia(NEBBIA_APPEAR_STYLES, settings.nebbiaAppear, item, next)
+                        if (list != null) onSetting(LyricStyleKeys.NEBBIA_APPEAR, list.joinToString(","))
+                    },
+                    enabled = !onlyOne,
+                    first = index == 0,
+                )
+            }
+        }
+        FoliaSettingsGroup(
+            title = "消失",
+            foot = "两种都开就每句随机。",
+        ) {
+            NEBBIA_FADE_STYLES.forEachIndexed { index, item ->
+                val checked = item in settings.nebbiaFade
+                val onlyOne = settings.nebbiaFade.size == 1 && settings.nebbiaFade.first() == item
+                StyleToggleRow(
+                    title = fadeLabels[item] ?: item,
+                    checked = checked,
+                    onChange = { next ->
+                        val list = toggledNebbia(NEBBIA_FADE_STYLES, settings.nebbiaFade, item, next)
+                        if (list != null) onSetting(LyricStyleKeys.NEBBIA_FADE, list.joinToString(","))
+                    },
+                    enabled = !onlyOne,
+                    first = index == 0,
+                )
+            }
+        }
+    }
+
+    FoliaSettingsGroup(
+        title = "构图",
+        foot = "每句在打开的构图里挑最合适的一种；实在放不下的长句仍按三行摆。",
+    ) {
+        NEBBIA_LAYOUTS.forEachIndexed { index, item ->
+            val checked = item in settings.nebbiaLayouts
+            val onlyOne = settings.nebbiaLayouts.size == 1 && settings.nebbiaLayouts.first() == item
+            StyleToggleRow(
+                title = layoutLabels[item] ?: item,
+                checked = checked,
+                onChange = { next ->
+                    val list = toggledNebbia(NEBBIA_LAYOUTS, settings.nebbiaLayouts, item, next)
+                    if (list != null) onSetting(LyricStyleKeys.NEBBIA_LAYOUTS, list.joinToString(","))
+                },
+                enabled = !onlyOne,
+                first = index == 0,
+            )
+        }
+    }
+
+    FoliaSettingsGroup(title = "车窗与街景") {
+        StyleSliderRow(
+            title = "车速",
+            key = LyricStyleKeys.NEBBIA_BUS_SPEED,
+            value = settings.nebbiaBusSpeed,
+            min = 0f,
+            max = 3f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+            first = true,
+        )
+        StyleSliderRow(
+            title = "霓虹",
+            key = LyricStyleKeys.NEBBIA_NEON,
+            value = settings.nebbiaNeon,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        if (!aquarium) {
+            StyleSliderRow(
+                title = "颠簸",
+                key = LyricStyleKeys.NEBBIA_BUMP,
+                value = settings.nebbiaBump,
+                min = 0f,
+                max = 2.5f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+            )
+        }
+        StyleSliderRow(
+            title = "聚光灯",
+            key = LyricStyleKeys.NEBBIA_SPOT,
+            value = settings.nebbiaSpot,
+            min = 0f,
+            max = 2f,
+            step = 0.05f,
+            format = ::styleTimes,
+            onSetting = onSetting,
+        )
+        StyleSliderRow(
+            title = "聚光灯位置",
+            key = LyricStyleKeys.NEBBIA_SPOT_X,
+            value = settings.nebbiaSpotX,
+            min = 0f,
+            max = 1f,
+            step = 0.01f,
+            format = ::stylePercent,
+            onSetting = onSetting,
+        )
+        if (snowNight) {
+            StyleSliderRow(
+                title = "地面积雪化得多快",
+                key = LyricStyleKeys.NEBBIA_SNOW_GROUND_MELT,
+                value = settings.nebbiaSnowGroundMelt,
+                min = 0.2f,
+                max = 3f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+            )
+            StyleSliderRow(
+                title = "雪地的亮度",
+                key = LyricStyleKeys.NEBBIA_SNOW_GROUND_LIGHT,
+                value = settings.nebbiaSnowGroundLight,
+                min = 0f,
+                max = 1f,
+                step = 0.05f,
+                format = ::styleTimes,
+                onSetting = onSetting,
+            )
+        }
+    }
+
+    if (!settings.nebbiaDirectWrite) {
+        FoliaSettingsGroup(title = "前面的玻璃") {
+            StyleSegmentedRow(
+                title = "玻璃上的水",
+                subtitle = "雨窗：雾上挂着大大小小的水珠，下雨时雨点打在玻璃上；凝露：一层很密的细小冷凝水珠，一颗颗慢慢渗出来；融雪：雪花打在玻璃上粘住，慢慢化成水珠挂在玻璃上，并得够大才往下滑；写字的手指经过时把雪抹开，窗外不下雨。玻璃和窗外分开选，换窗外不会换玻璃。",
+                options = NEBBIA_GLASS,
+                selected = settings.nebbiaGlass,
+                label = {
+                    when (it) {
+                        "rain" -> "雨窗"
+                        "dew" -> "凝露"
+                        else -> "融雪"
+                    }
+                },
+                onSelect = { onSetting(LyricStyleKeys.NEBBIA_GLASS, it.toString()) },
+                first = true,
+            )
+            when (settings.nebbiaGlass) {
+                "rain" -> {
+                    StyleSliderRow(
+                        title = "雨点打在玻璃上",
+                        key = LyricStyleKeys.NEBBIA_RAIN_HIT,
+                        value = settings.nebbiaRainHit,
+                        min = 0f,
+                        max = 3f,
+                        step = 0.05f,
+                        format = ::styleTimes,
+                        onSetting = onSetting,
+                    )
+                    StyleSliderRow(
+                        title = "吐字时的大雨点",
+                        key = LyricStyleKeys.NEBBIA_RAIN_BIG,
+                        value = settings.nebbiaRainBig,
+                        min = 0f,
+                        max = 2f,
+                        step = 0.05f,
+                        format = ::styleTimes,
+                        onSetting = onSetting,
                     )
                 }
-                onSetting(MonetKeys.BACKGROUND_IMAGE, uri.toString())
+                "dew" -> {
+                    StyleSliderRow(
+                        title = "冷凝水珠多少",
+                        key = LyricStyleKeys.NEBBIA_DEW,
+                        value = settings.nebbiaDew,
+                        min = 0f,
+                        max = 1.5f,
+                        step = 0.05f,
+                        format = ::styleTimes,
+                        onSetting = onSetting,
+                    )
+                    StyleSliderRow(
+                        title = "冷凝水珠大小",
+                        key = LyricStyleKeys.NEBBIA_DEW_SIZE,
+                        value = settings.nebbiaDewSize,
+                        min = 0.5f,
+                        max = 2f,
+                        step = 0.05f,
+                        format = ::styleTimes,
+                        onSetting = onSetting,
+                    )
+                    StyleSliderRow(
+                        title = "冷凝水珠高光",
+                        key = LyricStyleKeys.NEBBIA_DEW_GLINT,
+                        value = settings.nebbiaDewGlint,
+                        min = 0f,
+                        max = 2f,
+                        step = 0.05f,
+                        format = ::styleTimes,
+                        onSetting = onSetting,
+                    )
+                }
+                else -> {
+                    StyleSliderRow(
+                        title = "雪多少",
+                        key = LyricStyleKeys.NEBBIA_SNOW,
+                        value = settings.nebbiaSnow,
+                        min = 0f,
+                        max = 3f,
+                        step = 0.05f,
+                        format = ::styleTimes,
+                        onSetting = onSetting,
+                    )
+                    StyleSliderRow(
+                        title = "雪花大小",
+                        key = LyricStyleKeys.NEBBIA_SNOW_SIZE,
+                        value = settings.nebbiaSnowSize,
+                        min = 0.5f,
+                        max = 2f,
+                        step = 0.05f,
+                        format = ::styleTimes,
+                        onSetting = onSetting,
+                    )
+                    StyleSliderRow(
+                        title = "雪化得多快",
+                        key = LyricStyleKeys.NEBBIA_SNOW_MELT,
+                        value = settings.nebbiaSnowMelt,
+                        min = 0.25f,
+                        max = 3f,
+                        step = 0.05f,
+                        format = ::styleTimes,
+                        onSetting = onSetting,
+                    )
+                }
             }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = "背景图片",
-                color = colors.primary,
-                fontSize = FoliaType.row,
-                modifier = Modifier.weight(1f),
-            )
-            FoliaTextButton(
-                text = if (visuals.customBackgroundUri == null) "选择图片" else "更换图片",
-                onClick = { pickImage.launch(arrayOf("image/*")) },
-                color = colors.accent,
-            )
-            if (visuals.customBackgroundUri != null) {
-                Spacer(Modifier.width(FoliaSpacing.xs))
-                FoliaTextButton(
-                    text = "用封面",
-                    onClick = { onSetting(MonetKeys.BACKGROUND_IMAGE, "") },
-                    color = colors.textSecondary,
-                )
-            }
-        }
         }
     }
 }
 
-/** 排版页签：字体 / 字号 / 字幕 / 显示开关 / 肖像 / 底部频谱条。 */
+/** 排版页签：字体 / 字号 / 副字幕内容开关（全局歌词排版设置）。 */
 @Composable
 private fun TypographySettingsPage(
     style: LyricVisualStyle,
@@ -1533,7 +3320,6 @@ private fun TypographySettingsPage(
     visuals: MonetVisuals,
     onSetting: (String, String) -> Unit,
 ) {
-    val colors = FoliaTheme.colors
     FoliaSettingsGroup(title = "字体与字幕", first = true) {
         Column(
             modifier = Modifier
@@ -1541,174 +3327,55 @@ private fun TypographySettingsPage(
                 .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
             verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
         ) {
-        FoliaSegmented(
-            options = MonetLyricFontStyle.entries,
-            selected = visuals.lyricFontStyle,
-            onSelect = { style -> onSetting(MonetKeys.LYRIC_FONT_STYLE, style.key) },
-            label = { style ->
-                when (style) {
-                    MonetLyricFontStyle.SERIF -> "四季春"
-                    MonetLyricFontStyle.SANS -> "黑体"
-                    MonetLyricFontStyle.MONO -> "等宽"
-                }
-            },
-        )
-
-        Spacer(Modifier.height(FoliaSpacing.md))
-        SliderRow(
-            label = "字号",
-            valueText = "${(visuals.fontScale * 100).toInt()}%",
-            value = visuals.fontScale,
-            range = if (style == LyricVisualStyle.MONET) 0.7f..1.5f else 0.7f..1.9f,
-            onCommit = { onSetting(MonetKeys.LYRIC_FONT_SCALE, it.toString()) },
-        )
-
-        if (style == LyricVisualStyle.MONET) {
-            Spacer(Modifier.height(FoliaSpacing.sm))
-            ToggleRow(
-                label = "左右镜像",
-                checked = visuals.mirrorLayout,
-                onCheckedChange = { onSetting(MonetKeys.MIRROR_LAYOUT, it.toString()) },
-            )
-            ToggleRow(
-                label = "关键词着色",
-                checked = visuals.keywordColoringEnabled,
-                onCheckedChange = { onSetting(MonetKeys.KEYWORD_COLORING, it.toString()) },
-            )
-            Spacer(Modifier.height(FoliaSpacing.sm))
-            Text(text = "描述胶囊", color = colors.primary, fontSize = FoliaType.row)
-            Spacer(Modifier.height(4.dp))
             FoliaSegmented(
-                options = MonetChromeVisibility.entries,
-                selected = visuals.descriptionVisibility,
-                onSelect = { onSetting(MonetKeys.DESCRIPTION_VISIBILITY, it.key) },
-                label = { visibility ->
-                    when (visibility) {
-                        MonetChromeVisibility.AUTO -> "自动"
-                        MonetChromeVisibility.ALWAYS -> "常显"
-                        MonetChromeVisibility.HIDDEN -> "隐藏"
+                options = MonetLyricFontStyle.entries,
+                selected = visuals.lyricFontStyle,
+                onSelect = { font -> onSetting(MonetKeys.LYRIC_FONT_STYLE, font.key) },
+                label = { font ->
+                    when (font) {
+                        MonetLyricFontStyle.SERIF -> "四季春"
+                        MonetLyricFontStyle.SANS -> "黑体"
+                        MonetLyricFontStyle.MONO -> "等宽"
                     }
                 },
             )
-            if (visuals.descriptionVisibility != MonetChromeVisibility.HIDDEN) {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                FoliaTextField(
-                    value = visuals.customDescription,
-                    onValueChange = { value ->
-                        onSetting(MonetKeys.CUSTOM_DESCRIPTION, value.take(MonetVisuals.CUSTOM_DESCRIPTION_MAX_LENGTH))
-                    },
-                    placeholder = "留空则显示主题名",
-                )
-            }
-        }
-
-        Spacer(Modifier.height(FoliaSpacing.sm))
-        ToggleRow(
-            label = "显示罗马音",
-            checked = visuals.showRomanization,
-            onCheckedChange = { checked ->
-                onSetting(MonetKeys.SHOW_ROMANIZATION, checked.toString())
-                onSetting(
-                    SubtitleKeys.CONTENT_MODE,
-                    SubtitleContentMode.of(
-                        showsTranslation = visuals.showTranslation,
-                        showsRomanization = checked,
-                    ).key,
-                )
-            },
-        )
-        ToggleRow(
-            label = "显示翻译",
-            checked = visuals.showTranslation,
-            onCheckedChange = { checked ->
-                onSetting(MonetKeys.SHOW_TRANSLATION, checked.toString())
-                onSetting(
-                    SubtitleKeys.CONTENT_MODE,
-                    SubtitleContentMode.of(
-                        showsTranslation = checked,
-                        showsRomanization = visuals.showRomanization,
-                    ).key,
-                )
-            },
-        )
-
-        }
-    }
-    if (style == LyricVisualStyle.MONET) {
-        FoliaSettingsGroup(title = "封面肖像") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
-            ) {
-            ToggleRow(
-                label = "显示肖像",
-                checked = visuals.portraitSource != dev.folia.domain.model.MonetPortraitSource.NONE,
-                onCheckedChange = { shown ->
-                    onSetting(MonetKeys.PORTRAIT_SOURCE, if (shown) "cover" else "none")
+            Spacer(Modifier.height(FoliaSpacing.md))
+            BackgroundSliderBlock(
+                title = "字号",
+                value = visuals.fontScale,
+                range = if (style == LyricVisualStyle.MONET) 0.7f..1.5f else 0.7f..1.9f,
+                step = 0.05f,
+                format = ::stylePercent,
+                onCommit = { onSetting(MonetKeys.LYRIC_FONT_SCALE, it.toString()) },
+            )
+            StyleToggleRow(
+                title = "显示罗马音",
+                checked = visuals.showRomanization,
+                onChange = { checked ->
+                    onSetting(MonetKeys.SHOW_ROMANIZATION, checked.toString())
+                    onSetting(
+                        SubtitleKeys.CONTENT_MODE,
+                        SubtitleContentMode.of(
+                            showsTranslation = visuals.showTranslation,
+                            showsRomanization = checked,
+                        ).key,
+                    )
                 },
             )
-            if (visuals.portraitSource != dev.folia.domain.model.MonetPortraitSource.NONE) {
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(text = "肖像框形", color = colors.primary, fontSize = FoliaType.row)
-                Spacer(Modifier.height(4.dp))
-                FoliaSegmented(
-                    options = MonetPortraitStyle.entries,
-                    selected = visuals.portraitStyle,
-                    onSelect = { portraitStyle -> onSetting(MonetKeys.PORTRAIT_STYLE, portraitStyle.key) },
-                    label = { portraitStyle ->
-                        when (portraitStyle) {
-                            MonetPortraitStyle.SQUARE -> "方形"
-                            MonetPortraitStyle.RECTANGULAR -> "竖版"
-                        }
-                    },
-                )
-                Spacer(Modifier.height(FoliaSpacing.sm))
-                Text(text = "拖动挂条", color = colors.primary, fontSize = FoliaType.row)
-                Spacer(Modifier.height(4.dp))
-                FoliaSegmented(
-                    options = MonetChromeVisibility.entries,
-                    selected = visuals.portraitHangerVisibility,
-                    onSelect = { onSetting(MonetKeys.PORTRAIT_HANGER_VISIBILITY, it.key) },
-                    label = { visibility ->
-                        when (visibility) {
-                            MonetChromeVisibility.AUTO -> "自动"
-                            MonetChromeVisibility.ALWAYS -> "常显"
-                            MonetChromeVisibility.HIDDEN -> "隐藏"
-                        }
-                    },
-                )
-            }
-            }
-        }
-    }
-    FoliaSettingsGroup(title = "音频可视化") {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
-            verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
-        ) {
-        ToggleRow(
-            label = "底部频谱条",
-            checked = visuals.showAudioVisualization,
-            onCheckedChange = { onSetting(MonetKeys.SHOW_AUDIO_VISUALIZATION, it.toString()) },
-        )
-        if (visuals.showAudioVisualization) {
-            Spacer(Modifier.height(FoliaSpacing.sm))
-            FoliaSegmented(
-                options = MonetAudioStyle.entries,
-                selected = visuals.audioStyle,
-                onSelect = { audioStyle -> onSetting(MonetKeys.AUDIO_STYLE, audioStyle.key) },
-                label = { audioStyle ->
-                    when (audioStyle) {
-                        MonetAudioStyle.BAR -> "柱状"
-                        MonetAudioStyle.LINE -> "线形"
-                    }
+            StyleToggleRow(
+                title = "显示翻译",
+                checked = visuals.showTranslation,
+                onChange = { checked ->
+                    onSetting(MonetKeys.SHOW_TRANSLATION, checked.toString())
+                    onSetting(
+                        SubtitleKeys.CONTENT_MODE,
+                        SubtitleContentMode.of(
+                            showsTranslation = checked,
+                            showsRomanization = visuals.showRomanization,
+                        ).key,
+                    )
                 },
             )
-        }
         }
     }
 }
@@ -1987,183 +3654,374 @@ private fun MotionSettingsPage(
     }
 }
 
-/** 「恢复默认」：歌词样式、排版、背景、智能动感整组写回默认键值。 */
-private fun resetLyricAppearanceSettings(onSetting: (String, String) -> Unit) {
-                    onSetting(LyricStyleKeys.STYLE, LyricVisualStyle.MONET.key)
-                    onSetting(LyricStyleKeys.CLASSIC_WORD_ROTATION, "true")
-                    onSetting(LyricStyleKeys.CLASSIC_WORD_SPACING, "0.7")
-                    onSetting(LyricStyleKeys.CLASSIC_BREATHING_FLOAT, "1")
-                    onSetting(LyricStyleKeys.CLASSIC_AVOID_OVERLAP, "false")
-                    onSetting(LyricStyleKeys.TILT_SPLIT_PROBABILITY, "0.75")
-                    onSetting(LyricStyleKeys.TILT_STYLE_PROBABILITY, "0.35")
-                    onSetting(LyricStyleKeys.TILT_COLOR_SCHEME, TiltColorScheme.DEFAULT.key)
-                    onSetting(LyricStyleKeys.PARTITA_GUIDE_LINES, "true")
-                    onSetting(LyricStyleKeys.PARTITA_SEMANTIC_LAYOUT, "true")
-                    onSetting(LyricStyleKeys.PARTITA_STAGGER_MIN, "20")
-                    onSetting(LyricStyleKeys.PARTITA_STAGGER_MAX, "100")
-                    onSetting(LyricStyleKeys.PARTITA_AVOID_OVERLAP, "false")
-                    onSetting(LyricStyleKeys.SUBTITLE_OVERLAY_LAYOUT, SubtitleLayout.DEFAULT)
-                    onSetting(SubtitleKeys.HIDDEN, SubtitleSettings.DEFAULT.hidden.toString())
-                    onSetting(SubtitleKeys.OPACITY, SubtitleSettings.DEFAULT.opacity.toString())
-                    onSetting(SubtitleKeys.BACKGROUND, SubtitleSettings.DEFAULT.background.toString())
-                    onSetting(SubtitleKeys.UPCOMING_BLUR, SubtitleSettings.DEFAULT.upcomingBlur.toString())
-                    onSetting(SubtitleKeys.FONT_SCALE, SubtitleSettings.DEFAULT.fontScale.toString())
-                    onSetting(SubtitleKeys.CONTENT_MODE, SubtitleSettings.DEFAULT.contentMode.key)
-                    onSetting(MonetKeys.LYRIC_FONT_STYLE, MonetVisuals.DEFAULT.lyricFontStyle.key)
-                    onSetting(MonetKeys.LYRIC_FONT_SCALE, MonetVisuals.DEFAULT.fontScale.toString())
-                    onSetting(MonetKeys.SHOW_ROMANIZATION, MonetVisuals.DEFAULT.showRomanization.toString())
-                    onSetting(MonetKeys.SHOW_TRANSLATION, MonetVisuals.DEFAULT.showTranslation.toString())
-                    onSetting(MonetKeys.MIRROR_LAYOUT, MonetVisuals.DEFAULT.mirrorLayout.toString())
-                    onSetting(MonetKeys.KEYWORD_COLORING, MonetVisuals.DEFAULT.keywordColoringEnabled.toString())
-                    onSetting(MonetKeys.DESCRIPTION_VISIBILITY, MonetVisuals.DEFAULT.descriptionVisibility.key)
-                    onSetting(MonetKeys.CUSTOM_DESCRIPTION, MonetVisuals.DEFAULT.customDescription)
-                    onSetting(MonetKeys.PORTRAIT_SOURCE, MonetVisuals.DEFAULT.portraitSource.key)
-                    onSetting(MonetKeys.PORTRAIT_STYLE, MonetVisuals.DEFAULT.portraitStyle.key)
-                    onSetting(MonetKeys.PORTRAIT_OFFSET_X, MonetVisuals.DEFAULT.portraitOffsetX.toInt().toString())
-                    onSetting(MonetKeys.PORTRAIT_HANGER_VISIBILITY, MonetVisuals.DEFAULT.portraitHangerVisibility.key)
-                    onSetting(SmartBeatKeys.MODE, SmartBeatMode.OFF.key)
-                    onSetting(SmartBeatKeys.EFFECTS, "")
-                    onSetting(SmartBeatKeys.LEGACY_BEAT_REACTIVE, "false")
-                    onSetting(SmartBeatKeys.LEGACY_BEAT_INTENSITY, "0")
-                    onSetting(MonetKeys.BACKGROUND_LAYOUT, "full")
-                    onSetting(MonetKeys.BACKGROUND_IMAGE, "")
-                    onSetting(MonetKeys.BACKGROUND_DRIFT, MonetVisuals.DEFAULT.backgroundDriftEnabled.toString())
-                    onSetting(MonetKeys.BACKGROUND_DRIFT_STRENGTH, MonetVisuals.DEFAULT.backgroundDriftStrength.toString())
-                    onSetting(MonetKeys.BACKGROUND_STREAKS, MonetVisuals.DEFAULT.backgroundStreaksEnabled.toString())
-                    onSetting(MonetKeys.BACKGROUND_BLUR, MonetVisuals.DEFAULT.backgroundBlurPx.toString())
-                    onSetting(MonetKeys.BACKGROUND_OVERLAY_OPACITY, MonetVisuals.DEFAULT.backgroundOverlayOpacity.toString())
-                    onSetting(MonetKeys.BACKGROUND_HALF_PANE_OFFSET_X, MonetVisuals.DEFAULT.backgroundHalfPaneOffsetX.toString())
-                    onSetting(MonetKeys.BACKGROUND_GRAYSCALE, MonetVisuals.DEFAULT.backgroundGrayscale.toString())
-                    onSetting(MonetKeys.BACKGROUND_SATURATION, MonetVisuals.DEFAULT.backgroundSaturation.toString())
-                    onSetting(MonetKeys.BACKGROUND_WASH, MonetVisuals.DEFAULT.backgroundWash.toString())
-                    onSetting(MonetKeys.SHOW_AUDIO_VISUALIZATION, MonetVisuals.DEFAULT.showAudioVisualization.toString())
-                    onSetting(MonetKeys.AUDIO_STYLE, MonetVisuals.DEFAULT.audioStyle.key)
-                    onSetting(LyricStyleKeys.TEMPERA_RENDER_SCALE, "global")
-                    onSetting(LyricStyleKeys.TEMPERA_RENDER_ANTIALIAS, "global")
-                    onSetting(LyricStyleKeys.TEMPERA_CAMERA_INTENSITY, "1")
-                    onSetting(LyricStyleKeys.TEMPERA_GLYPH_MOTION, "1")
-                    onSetting(LyricStyleKeys.TEMPERA_WHOLE_LINE_LYRICS, "false")
-                    onSetting(LyricStyleKeys.TEMPERA_GLYPH_SETTLE_STRETCH, "0.5")
-                    onSetting(LyricStyleKeys.TEMPERA_DEPTH_OF_FIELD, "1")
-                    onSetting(LyricStyleKeys.TEMPERA_DEPTH_PAN, "1")
-                    onSetting(LyricStyleKeys.TEMPERA_GLYPH_DEPTH, "1")
-                    onSetting(LyricStyleKeys.TEMPERA_COLOR_MODE, "duo")
-                    onSetting(LyricStyleKeys.TEMPERA_SHOW_BLOCKS, "true")
-                    onSetting(LyricStyleKeys.TEMPERA_SHOW_DECOR, "true")
-                    onSetting(LyricStyleKeys.TEMPERA_SHOW_CORNER_MARKS, "true")
-                    onSetting(LyricStyleKeys.TEMPERA_TEXT_INVERSION, "true")
-                    onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGES, "")
-                    onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGE_DEPTH, "back")
-                    onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGE_FREQUENCY, "0.6")
-                    onSetting(LyricStyleKeys.TEMPERA_ENABLE_TRANSITIONS, "true")
-                    onSetting(LyricStyleKeys.TEMPERA_TEXTURE_RESOLUTION, "1.5")
-                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_ENABLED, "true")
-                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_TEXTURE_COMPRESSION, "false")
-                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_GRAIN, "0.2")
-                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_CONTRAST, "0")
-                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_RGB_SHIFT, "0")
-                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_VIGNETTE, "0.85")
-                    onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_LENS_DISTORTION, "0.3")
-                    // 镜台：逐项对齐上游 DEFAULT_DIORAMA_TUNING。
-                    onSetting(LyricStyleKeys.DIORAMA_RENDER_SCALE, "global")
-                    onSetting(LyricStyleKeys.DIORAMA_RENDER_ANTIALIAS, "global")
-                    onSetting(LyricStyleKeys.DIORAMA_CAMERA_SPEED, "1")
-                    onSetting(LyricStyleKeys.DIORAMA_MOTION_AMOUNT, "1")
-                    onSetting(LyricStyleKeys.DIORAMA_AUDIO_REACTIVITY, "1")
-                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_ENABLED, "true")
-                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_MODE, DioramaGeometryMode.CLOUDS.key)
-                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_STRANDS, "true")
-                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_BLOBS, "true")
-                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RIBBONS, "true")
-                    onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RINGS, "true")
-                    onSetting(LyricStyleKeys.DIORAMA_PARTICLE_DENSITY, "576")
-                    onSetting(LyricStyleKeys.DIORAMA_PARTICLE_SCALE, "1")
-                    onSetting(LyricStyleKeys.DIORAMA_PARTICLE_GLOW_ENABLED, "true")
-                    onSetting(LyricStyleKeys.DIORAMA_PARTICLE_GLOW_INTENSITY, "0.65")
-                    onSetting(LyricStyleKeys.DIORAMA_SHOW_PARTICLES, "true")
-                    onSetting(LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_CIRCUMFERENCE, "28")
-                    onSetting(LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_RADIAL, "2")
-                    onSetting(LyricStyleKeys.DIORAMA_GLOW_ENABLED, "true")
-                    onSetting(LyricStyleKeys.DIORAMA_GLOW_INTENSITY, "1")
-                    onSetting(LyricStyleKeys.DIORAMA_SOUL_ENABLED, "true")
-                    onSetting(LyricStyleKeys.DIORAMA_SOUL_INTENSITY, "1")
-                    onSetting(LyricStyleKeys.DIORAMA_SOUL_ACTIVE_ENABLED, "false")
-                    onSetting(LyricStyleKeys.DIORAMA_GRADIENT_ENABLED, "false")
-                    onSetting(LyricStyleKeys.DIORAMA_GRADIENT_INTENSITY, "1")
-                    onSetting(LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED, "true")
-                    // 调谐：逐项对齐上游 DEFAULT_TUNE_TUNING。
-                    onSetting(LyricStyleKeys.TUNE_CHARACTER, TuneCharacter.ORIGINAL.id)
-                    onSetting(LyricStyleKeys.TUNE_SCENE, TuneSceneChoice.AUTO.key)
-                    onSetting(LyricStyleKeys.TUNE_KEYWORD_COLORS, "true")
-                    // 绘光补全项
-                    onSetting(LyricStyleKeys.LUMIERE_BLOOM, "1")
-                    onSetting(LyricStyleKeys.LUMIERE_TEXT_BLOOM, "1")
-                    onSetting(LyricStyleKeys.CLASSIC_LEGACY_LAYOUT, "false")
-                    // 商籁：逐项对齐上游 DEFAULT_SONNET_TUNING。
-                    onSetting(LyricStyleKeys.SONNET_CAMERA_INTENSITY, "1")
-                    onSetting(LyricStyleKeys.SONNET_TYPOGRAPHY_MOTION, "1")
-                    onSetting(LyricStyleKeys.SONNET_MG_DENSITY, "1")
-                    onSetting(LyricStyleKeys.SONNET_OUTER_FRAME_MODE, "full")
-                    onSetting(LyricStyleKeys.SONNET_SHOW_ONLY_TEXT, "false")
-                    onSetting(LyricStyleKeys.SONNET_SHOW_GUIDE, "true")
-                    onSetting(LyricStyleKeys.SONNET_SHOW_BACKGROUND_MG, "true")
-                    onSetting(LyricStyleKeys.SONNET_SHOW_FIXED_GEO, "true")
-                    onSetting(LyricStyleKeys.SONNET_SHOW_GIANT_DECORATIVE_TEXT, "true")
-                    onSetting(LyricStyleKeys.SONNET_SHOW_BACKGROUND_DECOR, "true")
-                    onSetting(LyricStyleKeys.SONNET_ENABLE_TRANSITIONS, "true")
-                    // 花火：逐项对齐上游 DEFAULT_HANABI_TUNING。
-                    onSetting(LyricStyleKeys.HANABI_COLOR_MODE, HanabiColorMode.MIXED.key)
-                    onSetting(LyricStyleKeys.HANABI_SPARK_AMOUNT, "1")
-                    onSetting(LyricStyleKeys.HANABI_ORNAMENT_AMOUNT, "1")
-                    onSetting(LyricStyleKeys.HANABI_TEXT_MOTION, "1")
-                    onSetting(LyricStyleKeys.HANABI_BLOCK_OPACITY, "1")
-                    onSetting(LyricStyleKeys.HANABI_RISE_SPEED, "1")
-                    onSetting(LyricStyleKeys.HANABI_SPIN, "1")
-                    onSetting(LyricStyleKeys.HANABI_AMBIENT, "1")
-                    onSetting(LyricStyleKeys.HANABI_GLOW, "1")
-                    onSetting(LyricStyleKeys.HANABI_BLOOM, "0.8")
-                    onSetting(LyricStyleKeys.HANABI_CHORUS_BLOOM, "1.3")
-                    onSetting(LyricStyleKeys.HANABI_LAUNCHES, "true")
-                    onSetting(LyricStyleKeys.HANABI_OVERLAY_FRAME, "true")
-                    onSetting(LyricStyleKeys.HANABI_TEXT_ONLY, "false")
-                    onSetting(LyricStyleKeys.HANABI_SKY, "0.85")
-                    onSetting(LyricStyleKeys.HANABI_COLLAGE, "1")
-                    onSetting(LyricStyleKeys.HANABI_RENDER_QUALITY, "")
-                    // 米偌：逐项对齐上游 miro/tuning.ts 的 defaults。
-                    onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "false")
-                    onSetting(LyricStyleKeys.MIRO_SWAP_TRANSLATION, "false")
-                    onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "false")
-                    onSetting(LyricStyleKeys.MIRO_KEYWORD_COLORS, "true")
-                    onSetting(LyricStyleKeys.MIRO_THEME_COLOR_MIX, "1")
-                    // 时计：逐项对齐上游 DEFAULT_PENDOLO_TUNING。
-                    onSetting(LyricStyleKeys.PENDOLO_WHEEL_CENTER_X, "0")
-                    onSetting(LyricStyleKeys.PENDOLO_ARC_RADIUS, "0.42")
-                    onSetting(LyricStyleKeys.PENDOLO_ARC_ANGLE_DEG, "100")
-                    onSetting(LyricStyleKeys.PENDOLO_TICK_SNAPPINESS, "2")
-                    // 群唱：逐项对齐上游 DEFAULT_CAPPELLA_TUNING。
-                    onSetting(LyricStyleKeys.CAPPELLA_SHOW_EMO_MESSAGES, "true")
-                    onSetting(LyricStyleKeys.CAPPELLA_EMOJI_PACK_SOURCE, CappellaTuning.EMOJI_SOURCE_BUILTIN)
-                    onSetting(LyricStyleKeys.CAPPELLA_AVATAR_SOURCE, CappellaAvatarSource.COVER.key)
-                    onSetting(LyricStyleKeys.CAPPELLA_CUSTOM_AVATAR_PACK, "")
-                    onSetting(LyricStyleKeys.CAPPELLA_CUSTOM_EMOJI_PACK, "")
+/**
+ * 页签级「默认」：只重置当前页签负责的内容（对应上游窗口里每个调参 / 背景各自的 reset）。
+ *
+ * - 样式页签：当前样式的调参键写回默认；
+ * - 背景页签：当前背景类型的调参写回默认（嵌入背景没有可重置项）；
+ * - 排版页签：字体 / 字幕内容 / 肖像 / 音频可视化这些排版侧键；
+ * - 字幕页签：共享底部字幕的设置；
+ * - 动感页签：智能动感模式与逐效果设置。
+ */
+private fun resetStyleTuning(style: LyricVisualStyle, onSetting: (String, String) -> Unit) {
+    when (style) {
+        LyricVisualStyle.CLASSIC -> {
+            onSetting(LyricStyleKeys.CLASSIC_WORD_ROTATION, "true")
+            onSetting(LyricStyleKeys.CLASSIC_WORD_SPACING, "0.7")
+            onSetting(LyricStyleKeys.CLASSIC_BREATHING_FLOAT, "1")
+            onSetting(LyricStyleKeys.CLASSIC_AVOID_OVERLAP, "false")
+            onSetting(LyricStyleKeys.CLASSIC_LEGACY_LAYOUT, "false")
+            onSetting(LyricStyleKeys.CLASSIC_HANDWRITING, "false")
+        }
+        LyricVisualStyle.TILT -> {
+            onSetting(LyricStyleKeys.TILT_SPLIT_PROBABILITY, "0.75")
+            onSetting(LyricStyleKeys.TILT_STYLE_PROBABILITY, "0.35")
+            onSetting(LyricStyleKeys.TILT_COLOR_SCHEME, TiltColorScheme.DEFAULT.key)
+        }
+        LyricVisualStyle.PARTITA -> {
+            onSetting(LyricStyleKeys.PARTITA_GUIDE_LINES, "true")
+            onSetting(LyricStyleKeys.PARTITA_SEMANTIC_LAYOUT, "true")
+            onSetting(LyricStyleKeys.PARTITA_STAGGER_MIN, "20")
+            onSetting(LyricStyleKeys.PARTITA_STAGGER_MAX, "100")
+            onSetting(LyricStyleKeys.PARTITA_AVOID_OVERLAP, "false")
+            onSetting(LyricStyleKeys.PARTITA_HANDWRITING, "false")
+        }
+        LyricVisualStyle.LUMIERE -> {
+            // 逐项对齐上游 DEFAULT_LUMIERE_TUNING。
+            onSetting(LyricStyleKeys.LUMIERE_LIGHT_INTENSITY, "1")
+            onSetting(LyricStyleKeys.LUMIERE_AUDIO_RESPONSE, "1")
+            onSetting(LyricStyleKeys.LUMIERE_FOG_DENSITY, "1")
+            onSetting(LyricStyleKeys.LUMIERE_DARK_FIELD, "0.75")
+            onSetting(LyricStyleKeys.LUMIERE_BLOOM, "1")
+            onSetting(LyricStyleKeys.LUMIERE_TEXT_BLOOM, "1")
+            onSetting(LyricStyleKeys.LUMIERE_UNLIT_OPACITY, "0.22")
+            onSetting(LyricStyleKeys.LUMIERE_DECAY, "1")
+            onSetting(LyricStyleKeys.LUMIERE_ECHO, "1")
+            onSetting(LyricStyleKeys.LUMIERE_LINE_ART, "true")
+            onSetting(LyricStyleKeys.LUMIERE_FRONT_BOKEH, "true")
+            onSetting(LyricStyleKeys.LUMIERE_OVERLAY_FRAME, "true")
+            onSetting(LyricStyleKeys.LUMIERE_TEXT_ONLY, "false")
+            onSetting(LyricStyleKeys.LUMIERE_THEME_COLOR_MIX, "0.3")
+            onSetting(LyricStyleKeys.LUMIERE_HIDE_TRAILS, "false")
+            onSetting(LyricStyleKeys.LUMIERE_FOG_OCTAVES, "5")
+            onSetting(LyricStyleKeys.LUMIERE_MOTE_AMOUNT, "1")
+            onSetting(LyricStyleKeys.LUMIERE_WINDOW_NEIGHBORS, "2")
+            onSetting(LyricStyleKeys.LUMIERE_TRAILS, "true")
+            onSetting(LyricStyleKeys.LUMIERE_SEAMLESS_TRANSITIONS, "true")
+            onSetting(LyricStyleKeys.LUMIERE_KEYWORD_COLORS, "true")
+            onSetting(LyricStyleKeys.LUMIERE_THEME_ICONS, "true")
+            onSetting(LyricStyleKeys.LUMIERE_RENDER_QUALITY, "full")
+            onSetting(LyricStyleKeys.LUMIERE_RENDER_SCALE, "global")
+            onSetting(LyricStyleKeys.LUMIERE_RENDER_ANTIALIAS, "global")
+        }
+        LyricVisualStyle.TEMPERA -> {
+            // 逐项对齐上游 DEFAULT_TEMPERA_TUNING。
+            onSetting(LyricStyleKeys.TEMPERA_RENDER_SCALE, "global")
+            onSetting(LyricStyleKeys.TEMPERA_RENDER_ANTIALIAS, "global")
+            onSetting(LyricStyleKeys.TEMPERA_CAMERA_INTENSITY, "1")
+            onSetting(LyricStyleKeys.TEMPERA_GLYPH_MOTION, "1")
+            onSetting(LyricStyleKeys.TEMPERA_WHOLE_LINE_LYRICS, "false")
+            onSetting(LyricStyleKeys.TEMPERA_GLYPH_SETTLE_STRETCH, "0.5")
+            onSetting(LyricStyleKeys.TEMPERA_DEPTH_OF_FIELD, "1")
+            onSetting(LyricStyleKeys.TEMPERA_DEPTH_PAN, "1")
+            onSetting(LyricStyleKeys.TEMPERA_GLYPH_DEPTH, "1")
+            onSetting(LyricStyleKeys.TEMPERA_COLOR_MODE, "duo")
+            onSetting(LyricStyleKeys.TEMPERA_SHOW_BLOCKS, "true")
+            onSetting(LyricStyleKeys.TEMPERA_SHOW_DECOR, "true")
+            onSetting(LyricStyleKeys.TEMPERA_SHOW_CORNER_MARKS, "true")
+            onSetting(LyricStyleKeys.TEMPERA_TEXT_INVERSION, "true")
+            onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGES, "")
+            onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGE_DEPTH, "back")
+            onSetting(LyricStyleKeys.TEMPERA_LAYER_IMAGE_FREQUENCY, "0.6")
+            onSetting(LyricStyleKeys.TEMPERA_ENABLE_TRANSITIONS, "true")
+            onSetting(LyricStyleKeys.TEMPERA_TEXTURE_RESOLUTION, "1.5")
+            onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_ENABLED, "true")
+            onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_TEXTURE_COMPRESSION, "false")
+            onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_GRAIN, "0.2")
+            onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_CONTRAST, "0")
+            onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_RGB_SHIFT, "0")
+            onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_VIGNETTE, "0.85")
+            onSetting(LyricStyleKeys.TEMPERA_POST_PROCESS_LENS_DISTORTION, "0.3")
+        }
+        LyricVisualStyle.DIORAMA -> {
+            // 逐项对齐上游 DEFAULT_DIORAMA_TUNING。
+            onSetting(LyricStyleKeys.DIORAMA_RENDER_SCALE, "global")
+            onSetting(LyricStyleKeys.DIORAMA_RENDER_ANTIALIAS, "global")
+            onSetting(LyricStyleKeys.DIORAMA_CAMERA_SPEED, "1")
+            onSetting(LyricStyleKeys.DIORAMA_MOTION_AMOUNT, "1")
+            onSetting(LyricStyleKeys.DIORAMA_AUDIO_REACTIVITY, "1")
+            onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_ENABLED, "true")
+            onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_MODE, DioramaGeometryMode.CLOUDS.key)
+            onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_STRANDS, "true")
+            onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_BLOBS, "true")
+            onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RIBBONS, "true")
+            onSetting(LyricStyleKeys.DIORAMA_GEOMETRY_RINGS, "true")
+            onSetting(LyricStyleKeys.DIORAMA_PARTICLE_DENSITY, "576")
+            onSetting(LyricStyleKeys.DIORAMA_PARTICLE_SCALE, "1")
+            onSetting(LyricStyleKeys.DIORAMA_PARTICLE_GLOW_ENABLED, "true")
+            onSetting(LyricStyleKeys.DIORAMA_PARTICLE_GLOW_INTENSITY, "0.65")
+            onSetting(LyricStyleKeys.DIORAMA_SHOW_PARTICLES, "true")
+            onSetting(LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_CIRCUMFERENCE, "28")
+            onSetting(LyricStyleKeys.DIORAMA_BACKGROUND_PARTICLE_RADIAL, "2")
+            onSetting(LyricStyleKeys.DIORAMA_GLOW_ENABLED, "true")
+            onSetting(LyricStyleKeys.DIORAMA_GLOW_INTENSITY, "1")
+            onSetting(LyricStyleKeys.DIORAMA_SOUL_ENABLED, "true")
+            onSetting(LyricStyleKeys.DIORAMA_SOUL_INTENSITY, "1")
+            onSetting(LyricStyleKeys.DIORAMA_SOUL_ACTIVE_ENABLED, "false")
+            onSetting(LyricStyleKeys.DIORAMA_GRADIENT_ENABLED, "false")
+            onSetting(LyricStyleKeys.DIORAMA_GRADIENT_INTENSITY, "1")
+            onSetting(LyricStyleKeys.DIORAMA_KEYWORD_COLORING_ENABLED, "true")
+        }
+        LyricVisualStyle.SONNET -> {
+            // 逐项对齐上游 DEFAULT_SONNET_TUNING。
+            onSetting(LyricStyleKeys.SONNET_CAMERA_INTENSITY, "1")
+            onSetting(LyricStyleKeys.SONNET_TYPOGRAPHY_MOTION, "1")
+            onSetting(LyricStyleKeys.SONNET_MG_DENSITY, "1")
+            onSetting(LyricStyleKeys.SONNET_OUTER_FRAME_MODE, "full")
+            onSetting(LyricStyleKeys.SONNET_SHOW_ONLY_TEXT, "false")
+            onSetting(LyricStyleKeys.SONNET_SHOW_GUIDE, "true")
+            onSetting(LyricStyleKeys.SONNET_SHOW_BACKGROUND_MG, "true")
+            onSetting(LyricStyleKeys.SONNET_SHOW_FIXED_GEO, "true")
+            onSetting(LyricStyleKeys.SONNET_SHOW_GIANT_DECORATIVE_TEXT, "true")
+            onSetting(LyricStyleKeys.SONNET_SHOW_BACKGROUND_DECOR, "true")
+            onSetting(LyricStyleKeys.SONNET_ENABLE_TRANSITIONS, "true")
+            onSetting(LyricStyleKeys.SONNET_TEXTURE_RESOLUTION, "1.5")
+            onSetting(LyricStyleKeys.SONNET_POST_PROCESS_ENABLED, "false")
+            onSetting(LyricStyleKeys.SONNET_POST_PROCESS_GRAIN, "0.2")
+            onSetting(LyricStyleKeys.SONNET_POST_PROCESS_CONTRAST, "0")
+            onSetting(LyricStyleKeys.SONNET_POST_PROCESS_RGB_SHIFT, "0")
+            onSetting(LyricStyleKeys.SONNET_POST_PROCESS_HALFTONE, "0")
+            onSetting(LyricStyleKeys.SONNET_POST_PROCESS_VIGNETTE, "0.85")
+            onSetting(LyricStyleKeys.SONNET_POST_PROCESS_LENS_DISTORTION, "0.3")
+            onSetting(LyricStyleKeys.SONNET_POST_PROCESS_LENS_DISPERSION, "0.6")
+        }
+        LyricVisualStyle.HANABI -> {
+            // 逐项对齐上游 DEFAULT_HANABI_TUNING。
+            onSetting(LyricStyleKeys.HANABI_COLOR_MODE, HanabiColorMode.MIXED.key)
+            onSetting(LyricStyleKeys.HANABI_SPARK_AMOUNT, "1")
+            onSetting(LyricStyleKeys.HANABI_ORNAMENT_AMOUNT, "1")
+            onSetting(LyricStyleKeys.HANABI_TEXT_MOTION, "1")
+            onSetting(LyricStyleKeys.HANABI_BLOCK_OPACITY, "1")
+            onSetting(LyricStyleKeys.HANABI_RISE_SPEED, "1")
+            onSetting(LyricStyleKeys.HANABI_SPIN, "1")
+            onSetting(LyricStyleKeys.HANABI_AMBIENT, "1")
+            onSetting(LyricStyleKeys.HANABI_GLOW, "1")
+            onSetting(LyricStyleKeys.HANABI_BLOOM, "0.8")
+            onSetting(LyricStyleKeys.HANABI_CHORUS_BLOOM, "1.3")
+            onSetting(LyricStyleKeys.HANABI_LAUNCHES, "true")
+            onSetting(LyricStyleKeys.HANABI_OVERLAY_FRAME, "true")
+            onSetting(LyricStyleKeys.HANABI_TEXT_ONLY, "false")
+            onSetting(LyricStyleKeys.HANABI_SKY, "0.85")
+            onSetting(LyricStyleKeys.HANABI_COLLAGE, "1")
+            onSetting(LyricStyleKeys.HANABI_RENDER_QUALITY, "")
+        }
+        LyricVisualStyle.MIRO -> {
+            // 逐项对齐上游 miro/tuning.ts 的 defaults。
+            onSetting(LyricStyleKeys.MIRO_SNOW_NIGHT, "false")
+            onSetting(LyricStyleKeys.MIRO_SWAP_TRANSLATION, "false")
+            onSetting(LyricStyleKeys.MIRO_TRANSPARENT, "false")
+            onSetting(LyricStyleKeys.MIRO_KEYWORD_COLORS, "true")
+            onSetting(LyricStyleKeys.MIRO_THEME_COLOR_MIX, "1")
+        }
+        LyricVisualStyle.PENDOLO -> {
+            // 逐项对齐上游 DEFAULT_PENDOLO_TUNING。
+            onSetting(LyricStyleKeys.PENDOLO_WHEEL_CENTER_X, "0")
+            onSetting(LyricStyleKeys.PENDOLO_WHEEL_CENTER_Y, "0.5")
+            onSetting(LyricStyleKeys.PENDOLO_ARC_RADIUS, "0.42")
+            onSetting(LyricStyleKeys.PENDOLO_ARC_ANGLE_DEG, "100")
+            onSetting(LyricStyleKeys.PENDOLO_TICK_SNAPPINESS, "2")
+            onSetting(LyricStyleKeys.PENDOLO_ACTIVE_SCALE, "1.25")
+            onSetting(LyricStyleKeys.PENDOLO_SHOW_GEAR_DECOR, "subtle")
+            onSetting(LyricStyleKeys.PENDOLO_SHOW_CENTER_GRADIENT, "true")
+            onSetting(LyricStyleKeys.PENDOLO_SHOW_COVER_ON_WATCH_FACE, "false")
+            onSetting(LyricStyleKeys.PENDOLO_ENABLE_LINE_GLOW, "false")
+            onSetting(LyricStyleKeys.PENDOLO_MIRROR_LAYOUT, "false")
+            onSetting(LyricStyleKeys.PENDOLO_TILT_DEG, "0")
+            onSetting(LyricStyleKeys.PENDOLO_TILT_AXIS_DEG, "0")
+            onSetting(LyricStyleKeys.PENDOLO_PARALLAX_DEPTH, "1")
+            onSetting(LyricStyleKeys.PENDOLO_HUB_VIEW, "false")
+            onSetting(LyricStyleKeys.PENDOLO_HUB_VIEW_HEIGHT, "1.4")
+            onSetting(LyricStyleKeys.PENDOLO_HUB_VIEW_BACK, "1.2")
+        }
+        LyricVisualStyle.CAPPELLA -> {
+            // 逐项对齐上游 DEFAULT_CAPPELLA_TUNING。
+            onSetting(LyricStyleKeys.CAPPELLA_SHOW_EMO_MESSAGES, "true")
+            onSetting(LyricStyleKeys.CAPPELLA_EMOJI_PACK_SOURCE, CappellaTuning.EMOJI_SOURCE_BUILTIN)
+            onSetting(LyricStyleKeys.CAPPELLA_AVATAR_SOURCE, CappellaAvatarSource.COVER.key)
+            onSetting(LyricStyleKeys.CAPPELLA_CUSTOM_AVATAR_PACK, "")
+            onSetting(LyricStyleKeys.CAPPELLA_CUSTOM_EMOJI_PACK, "")
+        }
+        LyricVisualStyle.TUNE -> {
+            // 逐项对齐上游 DEFAULT_TUNE_TUNING。
+            onSetting(LyricStyleKeys.TUNE_CHARACTER, TuneCharacter.ORIGINAL.id)
+            onSetting(LyricStyleKeys.TUNE_SCENE, TuneSceneChoice.AUTO.key)
+            onSetting(LyricStyleKeys.TUNE_KEYWORD_COLORS, "true")
+        }
+        LyricVisualStyle.CLADDAGH -> {
+            // 逐项对齐上游 DEFAULT_CLADDAGH_TUNING。
+            onSetting(LyricStyleKeys.CLADDAGH_FOCUS_SCALE_RATIO, "0.65")
+            onSetting(LyricStyleKeys.CLADDAGH_RADIUS_SCALE, "1")
+            onSetting(LyricStyleKeys.CLADDAGH_ELLIPSE_TILT_DEG, "45")
+            onSetting(LyricStyleKeys.CLADDAGH_SHOW_AXIS_LINE, "true")
+            onSetting(LyricStyleKeys.CLADDAGH_LETTER_SPACING_OFFSET, "0")
+            onSetting(LyricStyleKeys.CLADDAGH_POSITION_X, "0")
+            onSetting(LyricStyleKeys.CLADDAGH_POSITION_Y, "0")
+            onSetting(LyricStyleKeys.CLADDAGH_SHOW_TRANSLATION, "false")
+            onSetting(LyricStyleKeys.CLADDAGH_TRANSLATION_SCALE, "1")
+            onSetting(LyricStyleKeys.CLADDAGH_TRANSLATION_LETTER_SPACING_OFFSET, "0")
+        }
+        LyricVisualStyle.FUME -> {
+            // 逐项对齐上游 DEFAULT_FUME_TUNING。
+            onSetting(LyricStyleKeys.FUME_HIDE_PRINT_SYMBOLS, "false")
+            onSetting(LyricStyleKeys.FUME_DISABLE_GEOMETRIC_BACKGROUND, "true")
+            onSetting(LyricStyleKeys.FUME_BACKGROUND_OBJECT_OPACITY, "0.5")
+            onSetting(LyricStyleKeys.FUME_TEXT_HOLD_RATIO, "1")
+            onSetting(LyricStyleKeys.FUME_CAMERA_TRACKING_MODE, "smooth")
+            onSetting(LyricStyleKeys.FUME_CAMERA_SPEED, "1")
+            onSetting(LyricStyleKeys.FUME_GLOW_INTENSITY, "1")
+            onSetting(LyricStyleKeys.FUME_HERO_SCALE, "1")
+            onSetting(LyricStyleKeys.FUME_HANDWRITING, "false")
+        }
+        LyricVisualStyle.NEBBIA -> {
+            // 逐项对齐上游 DEFAULT_NEBBIA_TUNING。
+            onSetting(LyricStyleKeys.NEBBIA_APPEAR, "write,fade")
+            onSetting(LyricStyleKeys.NEBBIA_FADE, "fog")
+            onSetting(LyricStyleKeys.NEBBIA_LAYOUTS, "ribbon,lines2,lines3,cross,pillar,header,badge,columns,orbit")
+            onSetting(LyricStyleKeys.NEBBIA_BEHIND, "night")
+            onSetting(LyricStyleKeys.NEBBIA_GLASS, "rain")
+            onSetting(LyricStyleKeys.NEBBIA_SCENERY, "spot,buildings,lights,cars,road")
+            onSetting(LyricStyleKeys.NEBBIA_RAIN, "slant")
+            onSetting(LyricStyleKeys.NEBBIA_CREDITS, "true")
+            onSetting(LyricStyleKeys.NEBBIA_DIRECT_WRITE, "false")
+            onSetting(LyricStyleKeys.NEBBIA_JITTER, "0.6")
+            onSetting(LyricStyleKeys.NEBBIA_WARP, "0.6")
+            onSetting(LyricStyleKeys.NEBBIA_MIST, "0.75")
+            onSetting(LyricStyleKeys.NEBBIA_HOLD, "1.2")
+            onSetting(LyricStyleKeys.NEBBIA_REFOG, "4")
+            onSetting(LyricStyleKeys.NEBBIA_STROKE_WIDTH, "0.09")
+            onSetting(LyricStyleKeys.NEBBIA_WRITE_SPEED, "1")
+            onSetting(LyricStyleKeys.NEBBIA_DOODLE, "0.3")
+            onSetting(LyricStyleKeys.NEBBIA_BUS_SPEED, "1")
+            onSetting(LyricStyleKeys.NEBBIA_NEON, "1")
+            onSetting(LyricStyleKeys.NEBBIA_SPOT, "0.5")
+            onSetting(LyricStyleKeys.NEBBIA_SPOT_X, "0.8")
+            onSetting(LyricStyleKeys.NEBBIA_RAIN_HIT, "1")
+            onSetting(LyricStyleKeys.NEBBIA_RAIN_BIG, "1")
+            onSetting(LyricStyleKeys.NEBBIA_BUMP, "1")
+            onSetting(LyricStyleKeys.NEBBIA_JELLIES, "16")
+            onSetting(LyricStyleKeys.NEBBIA_JELLY_SIZE, "1")
+            onSetting(LyricStyleKeys.NEBBIA_BUBBLES, "0.6")
+            onSetting(LyricStyleKeys.NEBBIA_DEW, "1")
+            onSetting(LyricStyleKeys.NEBBIA_DEW_SIZE, "1")
+            onSetting(LyricStyleKeys.NEBBIA_DEW_GLINT, "1")
+            onSetting(LyricStyleKeys.NEBBIA_SNOW, "1")
+            onSetting(LyricStyleKeys.NEBBIA_SNOW_SIZE, "1")
+            onSetting(LyricStyleKeys.NEBBIA_SNOW_MELT, "1")
+            onSetting(LyricStyleKeys.NEBBIA_SNOW_GROUND_MELT, "1")
+            onSetting(LyricStyleKeys.NEBBIA_SNOW_GROUND_LIGHT, "0.55")
+        }
+        // 上游 monet resetSettings：写回默认 MonetTuning；自定义肖像图是独立资产，不随重置删除。
+        LyricVisualStyle.MONET -> {
+            onSetting(MonetKeys.LYRIC_FONT_SCALE, MonetVisuals.DEFAULT.fontScale.toString())
+            onSetting(MonetKeys.MIRROR_LAYOUT, MonetVisuals.DEFAULT.mirrorLayout.toString())
+            onSetting(MonetKeys.KEYWORD_COLORING, MonetVisuals.DEFAULT.keywordColoringEnabled.toString())
+            onSetting(MonetKeys.DESCRIPTION_VISIBILITY, MonetVisuals.DEFAULT.descriptionVisibility.key)
+            onSetting(MonetKeys.CUSTOM_DESCRIPTION, MonetVisuals.DEFAULT.customDescription)
+            onSetting(MonetKeys.PORTRAIT_SOURCE, MonetVisuals.DEFAULT.portraitSource.key)
+            onSetting(MonetKeys.PORTRAIT_STYLE, MonetVisuals.DEFAULT.portraitStyle.key)
+            onSetting(MonetKeys.PORTRAIT_HANGER_VISIBILITY, MonetVisuals.DEFAULT.portraitHangerVisibility.key)
+            onSetting(MonetKeys.SHOW_AUDIO_VISUALIZATION, MonetVisuals.DEFAULT.showAudioVisualization.toString())
+            onSetting(MonetKeys.AUDIO_STYLE, MonetVisuals.DEFAULT.audioStyle.key)
+            onSetting(MonetKeys.RENDER_SCALE, MonetVisuals.DEFAULT.renderScale)
+        }
+        LyricVisualStyle.CADENZA -> {
+            onSetting(LyricStyleKeys.CADENZA_HANDWRITING, "false")
+            onSetting(LyricStyleKeys.CADENZA_RENDER_SCALE, "global")
+        }
+        // 静止没有独立的样式调参组，样式页签只有样式选择本身。
+        LyricVisualStyle.STILL -> Unit
+    }
+}
+
+/** 背景页签的「默认」：按当前背景类型的调参 reset（嵌入背景在 UI 上已禁用按钮）。 */
+private fun resetBackgroundSettings(mode: BackgroundMode, onSetting: (String, String) -> Unit) {
+    when (mode) {
+        BackgroundMode.COMMON -> {
+            // 上游 common resetSettings：opacity 0.75 / coverColor false / disableVignette false / disableGeometric false。
+            onSetting(BackgroundKeys.OPACITY, "0.75")
+            onSetting(BackgroundKeys.USE_COVER_COLOR_BG, "false")
+            onSetting(BackgroundKeys.DISABLE_VIGNETTE, "false")
+            onSetting(BackgroundKeys.DISABLE_GEOMETRIC, "false")
+        }
+        BackgroundMode.MONET -> {
+            // 上游 monet resetSettings：清掉 `monet_background_tuning` 的调参，背景图不清。
+            onSetting(MonetKeys.BACKGROUND_TUNING, MonetVisuals.backgroundTuningJson(MonetVisuals.DEFAULT))
+        }
+        BackgroundMode.SORA -> {
+            // 上游 sora resetSettings：`sora_background_tuning` 回到默认（blank=false）。
+            onSetting(BackgroundKeys.SORA_TUNING, SoraBackgroundTuning.DEFAULT.toJson())
+        }
+        BackgroundMode.URL -> Unit
+    }
+}
+
+/** 排版页签的「默认」：字体 / 副字幕开关 / 莫奈肖像 / 音频可视化。 */
+private fun resetTypographySettings(onSetting: (String, String) -> Unit) {
+    onSetting(MonetKeys.LYRIC_FONT_STYLE, MonetVisuals.DEFAULT.lyricFontStyle.key)
+    onSetting(MonetKeys.LYRIC_FONT_SCALE, MonetVisuals.DEFAULT.fontScale.toString())
+    onSetting(MonetKeys.SHOW_ROMANIZATION, MonetVisuals.DEFAULT.showRomanization.toString())
+    onSetting(MonetKeys.SHOW_TRANSLATION, MonetVisuals.DEFAULT.showTranslation.toString())
+    onSetting(MonetKeys.MIRROR_LAYOUT, MonetVisuals.DEFAULT.mirrorLayout.toString())
+    onSetting(MonetKeys.KEYWORD_COLORING, MonetVisuals.DEFAULT.keywordColoringEnabled.toString())
+    onSetting(MonetKeys.DESCRIPTION_VISIBILITY, MonetVisuals.DEFAULT.descriptionVisibility.key)
+    onSetting(MonetKeys.CUSTOM_DESCRIPTION, MonetVisuals.DEFAULT.customDescription)
+    onSetting(MonetKeys.PORTRAIT_SOURCE, MonetVisuals.DEFAULT.portraitSource.key)
+    onSetting(MonetKeys.PORTRAIT_STYLE, MonetVisuals.DEFAULT.portraitStyle.key)
+    onSetting(MonetKeys.PORTRAIT_OFFSET_X, MonetVisuals.DEFAULT.portraitOffsetX.toInt().toString())
+    onSetting(MonetKeys.PORTRAIT_HANGER_VISIBILITY, MonetVisuals.DEFAULT.portraitHangerVisibility.key)
+    onSetting(MonetKeys.SHOW_AUDIO_VISUALIZATION, MonetVisuals.DEFAULT.showAudioVisualization.toString())
+    onSetting(MonetKeys.AUDIO_STYLE, MonetVisuals.DEFAULT.audioStyle.key)
+}
+
+/** 字幕页签的「默认」：共享底部字幕与副字幕内容档。 */
+private fun resetSubtitleSettings(onSetting: (String, String) -> Unit) {
+    onSetting(SubtitleKeys.HIDDEN, SubtitleSettings.DEFAULT.hidden.toString())
+    onSetting(SubtitleKeys.LAYOUT, SubtitleSettings.DEFAULT.layout)
+    onSetting(SubtitleKeys.OPACITY, SubtitleSettings.DEFAULT.opacity.toString())
+    onSetting(SubtitleKeys.BACKGROUND, SubtitleSettings.DEFAULT.background.toString())
+    onSetting(SubtitleKeys.UPCOMING_BLUR, SubtitleSettings.DEFAULT.upcomingBlur.toString())
+    onSetting(SubtitleKeys.FONT_SCALE, SubtitleSettings.DEFAULT.fontScale.toString())
+    onSetting(SubtitleKeys.CONTENT_MODE, SubtitleSettings.DEFAULT.contentMode.key)
+    onSetting(MonetKeys.SHOW_TRANSLATION, SubtitleSettings.DEFAULT.showsTranslation.toString())
+    onSetting(MonetKeys.SHOW_ROMANIZATION, SubtitleSettings.DEFAULT.showsRomanization.toString())
+}
+
+/** 动感页签的「默认」：智能动感模式、逐效果设置与旧版律动键。 */
+private fun resetMotionSettings(onSetting: (String, String) -> Unit) {
+    onSetting(SmartBeatKeys.MODE, SmartBeatMode.OFF.key)
+    onSetting(SmartBeatKeys.EFFECTS, "")
+    onSetting(SmartBeatKeys.LEGACY_BEAT_REACTIVE, "false")
+    onSetting(SmartBeatKeys.LEGACY_BEAT_INTENSITY, "0")
 }
 
 /**
- * 群唱设置（对齐上游 `CappellaSettingsPanel`）：头像来源与自定义头像包、
- * 表情消息开关、表情包来源与自定义表情包。
+ * 群唱设置（对齐上游 `CappellaSettingsPanel`）：头像来源、自定义头像预览与上传/清空、
+ * 「显示表情包」开关、表情包来源、自定义表情预览与上传/清空、导入反馈行。
  */
 @Composable
 private fun CappellaTuningSection(
     styleSettings: LyricStyleSettings,
     onSetting: (String, String) -> Unit,
 ) {
-    val colors = FoliaTheme.colors
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val avatarImages = styleSettings.cappellaCustomAvatarImages
     val emojiImages = styleSettings.cappellaCustomEmojiImages
-    var feedback by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    val hasAvatar = avatarImages.isNotEmpty()
+    val hasEmoji = emojiImages.isNotEmpty()
+    var feedback by remember { mutableStateOf<String?>(null) }
+    var importingAvatar by remember { mutableStateOf(false) }
+    var importingEmoji by remember { mutableStateOf(false) }
 
     fun setAvatars(next: List<CappellaPackImage>) {
         onSetting(LyricStyleKeys.CAPPELLA_CUSTOM_AVATAR_PACK, CappellaStyleCodec.encodePack(next))
@@ -2176,7 +4034,8 @@ private fun CappellaTuningSection(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        busy = true
+        importingAvatar = true
+        feedback = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 val imported = ArrayList<CappellaPackImage>()
@@ -2194,15 +4053,15 @@ private fun CappellaTuningSection(
                 }
                 imported to failed
             }
-            busy = false
+            importingAvatar = false
             val (imported, failed) = result
             if (imported.isNotEmpty()) {
                 setAvatars(avatarImages + imported)
             }
             feedback = when {
-                imported.isEmpty() -> "导入失败：所选文件不是可用图片"
-                failed > 0 -> "已导入 ${imported.size} 个头像，${failed} 个失败"
-                else -> "已导入 ${imported.size} 个头像"
+                imported.isNotEmpty() -> "自定义头像已更新。"
+                failed > 0 -> "导入失败。"
+                else -> null
             }
         }
     }
@@ -2211,7 +4070,8 @@ private fun CappellaTuningSection(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        busy = true
+        importingEmoji = true
+        feedback = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 val imported = ArrayList<CappellaPackImage>()
@@ -2229,202 +4089,208 @@ private fun CappellaTuningSection(
                 }
                 imported to failed
             }
-            busy = false
+            importingEmoji = false
             val (imported, failed) = result
             if (imported.isNotEmpty()) {
                 setEmojis(emojiImages + imported)
             }
             feedback = when {
-                imported.isEmpty() -> "导入失败：所选文件不是可用图片"
-                failed > 0 -> "已导入 ${imported.size} 个表情，${failed} 个失败"
-                else -> "已导入 ${imported.size} 个表情"
+                imported.isNotEmpty() -> "自定义表情包已更新。"
+                failed > 0 -> "导入失败。"
+                else -> null
             }
         }
     }
 
-    Spacer(Modifier.height(FoliaSpacing.sm))
-    Text(text = "头像来源", color = colors.primary, fontSize = FoliaType.row)
-    Spacer(Modifier.height(4.dp))
-    FoliaSegmented(
-        options = CappellaAvatarSource.entries.toList(),
-        selected = styleSettings.cappellaAvatarSource,
-        onSelect = { source -> onSetting(LyricStyleKeys.CAPPELLA_AVATAR_SOURCE, source.key) },
-        label = { source ->
-            when (source) {
-                CappellaAvatarSource.COVER -> "封面"
-                CappellaAvatarSource.BUILTIN -> "内置"
-                CappellaAvatarSource.COLOR -> "纯色"
-                CappellaAvatarSource.CUSTOM -> "自定义"
-            }
-        },
-        optionEnabled = { source -> source != CappellaAvatarSource.CUSTOM || avatarImages.isNotEmpty() },
-    )
-    if (avatarImages.isNotEmpty()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(top = 6.dp),
+    FoliaSettingsGroup(title = "群唱参数") {
+        // 头像来源：上游 Row 的 below 分段（全宽铺满）。
+        FoliaSettingRow(
+            title = "头像来源",
+            stacked = true,
+            first = true,
         ) {
-            avatarImages.take(6).forEach { image ->
-                val ref = remember(image.id) { CappellaImageRef.File(CappellaImageStore.KIND_AVATAR, image.id) }
-                val bitmap = rememberCappellaImage(ref, 128)
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(colors.fill),
-                ) {
-                    if (bitmap != null) {
-                        Image(
-                            bitmap = bitmap,
-                            contentDescription = image.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
-            }
-            if (avatarImages.size > 6) {
-                Text(
-                    text = "+${avatarImages.size - 6}",
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.tag,
-                )
-            }
-        }
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        FoliaTextButton(
-            text = if (avatarImages.isEmpty()) "添加头像" else "继续添加头像",
-            onClick = { if (!busy) avatarPicker.launch(arrayOf("image/*")) },
-            color = colors.accent,
-        )
-        if (avatarImages.isNotEmpty()) {
-            FoliaTextButton(
-                text = "清空头像",
-                onClick = {
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            avatarImages.forEach {
-                                CappellaImageStore.delete(ctx, CappellaImageStore.KIND_AVATAR, it.id)
-                            }
-                        }
-                        setAvatars(emptyList())
-                        if (styleSettings.cappellaAvatarSource == CappellaAvatarSource.CUSTOM) {
-                            onSetting(LyricStyleKeys.CAPPELLA_AVATAR_SOURCE, CappellaAvatarSource.COVER.key)
-                        }
-                        feedback = "已清空自定义头像"
+            FoliaSegmented(
+                options = CappellaAvatarSource.entries.toList(),
+                selected = styleSettings.cappellaAvatarSource,
+                onSelect = { source -> onSetting(LyricStyleKeys.CAPPELLA_AVATAR_SOURCE, source.key) },
+                label = { source ->
+                    when (source) {
+                        CappellaAvatarSource.COVER -> "封面"
+                        CappellaAvatarSource.BUILTIN -> "内置头像"
+                        CappellaAvatarSource.COLOR -> "色块"
+                        CappellaAvatarSource.CUSTOM -> "自定义"
                     }
                 },
-                color = colors.textSecondary,
+                optionEnabled = { source -> source != CappellaAvatarSource.CUSTOM || hasAvatar },
             )
         }
-    }
-    Text(
-        text = "自定义头像（${avatarImages.size}/64）",
-        color = colors.textSecondary,
-        fontSize = FoliaType.tag,
-    )
-
-    Spacer(Modifier.height(FoliaSpacing.sm))
-    ToggleRow(
-        label = "表情消息",
-        checked = styleSettings.cappellaShowEmoMessages,
-        onCheckedChange = { onSetting(LyricStyleKeys.CAPPELLA_SHOW_EMO_MESSAGES, it.toString()) },
-    )
-    Text(
-        text = "间奏的「......」会换成表情图，并在部分歌词行尾随机追加表情回应。",
-        color = colors.textSecondary,
-        fontSize = FoliaType.tag,
-        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
-    )
-    Text(text = "表情包", color = colors.primary, fontSize = FoliaType.row)
-    Spacer(Modifier.height(4.dp))
-    FoliaSegmented(
-        options = listOf(CappellaTuning.EMOJI_SOURCE_BUILTIN, CappellaTuning.EMOJI_SOURCE_CUSTOM),
-        selected = styleSettings.cappellaEmojiPackSource,
-        onSelect = { source -> onSetting(LyricStyleKeys.CAPPELLA_EMOJI_PACK_SOURCE, source) },
-        label = { source -> if (source == CappellaTuning.EMOJI_SOURCE_CUSTOM) "自定义" else "内置" },
-        optionEnabled = { source ->
-            source != CappellaTuning.EMOJI_SOURCE_CUSTOM || emojiImages.isNotEmpty()
-        },
-    )
-    if (emojiImages.isNotEmpty()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(top = 6.dp),
-        ) {
-            emojiImages.take(6).forEach { image ->
-                val ref = remember(image.id) { CappellaImageRef.File(CappellaImageStore.KIND_EMO, image.id) }
-                val bitmap = rememberCappellaImage(ref, 128)
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.fill),
-                ) {
-                    if (bitmap != null) {
-                        Image(
-                            bitmap = bitmap,
-                            contentDescription = image.name,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
+        // 自定义头像预览：hint 显示已上传数量或上传提示；下方 5 列圆形槽 + 上传/清空按钮。
+        FoliaSettingRow(
+            title = "自定义头像预览",
+            subtitle = if (hasAvatar) "已上传 ${avatarImages.size}" else "还没有自定义头像，上传后可切换到自定义来源。",
+            stacked = true,
+            trailing = {
+                Column(verticalArrangement = Arrangement.spacedBy(FoliaSpacing.sm)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        FoliaButton(
+                            text = if (importingAvatar) "导入中..." else "上传自定义头像",
+                            enabled = !importingAvatar,
+                            onClick = {
+                                feedback = null
+                                avatarPicker.launch(arrayOf("image/*"))
+                            },
+                        )
+                        FoliaButton(
+                            text = "清空自定义头像",
+                            enabled = hasAvatar && !importingAvatar,
+                            onClick = {
+                                scope.launch {
+                                    feedback = null
+                                    withContext(Dispatchers.IO) {
+                                        avatarImages.forEach {
+                                            CappellaImageStore.delete(ctx, CappellaImageStore.KIND_AVATAR, it.id)
+                                        }
+                                    }
+                                    setAvatars(emptyList())
+                                    if (styleSettings.cappellaAvatarSource == CappellaAvatarSource.CUSTOM) {
+                                        onSetting(LyricStyleKeys.CAPPELLA_AVATAR_SOURCE, CappellaAvatarSource.BUILTIN.key)
+                                    }
+                                    feedback = "自定义头像已清空。"
+                                }
+                            },
                         )
                     }
+                    CappellaImageSlots(images = avatarImages, kind = CappellaImageStore.KIND_AVATAR, round = true)
                 }
-            }
-            if (emojiImages.size > 6) {
-                Text(
-                    text = "+${emojiImages.size - 6}",
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.tag,
-                )
-            }
-        }
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        FoliaTextButton(
-            text = if (emojiImages.isEmpty()) "添加表情" else "继续添加表情",
-            onClick = { if (!busy) emojiPicker.launch(arrayOf("image/*")) },
-            color = colors.accent,
+            },
         )
-        if (emojiImages.isNotEmpty()) {
-            FoliaTextButton(
-                text = "清空表情",
-                onClick = {
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            emojiImages.forEach {
-                                CappellaImageStore.delete(ctx, CappellaImageStore.KIND_EMO, it.id)
-                            }
-                        }
-                        setEmojis(emptyList())
-                        if (styleSettings.cappellaEmojiPackSource == CappellaTuning.EMOJI_SOURCE_CUSTOM) {
-                            onSetting(
-                                LyricStyleKeys.CAPPELLA_EMOJI_PACK_SOURCE,
-                                CappellaTuning.EMOJI_SOURCE_BUILTIN,
+        StyleToggleRow(
+            title = "显示表情包",
+            checked = styleSettings.cappellaShowEmoMessages,
+            onChange = { onSetting(LyricStyleKeys.CAPPELLA_SHOW_EMO_MESSAGES, it.toString()) },
+        )
+        if (styleSettings.cappellaShowEmoMessages) {
+            FoliaSettingRow(
+                title = "表情包来源",
+                sub = true,
+                trailing = {
+                    FoliaSegmented(
+                        options = listOf(CappellaTuning.EMOJI_SOURCE_BUILTIN, CappellaTuning.EMOJI_SOURCE_CUSTOM),
+                        selected = styleSettings.cappellaEmojiPackSource,
+                        onSelect = { source -> onSetting(LyricStyleKeys.CAPPELLA_EMOJI_PACK_SOURCE, source) },
+                        label = { source -> if (source == CappellaTuning.EMOJI_SOURCE_CUSTOM) "自定义" else "内置" },
+                        fill = false,
+                        optionEnabled = { source ->
+                            source != CappellaTuning.EMOJI_SOURCE_CUSTOM || hasEmoji
+                        },
+                    )
+                },
+            )
+            FoliaSettingRow(
+                title = "自定义表情预览",
+                subtitle = if (hasEmoji) "已上传 ${emojiImages.size}" else "还没有自定义表情包，上传后才能切换到自定义。",
+                sub = true,
+                stacked = true,
+                trailing = {
+                    Column(verticalArrangement = Arrangement.spacedBy(FoliaSpacing.sm)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            FoliaButton(
+                                text = if (importingEmoji) "导入中..." else "上传自定义表情包",
+                                enabled = !importingEmoji,
+                                onClick = {
+                                    feedback = null
+                                    emojiPicker.launch(arrayOf("image/*"))
+                                },
+                            )
+                            FoliaButton(
+                                text = "清空自定义表情包",
+                                enabled = hasEmoji && !importingEmoji,
+                                onClick = {
+                                    scope.launch {
+                                        feedback = null
+                                        withContext(Dispatchers.IO) {
+                                            emojiImages.forEach {
+                                                CappellaImageStore.delete(ctx, CappellaImageStore.KIND_EMO, it.id)
+                                            }
+                                        }
+                                        setEmojis(emptyList())
+                                        if (styleSettings.cappellaEmojiPackSource == CappellaTuning.EMOJI_SOURCE_CUSTOM) {
+                                            onSetting(
+                                                LyricStyleKeys.CAPPELLA_EMOJI_PACK_SOURCE,
+                                                CappellaTuning.EMOJI_SOURCE_BUILTIN,
+                                            )
+                                        }
+                                        feedback = "自定义表情包已清空。"
+                                    }
+                                },
                             )
                         }
-                        feedback = "已清空自定义表情"
+                        CappellaImageSlots(images = emojiImages, kind = CappellaImageStore.KIND_EMO, round = false)
                     }
                 },
-                color = colors.textSecondary,
             )
         }
+        val message = feedback
+        if (message != null) {
+            FoliaSettingRow(titleContent = { FoliaStatus(text = message) })
+        }
     }
-    Text(
-        text = "自定义表情（${emojiImages.size}/64）",
-        color = colors.textSecondary,
-        fontSize = FoliaType.tag,
-    )
-    if (feedback.isNotBlank()) {
-        Text(
-            text = feedback,
-            color = colors.textSecondary,
-            fontSize = FoliaType.tag,
-            modifier = Modifier.padding(top = 4.dp),
-        )
+}
+
+/** 群唱图片预览槽（上游 `CappellaImageSlots`）：5 列等宽；空包显示 5 个数字占位。 */
+@Composable
+private fun CappellaImageSlots(
+    images: List<CappellaPackImage>,
+    kind: String,
+    round: Boolean,
+) {
+    val colors = FoliaTheme.colors
+    val shape = if (round) CircleShape else RoundedCornerShape(8.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (index in 0 until 5) {
+            val image = images.getOrNull(index)
+            if (image == null && images.isNotEmpty()) {
+                // 有图但不足 5 张：上游只渲染已上传的格，空列留白。
+                Spacer(Modifier.weight(1f))
+                continue
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .aspectRatio(1f)
+                    .clip(shape)
+                    .background(colors.fill),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (image != null) {
+                    val ref = remember(image.id) { CappellaImageRef.File(kind, image.id) }
+                    val bitmap = rememberCappellaImage(ref, 128)
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = image.name,
+                            contentScale = if (round) ContentScale.Crop else ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "${index + 1}",
+                        color = colors.textTertiary,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -2690,60 +4556,6 @@ private fun DioramaEffectRow(
                 onCheckedChange = subEffect.third,
                 enabled = enabled,
             )
-        }
-    }
-}
-
-/**
- * 调谐角色选择（上游 `TuneSettingsPanel.tsx` 的 `PictureGrid`）：
- * 4 列卡片，每张是 48×48 角色 sheet 在静息姿态下的裁剪（原版 [12,24,24,15]，
- * persona [4,14,40,25]），最近邻放大到 160×100，保持像素颗粒。
- */
-@Composable
-private fun TuneCharacterGrid(
-    selected: TuneCharacter,
-    onSelect: (TuneCharacter) -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    val columns = 4
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        TuneCharacter.entries.chunked(columns).forEach { rowItems ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                rowItems.forEach { character ->
-                    val active = character == selected
-                    val background by animateColorAsState(
-                        targetValue = if (active) colors.raise else colors.fill,
-                        animationSpec = tween(FoliaMotion.fastMs),
-                        label = "tuneCharacterBackground",
-                    )
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(FoliaControl.segmentItemRadius))
-                            .background(background)
-                            .foliaClickable { onSelect(character) }
-                            .padding(vertical = 6.dp, horizontal = 2.dp),
-                    ) {
-                        Image(
-                            bitmap = rememberTunePortrait(character),
-                            contentDescription = character.label,
-                            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f),
-                            contentScale = ContentScale.Fit,
-                            filterQuality = FilterQuality.None,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = character.label,
-                            color = if (active) colors.primary else colors.textSecondary,
-                            fontSize = FoliaType.tag,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                repeat(columns - rowItems.size) { Spacer(Modifier.weight(1f)) }
-            }
         }
     }
 }

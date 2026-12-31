@@ -200,6 +200,7 @@ class TuneEngine(
             scene = next
             previous = next
             changed = Double.NEGATIVE_INFINITY
+            TuneShownScene.reportShownScene(this, next)
         } else {
             pick(next, wallMs)
         }
@@ -223,6 +224,7 @@ class TuneEngine(
         previous = scene
         scene = next
         changed = wallMs
+        TuneShownScene.reportShownScene(this, next)
     }
 
     /**
@@ -432,5 +434,35 @@ class TuneEngine(
             }
         }
         return ans
+    }
+}
+
+/**
+ * 上游 `shownScene.ts`：渲染器上报当前展示的场景 id，供快捷控件在「自动」下算下一场景。
+ * 播放页（非预览）优先于预览；同级取最近一次上报（与上游 Map 的插入顺序语义一致）。
+ */
+object TuneShownScene {
+    private data class Entry(val scene: Int, val preview: Boolean)
+    private val shown = LinkedHashMap<Any, Entry>()
+
+    @Synchronized
+    fun reportShownScene(owner: Any, scene: Int, preview: Boolean = false) {
+        shown.remove(owner)
+        shown[owner] = Entry(scene, preview)
+    }
+
+    @Synchronized
+    fun withdrawShownScene(owner: Any) {
+        shown.remove(owner)
+    }
+
+    @Synchronized
+    fun getShownScene(): Int? {
+        var latest: Int? = null
+        var latestPreview: Int? = null
+        for (entry in shown.values) {
+            if (entry.preview) latestPreview = entry.scene else latest = entry.scene
+        }
+        return latest ?: latestPreview
     }
 }

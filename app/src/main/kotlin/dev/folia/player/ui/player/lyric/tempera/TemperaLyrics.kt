@@ -83,6 +83,7 @@ fun TemperaLyrics(
     wordColors: List<WordColor>,
     intensity: AnimationIntensity,
     settings: LyricStyleSettings,
+    globalRenderScale: String = "1",
     title: String,
     artist: String,
     album: String,
@@ -118,7 +119,7 @@ fun TemperaLyrics(
     val fontWeight = 600
     val measurer = remember(typeface) { PaintTemperaMeasurer(typeface) }
 
-    val tuning = remember(settings) { settings.toTemperaTuning() }
+    val tuning = remember(settings, globalRenderScale) { settings.toTemperaTuning(globalRenderScale) }
     val staticMode = false
     val lyricsFontScale = 1.0
 

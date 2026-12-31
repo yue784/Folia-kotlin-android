@@ -113,6 +113,16 @@ data class SonnetTuning(
     val mgDensity: Double = 1.0,
     val showFrame: Boolean = true,
     val fontSizeScale: Double = 1.0,
+    /** 纹理分辨率 0.5..4（上游默认 1.5）。 */
+    val textureResolution: Double = 1.5,
+    val postProcessEnabled: Boolean = false,
+    val postProcessGrain: Double = 0.2,
+    val postProcessContrast: Double = 0.0,
+    val postProcessRgbShift: Double = 0.0,
+    val postProcessHalftone: Double = 0.0,
+    val postProcessVignette: Double = 0.85,
+    val postProcessLensDistortion: Double = 0.3,
+    val postProcessLensDispersion: Double = 0.6,
 )
 
 /** 逐帧镜头姿态（dp / 弧度）。 */

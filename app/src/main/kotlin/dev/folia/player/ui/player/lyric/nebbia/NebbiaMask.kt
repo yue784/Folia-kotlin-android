@@ -15,7 +15,16 @@ class NebbiaMask(val maskScale: Double) {
 
     val ctx = NebbiaSegments()
     val breath = NebbiaBreathMask()
+    /** 雪窗、凝露时收这一帧扫过的几段（笔尖、往下淌的水珠头）和写好的笔画，交给雪窗/凝露。 */
+    val sweeps = ArrayList<Float>()
+    val wet = ArrayList<Float>()
+    /** 雪窗时收这一帧写字留下的水珠结的冰芯，交给雪窗画。 */
+    val ice = ArrayList<Float>()
+    /** 雨窗不收笔画；雪窗收冰芯。 */
+    var collectInk: Boolean = false
+    var collectIce: Boolean = false
     private var height = 1.0
+    private var wetAt = Double.NEGATIVE_INFINITY
 
     fun resize(widthDp: Double, heightDp: Double) {
         height = heightDp
@@ -33,12 +42,24 @@ class NebbiaMask(val maskScale: Double) {
     ) {
         ctx.clear()
         breath.begin()
+        if (collectInk) sweeps.clear()
+        if (collectIce) ice.clear()
+        val wetDue = collectInk && now - wetAt >= 0.05
+        if (wetDue) {
+            wet.clear()
+            wetAt = now
+        }
         val ink = InkContext(
             ctx = ctx,
             motion = motion,
             strokeWidth = params.strokeWidth,
             writeSpeed = params.writeSpeed,
             maskScale = maskScale,
+            directWrite = params.directWrite,
+            busSpeed = params.busSpeed,
+            sweeps = if (collectInk) sweeps else null,
+            wet = if (wetDue) wet else null,
+            ice = if (collectIce) InkIceSink(ice, height / 1000.0, height) else null,
         )
         laid.forEachIndexed { i, line ->
             if (line.breathAt < Double.POSITIVE_INFINITY) {

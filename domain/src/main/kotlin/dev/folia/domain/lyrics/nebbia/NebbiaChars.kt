@@ -45,6 +45,7 @@ object NebbiaChars {
                 end = max(line.startMs, renderEnd) / 1000.0,
                 next = lines.getOrNull(index + 1)?.startMs?.div(1000.0)
                     ?: Double.POSITIVE_INFINITY,
+                writeEnd = line.endMs / 1000.0,
             )
         }
 

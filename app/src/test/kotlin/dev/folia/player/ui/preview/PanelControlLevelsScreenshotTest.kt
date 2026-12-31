@@ -25,7 +25,7 @@ import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.ThemeSource
 import dev.folia.domain.model.builtinDualTheme
-import dev.folia.player.ui.feature.playerpanel.BackgroundLayoutStepper
+import dev.folia.player.ui.feature.playerpanel.BackgroundModeStepper
 import dev.folia.player.ui.feature.playerpanel.LyricStyleStepper
 import dev.folia.player.ui.feature.playerpanel.PanelControlsTab
 import dev.folia.player.ui.feature.playerpanel.QuickEffectPickerCard
@@ -183,12 +183,15 @@ class PanelControlLevelsScreenshotTest {
                             onCycleAnimationIntensity = {},
                             onOpenMore = {},
                         )
-                        BackgroundLayoutStepper(
-                            layout = MonetBackgroundLayout.HALF_PANE_GRADIENT,
+                        BackgroundModeStepper(
+                            preferences = dev.folia.domain.model.BackgroundPreferences(
+                                mode = dev.folia.domain.model.BackgroundMode.MONET,
+                            ),
                             visuals = MonetVisuals().copy(
                                 backgroundDriftEnabled = false,
                                 backgroundBlurPx = 30f,
                             ),
+                            soraTuning = dev.folia.domain.model.SoraBackgroundTuning(),
                             onSelect = {},
                             onSetting = { _, _ -> },
                             onOpenMore = {},
@@ -224,7 +227,9 @@ class PanelControlLevelsScreenshotTest {
                         onSetting = { _, _ -> },
                         animationIntensity = AnimationIntensity.CALM,
                         onCycleAnimationIntensity = {},
-                        onSelectBackgroundLayout = {},
+                        backgroundPreferences = dev.folia.domain.model.BackgroundPreferences(),
+                        soraBackgroundTuning = dev.folia.domain.model.SoraBackgroundTuning(),
+                        onSelectBackgroundMode = {},
                         onOpenLyricStyleSettings = {},
                         onOpenBackgroundSettings = {},
                         themeSource = ThemeSource.DEFAULT,

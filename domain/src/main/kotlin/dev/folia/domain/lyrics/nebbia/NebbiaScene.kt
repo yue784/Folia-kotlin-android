@@ -89,6 +89,28 @@ data class NebbiaSceneParams(
     val rainHit: Double = 1.0,
     val rainBig: Double = 1.0,
     val bump: Double = 1.0,
+    /** 窗外开关（上游 `nebbiaScenery`）：spot / buildings / lights / cars / road。 */
+    val scenery: List<String> = listOf("spot", "buildings", "lights", "cars", "road"),
+    /** 窗外场景（上游 `nebbiaBehind`）：night / snowNight / aquarium / backdrop。 */
+    val behind: String = "night",
+    /** 玻璃上的水（上游 `nebbiaGlass`）：rain / dew / snow。 */
+    val glass: String = "rain",
+    /** 窗外雨（上游 `nebbiaRain`）：slant / straight / off。 */
+    val rain: String = "slant",
+    /** 直接手写（上游 `nebbiaDirectWrite`）：字体逐笔写在柔焦玻璃上，不画擦痕。 */
+    val directWrite: Boolean = false,
+    // 窗外 / 玻璃 / 渲染用的数值项（上游 `NEBBIA_LIMITS` 归一化后的值）
+    val jellies: Int = 16,
+    val jellySize: Double = 1.0,
+    val bubbles: Double = 0.6,
+    val dew: Double = 1.0,
+    val dewSize: Double = 1.0,
+    val dewGlint: Double = 1.0,
+    val snow: Double = 1.0,
+    val snowSize: Double = 1.0,
+    val snowMelt: Double = 1.0,
+    val snowGroundMelt: Double = 1.0,
+    val snowGroundLight: Double = 0.55,
 )
 
 /**
@@ -219,7 +241,13 @@ object NebbiaScene {
      * 一句的出现方式和书写节奏（上游 `applyAppear`）：字照顺序一个接一个写，不早于开唱；
      * 整句统一速度系数，正好写到下一句开唱（或这句唱完，取晚的），最慢自然速度、最快 0.3 倍。
      */
-    private fun applyAppear(line: NebbiaLaidLine, params: NebbiaSceneParams, idx: Int, seed: Int) {
+    private fun applyAppear(
+        line: NebbiaLaidLine,
+        params: NebbiaSceneParams,
+        idx: Int,
+        seed: Int,
+        writeEnd: Double = line.end,
+    ) {
         val kinds = params.appear.filter { it != "fade" }
         val canFade = params.appear.contains("fade")
         val kind = if (kinds.isNotEmpty()) {
@@ -229,6 +257,17 @@ object NebbiaScene {
         }
         val cs = line.chars.filter { it.glyph != null }
         val nat = cs.map { naturalWriteTime(it.glyph!!, params.writeSpeed) }
+        // 直接手写允许相邻字并写，收笔在歌词唱完前留一点余量。
+        if (params.directWrite) {
+            val finish = writeEnd - min(0.06, max(0.0, writeEnd - line.t) * 0.1)
+            val latest = finish - min(0.12, max(0.0, finish - line.t) * 0.4)
+            cs.forEachIndexed { i, c ->
+                c.appearDur = 0.0
+                c.wt = min(c.t, latest)
+                c.wd = max(0.001, minOf(nat[i], max(0.25, c.d), finish - c.wt))
+            }
+            return
+        }
         val until = max(line.next, line.end)
         var k = 1.0
         if (scheduleWrite(cs, nat, 1.0).second > until) {
@@ -345,7 +384,7 @@ object NebbiaScene {
             )
         }
 
-        laid.forEachIndexed { li, line -> applyAppear(line, params, li, seedHash) }
+        laid.forEachIndexed { li, line -> applyAppear(line, params, li, seedHash, source[li].writeEnd) }
         alignCredits(laid, source)
 
         // 让位：后面第一句和这句重叠、且在这句（多留之后）消失前开始的，记下它开始的时刻。
