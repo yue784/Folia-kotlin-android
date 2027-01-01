@@ -510,7 +510,7 @@ private fun CadenzaLine(
     val focusY = heightDp * CADENZA_FOCUS_RATIO
     val densityScale = density.density
 
-    LyricQualityCanvas(quality = quality) {
+    LyricQualityCanvas(quality = quality, modifier = Modifier.fillMaxSize()) {
         val now = clock.value
         val tSec = now / 1000f
         val pause = sin(tSec * 2.3f) * 3f
