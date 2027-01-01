@@ -5,10 +5,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
@@ -44,12 +46,18 @@ internal fun LyricQualityCanvas(
     }
     val offscreen = remember { LyricOffscreen() }
     val draw = remember { CanvasDrawScope() }
+    // 上游每帧先 `ctx.clearRect(0, 0, width, height)`（useFumeCanvasStage.ts:97、
+    // PendoloClockworkCanvas.tsx:459）；离屏位图跨帧复用，必须先清屏再画，
+    // 否则半透明内容逐帧叠加（时计渐变盘叠成黑块、浮名歌词残留糊成一片）。
+    val clearPaint = remember { Paint().apply { blendMode = BlendMode.Clear } }
     Canvas(modifier = modifier) {
         val viewW = size.width.roundToInt().coerceAtLeast(1)
         val viewH = size.height.roundToInt().coerceAtLeast(1)
         val bw = (viewW * scale).roundToInt().coerceAtLeast(1)
         val bh = (viewH * scale).roundToInt().coerceAtLeast(1)
         val bitmap = offscreen.obtain(bw, bh)
+        val bitmapCanvas = Canvas(bitmap)
+        bitmapCanvas.drawRect(0f, 0f, bw.toFloat(), bh.toFloat(), clearPaint)
         draw.draw(drawContext.density, drawContext.layoutDirection, Canvas(bitmap), Size(size.width, size.height)) {
             // 内容仍按视图像素坐标书写（size 是视图尺寸），scale 把坐标映射进更大/更小的位图。
             scale(scale, scale) { content() }

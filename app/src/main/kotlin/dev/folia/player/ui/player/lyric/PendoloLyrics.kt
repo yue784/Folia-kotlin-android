@@ -196,7 +196,7 @@ internal fun PendoloLyrics(
         HashMap<Long, androidx.compose.ui.text.TextLayoutResult>(64)
     }
 
-    LyricQualityCanvas(quality = quality) {
+    LyricQualityCanvas(quality = quality, modifier = Modifier.fillMaxSize()) {
         val now = clock.value
         if (lastMs[0] == 0L) lastMs[0] = now
         val dt = ((now - lastMs[0]) / 1000f).coerceIn(1f / 240f, 0.05f)
