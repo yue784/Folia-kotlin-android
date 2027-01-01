@@ -1,5 +1,7 @@
 package dev.folia.player.ui.tone
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,21 +11,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.model.FilterType
 import dev.folia.domain.model.MonoMode
@@ -31,6 +25,15 @@ import dev.folia.domain.model.PeqBand
 import dev.folia.domain.model.Prescription
 import dev.folia.domain.model.ToneEdit
 import dev.folia.domain.tone.ToneLimits
+import dev.folia.player.ui.kit.FoliaButton
+import dev.folia.player.ui.kit.FoliaSelect
+import dev.folia.player.ui.kit.FoliaSelectOption
+import dev.folia.player.ui.kit.FoliaSegmented
+import dev.folia.player.ui.kit.FoliaToggle
+import dev.folia.player.ui.theme.FoliaControl
+import dev.folia.player.ui.theme.FoliaSpacing
+import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.FoliaType
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -77,32 +80,41 @@ internal fun AdvancedTonePanel(
             EqCurveEditor(prescription = prescription, onEdit = onEdit)
         }
 
+        val colors = FoliaTheme.colors
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
         ) {
             Text(
                 text = "参数均衡 (PEQ)",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
+                fontSize = FoliaType.groupTitle,
+                lineHeight = FoliaType.groupTitleLineHeight,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 text = "${prescription.peq.size}/${ToneLimits.MAX_PEQ_BANDS}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = FoliaType.tag,
+                color = colors.textTertiary,
+                maxLines = 1,
             )
-            TextButton(
+            FoliaButton(
+                text = "添加",
                 onClick = { onEdit(ToneEdit.AddBand()) },
                 enabled = prescription.peq.size < ToneLimits.MAX_PEQ_BANDS,
-            ) { Text("添加") }
+            )
         }
 
         if (prescription.peq.isEmpty()) {
             Text(
                 text = "还没有 EQ 段。添加后拖动频率/增益/Q，改动即时生效。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = FoliaType.hint,
+                lineHeight = FoliaType.hintLineHeight,
+                color = colors.textSecondary,
             )
         } else {
             prescription.peq.forEachIndexed { index, band ->
@@ -176,14 +188,13 @@ private fun MonoModeSelector(
     current: MonoMode,
     onSelect: (MonoMode) -> Unit,
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        MonoMode.entries.forEach { mode ->
-            TextButton(
-                onClick = { onSelect(mode) },
-                enabled = mode != current,
-            ) { Text(modeLabel(mode)) }
-        }
-    }
+    FoliaSegmented(
+        options = MonoMode.entries,
+        selected = current,
+        onSelect = onSelect,
+        label = ::modeLabel,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 private fun modeLabel(mode: MonoMode): String = when (mode) {
@@ -205,27 +216,41 @@ private fun BandEditor(
     band: PeqBand,
     onEdit: (ToneEdit) -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+    val colors = FoliaTheme.colors
+    val cardShape = RoundedCornerShape(FoliaControl.cardRadius)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(colors.fill)
+            .border(FoliaControl.hairline, colors.line, cardShape),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
+            ) {
                 Text(
                     text = "第 ${index + 1} 段",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = FoliaType.groupTitle,
+                    lineHeight = FoliaType.groupTitleLineHeight,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Switch(
+                FoliaToggle(
                     checked = band.enabled,
                     onCheckedChange = { onEdit(ToneEdit.SetBandEnabled(index, it)) },
                 )
-                TextButton(onClick = { onEdit(ToneEdit.RemoveBand(index)) }) { Text("删除") }
+                FoliaButton(
+                    text = "删除",
+                    onClick = { onEdit(ToneEdit.RemoveBand(index)) },
+                )
             }
 
             TypePicker(
@@ -268,22 +293,12 @@ private fun BandEditor(
 
 @Composable
 private fun TypePicker(current: FilterType, onSelect: (FilterType) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-
-    Box {
-        OutlinedButton(onClick = { expanded = true }) { Text(current.label()) }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            FilterType.entries.forEach { type ->
-                DropdownMenuItem(
-                    text = { Text(type.label()) },
-                    onClick = {
-                        onSelect(type)
-                        expanded = false
-                    },
-                )
-            }
-        }
-    }
+    FoliaSelect(
+        value = current.name,
+        options = FilterType.entries.map { FoliaSelectOption(it.name, it.label()) },
+        onSelect = { key -> FilterType.entries.firstOrNull { it.name == key }?.let(onSelect) },
+        contentDescription = "滤波器类型",
+    )
 }
 
 private fun FilterType.label(): String = when (this) {

@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,14 +55,10 @@ fun VolumeSurface(volume: Float, onChange: (Float) -> Unit) {
                 fontWeight = FontWeight.Medium,
             )
         }
-        Slider(
+        dev.folia.player.ui.kit.FoliaSlider(
             value = volume,
             onValueChange = onChange,
-            colors = SliderDefaults.colors(
-                thumbColor = FoliaTheme.colors.accent,
-                activeTrackColor = FoliaTheme.colors.accent,
-                inactiveTrackColor = FoliaTheme.colors.track,
-            ),
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

@@ -13,9 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -28,6 +26,10 @@ import androidx.compose.ui.unit.dp
 import dev.folia.domain.model.GraphicEq
 import dev.folia.domain.model.Prescription
 import dev.folia.domain.model.ToneEdit
+import dev.folia.player.ui.kit.FoliaButton
+import dev.folia.player.ui.theme.FoliaSpacing
+import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.FoliaType
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -51,27 +53,33 @@ internal fun GraphicEqPanel(
 ) {
     val gains = GraphicEq.gains(prescription)
     val flat = GraphicEq.isFlat(prescription)
-    val colors = MaterialTheme.colorScheme
+    val colors = FoliaTheme.colors
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
+        ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "十段均衡",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.primary,
+                    fontSize = FoliaType.groupTitle,
+                    lineHeight = FoliaType.groupTitleLineHeight,
+                    color = colors.textSecondary,
                 )
                 Text(
                     text = "31 Hz – 16 kHz，每段 ±12 dB。推子就是引擎里的 10 段 PEAK，" +
                         "「参数」页看到的是同一份数据；双击一根推子将它归零。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
+                    fontSize = FoliaType.hint,
+                    lineHeight = FoliaType.hintLineHeight,
+                    color = colors.textTertiary,
                 )
             }
-            TextButton(
+            FoliaButton(
+                text = "平直",
                 onClick = { onEdit(ToneEdit.FlattenGraphicEq) },
                 enabled = !flat,
-            ) { Text("平直") }
+            )
         }
 
         Spacer(Modifier.height(10.dp))
@@ -88,8 +96,9 @@ internal fun GraphicEqPanel(
                 ) {
                     Text(
                         text = formatSignedDb(gain),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (abs(gain) < 0.05f) colors.onSurfaceVariant else colors.primary,
+                        fontSize = FoliaType.tag,
+                        lineHeight = FoliaType.tagLineHeight,
+                        color = if (abs(gain) < 0.05f) colors.textSecondary else colors.primary,
                     )
                     VerticalFader(
                         gainDb = gain,
@@ -98,8 +107,9 @@ internal fun GraphicEqPanel(
                     )
                     Text(
                         text = GraphicEq.LABELS[index],
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
+                        fontSize = FoliaType.tag,
+                        lineHeight = FoliaType.tagLineHeight,
+                        color = colors.textSecondary,
                     )
                 }
             }
@@ -107,8 +117,9 @@ internal fun GraphicEqPanel(
         Spacer(Modifier.height(4.dp))
         Text(
             text = "±12 dB 与 sonnet 的十段推子一致；超过这个范围请用「参数」页逐段调（引擎支持到 ±24 dB）。",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.onSurfaceVariant,
+            fontSize = FoliaType.tag,
+            lineHeight = FoliaType.tagLineHeight,
+            color = colors.textSecondary,
         )
     }
 }
@@ -120,9 +131,10 @@ private fun VerticalFader(
     onGain: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
-    val accent = MaterialTheme.colorScheme.primary
-    val thumbFill = MaterialTheme.colorScheme.surface
+    val folia = FoliaTheme.colors
+    val trackColor = folia.track
+    val accent = folia.accent
+    val thumbFill = folia.raise
     // 手势期间用最新值计算，避免每帧因为重组而重启手势检测。
     val currentGain by rememberUpdatedState(gainDb)
     val emit by rememberUpdatedState(onGain)

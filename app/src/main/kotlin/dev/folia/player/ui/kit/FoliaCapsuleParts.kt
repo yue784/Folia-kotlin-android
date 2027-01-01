@@ -61,53 +61,42 @@ import kotlinx.coroutines.launch
 data class CapsuleSurface(
     val fill: Color,
     val edge: Color,
-    /** 无模糊（API < 31 / 无背景源）时的兜底底色：比上游底色更实，保证文字可读。 */
+    /** 拿不到背景模糊（API < 31 / 无背景源）时的实色兜底（`--st-win`）。 */
     val fallbackFill: Color,
 )
 
-/** 胶囊自身材质（展开：bg-black/40 或 bg-white/60；收起：bg-black/20 或 bg-white/40）。 */
-fun capsuleSurface(isDark: Boolean, expanded: Boolean): CapsuleSurface =
-    if (isDark) {
-        CapsuleSurface(
-            fill = FoliaPanelColors.capsuleDark.copy(
-                alpha = if (expanded) {
-                    FoliaPanelColors.CAPSULE_ALPHA_DARK
-                } else {
-                    FoliaPanelColors.CAPSULE_ALPHA_DARK_REST
-                },
-            ),
-            edge = Color.White.copy(alpha = 0.05f),
-            fallbackFill = FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK),
+/**
+ * 胶囊自身材质（`FloatingPlayerControls.tsx`）：
+ * 展开暗 `bg-black/40`、日 `bg-white/60`；收起暗 `bg-black/20`、日 `bg-white/40`；
+ * 描边暗 `border-white/5`、日 `border-white/20`。
+ */
+fun capsuleSurface(isDark: Boolean, expanded: Boolean): CapsuleSurface {
+    val fill = if (isDark) {
+        FoliaPanelColors.capsuleDark.copy(
+            alpha = if (expanded) FoliaPanelColors.CAPSULE_ALPHA_DARK else FoliaPanelColors.CAPSULE_ALPHA_DARK_REST,
         )
     } else {
-        CapsuleSurface(
-            fill = FoliaPanelColors.capsuleLight.copy(
-                alpha = if (expanded) {
-                    FoliaPanelColors.CAPSULE_ALPHA_LIGHT
-                } else {
-                    FoliaPanelColors.CAPSULE_ALPHA_LIGHT_REST
-                },
-            ),
-            edge = Color.White.copy(alpha = 0.20f),
-            fallbackFill = FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT),
+        FoliaPanelColors.capsuleLight.copy(
+            alpha = if (expanded) FoliaPanelColors.CAPSULE_ALPHA_LIGHT else FoliaPanelColors.CAPSULE_ALPHA_LIGHT_REST,
         )
     }
-
-/** 浮层玻璃（`capsuleGlass.ts`）：和展开胶囊同一档底、边沿用面板 1px 线、投影 `0 25px 50px -12px rgba(0,0,0,.25)`。 */
-fun capsuleGlassSurface(isDark: Boolean): CapsuleSurface =
-    CapsuleSurface(
-        fill = if (isDark) {
-            FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_DARK)
-        } else {
-            FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_LIGHT)
-        },
-        edge = if (isDark) FoliaPanelColors.edgeDark else FoliaPanelColors.edgeLight,
-        fallbackFill = if (isDark) {
-            FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK)
-        } else {
-            FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT)
-        },
+    return CapsuleSurface(
+        fill = fill,
+        edge = if (isDark) FoliaPanelColors.capsuleEdgeDark else FoliaPanelColors.capsuleEdgeLight,
+        fallbackFill = if (isDark) FoliaPanelColors.solidDark else FoliaPanelColors.solidLight,
     )
+}
+
+/** 浮层表面（`capsuleGlass.ts`）：与展开胶囊同底（`backdrop-blur-xl`），边沿是面板 1px 线，投影同一档。 */
+fun capsuleGlassSurface(isDark: Boolean): CapsuleSurface = CapsuleSurface(
+    fill = if (isDark) {
+        FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_DARK)
+    } else {
+        FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_LIGHT)
+    },
+    edge = if (isDark) FoliaPanelColors.edgeDark else FoliaPanelColors.edgeLight,
+    fallbackFill = if (isDark) FoliaPanelColors.solidDark else FoliaPanelColors.solidLight,
+)
 
 /** 胶囊 / 浮层投影档（上游 `shadow-2xl` = 0 25px 50px -12px rgba(0,0,0,.25)）。 */
 val CapsuleShadowElevation: Dp = 16.dp

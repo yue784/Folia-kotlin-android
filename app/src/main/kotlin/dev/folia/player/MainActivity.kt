@@ -18,11 +18,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.DisposableEffect
@@ -31,15 +36,21 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
@@ -160,6 +171,8 @@ import dev.folia.player.ui.theme.LocalReducedMorph
 import dev.folia.player.ui.theme.LocalReducedTransitionOverlay
 import dev.folia.domain.settings.MotionSettingsKeys
 import dev.folia.player.ui.theme.FoliaFrameGateClock
+import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.FoliaType
 import dev.folia.player.ui.theme.LocalReducedMotion
 import dev.folia.player.ui.theme.resolveFrameRateCap
 import dev.folia.player.ui.theme.rememberSystemPrefersReducedMotion
@@ -1720,6 +1733,7 @@ private fun AppNav(
                 )
             }
 
+            PerfDiagnosticsOverlay(enabled = settingsValues["perf_diagnostics"] == "true")
             if (settingsOpen) {
                 SettingsScreen(
                     viewModel = themeViewModel,
@@ -1806,3 +1820,51 @@ private val PANEL_TABS: List<Triple<PanelAction, String, List<String>>> = listOf
 
 /** 墙面灯光偏好键（sonnet `LATTICE_LIGHTS_ON_KEY`，默认开）。 */
 private const val WALL_LIGHTS_KEY = "lattice_lights_on"
+
+/**
+ * 性能诊断浮层（设置 `perf_diagnostics`）：实时 FPS 与进程内存。
+ *
+ * FPS 用帧时钟的 `withFrameNanos` 计数（每 1000ms 汇总一次），和全局帧率闸门走同一个时钟，
+ * 开启「限制全局动效帧率」时读数会真实落到上限；内存取 Runtime 的已用 / 上限堆。
+ * 关闭开关时整个组合退出，不留协程与浮层。
+ */
+@Composable
+private fun PerfDiagnosticsOverlay(enabled: Boolean) {
+    if (!enabled) return
+    var fps by remember { mutableIntStateOf(0) }
+    var heapMb by remember { mutableIntStateOf(0) }
+    var maxHeapMb by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val start = System.nanoTime()
+            var frames = 0
+            while (System.nanoTime() - start < 1_000_000_000L) {
+                withFrameNanos { frames++ }
+            }
+            fps = frames
+            val runtime = Runtime.getRuntime()
+            heapMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)).toInt()
+            maxHeapMb = (runtime.maxMemory() / (1024 * 1024)).toInt()
+        }
+    }
+    val colors = FoliaTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(top = 8.dp, end = 8.dp),
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        Text(
+            text = "$fps FPS · $heapMb/$maxHeapMb MB",
+            color = colors.primary,
+            fontSize = FoliaType.tag,
+            lineHeight = FoliaType.tagLineHeight,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.window.copy(alpha = 0.85f))
+                .border(1.dp, colors.line2, RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}

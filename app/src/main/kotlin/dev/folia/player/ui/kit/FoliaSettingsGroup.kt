@@ -21,7 +21,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import dev.folia.player.ui.theme.FoliaControl
 import dev.folia.player.ui.theme.FoliaSpacing
@@ -156,9 +159,10 @@ fun FoliaSettingRow(
         .fillMaxWidth()
         .drawBehind {
             if (!first) {
+                // 上游 `border-b` 画满整行宽（不从左缩进起），与 card 的 hairline 一致。
                 drawLine(
                     color = colors.line,
-                    start = Offset(startPadding.toPx(), 0f),
+                    start = Offset(0f, 0f),
                     end = Offset(size.width, 0f),
                     strokeWidth = FoliaControl.hairline.toPx(),
                 )
@@ -187,15 +191,54 @@ fun FoliaSettingRow(
             Column(modifier = Modifier.fillMaxWidth()) { trailing() }
         }
     } else {
-        Row(modifier = rowModifier, verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                RowLabel(title = title, subtitle = subtitle, enabled = enabled, titleContent = titleContent)
+        // 对齐上游 Row.tsx 的 `flex-wrap` + 标签 `flex-[1_1_140px]` + 控件 `ml-auto`：
+        // 先量控件自然宽度，只要剩余空间还够标签最少 140dp 就同行右对齐；
+        // 否则控件整块换到下一行右对齐，绝不把中文标签压成逐字竖排。
+        SubcomposeLayout(modifier = rowModifier) { constraints ->
+            val gapPx = FoliaControl.rowGap.roundToPx()
+            val wrapGapPx = FoliaSpacing.sm.roundToPx()
+            val minLabelPx = RowLabelMinWidth.roundToPx()
+            val availableWidth = constraints.maxWidth
+            val trailingPlaceables = subcompose("trailing") { trailing() }
+                .map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+            val trailingWidth = trailingPlaceables.maxOfOrNull { it.width } ?: 0
+            val sideBySide = availableWidth >= minLabelPx + gapPx + trailingWidth
+            val labelMaxWidth = if (sideBySide) {
+                (availableWidth - gapPx - trailingWidth).coerceAtLeast(minLabelPx)
+            } else {
+                availableWidth
             }
-            Spacer(Modifier.width(FoliaControl.rowGap))
-            trailing()
+            val labelPlaceables = subcompose("label") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    RowLabel(title = title, subtitle = subtitle, enabled = enabled, titleContent = titleContent)
+                }
+            }.map {
+                it.measure(constraints.copy(minWidth = 0, maxWidth = labelMaxWidth, minHeight = 0))
+            }
+            val labelHeight = labelPlaceables.maxOfOrNull { it.height } ?: 0
+            val trailingHeight = trailingPlaceables.maxOfOrNull { it.height } ?: 0
+            val contentHeight = if (sideBySide) {
+                maxOf(labelHeight, trailingHeight)
+            } else {
+                labelHeight + wrapGapPx + trailingHeight
+            }
+            val outHeight = maxOf(contentHeight, constraints.minHeight)
+            val top = (outHeight - contentHeight) / 2
+            layout(availableWidth, outHeight) {
+                labelPlaceables.forEach { it.place(0, top) }
+                val trailingY = top + if (sideBySide) {
+                    (contentHeight - trailingHeight) / 2
+                } else {
+                    labelHeight + wrapGapPx
+                }
+                trailingPlaceables.forEach { it.place(availableWidth - trailingWidth, trailingY) }
+            }
         }
     }
 }
+
+/** 上游 `Row.tsx` 的 `flex-[1_1_140px]`：标签列最少 140dp，窄屏时控件换行而不是压窄文字。 */
+private val RowLabelMinWidth = 140.dp
 
 /** 行标签 + 可选说明（Row.tsx:124-151）。 */
 @Composable
@@ -215,6 +258,8 @@ private fun RowLabel(
             fontSize = FoliaType.rowEmphasis,
             lineHeight = FoliaType.rowLineHeight,
             fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
     if (subtitle != null) {
@@ -223,6 +268,8 @@ private fun RowLabel(
             color = colors.textSecondary.copy(alpha = if (enabled) 1f else 0.4f),
             fontSize = FoliaType.hint,
             lineHeight = FoliaType.hintLineHeight,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 2.dp),
         )
     }

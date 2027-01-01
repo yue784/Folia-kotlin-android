@@ -140,8 +140,8 @@ fun WallToolsPanel(
     }
     val fallbackFill = when {
         windowBlur -> fill
-        dark -> FoliaPanelColors.wallFillDark.copy(alpha = FoliaPanelColors.WALL_FALLBACK_ALPHA_DARK)
-        else -> FoliaPanelColors.wallFillLight.copy(alpha = FoliaPanelColors.WALL_FALLBACK_ALPHA_LIGHT)
+        dark -> FoliaPanelColors.solidDark
+        else -> FoliaPanelColors.solidLight
     }
 
     FoliaGlassBox(

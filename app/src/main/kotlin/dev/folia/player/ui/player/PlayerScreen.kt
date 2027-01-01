@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -24,6 +23,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -34,6 +34,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -225,20 +227,24 @@ fun PlayerScreen(
     val hidePanelButton = settings["hide_player_right_panel_button"] == "true"
     val alwaysShowSwitch = settings["always_show_track_switch_buttons"] == "true"
     val showPanelClose = settings["show_open_panel_close_button"] != "false"
-    val autoHideChrome = settings["auto_hide_player_chrome"] == "true"
+    // 播放页控件可见性：进入页面先显示，3 秒无动作自动收起进入沉浸式；单击屏幕切换显示 / 隐藏。
+    val autoHideChrome = settings["auto_hide_player_chrome"] != "false"
     val alwaysShowBack = settings["always_show_player_back_button"] == "true"
     var chromeVisible by remember { mutableStateOf(true) }
-    LaunchedEffect(autoHideChrome, panelOpen, snapshot.status) {
-        if (autoHideChrome && !panelOpen) {
+    var interactionTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(autoHideChrome, panelOpen, chromeVisible, interactionTick) {
+        if (panelOpen) {
             chromeVisible = true
+        } else if (autoHideChrome && chromeVisible) {
             delay(3000)
             chromeVisible = false
-        } else {
-            chromeVisible = true
         }
     }
-    LaunchedEffect(chromeVisible, panelOpen, autoHideChrome, snapshot.currentTrack) {
-        scratchpadHost?.handleHidden = panelOpen || (autoHideChrome && !chromeVisible) || snapshot.currentTrack == null
+    LaunchedEffect(autoHideChrome) {
+        if (!autoHideChrome) chromeVisible = true
+    }
+    LaunchedEffect(chromeVisible, panelOpen, snapshot.currentTrack) {
+        scratchpadHost?.handleHidden = panelOpen || !chromeVisible || snapshot.currentTrack == null
     }
     DisposableEffect(Unit) {
         onDispose { scratchpadHost?.handleHidden = false }
@@ -464,7 +470,20 @@ fun PlayerScreen(
     val showPanelHandle = !hidePanelButton && (!panelOpen || showPanelClose)
     val reserveCompanion = handleDocked && showPanelHandle
 
-    Surface(modifier = Modifier.fillMaxSize(), color = surfaceColor) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(surfaceColor)
+            // 任何按下（点胶囊、拖进度、点空白）都算动作：重置 3 秒自动收起计时。
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Press) interactionTick++
+                    }
+                }
+            },
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -546,18 +565,22 @@ fun PlayerScreen(
                         .foliaTap { panelOpen = false },
                 )
             }
-            if (autoHideChrome && !panelOpen) {
+            // 单击屏幕空白：显示 / 隐藏全部播放页 UI（隐藏时为沉浸式播放，再点一下唤回）。
+            if (!panelOpen) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(autoHideChrome) {
-                            detectTapGestures { chromeVisible = !chromeVisible }
+                        .pointerInput(Unit) {
+                            detectTapGestures {
+                                chromeVisible = !chromeVisible
+                                interactionTick++
+                            }
                         },
                 )
             }
 
             // ---- 顶部 Chrome（仅返回键；与 major 一致，命令在面板手柄 / 胶囊快捷行）----
-            if (chromeVisible || !autoHideChrome || alwaysShowBack) {
+            if (chromeVisible || alwaysShowBack) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     PlayerChrome(onBack = onBack)
                 }
@@ -710,6 +733,8 @@ fun PlayerScreen(
             )
 
             // ---- 底部整窗：胶囊居中 + 面板外圆钮（紧凑档挂胶囊右端）----
+            // 沉浸式（chromeVisible = false）时整块收起；面板打开时始终显示。
+            if (chromeVisible || panelOpen) {
             Box(modifier = Modifier.fillMaxSize()) {
                 PlayerCapsule(
                     track = track,
@@ -793,6 +818,7 @@ fun PlayerScreen(
                         modifier = handleModifier,
                     )
                 }
+            }
             }
 
             if (consoleOpen) {
