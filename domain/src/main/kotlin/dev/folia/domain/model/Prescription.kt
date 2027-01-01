@@ -1,87 +1,112 @@
 package dev.folia.domain.model
 
-import kotlin.math.roundToInt
+import dev.folia.domain.tone.ToneLimits
+import kotlin.math.abs
 
 /**
- * 调音配方（单一真源）。
+ * 调音配方：整条信号链的唯一真源，按信号流分组，全部是滑杆参数，没有"添加/删除频段"。
  *
- * 简单层与高级层都读写这一个对象：简单层的"宽度 140%"与高级层的 mid/side 参数
- * 之间不存在第二份状态，因此切视图永不丢失、永不重算引擎。
+ * 布局与 Folium major 的音频效果器对齐：
+ *  1. [enabled] 总开关（关闭即原声直通，参数完整保留）；
+ *  2. [gains] 固定十段图形均衡器（-12..+12 dB），首尾搁架、其余峰值，Q=1.4；
+ *  3. [effects] 九段效果链（截止频率、饱和、位深压缩、抖晃、底噪、宽度、空间、动态）；
+ *  4. [master] 前级与母带输出（ReplayGain、清晰度、响度、交叉馈送、平衡、限幅、输出上限、抖动）。
+ *
+ * 所有夹取都由 [sanitized] 一次性裁决：[ToneReducer]、存储读入与引擎下发共用同一份规则。
  */
 data class Prescription(
-    val passthrough: Boolean = true,
-    val replayGainDb: Float = 0f,
-    val preampDb: Float = 0f,
-    val peq: List<PeqBand> = emptyList(),
-    val width: Float = 1f,
-    /** 音调：低频 shelf 增益（dB），0 为中性。 */
-    val bassDb: Float = 0f,
-    /** 音调：高频 shelf 增益（dB），0 为中性。 */
-    val trebleDb: Float = 0f,
-    /** 交叉馈送强度 0..1，0 为中性。 */
-    val crossfeed: Float = 0f,
-    /** 真峰限幅：默认关闭，防止 EQ + 前级增益叠加削波。 */
-    val limiterEnabled: Boolean = false,
-    /** 限幅阈值 dBFS，默认 -1，仅 limiterEnabled 时生效。 */
-    val limiterThresholdDb: Float = -1f,
-    /** 响度补偿强度 0..1，0 为中性。 */
-    val loudnessAmount: Float = 0f,
-    /** 声道矩阵模式，STEREO 为中性。 */
-    val monoMode: MonoMode = MonoMode.STEREO,
-    /** 左右平衡 -1(全左)..+1(全右)，0 为中性。 */
-    val balance: Float = 0f,
-    /** TPDF 抖动：默认关闭。 */
-    val ditherEnabled: Boolean = false,
-) {
-    /** 简单层视图：宽度的百分比写法（不存储，只投影）。 */
-    val widthPercent: Int get() = (width * 100f).roundToInt()
-
-    /** 简单层写入：改的是同一份 width，高级层立刻看到同一个值。 */
-    fun withWidthPercent(percent: Int): Prescription =
-        copy(width = (percent / 100f).coerceIn(0f, 2f))
-
-    /**
-     * 有限性兜底。
-     *
-     * 存储解码、proto 传参、滑杆回调任意一处漏进 NaN / ±Inf，都会让 Material 滑杆在
-     * `calcFraction` 里炸掉（NaN 参与比较永远为 false，分数越界），表现就是"一进调音页
-     * 就闪退"。这里把每个数值字段夹回合法区间，并把非有限值换回中性：
-     * 宁可听感回到原声，也不能让界面崩。
-     */
-    fun sanitized(): Prescription = copy(
-        replayGainDb = replayGainDb.orZero().coerceIn(-30f, 30f),
-        preampDb = preampDb.orZero().coerceIn(-24f, 12f),
-        width = width.orOne().coerceIn(0f, 2f),
-        bassDb = bassDb.orZero().coerceIn(-12f, 12f),
-        trebleDb = trebleDb.orZero().coerceIn(-12f, 12f),
-        crossfeed = crossfeed.orZero().coerceIn(0f, 1f),
-        limiterThresholdDb = limiterThresholdDb.orZero().coerceIn(-12f, 0f),
-        loudnessAmount = loudnessAmount.orZero().coerceIn(0f, 1f),
-        balance = balance.orZero().coerceIn(-1f, 1f),
-        peq = peq.map { it.sanitized() },
-    )
-
-    private fun Float.orZero(): Float = if (isFinite()) this else 0f
-
-    private fun Float.orOne(): Float = if (isFinite()) this else 1f
-}
-
-enum class FilterType { PEAK, LOW_SHELF, HIGH_SHELF, LOW_PASS, HIGH_PASS }
-
-/** 声道矩阵模式；顺序即 proto 数值，不要重排。 */
-enum class MonoMode { STEREO, MONO, LEFT, RIGHT }
-
-data class PeqBand(
-    val type: FilterType = FilterType.PEAK,
     val enabled: Boolean = false,
-    val freqHz: Float = 1000f,
-    val gainDb: Float = 0f,
-    val q: Float = 0.707f,
+    val gains: List<Float> = List(ToneLimits.EQ_BANDS) { 0f },
+    val effects: Effects = Effects(),
+    val master: Master = Master(),
+    val replayGainDb: Float = 0f,
 ) {
-    /** 与 [Prescription.sanitized] 同义：频点/增益/Q 夹回合法区间。 */
-    fun sanitized(): PeqBand = copy(
-        freqHz = if (freqHz.isFinite()) freqHz.coerceIn(20f, 20000f) else 1000f,
-        gainDb = if (gainDb.isFinite()) gainDb.coerceIn(-24f, 24f) else 0f,
-        q = if (q.isFinite()) q.coerceIn(0.1f, 18f) else 0.707f,
-    )
+
+    /** 效果链九项滑杆，顺序即上游 Web Audio 的信号流顺序。 */
+    data class Effects(
+        val highpassHz: Float = ToneLimits.HIGHPASS_NEUTRAL_HZ,
+        val lowpassHz: Float = ToneLimits.LOWPASS_NEUTRAL_HZ,
+        val drive: Float = 0f,
+        val crush: Float = 0f,
+        val wow: Float = 0f,
+        val noise: Float = 0f,
+        val width: Float = ToneLimits.WIDTH_NEUTRAL,
+        val space: Float = 0f,
+        val punch: Float = 0f,
+    ) {
+        val isNeutral: Boolean
+            get() = abs(highpassHz - ToneLimits.HIGHPASS_NEUTRAL_HZ) <= EPSILON &&
+                abs(lowpassHz - ToneLimits.LOWPASS_NEUTRAL_HZ) <= EPSILON &&
+                drive <= EPSILON && crush <= EPSILON && wow <= EPSILON &&
+                noise <= EPSILON && abs(width - ToneLimits.WIDTH_NEUTRAL) <= EPSILON &&
+                space <= EPSILON && punch <= EPSILON
+
+        fun sanitized(): Effects = Effects(
+            highpassHz = clampFinite(highpassHz, ToneLimits.HIGHPASS_HZ, ToneLimits.HIGHPASS_NEUTRAL_HZ),
+            lowpassHz = clampFinite(lowpassHz, ToneLimits.LOWPASS_HZ, ToneLimits.LOWPASS_NEUTRAL_HZ),
+            drive = clampFinite(drive, ToneLimits.AMOUNT, 0f),
+            crush = clampFinite(crush, ToneLimits.AMOUNT, 0f),
+            wow = clampFinite(wow, ToneLimits.AMOUNT, 0f),
+            noise = clampFinite(noise, ToneLimits.AMOUNT, 0f),
+            width = clampFinite(width, ToneLimits.WIDTH, ToneLimits.WIDTH_NEUTRAL),
+            space = clampFinite(space, ToneLimits.AMOUNT, 0f),
+            punch = clampFinite(punch, ToneLimits.AMOUNT, 0f),
+        )
+    }
+
+    /** 前级与母线：每项中性值即旁路，均以滑杆调节。 */
+    data class Master(
+        val preampDb: Float = 0f,
+        val clarity: Float = 0f,
+        val loudness: Float = 0f,
+        val crossfeed: Float = 0f,
+        val balance: Float = 0f,
+        val limiterThresholdDb: Float = 0f,
+        val outputCeilingDb: Float = 0f,
+        val dither: Float = 0f,
+    ) {
+        val isNeutral: Boolean
+            get() = abs(preampDb) <= EPSILON && clarity <= EPSILON && loudness <= EPSILON &&
+                crossfeed <= EPSILON && abs(balance) <= EPSILON &&
+                limiterThresholdDb <= EPSILON && outputCeilingDb <= EPSILON && dither <= EPSILON
+
+        fun sanitized(): Master = Master(
+            preampDb = clampFinite(preampDb, ToneLimits.PREAMP_DB, 0f),
+            clarity = clampFinite(clarity, ToneLimits.CLARITY, 0f),
+            loudness = clampFinite(loudness, ToneLimits.LOUDNESS, 0f),
+            crossfeed = clampFinite(crossfeed, ToneLimits.CROSSFEED, 0f),
+            balance = clampFinite(balance, ToneLimits.BALANCE, 0f),
+            limiterThresholdDb = clampFinite(limiterThresholdDb, ToneLimits.LIMITER_THRESHOLD_DB, 0f),
+            outputCeilingDb = clampFinite(outputCeilingDb, ToneLimits.OUTPUT_CEILING_DB, 0f),
+            dither = clampFinite(dither, ToneLimits.DITHER, 0f),
+        )
+    }
+
+    /** 全部参数是否都处于中性位置（与总开关无关）。 */
+    val isNeutral: Boolean
+        get() = gains.all { abs(it) <= EPSILON } &&
+            effects.isNeutral && master.isNeutral && abs(replayGainDb) <= EPSILON
+
+    /** 引擎实际使用的十段增益：总开关关闭时全部为 0。 */
+    val activeGains: List<Float>
+        get() = if (enabled) gains else List(ToneLimits.EQ_BANDS) { 0f }
+
+    fun sanitized(): Prescription {
+        val safeGains = List(ToneLimits.EQ_BANDS) { index ->
+            clampFinite(gains.getOrNull(index) ?: 0f, ToneLimits.BAND_GAIN_DB, 0f)
+        }
+        return copy(
+            gains = safeGains,
+            effects = effects.sanitized(),
+            master = master.sanitized(),
+            replayGainDb = clampFinite(replayGainDb, ToneLimits.REPLAY_GAIN_DB, 0f),
+        )
+    }
+
+    companion object {
+        const val EPSILON = 1e-4f
+
+        fun clampFinite(value: Float, range: ClosedFloatingPointRange<Float>, fallback: Float): Float =
+            if (value.isFinite()) value.coerceIn(range) else fallback
+    }
 }

@@ -69,7 +69,7 @@ import dev.folia.player.ui.feature.capsule.PlayerCapsule
 import dev.folia.player.ui.kit.FoliaSlotPicker
 import dev.folia.player.ui.kit.foliaBackdropSource
 import dev.folia.player.ui.kit.rememberFoliaBackdrop
-import dev.folia.player.ui.feature.playerpanel.AudioConsoleSheet
+import dev.folia.player.ui.tone.ToneSheet
 import dev.folia.player.ui.feature.playerpanel.PanelAccountTab
 import dev.folia.player.ui.feature.playerpanel.PanelControlsTab
 import dev.folia.player.ui.feature.playerpanel.PanelHandle
@@ -201,7 +201,7 @@ fun PlayerScreen(
     var stylePickerOpen by rememberSaveable { mutableStateOf(false) }
     val scratchpadHost = LocalScratchpadHost.current
     val toneState by toneViewModel.state.collectAsStateWithLifecycle()
-    val audioEffectsOn = !toneState.passthrough
+    val audioEffectsOn = toneState.enabled
     LaunchedEffect(openConsole) {
         if (openConsole) {
             consoleOpen = true
@@ -822,7 +822,7 @@ fun PlayerScreen(
             }
 
             if (consoleOpen) {
-                AudioConsoleSheet(
+                ToneSheet(
                     snapshot = snapshot,
                     onDismiss = { consoleOpen = false },
                 )

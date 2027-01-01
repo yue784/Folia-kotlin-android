@@ -4,10 +4,10 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
-import dev.folia.domain.model.FilterType
-import dev.folia.domain.model.MonoMode
-import dev.folia.domain.model.PeqBand
 import dev.folia.domain.model.Prescription
+import dev.folia.domain.tone.BiquadMath
+import dev.folia.domain.tone.ToneConstants
+import dev.folia.domain.tone.ToneLimits
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
@@ -19,142 +19,134 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /**
- * 十节调音链的 media3 重写。
+ * 音频效果链（对齐 Folium major 的十段均衡 + 九项效果链 + 母线输出）。
  *
- * 旧实现是 C++ `dsp::registry()` 里的一串模块（rg → preamp → peq → crossfeed → width →
- * tone → loudness → matrix → limiter → dither）。迁移到 Media3 后，解码与输出交给 ExoPlayer，
- * 这一段 PCM 处理落到 [AudioProcessor] 里：由 `FoliaRenderersFactory` 把它插进
- * `DefaultAudioSink` 的处理器链，ExoPlayer 在写 AudioTrack 之前把 PCM 交给我们。
+ * ```
+ * preamp(ReplayGain + 前级)
+ *   → 10 段 EQ(31~16k Hz, Q=1.4) → 高通/低通(中性走旁路) → 饱和 → 位深压缩
+ *   → 抖晃延迟 → 宽度 → 动态 → 空间混响 → 黑胶底噪
+ *   → clarity/loudness/交叉馈送/平衡 → 限幅 → 输出上限/抖动
+ *   → 干湿混合 → 淡入淡出增益
+ * ```
  *
- * 设计约束：
- *  - **实时安全**：`queueInput` 里不分配对象（滤波器与缓冲都在构造/configure 期建好），
- *    只做标量运算与内存拷贝；参数变化只在缓冲区边界重算系数。
- *  - **线程**：`setPrescription` 可在任意线程调用（ToneSession 的 scope 是 Default），
- *    通过 [AtomicReference] 交接；`queueInput` 在播放器音频线程读，二者不共享可变状态。
- *  - **直通零成本**：`PassThrough` / 全中性时整段逐字节拷贝，不做逐样本数学。
- *
- * 与 C++ 原版的差异（诚实边界）：
- *  - 交叉馈送是「中置混合」的简化版，不建模耳间延迟与 HRTF；听感上仍是「收紧头中效应」。
- *  - 限幅是无前瞻的峰值限幅（快 attack / 慢 release），不做真峰过采样检测。
- *  - 参数在缓冲区边界直接切换，没有 C++ 的逐样本平滑；极端快速拖动时可能出现极轻微阶跃。
- *  - 抖动仅在 16-bit 输出时注入；float 输出不做（float 本身无量化误差）。
+ * 约束：
+ *  - **实时安全**：`queueInput` 不分配对象；全部滤波器、延迟线、混响缓冲与系数数组在构造/onConfigure 建立；
+ *  - **系数唯一来源**：biquad 系数一律来自 domain 的 [BiquadMath]，与 [dev.folia.domain.tone.EqResponse] 共用公式；
+ *  - **参数平滑**：每个子块（[SUB_BLOCK_FRAMES] 帧）向目标一阶平滑（[SMOOTH_TAU_MS]），
+ *    总开关/旁路由干湿混合斜坡过渡，无咔哒声；
+ *  - **线程**：`setPrescription` 可在任意线程调用，通过 [AtomicReference] 交接；
+ *  - **直通零成本**：直通且湿声归零、无淡变、无实时取样时逐字节拷贝。
  */
 @UnstableApi
 class FoliaDspAudioProcessor : BaseAudioProcessor() {
 
     private val prescriptionRef = AtomicReference(Prescription().sanitized())
 
-    /**
-     * 交叉淡化 / 起播淡入的增益目标，定点整数存（`Float` 非原子）。10000 = 1.0。
-     *
-     * 主线程只写「目标 + 斜坡时长」，**推进完全在音频线程按采样帧完成**
-     * （见 [beginGainBlock] / [advanceGain]）。旧实现由主线程每 16 ms 推一次、
-     * DSP 再叠一层 8 ms 指数平滑：两个时钟互相追赶，既滞后，又会在换源瞬间
-     * 把一整块满音量吐出去。现在淡入耗时由音频帧数决定，主线程被 Compose
-     * 重组或首页动画卡住也不会停下来等。
-     */
+    // ---- 交叉淡化 / 起播淡入增益（与调音链相互独立）--------------------------
+
     private val gainTargetRef = AtomicInteger(GAIN_UNITY)
-
-    /** 主线程每调一次 [setFadeGain] 递增；音频线程据此判断「有新目标要执行」。 */
     private val gainRequestSeq = AtomicInteger(0)
-
-    /** 最近一次请求的斜坡时长（ms），与 [gainRequestSeq] 配对写。0 = 立即对齐。 */
     private val gainRampMsRef = AtomicInteger(DECLICK_MS.toInt())
-
-    /**
-     * 「下一块的第一帧就静音」。
-     *
-     * 起播前必须用它把输出压住：同一主线程消息里紧接着会下发「250 ms 淡入到 1」，
-     * 音频线程只看得到最后一个目标，中间那个 0 会被吞掉，结果就是第一块满音量
-     * 出声——那声「炸」正是这么来的。这里用一个独立的强制标志，保证音频线程
-     * 在下一块开头无条件从 0 起。
-     */
     private val gainHoldSilence = AtomicBoolean(false)
 
-    /** 音频线程的当前增益（逐帧推进）。 */
     private var gainNow = 1f
-
-    /** 音频线程：剩余斜坡帧数；0 表示已到达目标。 */
     private var gainFramesLeft = 0
-
-    /** 音频线程：每帧步进（线性斜坡）。 */
     private var gainStep = 0f
-
-    /** 音频线程：已处理的请求序号。 */
     private var gainSeenSeq = 0
-
-    /** 流边界（configure / flush / reset）后的第一块直接对齐目标，不爬坡。 */
     private var gainSnapNext = true
 
-    /** 实际增益快照，供主线程读（换边时决定从哪补到满音量）。 */
     @Volatile
     private var gainSnapshot = 1f
 
-    /** 与 [prescriptionRef] 相等的最近一次已生效配方；用于判断是否需要重算系数。 */
+    // ---- 流格式与处理状态 ---------------------------------------------------
+
     private var applied: Prescription? = null
+    private var pendingSnap = true
+    private var coefficientsDirty = false
 
     private var sampleRate = 48_000
     private var channelCount = 2
     private var encoding = C.ENCODING_PCM_16BIT
 
-    private val peqL = Array(MAX_PEQ_BANDS) { Biquad() }
-    private val peqR = Array(MAX_PEQ_BANDS) { Biquad() }
-    private var activePeqCount = 0
+    // ---- 滤波器组（左右各一份，系数共享）------------------------------------
 
-    // ---- 实时取样（律动视效）----------------------------------------------
-    // 单生产者（音频线程）单消费者（特征总线协程）的无锁环。写端只推进 tapWrite，
-    // 读端只推进 tapRead；读跟不上时写端直接覆盖旧数据——视效要的是「此刻」，
-    // 丢掉几帧历史比阻塞音频线程正确得多。
-    private val tapRing = FloatArray(TAP_RING_SIZE)
-    @Volatile private var tapWrite = 0
-    @Volatile private var tapEnabled = false
-    private var tapRead = 0
-
-    private val bassL = Biquad()
-    private val bassR = Biquad()
-    private val trebleL = Biquad()
-    private val trebleR = Biquad()
+    private val eqL = Array(ToneLimits.EQ_BANDS) { Biquad() }
+    private val eqR = Array(ToneLimits.EQ_BANDS) { Biquad() }
+    private val highpassL = Biquad()
+    private val highpassR = Biquad()
+    private val lowpassL = Biquad()
+    private val lowpassR = Biquad()
+    private val noiseBandL = Biquad()
+    private val noiseBandR = Biquad()
+    private val clarityL = Biquad()
+    private val clarityR = Biquad()
     private val loudLowL = Biquad()
     private val loudLowR = Biquad()
     private val loudHighL = Biquad()
     private val loudHighR = Biquad()
 
-    /** 限幅器的增益包络（1 = 未衰减）。 */
+    /** 系数重算复用缓冲（b0,b1,b2,a1,a2），避免音频线程分配。 */
+    private val coeffScratch = DoubleArray(5)
+
+    // ---- 延迟线 / 空间混响（onConfigure 时按采样率分配）----------------------
+
+    private var wowBufferL = FloatArray(1)
+    private var wowBufferR = FloatArray(1)
+    private var wowMask = 0
+    private var wowWrite = 0
+    private var wowPhase = 0.0
+
+    private var reverb = Reverb(48_000)
+    private var noiseCrackleL = 0f
+    private var noiseCrackleR = 0f
+
+    // ---- 平滑参数（音频线程私有）--------------------------------------------
+
+    private val smoothCur = FloatArray(SMOOTH_COUNT)
+    private val smoothTgt = FloatArray(SMOOTH_COUNT)
+
+    /** 压缩器增益包络（dB，0 = 不压缩）。 */
+    private var compGainDb = 0f
+
+    /** 限幅器增益包络（1 = 未衰减）。 */
     private var limiterGain = 1f
 
-    /** xorshift 状态：给 TPDF 抖动提供无分配、无锁的伪随机数。 */
+    /** 截止滤波中性交叉淡化（1 = 走旁路）。 */
+    private var filterBypass = 1f
+
+    /** xorshift 状态：给抖动与黑胶底噪提供无分配、无锁的伪随机数。 */
     private var rngState = 0x9E3779B9.toInt()
+
+    /** 饱和响度补偿只在 shape 变化时重算，避免每个子块重复积分。 */
+    private var cachedSatShape = -1f
+    private var cachedSatGain = 1f
+
+    // ---- 实时取样（律动视效）------------------------------------------------
+
+    private val tapRing = FloatArray(TAP_RING_SIZE)
+    @Volatile
+    private var tapWrite = 0
+    @Volatile
+    private var tapEnabled = false
+    private var tapRead = 0
 
     /**
      * 由播放器控制层在配方变化时调用；任意线程安全。
-     *
-     * 合法性夹取与列表拷贝在**调用线程**做一次，`queueInput` 里只读不可变快照。
-     * 以前每个音频块都调 `sanitized()`：会在实时线程上反复分配 Prescription /
-     * PeqBand / List，攒到一次 GC 就是一声「卡顿抽搐」，也违背本类
-     * 「queueInput 里不分配对象」的实时安全约定。
+     * 合法性夹取在调用线程完成，`queueInput` 里只读不可变快照。
      */
     fun setPrescription(prescription: Prescription) {
         prescriptionRef.set(prescription.sanitized())
     }
 
-    /**
-     * 设置交叉淡化增益（0..1），用默认的去咔哒斜坡。任意线程安全。
-     *
-     * 与调音链相互独立：淡出把增益推到 0 时，调音参数照常生效，只是整体电平归零。
-     */
     fun setFadeGain(gain: Float) = setFadeGain(gain, DECLICK_MS)
 
-    /**
-     * 在 [rampMs] 内线性走到 [gain]。任意线程安全。
-     *
-     * 这是唯一的增益入口：起播淡入、暂停淡出、交叉淡化都走它。时长由调用方给，
-     * 推进按音频帧数在音频线程完成，与主线程是否卡顿无关。
-     */
     fun setFadeGain(gain: Float, rampMs: Long) {
         val clamped = gain.coerceIn(0f, 1f)
         gainRampMsRef.set(rampMs.coerceIn(0L, MAX_RAMP_MS).toInt())
@@ -162,13 +154,6 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         gainRequestSeq.incrementAndGet()
     }
 
-    /**
-     * 立刻把输出压到静音，并让音频线程在**下一块的第一帧**就生效。
-     *
-     * 起播必须用它，而不是「setFadeGain(0f) 后再 setFadeGain(1f, 250)」：
-     * 两次调用在同一个主线程消息里，音频线程只看得到最后一个目标，中间的 0
-     * 会被吞掉，第一块就是满音量——那声「炸」正是这么来的。
-     */
     fun holdSilence() {
         gainTargetRef.set(0)
         gainRampMsRef.set(0)
@@ -176,7 +161,6 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         gainRequestSeq.incrementAndGet()
     }
 
-    /** 主线程读当前实际增益（近似，用于换边时决定补多少）。 */
     fun currentGain(): Float = gainSnapshot
 
     // ---- BaseAudioProcessor 生命周期 ----------------------------------------
@@ -187,48 +171,69 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         ) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
-        // 只处理单/双声道；多声道原样旁路（交给系统下混），不在这里悄悄改声道语义。
         if (inputAudioFormat.channelCount != 1 && inputAudioFormat.channelCount != 2) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         sampleRate = inputAudioFormat.sampleRate
         channelCount = inputAudioFormat.channelCount
         encoding = inputAudioFormat.encoding
+
+        // 抖晃延迟线：基础 12 ms + 最大调制 5.1 ms，留 8 ms 余量。
+        val wowLength = max(64, nextPowerOfTwo((0.030 * sampleRate).toInt()))
+        wowBufferL = FloatArray(wowLength)
+        wowBufferR = FloatArray(wowLength)
+        wowMask = wowLength - 1
+        wowWrite = 0
+        wowPhase = 0.0
+
+        reverb = Reverb(sampleRate)
         resetGainState()
-        applied = null
-        resetFilterState()
+        resetProcessingState()
         tapRead = 0
         tapWrite = 0
-        limiterGain = 1f
         return inputAudioFormat
     }
 
     override fun onFlush() {
-        // flush 意味着波形本来就不连续（seek / 换源），此时直接对齐目标值，
-        // 不要从上一段的增益再爬一遍。
         resetGainState()
-        applied = null
-        resetFilterState()
+        resetProcessingState()
         tapRead = 0
         tapWrite = 0
-        limiterGain = 1f
     }
 
     override fun onReset() {
         resetGainState()
+        resetProcessingState()
+    }
+
+    private fun resetProcessingState() {
         applied = null
-        resetFilterState()
+        pendingSnap = true
+        coefficientsDirty = false
+        eqL.forEach { it.reset() }
+        eqR.forEach { it.reset() }
+        highpassL.reset(); highpassR.reset()
+        lowpassL.reset(); lowpassR.reset()
+        noiseBandL.reset(); noiseBandR.reset()
+        clarityL.reset(); clarityR.reset()
+        loudLowL.reset(); loudLowR.reset()
+        loudHighL.reset(); loudHighR.reset()
+        wowBufferL.fill(0f)
+        wowBufferR.fill(0f)
+        reverb.reset()
+        noiseCrackleL = 0f
+        noiseCrackleR = 0f
+        compGainDb = 0f
         limiterGain = 1f
+        filterBypass = 1f
+        cachedSatShape = -1f
+        cachedSatGain = 1f
+        java.util.Arrays.fill(smoothCur, 0f)
+        java.util.Arrays.fill(smoothTgt, 0f)
     }
 
     // ---- 增益斜坡（音频线程推进）--------------------------------------------
 
-    /**
-     * 流边界后的增益复位：直接站在目标值上，不爬坡。
-     *
-     * 调用点在 configure / flush / reset —— 这些时刻波形本来就是断的，
-     * 从旧增益爬过去只会把新流开头灌成满音量再衰减。
-     */
     private fun resetGainState() {
         gainNow = gainTargetRef.get() / GAIN_UNITY.toFloat()
         gainFramesLeft = 0
@@ -238,23 +243,12 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         gainSnapshot = gainNow
     }
 
-    /**
-     * 每个音频块开头执行一次：消费主线程下发的目标，算好本块的线性步进。
-     *
-     * 用「请求序号」而不是直接比较目标值：主线程可能连续下发同一个目标（例如
-     * 交叉淡化每 16 ms 推一次相同的 0.98），序号能区分「新请求」与「已处理」，
-     * 避免每一块都重算斜坡。
-     */
     private fun beginGainBlock() {
-        // 起播强制静音优先级最高：无论目标是什么，这一块都从 0 起。
-        // 但**不 return**：紧接着按新请求算斜坡，让淡入从这一块的第一帧就开始，
-        // 而不是白白多出一整个块的静音（20~80 ms 的空窗，用户会觉得「点了没反应」）。
         if (gainHoldSilence.getAndSet(false)) {
             gainNow = 0f
             gainFramesLeft = 0
             gainStep = 0f
             gainSnapshot = 0f
-            // 必须清 snap 标志，否则下面会直接把增益对齐到「淡入到 1」的目标。
             gainSnapNext = false
         }
         val target = gainTargetRef.get() / GAIN_UNITY.toFloat()
@@ -281,18 +275,15 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
             }
             gainSnapshot = gainNow
         } else if (gainFramesLeft == 0) {
-            // 没有新请求、斜坡也走完了：维持目标。
             gainNow = target
         }
     }
 
-    /** 逐帧推进并返回当前增益。 */
     private fun advanceGain(): Float {
         if (gainFramesLeft > 0) {
             gainNow += gainStep
             gainFramesLeft--
             if (gainFramesLeft == 0) {
-                // 用目标值收尾，避免浮点累加的残差。
                 gainNow = gainTargetRef.get() / GAIN_UNITY.toFloat()
                 gainStep = 0f
             }
@@ -300,20 +291,12 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         return gainNow
     }
 
-    /** 当前输出采样率；调用方据此计算实时取样的频率。 */
     val sampleRateHz: Int get() = sampleRate
 
-    /** 开启/关闭实时取样。播放页可见时开，切走即关。 */
     fun setTapEnabled(enabled: Boolean) {
         tapEnabled = enabled
     }
 
-    /**
-     * 取走自上次调用以来写入的样本（单声道混合，按写入顺序）。
-     *
-     * 读端在协程里，非音频线程；返回实际条数。读落后于写时只保证「拿到的是较新的
-     * 数据」，不保证连续——FFT 只关心最近 ~20 ms 的窗口，中间丢几帧没有影响。
-     */
     fun drainTap(out: FloatArray): Int {
         val w = tapWrite
         var r = tapRead
@@ -324,6 +307,124 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         }
         tapRead = r
         return n
+    }
+
+    // ---- 目标下发与系数重算 -------------------------------------------------
+
+    private fun applyTargets(p: Prescription, snap: Boolean) {
+        val e = p.effects
+        val m = p.master
+        val hpHz = min(e.highpassHz.toDouble(), 0.475 * sampleRate).toFloat()
+        val lpHz = min(e.lowpassHz.toDouble(), 0.475 * sampleRate).toFloat()
+
+        smoothTgt[IDX_PREAMP] = m.preampDb + p.replayGainDb
+        smoothTgt[IDX_HP_HZ] = hpHz
+        smoothTgt[IDX_LP_HZ] = lpHz
+        smoothTgt[IDX_DRIVE] = e.drive
+        smoothTgt[IDX_CRUSH] = e.crush
+        smoothTgt[IDX_WOW] = e.wow
+        smoothTgt[IDX_WIDTH] = e.width
+        smoothTgt[IDX_PUNCH] = e.punch
+        smoothTgt[IDX_SPACE] = e.space
+        smoothTgt[IDX_NOISE] = e.noise
+        smoothTgt[IDX_CLARITY_DB] = ToneConstants.clarityGainDb(m.clarity).toFloat()
+        smoothTgt[IDX_LOUD_LOW_DB] = ToneConstants.loudnessLowGainDb(m.loudness).toFloat()
+        smoothTgt[IDX_LOUD_HIGH_DB] = ToneConstants.loudnessHighGainDb(m.loudness).toFloat()
+        smoothTgt[IDX_CROSSFEED] = m.crossfeed
+        smoothTgt[IDX_BALANCE] = m.balance
+        smoothTgt[IDX_LIM_THRESHOLD] = m.limiterThresholdDb
+        smoothTgt[IDX_CEILING] = m.outputCeilingDb
+        smoothTgt[IDX_DITHER] = m.dither
+        smoothTgt[IDX_WET] = if (p.enabled) 1f else 0f
+
+        val activeGains = p.activeGains
+        for (i in 0 until ToneLimits.EQ_BANDS) {
+            smoothTgt[IDX_EQ_GAIN + i] = activeGains[i]
+        }
+
+        if (snap) {
+            System.arraycopy(smoothTgt, 0, smoothCur, 0, SMOOTH_COUNT)
+            coefficientsDirty = true
+        }
+    }
+
+    /** 用当前平滑值重算全部 biquad 系数；每子块最多一次，复用 coeffScratch 零分配。 */
+    private fun applyCoefficients() {
+        val sr = sampleRate.toDouble()
+        for (i in 0 until ToneLimits.EQ_BANDS) {
+            val active = BiquadMath.fillEqBand(sr, i, smoothCur[IDX_EQ_GAIN + i].toDouble(), coeffScratch)
+            if (active) {
+                eqL[i].setCoeffs(coeffScratch)
+                eqR[i].setCoeffs(coeffScratch)
+            } else {
+                eqL[i].setPassthrough()
+                eqR[i].setPassthrough()
+            }
+        }
+
+        val hpActive = BiquadMath.fillHighPass(sr, smoothCur[IDX_HP_HZ].toDouble(), ToneConstants.FILTER_Q, coeffScratch)
+        if (hpActive) {
+            highpassL.setCoeffs(coeffScratch)
+            highpassR.setCoeffs(coeffScratch)
+        } else {
+            highpassL.setPassthrough()
+            highpassR.setPassthrough()
+        }
+        val lpActive = BiquadMath.fillLowPass(sr, smoothCur[IDX_LP_HZ].toDouble(), ToneConstants.FILTER_Q, coeffScratch)
+        if (lpActive) {
+            lowpassL.setCoeffs(coeffScratch)
+            lowpassR.setCoeffs(coeffScratch)
+        } else {
+            lowpassL.setPassthrough()
+            lowpassR.setPassthrough()
+        }
+        val filtersNeutral = smoothCur[IDX_HP_HZ] <= ToneLimits.HIGHPASS_NEUTRAL_HZ + 0.5f &&
+            smoothCur[IDX_LP_HZ] >= ToneLimits.LOWPASS_NEUTRAL_HZ - 0.5f
+        filterBypass = if (filtersNeutral) 1f else 0f
+
+        if (BiquadMath.fillBandpass(sr, ToneConstants.NOISE_BANDPASS_HZ, ToneConstants.NOISE_BANDPASS_Q, coeffScratch)) {
+            noiseBandL.setCoeffs(coeffScratch)
+            noiseBandR.setCoeffs(coeffScratch)
+        }
+
+        if (BiquadMath.fillPeaking(sr, ToneConstants.CLARITY_PEAK_HZ, smoothCur[IDX_CLARITY_DB].toDouble(),
+                ToneConstants.CLARITY_Q, coeffScratch)
+        ) {
+            clarityL.setCoeffs(coeffScratch)
+            clarityR.setCoeffs(coeffScratch)
+        } else {
+            clarityL.setPassthrough()
+            clarityR.setPassthrough()
+        }
+        if (BiquadMath.fillLowShelf(sr, ToneConstants.LOUDNESS_LOW_HZ, smoothCur[IDX_LOUD_LOW_DB].toDouble(), coeffScratch)) {
+            loudLowL.setCoeffs(coeffScratch)
+            loudLowR.setCoeffs(coeffScratch)
+        } else {
+            loudLowL.setPassthrough()
+            loudLowR.setPassthrough()
+        }
+        if (BiquadMath.fillHighShelf(sr, ToneConstants.LOUDNESS_HIGH_HZ, smoothCur[IDX_LOUD_HIGH_DB].toDouble(), coeffScratch)) {
+            loudHighL.setCoeffs(coeffScratch)
+            loudHighR.setCoeffs(coeffScratch)
+        } else {
+            loudHighL.setPassthrough()
+            loudHighR.setPassthrough()
+        }
+    }
+
+    private fun advanceSmoothing(frames: Int) {
+        var dirty = false
+        for (i in 0 until SMOOTH_COUNT) {
+            val cur = smoothCur[i]
+            val tgt = smoothTgt[i]
+            if (cur != tgt) {
+                val alpha = 1f - exp(-frames / (SMOOTH_TAU_MS * sampleRate / 1000f))
+                val next = cur + (tgt - cur) * alpha
+                smoothCur[i] = if (abs(tgt - next) < 1e-3f) tgt else next
+                dirty = true
+            }
+        }
+        coefficientsDirty = coefficientsDirty || dirty
     }
 
     // ---- 音频处理 -----------------------------------------------------------
@@ -337,214 +438,252 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         output.order(ByteOrder.nativeOrder())
 
         val p = prescriptionRef.get()
-        // 消费主线程下发的目标：本块的线性步进在这里一次算好，循环里只做加法。
+        if (p != applied) {
+            applyTargets(p, snap = pendingSnap)
+            pendingSnap = false
+            applied = p
+        }
         beginGainBlock()
         val fadeTarget = gainTargetRef.get() / GAIN_UNITY.toFloat()
-        // volatile 读提到循环外：逐样本读会带内存屏障，几十万次的开销不该付。
         val tapping = tapEnabled
-        if (p.passthrough || isNeutral(p)) {
-            // 直通时若没有淡出（fade≈1），原样逐字节拷贝，零染色；
-            // 但过渡期间 fade<1 必须逐样本缩放，否则淡出听不出来。
-            if (!tapping && gainFramesLeft == 0 && fadeTarget >= 0.999f && gainNow >= 0.999f) {
-                output.put(inputBuffer)
-                output.flip()
-                return
-            }
-            val stereoFast = channelCount == 2
-            val floatFast = encoding == C.ENCODING_PCM_FLOAT
-            val frameCountFast = size / ((if (floatFast) 4 else 2) * channelCount)
-            for (frame in 0 until frameCountFast) {
-                val fadeNow = advanceGain()
-                var l = readSample(inputBuffer) * fadeNow
-                if (stereoFast) {
-                    val r = readSample(inputBuffer) * fadeNow
-                    if (tapping) tap(l, r)
-                    writeSample(output, l)
-                    writeSample(output, r)
-                } else {
-                    if (tapping) tap(l, l)
-                    writeSample(output, l)
-                }
-            }
-            gainSnapshot = gainNow
-            inputBuffer.position(inputBuffer.limit())
+
+        if (!tapping && gainFramesLeft == 0 && fadeTarget >= 0.999f && gainNow >= 0.999f &&
+            smoothCur[IDX_WET] <= 0f && smoothTgt[IDX_WET] <= 0f
+        ) {
+            output.put(inputBuffer)
             output.flip()
             return
         }
 
-        ensureCoefficients(p)
-
         val stereo = channelCount == 2
-        val frameCount = size / ((if (encoding == C.ENCODING_PCM_FLOAT) 4 else 2) * channelCount)
-        val gain = dbToLinear(p.replayGainDb) * dbToLinear(p.preampDb)
-        val crossfeed = p.crossfeed.coerceIn(0f, 1f)
-        val width = p.width.coerceIn(0f, 2f)
-        val balance = p.balance.coerceIn(-1f, 1f)
-        val limiterThreshold = dbToLinear(p.limiterThresholdDb)
-        val dither = p.ditherEnabled && encoding == C.ENCODING_PCM_16BIT
+        val bytesPerSample = if (encoding == C.ENCODING_PCM_FLOAT) 4 else 2
+        val frameCount = size / (bytesPerSample * channelCount)
+        val dt = 1.0 / sampleRate
 
-        for (frame in 0 until frameCount) {
-            // 线性斜坡已在块开头算好步进，这里逐帧推进即可。
-            val fade = advanceGain()
-            var l = readSample(inputBuffer)
-            var r = if (stereo) readSample(inputBuffer) else l
-
-            // 1) 响度增益 + 2) 前级：合并成一次乘法
-            l *= gain
-            r *= gain
-
-            // 3) 参数均衡：逐段 biquad（左右各一份状态，系数共享）
-            for (band in 0 until activePeqCount) {
-                l = peqL[band].process(l)
-                if (stereo) r = peqR[band].process(r)
+        var frameOffset = 0
+        while (frameOffset < frameCount) {
+            val subFrames = minOf(SUB_BLOCK_FRAMES, frameCount - frameOffset)
+            advanceSmoothing(subFrames)
+            if (coefficientsDirty) {
+                applyCoefficients()
+                coefficientsDirty = false
             }
 
-            if (stereo) {
-                // 4) 交叉馈送（简化）：向对侧混合少量中置成分
-                if (crossfeed > EPSILON) {
-                    val a = crossfeed * 0.5f
-                    val mono = (l + r) * 0.5f
-                    l = l * (1f - a) + mono * a
-                    r = r * (1f - a) + mono * a
-                }
-                // 5) 立体声宽度：mid/side 缩放
-                if (abs(width - 1f) > EPSILON) {
-                    val mid = (l + r) * 0.5f
-                    val side = (l - r) * 0.5f * width
-                    l = mid + side
-                    r = mid - side
-                }
-            }
+            val wet = smoothCur[IDX_WET]
+            val processWet = wet > 0f
+            val preampGain = dbToLinear(smoothCur[IDX_PREAMP])
+            val drive = smoothCur[IDX_DRIVE]
+            val crush = smoothCur[IDX_CRUSH]
+            val wow = smoothCur[IDX_WOW]
+            val width = smoothCur[IDX_WIDTH]
+            val punch = smoothCur[IDX_PUNCH]
+            val space = smoothCur[IDX_SPACE]
+            val noise = smoothCur[IDX_NOISE]
+            val crossfeed = smoothCur[IDX_CROSSFEED]
+            val balance = smoothCur[IDX_BALANCE]
+            val limiterThreshold = smoothCur[IDX_LIM_THRESHOLD]
+            val ceiling = smoothCur[IDX_CEILING]
+            val dither = smoothCur[IDX_DITHER]
+            val makeupGain = dbToLinear(punch * PUNCH_MAKEUP_DB)
 
-            // 6) 音调：低/高架 shelf
-            l = bassL.process(l)
-            l = trebleL.process(l)
-            if (stereo) {
-                r = bassR.process(r)
-                r = trebleR.process(r)
+            // 饱和：tanh(shape*x) / tanh(shape)，并用参考正弦 RMS 做响度补偿。
+            val satShape = 1f + drive * 4f
+            if (drive <= 0f) {
+                cachedSatShape = -1f
+                cachedSatGain = 1f
+            } else if (satShape != cachedSatShape) {
+                val satScale = tanh(satShape).toFloat()
+                cachedSatGain = saturationCompensation(satShape, satScale) / satScale
+                cachedSatShape = satShape
             }
+            val satGain = cachedSatGain
 
-            // 7) 响度补偿：小音量下补高低频
-            l = loudLowL.process(l)
-            l = loudHighL.process(l)
-            if (stereo) {
-                r = loudLowR.process(r)
-                r = loudHighR.process(r)
-            }
+            // 位深压缩：bits = 16 - sqrt(amount)*12，steps = 2^(bits-1)。
+            val crushSteps = if (crush > 0f) max(2f, 2f.pow(15f - sqrt(crush) * 12f)) else 0f
 
-            if (stereo) {
-                // 8) 声道矩阵
-                when (p.monoMode) {
-                    MonoMode.STEREO -> if (abs(balance) > EPSILON) {
-                        if (balance > 0f) l *= (1f - balance) else r *= (1f + balance)
+            // 动态（punch）：Web Audio DynamicsCompressor 的映射。
+            val compThreshold = -6f - punch * 26f
+            val compRatio = 1f + punch * 7f
+            val compKnee = 30f - punch * 18f
+            val compAttack = (1.0 - exp(-dt / 0.008)).toFloat()
+            val compRelease = (1.0 - exp(-dt / 0.18)).toFloat()
+            val compSlope = 1f - 1f / compRatio
+
+            // 背景噪声增益：amount^1.4 * 0.55。
+            val noiseGain = if (noise > 0f) noise.pow(1.4f) * ToneConstants.NOISE_MAX_GAIN else 0f
+            val wetSpace = space * 0.75f
+            val dryTrim = 1f - space * 0.2f
+            val wowDepth = wow * ToneConstants.WOW_MAX_DEPTH_SECONDS
+            val flutterDepth = wow * ToneConstants.FLUTTER_MAX_DEPTH_SECONDS
+            val pcm16 = encoding == C.ENCODING_PCM_16BIT
+
+            for (frame in 0 until subFrames) {
+                val fade = advanceGain()
+                val dryL = readSample(inputBuffer)
+                val dryR = if (stereo) readSample(inputBuffer) else dryL
+                var l = dryL
+                var r = dryR
+
+                if (processWet) {
+                    // 1) 前级（ReplayGain + 前级增益）
+                    l *= preampGain
+                    r *= preampGain
+
+                    // 2) 固定十段均衡器
+                    for (i in 0 until ToneLimits.EQ_BANDS) {
+                        l = eqL[i].process(l)
+                        if (stereo) r = eqR[i].process(r)
                     }
-                    MonoMode.MONO -> {
-                        val mono = (l + r) * 0.5f
-                        l = mono
-                        r = mono
+
+                    // 3) 截止滤波（中性端点走真正旁路，避免相位漂移）
+                    if (filterBypass < 0.999f) {
+                        val fl = highpassL.process(lowpassL.process(l))
+                        val fr = if (stereo) highpassR.process(lowpassR.process(r)) else fl
+                        l = l * filterBypass + fl * (1f - filterBypass)
+                        r = r * filterBypass + fr * (1f - filterBypass)
                     }
-                    MonoMode.LEFT -> r = 0f
-                    MonoMode.RIGHT -> l = 0f
+
+                    // 4) 饱和（响度匹配）
+                    if (drive > 0f) {
+                        l = tanh(satShape * l) * satGain
+                        if (stereo) r = tanh(satShape * r) * satGain
+                    }
+
+                    // 5) 位深压缩
+                    if (crushSteps > 0f) {
+                        l = (l * crushSteps).toInt() / crushSteps
+                        if (stereo) r = (r * crushSteps).toInt() / crushSteps
+                    }
+
+                    // 6) 抖晃延迟（0.7 Hz wow + 6.8 Hz flutter）
+                    if (wow > 0f) {
+                        wowPhase += dt
+                        val delaySec = ToneConstants.WOW_BASE_DELAY_SECONDS +
+                            wowDepth * sin(2.0 * PI * ToneConstants.WOW_LFO_HZ * wowPhase) +
+                            flutterDepth * sin(2.0 * PI * ToneConstants.FLUTTER_LFO_HZ * wowPhase)
+                        val delayFrames = (delaySec * sampleRate).toInt().coerceAtLeast(0)
+                        wowBufferL[wowWrite] = l
+                        wowBufferR[wowWrite] = if (stereo) r else l
+                        val read = (wowWrite - delayFrames) and wowMask
+                        l = wowBufferL[read]
+                        r = if (stereo) wowBufferR[read] else l
+                        wowWrite = (wowWrite + 1) and wowMask
+                    }
+
+                    // 7) 立体声宽度：L' = mid + width*side，R' = mid - width*side
+                    if (width != 1f) {
+                        val mid = (l + r) * 0.5f
+                        val side = (l - r) * 0.5f
+                        l = mid + width * side
+                        r = mid - width * side
+                    }
+
+                    // 8) 动态（punch）：前馈 + 立体声联动 + 软拐点 + 补偿
+                    if (punch > 0f) {
+                        val level = max(abs(l), abs(r))
+                        val levelDb = if (level > 1e-6f) 20f * ln(level.toDouble()).toFloat() / LN10 else -120f
+                        val over = levelDb - compThreshold
+                        val targetDb = when {
+                            over <= -compKnee * 0.5f -> 0f
+                            over < compKnee * 0.5f -> {
+                                val x = over + compKnee * 0.5f
+                                -compSlope * x * x / (2f * compKnee)
+                            }
+                            else -> -compSlope * over
+                        }
+                        val coeff = if (targetDb < compGainDb) compAttack else compRelease
+                        compGainDb += (targetDb - compGainDb) * coeff
+                        val gain = dbToLinear(compGainDb) * makeupGain
+                        l *= gain
+                        r *= gain
+                    } else if (compGainDb != 0f) {
+                        compGainDb *= 0.99f
+                    }
+
+                    // 9) 空间混响（并行，干声轻微衰减）
+                    if (space > 0f) {
+                        val wetL = reverb.processL(l)
+                        val wetR = reverb.processR(if (stereo) r else l)
+                        l = l * dryTrim + wetL * wetSpace
+                        r = r * dryTrim + wetR * wetSpace
+                    }
+
+                    // 10) 黑胶底噪（hiss + 稀疏爆豆，经带通）
+                    if (noiseGain > 0f) {
+                        noiseCrackleL *= 0.88f
+                        noiseCrackleR *= 0.88f
+                        if (nextRandom01() < 0.0007) noiseCrackleL = nextRandomSigned()
+                        if (nextRandom01() < 0.0007) noiseCrackleR = nextRandomSigned()
+                        val rawL = nextRandomSigned() * 0.12f + noiseCrackleL * 0.9f
+                        val rawR = nextRandomSigned() * 0.12f + noiseCrackleR * 0.9f
+                        l += noiseBandL.process(rawL) * noiseGain
+                        r += noiseBandR.process(rawR) * noiseGain
+                    }
+
+                    // 11) 母带音色：清晰度、响度补偿、交叉馈送、平衡
+                    l = loudHighL.process(clarityL.process(loudLowL.process(l)))
+                    if (stereo) r = loudHighR.process(clarityR.process(loudLowR.process(r)))
+                    else r = l
+
+                    if (crossfeed > 0f) {
+                        val a = 1f - crossfeed * 0.5f
+                        val mono = (l + r) * 0.5f * crossfeed * 0.5f
+                        val nl = l * a + mono
+                        val nr = r * a + mono
+                        l = nl
+                        r = nr
+                    }
+                    if (abs(balance) > 1e-3f) {
+                        if (balance < 0f) r *= 1f + balance
+                        else l *= 1f - balance
+                    }
+
+                    // 12) 限幅（声压包络）
+                    if (limiterThreshold < -0.05f) {
+                        val threshold = dbToLinear(limiterThreshold)
+                        val peak = max(abs(l), abs(r))
+                        val target = if (peak > threshold) threshold / peak else 1f
+                        val coeff = if (target < limiterGain) LIMITER_ATTACK else LIMITER_RELEASE
+                        limiterGain += (target - limiterGain) * coeff
+                        l *= limiterGain
+                        r *= limiterGain
+                    } else if (limiterGain < 0.999f) {
+                        limiterGain += (1f - limiterGain) * LIMITER_RELEASE
+                    }
+
+                    // 13) 输出上限（绝对钳位）
+                    if (ceiling < -0.05f) {
+                        val cap = dbToLinear(ceiling)
+                        l = l.coerceIn(-cap, cap)
+                        r = r.coerceIn(-cap, cap)
+                    }
+
+                    // 14) 抖动（仅 16-bit，TPDF 两个均匀噪声相减）
+                    if (dither > 0f && pcm16) {
+                        val d1 = (nextRandomSigned() - nextRandomSigned()) * DITHER_LSB * dither
+                        val d2 = (nextRandomSigned() - nextRandomSigned()) * DITHER_LSB * dither
+                        l += d1
+                        r += d2
+                    }
                 }
-            }
 
-            // 9) 真峰限幅：快 attack、慢 release 的峰值增益包络
-            if (p.limiterEnabled) {
-                val peak = max(abs(l), if (stereo) abs(r) else 0f)
-                val target = if (peak > limiterThreshold && peak > 0f) limiterThreshold / peak else 1f
-                val coeff = if (target < limiterGain) ATTACK else RELEASE
-                limiterGain += (target - limiterGain) * coeff
-                l *= limiterGain
-                if (stereo) r *= limiterGain
-            }
+                // 干湿混合 + 淡入淡出
+                l = (dryL + (l - dryL) * wet) * fade
+                r = (dryR + (r - dryR) * wet) * fade
 
-            // 10) TPDF 抖动（仅 16-bit 输出）：两个均匀噪声相减
-            if (dither) {
-                l += (nextNoise() - nextNoise())
-                if (stereo) r += (nextNoise() - nextNoise())
+                if (tapping) {
+                    tapRing[tapWrite] = (l + r) * 0.5f
+                    tapWrite = (tapWrite + 1) and TAP_MASK
+                }
+                writeSample(output, l)
+                if (stereo) writeSample(output, r)
             }
-
-            // 11) 过渡：淡出增益。放在限幅之后，淡出期间限幅器仍按满电平工作，
-            //     不会因为电平下降而放开，音色全程一致。
-            if (fade < 0.999f) {
-                l *= fade
-                if (stereo) r *= fade
-            }
-
-            if (tapping) tap(l, if (stereo) r else l)
-            writeSample(output, l)
-            if (stereo) writeSample(output, r)
+            frameOffset += subFrames
         }
-
-        gainSnapshot = gainNow
-        inputBuffer.position(inputBuffer.limit())
         output.flip()
     }
 
-    // ---- 系数重算 -----------------------------------------------------------
-
-    /** 音频线程：单声道混合后写入环。数组写 + 一次 volatile 写，无分配。 */
-    private fun tap(l: Float, r: Float) {
-        tapRing[tapWrite] = (l + r) * 0.5f
-        tapWrite = (tapWrite + 1) and TAP_MASK
-    }
-
-    private fun ensureCoefficients(p: Prescription) {
-        if (p == applied) return
-
-        // 用下标遍历而不是 `take(...)`：seek / flush 会把 applied 清空，下一次
-        // queueInput 仍要在实时线程上重算一次系数，不要再顺带分配一个列表。
-        val bands = p.peq
-        activePeqCount = 0
-        val count = minOf(bands.size, MAX_PEQ_BANDS)
-        for (i in 0 until count) {
-            val band = bands[i]
-            if (!band.enabled) continue
-            configureBand(peqL[activePeqCount], band)
-            configureBand(peqR[activePeqCount], band)
-            activePeqCount++
-        }
-
-        // 音调：低频架 120 Hz、高频架 6 kHz。
-        bassL.setShelf(sampleRate, 120f, p.bassDb, high = false)
-        bassR.setShelf(sampleRate, 120f, p.bassDb, high = false)
-        trebleL.setShelf(sampleRate, 6_000f, p.trebleDb, high = true)
-        trebleR.setShelf(sampleRate, 6_000f, p.trebleDb, high = true)
-
-        // 响度：标准等响补偿近似——低端补得更多，高端补得少一些。
-        val lowGain = p.loudnessAmount * 6f
-        val highGain = p.loudnessAmount * 3f
-        loudLowL.setShelf(sampleRate, 120f, lowGain, high = false)
-        loudLowR.setShelf(sampleRate, 120f, lowGain, high = false)
-        loudHighL.setShelf(sampleRate, 9_000f, highGain, high = true)
-        loudHighR.setShelf(sampleRate, 9_000f, highGain, high = true)
-
-        applied = p
-    }
-
-    private fun configureBand(biquad: Biquad, band: PeqBand) {
-        when (band.type) {
-            FilterType.PEAK -> biquad.setPeak(sampleRate, band.freqHz, band.gainDb, band.q)
-            FilterType.LOW_SHELF -> biquad.setShelf(sampleRate, band.freqHz, band.gainDb, high = false)
-            FilterType.HIGH_SHELF -> biquad.setShelf(sampleRate, band.freqHz, band.gainDb, high = true)
-            FilterType.LOW_PASS -> biquad.setLowPass(sampleRate, band.freqHz, band.q)
-            FilterType.HIGH_PASS -> biquad.setHighPass(sampleRate, band.freqHz, band.q)
-        }
-    }
-
-    private fun resetFilterState() {
-        for (band in 0 until MAX_PEQ_BANDS) {
-            peqL[band].reset()
-            peqR[band].reset()
-        }
-        bassL.reset(); bassR.reset()
-        trebleL.reset(); trebleR.reset()
-        loudLowL.reset(); loudLowR.reset()
-        loudHighL.reset(); loudHighR.reset()
-        activePeqCount = 0
-    }
-
-    // ---- 采样读写 -----------------------------------------------------------
+    // ---- 采样读写与辅助 -----------------------------------------------------
 
     private fun readSample(buffer: ByteBuffer): Float =
         if (encoding == C.ENCODING_PCM_FLOAT) buffer.float
@@ -559,43 +698,31 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         }
     }
 
-    /** TPDF：两个 [-1,1] 均匀噪声相减，幅度约 ±1 LSB。 */
-    private fun nextNoise(): Float {
+    private fun nextRandom01(): Float {
         var x = rngState
         x = x xor (x shl 13)
         x = x xor (x ushr 17)
         x = x xor (x shl 5)
         rngState = x
-        return (x / Int.MAX_VALUE.toFloat()) * DITHER_LSB
+        return ((x ushr 8) and 0xFFFFFF) / 16_777_216f
     }
 
-    /**
-     * 配方是否全中性（快速路径判据）。
-     *
-     * 用下标循环而不是 `peq.none {}`：后者每次调用都会创建一个迭代器对象，
-     * 而本函数在音频线程里每块都要跑一次。
-     */
-    private fun isNeutral(p: Prescription): Boolean {
-        if (abs(p.replayGainDb) > EPSILON) return false
-        if (abs(p.preampDb) > EPSILON) return false
-        val bands = p.peq
-        for (i in bands.indices) if (bands[i].enabled) return false
-        if (p.crossfeed > EPSILON) return false
-        if (abs(p.width - 1f) > EPSILON) return false
-        if (abs(p.bassDb) > EPSILON) return false
-        if (abs(p.trebleDb) > EPSILON) return false
-        if (p.loudnessAmount > EPSILON) return false
-        if (p.monoMode != MonoMode.STEREO) return false
-        if (abs(p.balance) > EPSILON) return false
-        if (p.limiterEnabled) return false
-        if (p.ditherEnabled) return false
-        return true
+    private fun nextRandomSigned(): Float = nextRandom01() * 2f - 1f
+
+    /** 与上游 createSaturationCurve 相同的参考正弦 RMS 补偿。 */
+    private fun saturationCompensation(shape: Float, scale: Float): Float {
+        var energy = 0.0
+        val samples = 256
+        for (i in 0 until samples) {
+            val input = 0.5 * sin(2.0 * PI * i / samples)
+            val shaped = tanh(shape * input) / scale
+            energy += shaped * shaped
+        }
+        val rms = sqrt(energy / samples)
+        return if (rms > 0.0) (0.5 / sqrt(2.0) / rms).toFloat() else 1f
     }
 
-    /**
-     * 单个二阶节（Direct Form I）。系数在缓冲区边界整份替换；状态跨缓冲区保留，
-     * 所以拖动参数不会在缓冲边界之外重建滤波器历史。
-     */
+    /** 单个二阶节（Direct Form I），状态跨缓冲区保留。 */
     private class Biquad {
         private var b0 = 1f
         private var b1 = 0f
@@ -611,126 +738,154 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
             x1 = 0f; x2 = 0f; y1 = 0f; y2 = 0f
         }
 
+        fun setPassthrough() {
+            b0 = 1f; b1 = 0f; b2 = 0f; a1 = 0f; a2 = 0f
+        }
+
+        fun setCoeffs(c: DoubleArray) {
+            b0 = c[0].toFloat()
+            b1 = c[1].toFloat()
+            b2 = c[2].toFloat()
+            a1 = c[3].toFloat()
+            a2 = c[4].toFloat()
+        }
+
         fun process(x: Float): Float {
             val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
             x2 = x1; x1 = x
             y2 = y1; y1 = y
             return y
         }
+    }
 
-        fun setPeak(fs: Int, freq: Float, gainDb: Float, q: Float) {
-            val a = 10.0.pow(gainDb / 40.0)
-            val w0 = 2.0 * PI * freq / fs
-            val cosW = cos(w0)
-            val alpha = sin(w0) / (2.0 * q.coerceAtLeast(0.05f))
-            set(
-                b0 = 1.0 + alpha * a,
-                b1 = -2.0 * cosW,
-                b2 = 1.0 - alpha * a,
-                a0 = 1.0 + alpha / a,
-                a1 = -2.0 * cosW,
-                a2 = 1.0 - alpha / a,
-            )
+    /** 轻量 Schroeder 混响（4 梳状 + 2 全通），左右独立，零分配。 */
+    private class Reverb(sampleRate: Int) {
+        private val combDelays = intArrayOf(
+            (0.0297 * sampleRate).toInt(), (0.0371 * sampleRate).toInt(),
+            (0.0411 * sampleRate).toInt(), (0.0437 * sampleRate).toInt(),
+        )
+        private val allpassDelays = intArrayOf(
+            (0.0050 * sampleRate).toInt(), (0.0117 * sampleRate).toInt(),
+        )
+        private val combL = combDelays.map { FloatArray(max(2, it)) }.toTypedArray()
+        private val combR = combDelays.map { FloatArray(max(2, it)) }.toTypedArray()
+        private val allL = allpassDelays.map { FloatArray(max(2, it)) }.toTypedArray()
+        private val allR = allpassDelays.map { FloatArray(max(2, it)) }.toTypedArray()
+        private val combIdxL = IntArray(4)
+        private val combIdxR = IntArray(4)
+        private val combFilterL = FloatArray(4)
+        private val combFilterR = FloatArray(4)
+        private val allIdxL = IntArray(2)
+        private val allIdxR = IntArray(2)
+
+        fun reset() {
+            combL.forEach { it.fill(0f) }
+            combR.forEach { it.fill(0f) }
+            allL.forEach { it.fill(0f) }
+            allR.forEach { it.fill(0f) }
+            java.util.Arrays.fill(combIdxL, 0)
+            java.util.Arrays.fill(combIdxR, 0)
+            java.util.Arrays.fill(combFilterL, 0f)
+            java.util.Arrays.fill(combFilterR, 0f)
+            java.util.Arrays.fill(allIdxL, 0)
+            java.util.Arrays.fill(allIdxR, 0)
         }
 
-        fun setShelf(fs: Int, freq: Float, gainDb: Float, high: Boolean) {
-            val a = 10.0.pow(gainDb / 40.0)
-            val w0 = 2.0 * PI * freq / fs
-            val cosW = cos(w0)
-            val alpha = sin(w0) / 2.0 * sqrt(2.0) // S = 1
-            val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
-            if (!high) {
-                set(
-                    b0 = a * ((a + 1) - (a - 1) * cosW + twoSqrtAAlpha),
-                    b1 = 2 * a * ((a - 1) - (a + 1) * cosW),
-                    b2 = a * ((a + 1) - (a - 1) * cosW - twoSqrtAAlpha),
-                    a0 = (a + 1) + (a - 1) * cosW + twoSqrtAAlpha,
-                    a1 = -2 * ((a - 1) + (a + 1) * cosW),
-                    a2 = (a + 1) + (a - 1) * cosW - twoSqrtAAlpha,
-                )
-            } else {
-                set(
-                    b0 = a * ((a + 1) + (a - 1) * cosW + twoSqrtAAlpha),
-                    b1 = -2 * a * ((a - 1) + (a + 1) * cosW),
-                    b2 = a * ((a + 1) + (a - 1) * cosW - twoSqrtAAlpha),
-                    a0 = (a + 1) - (a - 1) * cosW + twoSqrtAAlpha,
-                    a1 = 2 * ((a - 1) - (a + 1) * cosW),
-                    a2 = (a + 1) - (a - 1) * cosW - twoSqrtAAlpha,
-                )
+        fun processL(x: Float): Float {
+            var sum = 0f
+            for (i in 0 until 4) {
+                val buf = combL[i]
+                val idx = combIdxL[i]
+                val delayed = buf[idx]
+                val filtered = delayed * DAMPING + combFilterL[i] * (1f - DAMPING)
+                combFilterL[i] = filtered
+                buf[idx] = x + filtered * COMB_FEEDBACK
+                combIdxL[i] = (idx + 1) % buf.size
+                sum += delayed
             }
+            return allpass(allL, allIdxL, sum * 0.25f)
         }
 
-        fun setLowPass(fs: Int, freq: Float, q: Float) {
-            val w0 = 2.0 * PI * freq / fs
-            val cosW = cos(w0)
-            val alpha = sin(w0) / (2.0 * q.coerceAtLeast(0.05f))
-            set(
-                b0 = (1 - cosW) / 2,
-                b1 = 1 - cosW,
-                b2 = (1 - cosW) / 2,
-                a0 = 1 + alpha,
-                a1 = -2 * cosW,
-                a2 = 1 - alpha,
-            )
+        fun processR(x: Float): Float {
+            var sum = 0f
+            for (i in 0 until 4) {
+                val buf = combR[i]
+                val idx = combIdxR[i]
+                val delayed = buf[idx]
+                val filtered = delayed * DAMPING + combFilterR[i] * (1f - DAMPING)
+                combFilterR[i] = filtered
+                buf[idx] = x + filtered * COMB_FEEDBACK
+                combIdxR[i] = (idx + 1) % buf.size
+                sum += delayed
+            }
+            return allpass(allR, allIdxR, sum * 0.25f)
         }
 
-        fun setHighPass(fs: Int, freq: Float, q: Float) {
-            val w0 = 2.0 * PI * freq / fs
-            val cosW = cos(w0)
-            val alpha = sin(w0) / (2.0 * q.coerceAtLeast(0.05f))
-            set(
-                b0 = (1 + cosW) / 2,
-                b1 = -(1 + cosW),
-                b2 = (1 + cosW) / 2,
-                a0 = 1 + alpha,
-                a1 = -2 * cosW,
-                a2 = 1 - alpha,
-            )
-        }
-
-        private fun set(
-            b0: Double, b1: Double, b2: Double,
-            a0: Double, a1: Double, a2: Double,
-        ) {
-            val inv = 1.0 / a0
-            this.b0 = (b0 * inv).toFloat()
-            this.b1 = (b1 * inv).toFloat()
-            this.b2 = (b2 * inv).toFloat()
-            this.a1 = (a1 * inv).toFloat()
-            this.a2 = (a2 * inv).toFloat()
+        private fun allpass(buffers: Array<FloatArray>, idxArray: IntArray, input: Float): Float {
+            var x = input
+            for (k in 0 until 2) {
+                val buf = buffers[k]
+                val idx = idxArray[k]
+                val delayed = buf[idx]
+                val y = -ALLPASS_GAIN * x + delayed
+                buf[idx] = x + ALLPASS_GAIN * y
+                idxArray[k] = (idx + 1) % buf.size
+                x = y
+            }
+            return x
         }
     }
 
     private companion object {
-        const val MAX_PEQ_BANDS = 10
         const val EPSILON = 0.005f
-        const val ATTACK = 0.5f
-        const val RELEASE = 0.002f
+        const val LIMITER_ATTACK = 0.5f
+        const val LIMITER_RELEASE = 0.002f
         const val DITHER_LSB = 1f / 32_768f
+        const val LN10 = 2.3025851f
+        const val PUNCH_MAKEUP_DB = 3f
+        const val COMB_FEEDBACK = 0.78f
+        const val DAMPING = 0.5f
+        const val ALLPASS_GAIN = 0.7f
 
-        /** 定点增益刻度：10000 = 1.0，留给淡化的分辨率约 0.0001。 */
+        const val SMOOTH_TAU_MS = 15f
+        const val SUB_BLOCK_FRAMES = 64
+
         const val GAIN_UNITY = 10_000
-
-        /**
-         * 默认去咔哒斜坡长度（毫秒）。
-         *
-         * 旧实现用 8 ms 指数逼近：每次目标更新只走 63%，在 16 ms 一次的交叉淡化里
-         * 会稳定滞后约半拍，听感就是新曲「迟迟出不来」。改成 5 ms **线性**斜坡后，
-         * 每个目标在三个音频块内精确到达，曲线形状与算法一致；同时仍能把 1→0 的
-         * 阶跃摊成 240 个采样点（48 kHz），不会产生咔哒。
-         */
         const val DECLICK_MS = 5L
-
-        /** 单次斜坡上限：再长就不是「去咔哒」而是淡入了。 */
         const val MAX_RAMP_MS = 10_000L
-
-        /** 与目标差小于万分之一时直接对齐。 */
         const val GAIN_SNAP = 0.0001f
 
-        /** 取样环长度（2 的幂）：48 kHz 下约 340 ms，远超一次 FFT 窗口。 */
         const val TAP_RING_SIZE = 16_384
         const val TAP_MASK = TAP_RING_SIZE - 1
 
-        fun dbToLinear(db: Float): Float = 10.0.pow(db / 20.0).toFloat()
+        const val IDX_PREAMP = 0
+        const val IDX_HP_HZ = 1
+        const val IDX_LP_HZ = 2
+        const val IDX_DRIVE = 3
+        const val IDX_CRUSH = 4
+        const val IDX_WOW = 5
+        const val IDX_WIDTH = 6
+        const val IDX_PUNCH = 7
+        const val IDX_SPACE = 8
+        const val IDX_NOISE = 9
+        const val IDX_CLARITY_DB = 10
+        const val IDX_LOUD_LOW_DB = 11
+        const val IDX_LOUD_HIGH_DB = 12
+        const val IDX_CROSSFEED = 13
+        const val IDX_BALANCE = 14
+        const val IDX_LIM_THRESHOLD = 15
+        const val IDX_CEILING = 16
+        const val IDX_DITHER = 17
+        const val IDX_WET = 18
+        const val IDX_EQ_GAIN = 19
+        const val SMOOTH_COUNT = IDX_EQ_GAIN + ToneLimits.EQ_BANDS
+
+        fun dbToLinear(db: Float): Float = Math.pow(10.0, db / 20.0).toFloat()
+
+        fun nextPowerOfTwo(v: Int): Int {
+            var n = 1
+            while (n < v) n = n shl 1
+            return n
+        }
     }
 }

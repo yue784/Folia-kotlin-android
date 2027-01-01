@@ -15,16 +15,18 @@ class SchemeLibraryTest {
     fun with_active_prescription_only_touches_active_scheme() {
         val library = SchemeLibrary(
             schemes = listOf(
-                ToneScheme("a", "A", Prescription(width = 1.0f)),
-                ToneScheme("b", "B", Prescription(width = 1.0f)),
+                ToneScheme("a", "A", Prescription(effects = Prescription.Effects(width = 1.0f))),
+                ToneScheme("b", "B", Prescription(effects = Prescription.Effects(width = 1.0f))),
             ),
             activeId = "b",
         )
 
-        val updated = library.withActivePrescription(Prescription(width = 0.5f))
+        val updated = library.withActivePrescription(
+            Prescription(effects = Prescription.Effects(width = 0.5f)),
+        )
 
-        assertEquals(1.0f, updated.schemes.first { it.id == "a" }.prescription.width, 1e-6f)
-        assertEquals(0.5f, updated.schemes.first { it.id == "b" }.prescription.width, 1e-6f)
+        assertEquals(1.0f, updated.schemes.first { it.id == "a" }.prescription.effects.width, 1e-6f)
+        assertEquals(0.5f, updated.schemes.first { it.id == "b" }.prescription.effects.width, 1e-6f)
     }
 
     @Test
@@ -106,7 +108,7 @@ class SchemeLibraryTest {
 
     @Test
     fun fallback_wraps_single_prescription_as_default_scheme() {
-        val p = Prescription(width = 1.3f)
+        val p = Prescription(effects = Prescription.Effects(width = 1.3f))
         val library = SchemeLibrary.fallback(p)
 
         assertEquals(1, library.schemes.size)

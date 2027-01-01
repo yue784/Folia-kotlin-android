@@ -1,42 +1,38 @@
 package dev.folia.domain.tone
 
 /**
- * 调音参数的合法区间，UI 滑杆与 reducer 夹取共用这一份。
+ * 调音参数边界：单一真源，UI 滑杆、[ToneReducer] 净化、[dev.folia.domain.tone.ToneLibraryCodec]
+ * 与 DSP 引擎都从这里取值。
  *
- * 数值必须与 C++ `model/prescription.cc::sanitized()` 完全一致：
- * 两端各写一遍是漂移的起点，这里立成单一真源，改范围只改这里（并同步 C++）。
+ * 效果链与 10 段均衡器对齐 Folium major：
+ *  - 10 段固定频率（31~16k Hz），每段 ±12 dB，首尾低/高搁架、其余峰值，Q=1.4；
+ *  - 高通 20~2000 Hz、低通 500~20000 Hz，端点即中性直通；
+ *  - 饱和/位深压缩/抖晃/底噪/空间/动态 0..100%，宽度 0..200%（100% 为中性）。
  */
 object ToneLimits {
-    /** 与 C++ `model::kMaxPeqBands` 一致。 */
-    const val MAX_PEQ_BANDS = 10
+    const val EQ_BANDS = 10
+    val BAND_GAIN_DB = -12f..12f
+    const val EQ_Q = 1.4f
 
-    /** 宽度百分比，1.0 = 100%。 */
-    val WIDTH_PERCENT = 0..200
+    val HIGHPASS_HZ = 20f..2000f
+    const val HIGHPASS_NEUTRAL_HZ = 20f
+    val LOWPASS_HZ = 500f..20000f
+    const val LOWPASS_NEUTRAL_HZ = 20000f
 
-    val PREAMP_DB = -24f..12f
-    val REPLAY_GAIN_DB = -30f..30f
+    val AMOUNT = 0f..1f
+    val WIDTH = 0f..2f
+    const val WIDTH_NEUTRAL = 1f
 
-    /** 音调 shelf 增益：与 C++ sanitized() 的 bass/treble ±12 dB 一致。 */
-    val BASS_DB = -12f..12f
-    val TREBLE_DB = -12f..12f
-
-    /** 交叉馈送强度：与 C++ sanitized() 的 0..1 一致。 */
+    /** 母带与输出：中性值即旁路，全部是滑杆，不引入开关矩阵。 */
+    val PREAMP_DB = -12f..12f
+    val REPLAY_GAIN_DB = -24f..24f
+    val CLARITY = 0f..1f
+    val LOUDNESS = 0f..1f
     val CROSSFEED = 0f..1f
-
-    val BAND_FREQ_HZ = 20f..20000f
-    val BAND_GAIN_DB = -24f..24f
-    val BAND_Q = 0.1f..18f
-
-    /**
-     * 修复页截止滤波器的 Q。0.707 = Butterworth（最平通带），
-     * 往上是更陡的切峰，往下更缓——都仍在这颗 biquad 的稳定区间内。
-     */
-    val CUT_Q = 0.5f..2f
-
-    /** 限幅阈值 dBFS：与 C++ sanitized() 的 -12..0 一致。 */
-    val LIMITER_THRESHOLD_DB = -12f..0f
-    /** 响度补偿强度：与 C++ sanitized() 的 0..1 一致。 */
-    val LOUDNESS_AMOUNT = 0f..1f
-    /** 左右平衡：与 C++ sanitized() 的 -1..1 一致。 */
     val BALANCE = -1f..1f
+
+    /** 0 dB 表示不限幅；其余值是把峰值压回该阈值。 */
+    val LIMITER_THRESHOLD_DB = -24f..0f
+    val OUTPUT_CEILING_DB = -12f..0f
+    val DITHER = 0f..1f
 }
