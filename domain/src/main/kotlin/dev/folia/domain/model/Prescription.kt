@@ -22,7 +22,11 @@ data class Prescription(
     val replayGainDb: Float = 0f,
 ) {
 
-    /** 效果链九项滑杆，顺序即上游 Web Audio 的信号流顺序。 */
+    /**
+     * 效果链滑杆，顺序即上游 Web Audio 的信号流顺序。
+     * 混响细化与压缩细化是主滑杆的展开项；压缩四参取 0（[ToneLimits.COMP_AUTO]）时
+     * 跟随「动态压缩」强度滑杆推导，拉离 0 即显式接管。
+     */
     data class Effects(
         val highpassHz: Float = ToneLimits.HIGHPASS_NEUTRAL_HZ,
         val lowpassHz: Float = ToneLimits.LOWPASS_NEUTRAL_HZ,
@@ -33,13 +37,25 @@ data class Prescription(
         val width: Float = ToneLimits.WIDTH_NEUTRAL,
         val space: Float = 0f,
         val punch: Float = 0f,
+        val reverbRoom: Float = ToneLimits.REVERB_ROOM_DEFAULT,
+        val reverbDamp: Float = ToneLimits.REVERB_DAMP_DEFAULT,
+        val reverbPreDelayMs: Float = 0f,
+        val compThresholdDb: Float = ToneLimits.COMP_AUTO,
+        val compRatio: Float = ToneLimits.COMP_AUTO,
+        val compAttackMs: Float = ToneLimits.COMP_AUTO,
+        val compReleaseMs: Float = ToneLimits.COMP_AUTO,
     ) {
         val isNeutral: Boolean
             get() = abs(highpassHz - ToneLimits.HIGHPASS_NEUTRAL_HZ) <= EPSILON &&
                 abs(lowpassHz - ToneLimits.LOWPASS_NEUTRAL_HZ) <= EPSILON &&
                 drive <= EPSILON && crush <= EPSILON && wow <= EPSILON &&
                 noise <= EPSILON && abs(width - ToneLimits.WIDTH_NEUTRAL) <= EPSILON &&
-                space <= EPSILON && punch <= EPSILON
+                space <= EPSILON && punch <= EPSILON &&
+                abs(reverbRoom - ToneLimits.REVERB_ROOM_DEFAULT) <= EPSILON &&
+                abs(reverbDamp - ToneLimits.REVERB_DAMP_DEFAULT) <= EPSILON &&
+                reverbPreDelayMs <= EPSILON &&
+                compThresholdDb == ToneLimits.COMP_AUTO && compRatio == ToneLimits.COMP_AUTO &&
+                compAttackMs == ToneLimits.COMP_AUTO && compReleaseMs == ToneLimits.COMP_AUTO
 
         fun sanitized(): Effects = Effects(
             highpassHz = clampFinite(highpassHz, ToneLimits.HIGHPASS_HZ, ToneLimits.HIGHPASS_NEUTRAL_HZ),
@@ -51,6 +67,13 @@ data class Prescription(
             width = clampFinite(width, ToneLimits.WIDTH, ToneLimits.WIDTH_NEUTRAL),
             space = clampFinite(space, ToneLimits.AMOUNT, 0f),
             punch = clampFinite(punch, ToneLimits.AMOUNT, 0f),
+            reverbRoom = clampFinite(reverbRoom, ToneLimits.REVERB_ROOM, ToneLimits.REVERB_ROOM_DEFAULT),
+            reverbDamp = clampFinite(reverbDamp, ToneLimits.REVERB_DAMP, ToneLimits.REVERB_DAMP_DEFAULT),
+            reverbPreDelayMs = clampFinite(reverbPreDelayMs, ToneLimits.REVERB_PREDELAY_MS, 0f),
+            compThresholdDb = compOrAuto(compThresholdDb, ToneLimits.COMP_THRESHOLD_DB),
+            compRatio = compOrAuto(compRatio, ToneLimits.COMP_RATIO),
+            compAttackMs = compOrAuto(compAttackMs, ToneLimits.COMP_ATTACK_MS),
+            compReleaseMs = compOrAuto(compReleaseMs, ToneLimits.COMP_RELEASE_MS),
         )
     }
 
@@ -110,3 +133,11 @@ data class Prescription(
             if (value.isFinite()) value.coerceIn(range) else fallback
     }
 }
+
+/**
+ * 压缩细化参数的净化：0（[ToneLimits.COMP_AUTO]）是合法的「自动」哨兵（不在显式区间内），
+ * 原样保留；只有显式值才做区间夹取，非法值回到自动。
+ */
+private fun compOrAuto(value: Float, range: ClosedFloatingPointRange<Float>): Float =
+    if (value == ToneLimits.COMP_AUTO) ToneLimits.COMP_AUTO
+    else Prescription.clampFinite(value, range, ToneLimits.COMP_AUTO)

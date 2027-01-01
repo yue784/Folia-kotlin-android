@@ -23,6 +23,23 @@ object ToneLimits {
     val WIDTH = 0f..2f
     const val WIDTH_NEUTRAL = 1f
 
+    /** 混响细化：房间大小是梳状延迟的缩放（100% 即出厂房间），阻尼 0..1 直接是高频吸收系数。 */
+    val REVERB_ROOM = 0.25f..1.5f
+    const val REVERB_ROOM_DEFAULT = 1f
+    val REVERB_DAMP = 0f..1f
+    const val REVERB_DAMP_DEFAULT = 0.5f
+    val REVERB_PREDELAY_MS = 0f..100f
+
+    /**
+     * 压缩细化：0 表示「自动」（跟随动态压缩强度滑杆推导），显式值用下表区间。
+     * 阈值上限取 -1 dB，把 0 留作自动哨兵，避免与“阈值 0 dB”语义冲突。
+     */
+    const val COMP_AUTO = 0f
+    val COMP_THRESHOLD_DB = -48f..-1f
+    val COMP_RATIO = 1f..16f
+    val COMP_ATTACK_MS = 1f..100f
+    val COMP_RELEASE_MS = 20f..500f
+
     /** 母带与输出：中性值即旁路，全部是滑杆，不引入开关矩阵。 */
     val PREAMP_DB = -12f..12f
     val REPLAY_GAIN_DB = -24f..24f

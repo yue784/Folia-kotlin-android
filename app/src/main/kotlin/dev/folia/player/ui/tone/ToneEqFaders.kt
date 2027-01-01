@@ -31,6 +31,8 @@ private val BAND_COL_WIDTH = 52.dp
 private val SCALE_WIDTH = 44.dp
 private val READOUT_HEIGHT = 22.dp
 private val FADER_MIN_HEIGHT = 192.dp
+/** 推子行程上限：撑满后继续拉长会让推子显得又细又长、滑块移动过于灵敏，观感失衡。 */
+private val FADER_MAX_HEIGHT = 320.dp
 private val FREQ_HEIGHT = 22.dp
 private val THUMB_RADIUS = 8.dp
 
@@ -43,7 +45,8 @@ private val BAND_LABELS = ToneConstants.EQ_FREQUENCIES_HZ.map { hz ->
  *
  * 左侧刻度 +10 列推子 + 右端 Hz，曲线穿过滑块；列宽固定、整体横向滚动，
  * 窄屏与横屏也能看到全部十段（上游 grid min-w-[360px] 横滚的同义实现）。
- * [modifier] 传 `fillMaxSize` 时推子撑满可用高度（上游 grow），否则用最小高度 192dp。
+ * [modifier] 传 `fillMaxSize` 时推子尽量长（上游 grow），但有 320dp 行程上限并在
+ * 剩余空间内垂直居中，避免高窗里推子拉得过长、比例失衡。
  */
 @Composable
 internal fun ToneEqFaders(
@@ -54,10 +57,13 @@ internal fun ToneEqFaders(
     val colors = FoliaTheme.colors
     val minTotalHeight = READOUT_HEIGHT + FADER_MIN_HEIGHT + FREQ_HEIGHT
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        // 有界高度（卡片撑满剩余空间）时推子尽量长；滚动容器里高度无界，用最小高度。
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        // 有界高度（卡片撑满剩余空间）时推子加长到上限为止；滚动容器里高度无界，用最小高度。
         val faderHeight: Dp = if (maxHeight.value.isFinite() && maxHeight > minTotalHeight) {
-            maxHeight - READOUT_HEIGHT - FREQ_HEIGHT
+            (maxHeight - READOUT_HEIGHT - FREQ_HEIGHT).coerceAtMost(FADER_MAX_HEIGHT)
         } else {
             FADER_MIN_HEIGHT
         }

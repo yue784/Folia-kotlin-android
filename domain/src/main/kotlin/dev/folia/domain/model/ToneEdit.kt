@@ -40,6 +40,17 @@ enum class EffectParam {
     WIDTH,
     SPACE,
     PUNCH,
+
+    /** 混响细化：房间大小（梳状延迟缩放）、阻尼、预延迟。 */
+    REVERB_ROOM,
+    REVERB_DAMP,
+    REVERB_PREDELAY_MS,
+
+    /** 压缩细化：0 = 自动（跟随 PUNCH 强度推导），拉离 0 显式接管。 */
+    COMP_THRESHOLD_DB,
+    COMP_RATIO,
+    COMP_ATTACK_MS,
+    COMP_RELEASE_MS,
 }
 
 enum class MasterParam {

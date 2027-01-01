@@ -53,6 +53,7 @@ import dev.folia.player.ui.kit.FoliaTextInputDialog
 import dev.folia.player.ui.kit.FoliaThemedDialog
 import dev.folia.player.ui.kit.FoliaToggle
 import dev.folia.player.ui.theme.FoliaTheme
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -226,8 +227,10 @@ private fun ToneEqPage(
 // ---- 页：音效 ----
 
 /**
- * 「效果链」页（上游 AudioEffectGrid）：九项滑杆按可用宽度自适应分列
- * （宽窗三列、窄窗一列），命名与上游一致，噪声项带「噪声」标记。
+ * 「效果链」页：滑杆按功能分成四张卡片（对照 JamesDSP 的模块卡片形态，
+ * 卡片/滑杆样式沿用上游 AudioEffectGrid）——
+ *  频段（高低频截止）→ 失真与复古（饱和/比特降质/抖晃/黑胶噪声）→
+ *  空间（混响湿度与细化 + 立体声宽度）→ 动态（压缩强度与细化）。
  */
 @Composable
 private fun ToneEffectsPage(
@@ -239,37 +242,71 @@ private fun ToneEffectsPage(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        FoliaSettingsGroup(
-            title = "效果链",
+        EffectGroup(
+            title = "频段",
+            params = FILTER_PARAMS,
             first = true,
-            action = {
-                Text(
-                    text = "在频段之后处理",
-                    color = FoliaTheme.colors.textTertiary,
-                    fontSize = 12.sp,
-                )
-            },
+            foot = "截止滑到端点即旁路；两段滤波紧随均衡器之后。",
+            prescription = prescription,
+            onEffect = onEffect,
+        )
+        EffectGroup(
+            title = "失真与复古",
+            params = VINTAGE_PARAMS,
             foot = "「噪声」标记的滑块本身会产生噪声，音乐越安静越明显。",
-        ) {
-            ToneSliderGrid(itemCount = EffectParam.entries.size) { index ->
-                val param = EffectParam.entries[index]
-                val value = prescription.effectsValue(param)
-                ToneSliderRow(
-                    title = effectLabel(param),
-                    valueText = effectValueText(param, value),
-                    fraction = effectFraction(param, value),
-                    noisy = param == EffectParam.CRUSH || param == EffectParam.NOISE,
-                    noisyActive = abs(value - effectNeutral(param)) > Prescription.EPSILON,
-                    onChange = { fraction -> onEffect(param, effectFromFraction(param, fraction)) },
-                )
-            }
+            prescription = prescription,
+            onEffect = onEffect,
+        )
+        EffectGroup(
+            title = "空间",
+            params = SPACE_PARAMS,
+            foot = "湿度决定混响湿声比例；房间大小、阻尼与预延迟塑形空间感。",
+            prescription = prescription,
+            onEffect = onEffect,
+        )
+        EffectGroup(
+            title = "动态",
+            params = DYNAMICS_PARAMS,
+            foot = "细化滑杆保持「自动」时由压缩强度推导，拉离自动即显式接管。",
+            prescription = prescription,
+            onEffect = onEffect,
+        )
+    }
+}
+
+/** 一组效果滑杆卡片：组内滑杆自适应分列（上游 grid auto-fit minmax(200px,1fr)）。 */
+@Composable
+private fun EffectGroup(
+    title: String,
+    params: List<EffectParam>,
+    prescription: Prescription,
+    onEffect: (EffectParam, Float) -> Unit,
+    first: Boolean = false,
+    foot: String? = null,
+) {
+    FoliaSettingsGroup(
+        title = title,
+        first = first,
+        foot = foot,
+    ) {
+        ToneSliderGrid(itemCount = params.size) { index ->
+            val param = params[index]
+            val value = prescription.effectsValue(param)
+            ToneSliderRow(
+                title = effectLabel(param),
+                valueText = effectValueText(param, value),
+                fraction = effectFraction(param, value),
+                noisy = param == EffectParam.CRUSH || param == EffectParam.NOISE,
+                noisyActive = abs(value - effectNeutral(param)) > Prescription.EPSILON,
+                onChange = { fraction -> onEffect(param, effectFromFraction(param, fraction)) },
+            )
         }
     }
 }
 
 // ---- 页：母带 ----
 
-/** 「前级与输出」页（Android 特有，样式与效果链一致）：八条母带滑杆 + 引擎状态读数。 */
+/** 「母带」页：前级 / 声像 / 输出三张卡片（Android 特有，样式与效果链一致）+ 引擎状态读数。 */
 @Composable
 private fun ToneMasterPage(
     prescription: Prescription,
@@ -282,21 +319,43 @@ private fun ToneMasterPage(
             .verticalScroll(rememberScrollState()),
     ) {
         FoliaSettingsGroup(
-            title = "前级与输出",
+            title = "前级",
             first = true,
             foot = "RG ${formatSignedDb(prescription.replayGainDb)} dB · ${snapshot.latencyMs} ms · 欠载 ${snapshot.xruns}",
         ) {
-            ToneSliderGrid(itemCount = MasterParam.entries.size) { index ->
-                val param = MasterParam.entries[index]
-                val value = prescription.masterValue(param)
-                ToneSliderRow(
-                    title = masterLabel(param),
-                    valueText = masterValueText(param, value),
-                    fraction = masterFraction(param, value),
-                    onChange = { fraction -> onMaster(param, masterFromFraction(param, fraction)) },
-                )
-            }
+            MasterGroup(prescription, onMaster, PREAMP_PARAMS)
         }
+        FoliaSettingsGroup(
+            title = "声像",
+            foot = "戴耳机时用交叉馈送把声场从颅内拉到面前；左右平衡修正声道偏差。",
+        ) {
+            MasterGroup(prescription, onMaster, IMAGE_PARAMS)
+        }
+        FoliaSettingsGroup(
+            title = "输出",
+            foot = "抖动仅在 16-bit 输出生效；限幅与上限双重保护不削波。",
+        ) {
+            MasterGroup(prescription, onMaster, OUTPUT_PARAMS)
+        }
+    }
+}
+
+/** 一组母带滑杆卡片。 */
+@Composable
+private fun MasterGroup(
+    prescription: Prescription,
+    onMaster: (MasterParam, Float) -> Unit,
+    params: List<MasterParam>,
+) {
+    ToneSliderGrid(itemCount = params.size) { index ->
+        val param = params[index]
+        val value = prescription.masterValue(param)
+        ToneSliderRow(
+            title = masterLabel(param),
+            valueText = masterValueText(param, value),
+            fraction = masterFraction(param, value),
+            onChange = { fraction -> onMaster(param, masterFromFraction(param, fraction)) },
+        )
     }
 }
 
@@ -509,6 +568,27 @@ private fun ImportSchemeDialog(
 
 // ---- 参数映射与文案（单一真源在 domain，这里只做滑杆位置与展示的映射） ----
 
+/** 音效页四张卡片的滑杆清单（顺序即卡片内展示顺序）。 */
+private val FILTER_PARAMS = listOf(EffectParam.HIGHPASS_HZ, EffectParam.LOWPASS_HZ)
+private val VINTAGE_PARAMS = listOf(
+    EffectParam.DRIVE, EffectParam.CRUSH, EffectParam.WOW, EffectParam.NOISE,
+)
+private val SPACE_PARAMS = listOf(
+    EffectParam.SPACE, EffectParam.REVERB_ROOM, EffectParam.REVERB_DAMP,
+    EffectParam.REVERB_PREDELAY_MS, EffectParam.WIDTH,
+)
+private val DYNAMICS_PARAMS = listOf(
+    EffectParam.PUNCH, EffectParam.COMP_THRESHOLD_DB, EffectParam.COMP_RATIO,
+    EffectParam.COMP_ATTACK_MS, EffectParam.COMP_RELEASE_MS,
+)
+
+/** 母带页三张卡片的滑杆清单。 */
+private val PREAMP_PARAMS = listOf(MasterParam.PREAMP_DB, MasterParam.CLARITY, MasterParam.LOUDNESS)
+private val IMAGE_PARAMS = listOf(MasterParam.CROSSFEED, MasterParam.BALANCE)
+private val OUTPUT_PARAMS = listOf(
+    MasterParam.LIMITER_THRESHOLD_DB, MasterParam.OUTPUT_CEILING_DB, MasterParam.DITHER,
+)
+
 private fun abs(value: Float): Float = kotlin.math.abs(value)
 
 private fun Prescription.effectsValue(param: EffectParam): Float = when (param) {
@@ -521,12 +601,21 @@ private fun Prescription.effectsValue(param: EffectParam): Float = when (param) 
     EffectParam.WIDTH -> effects.width
     EffectParam.SPACE -> effects.space
     EffectParam.PUNCH -> effects.punch
+    EffectParam.REVERB_ROOM -> effects.reverbRoom
+    EffectParam.REVERB_DAMP -> effects.reverbDamp
+    EffectParam.REVERB_PREDELAY_MS -> effects.reverbPreDelayMs
+    EffectParam.COMP_THRESHOLD_DB -> effects.compThresholdDb
+    EffectParam.COMP_RATIO -> effects.compRatio
+    EffectParam.COMP_ATTACK_MS -> effects.compAttackMs
+    EffectParam.COMP_RELEASE_MS -> effects.compReleaseMs
 }
 
 private fun effectNeutral(param: EffectParam): Float = when (param) {
     EffectParam.HIGHPASS_HZ -> ToneLimits.HIGHPASS_NEUTRAL_HZ
     EffectParam.LOWPASS_HZ -> ToneLimits.LOWPASS_NEUTRAL_HZ
     EffectParam.WIDTH -> ToneLimits.WIDTH_NEUTRAL
+    EffectParam.REVERB_ROOM -> ToneLimits.REVERB_ROOM_DEFAULT
+    EffectParam.REVERB_DAMP -> ToneLimits.REVERB_DAMP_DEFAULT
     else -> 0f
 }
 
@@ -549,8 +638,15 @@ private fun effectLabel(param: EffectParam): String = when (param) {
     EffectParam.WOW -> "抖晃"
     EffectParam.NOISE -> "黑胶噪声"
     EffectParam.WIDTH -> "立体声宽度"
-    EffectParam.SPACE -> "空间混响"
-    EffectParam.PUNCH -> "动态压缩"
+    EffectParam.SPACE -> "混响湿度"
+    EffectParam.PUNCH -> "压缩强度"
+    EffectParam.REVERB_ROOM -> "房间大小"
+    EffectParam.REVERB_DAMP -> "阻尼"
+    EffectParam.REVERB_PREDELAY_MS -> "预延迟"
+    EffectParam.COMP_THRESHOLD_DB -> "压缩阈值"
+    EffectParam.COMP_RATIO -> "压缩比率"
+    EffectParam.COMP_ATTACK_MS -> "启动时间"
+    EffectParam.COMP_RELEASE_MS -> "释放时间"
 }
 
 private fun effectValueText(param: EffectParam, value: Float): String = when (param) {
@@ -559,6 +655,17 @@ private fun effectValueText(param: EffectParam, value: Float): String = when (pa
     EffectParam.LOWPASS_HZ ->
         if (value >= ToneLimits.LOWPASS_NEUTRAL_HZ - 1f) "旁路" else formatHzText(value)
     EffectParam.WIDTH -> "${(value * 100f).roundToInt()}%"
+    EffectParam.REVERB_ROOM -> "${(value * 100f).roundToInt()}%"
+    EffectParam.REVERB_DAMP -> "${(value * 100f).roundToInt()}%"
+    EffectParam.REVERB_PREDELAY_MS -> if (value < 0.5f) "0 ms" else "${value.roundToInt()} ms"
+    EffectParam.COMP_THRESHOLD_DB ->
+        if (value == ToneLimits.COMP_AUTO) "自动" else "${value.roundToInt()} dB"
+    EffectParam.COMP_RATIO ->
+        if (value == ToneLimits.COMP_AUTO) "自动" else String.format(Locale.US, "%.1f×", value)
+    EffectParam.COMP_ATTACK_MS ->
+        if (value == ToneLimits.COMP_AUTO) "自动" else "${value.roundToInt()} ms"
+    EffectParam.COMP_RELEASE_MS ->
+        if (value == ToneLimits.COMP_AUTO) "自动" else "${value.roundToInt()} ms"
     else -> formatAmountText(value)
 }
 
@@ -568,6 +675,23 @@ private fun effectFraction(param: EffectParam, value: Float): Float = when (para
     EffectParam.LOWPASS_HZ ->
         logFreqToFraction(value, ToneLimits.LOWPASS_HZ.start, ToneLimits.LOWPASS_HZ.endInclusive)
     EffectParam.WIDTH -> (value / ToneLimits.WIDTH.endInclusive).coerceIn(0f, 1f)
+    EffectParam.REVERB_ROOM ->
+        ((value - ToneLimits.REVERB_ROOM.start) /
+            (ToneLimits.REVERB_ROOM.endInclusive - ToneLimits.REVERB_ROOM.start))
+    EffectParam.REVERB_DAMP -> value.coerceIn(0f, 1f)
+    EffectParam.REVERB_PREDELAY_MS -> (value / ToneLimits.REVERB_PREDELAY_MS.endInclusive)
+    EffectParam.COMP_THRESHOLD_DB ->
+        ((value - ToneLimits.COMP_THRESHOLD_DB.start) /
+            (ToneLimits.COMP_THRESHOLD_DB.endInclusive - ToneLimits.COMP_THRESHOLD_DB.start))
+    EffectParam.COMP_RATIO ->
+        ((value - ToneLimits.COMP_RATIO.start) /
+            (ToneLimits.COMP_RATIO.endInclusive - ToneLimits.COMP_RATIO.start))
+    EffectParam.COMP_ATTACK_MS ->
+        ((value - ToneLimits.COMP_ATTACK_MS.start) /
+            (ToneLimits.COMP_ATTACK_MS.endInclusive - ToneLimits.COMP_ATTACK_MS.start))
+    EffectParam.COMP_RELEASE_MS ->
+        ((value - ToneLimits.COMP_RELEASE_MS.start) /
+            (ToneLimits.COMP_RELEASE_MS.endInclusive - ToneLimits.COMP_RELEASE_MS.start))
     else -> value.coerceIn(0f, 1f)
 }
 
@@ -579,6 +703,28 @@ private fun effectFromFraction(param: EffectParam, fraction: Float): Float = whe
         logFractionToFreq(fraction, ToneLimits.LOWPASS_HZ.start, ToneLimits.LOWPASS_HZ.endInclusive)
             .roundToInt().toFloat()
     EffectParam.WIDTH -> fraction * ToneLimits.WIDTH.endInclusive
+    EffectParam.REVERB_ROOM ->
+        (ToneLimits.REVERB_ROOM.start +
+            fraction * (ToneLimits.REVERB_ROOM.endInclusive - ToneLimits.REVERB_ROOM.start))
+    EffectParam.REVERB_DAMP -> fraction
+    EffectParam.REVERB_PREDELAY_MS ->
+        (fraction * ToneLimits.REVERB_PREDELAY_MS.endInclusive).roundToInt().toFloat()
+    EffectParam.COMP_THRESHOLD_DB ->
+        (ToneLimits.COMP_THRESHOLD_DB.start +
+            fraction * (ToneLimits.COMP_THRESHOLD_DB.endInclusive - ToneLimits.COMP_THRESHOLD_DB.start))
+            .roundToInt().toFloat().coerceIn(ToneLimits.COMP_THRESHOLD_DB.start, ToneLimits.COMP_THRESHOLD_DB.endInclusive)
+    EffectParam.COMP_RATIO ->
+        (ToneLimits.COMP_RATIO.start +
+            fraction * (ToneLimits.COMP_RATIO.endInclusive - ToneLimits.COMP_RATIO.start))
+            .let { (it * 10f).roundToInt() / 10f }
+    EffectParam.COMP_ATTACK_MS ->
+        (ToneLimits.COMP_ATTACK_MS.start +
+            fraction * (ToneLimits.COMP_ATTACK_MS.endInclusive - ToneLimits.COMP_ATTACK_MS.start))
+            .roundToInt().toFloat()
+    EffectParam.COMP_RELEASE_MS ->
+        (ToneLimits.COMP_RELEASE_MS.start +
+            fraction * (ToneLimits.COMP_RELEASE_MS.endInclusive - ToneLimits.COMP_RELEASE_MS.start))
+            .roundToInt().toFloat()
     else -> fraction
 }
 

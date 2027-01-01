@@ -47,6 +47,27 @@ object ToneReducer {
                 )
                 EffectParam.SPACE -> current.effects.copy(space = clampFinite(edit.value, ToneLimits.AMOUNT, 0f))
                 EffectParam.PUNCH -> current.effects.copy(punch = clampFinite(edit.value, ToneLimits.AMOUNT, 0f))
+                EffectParam.REVERB_ROOM -> current.effects.copy(
+                    reverbRoom = clampFinite(edit.value, ToneLimits.REVERB_ROOM, ToneLimits.REVERB_ROOM_DEFAULT),
+                )
+                EffectParam.REVERB_DAMP -> current.effects.copy(
+                    reverbDamp = clampFinite(edit.value, ToneLimits.REVERB_DAMP, ToneLimits.REVERB_DAMP_DEFAULT),
+                )
+                EffectParam.REVERB_PREDELAY_MS -> current.effects.copy(
+                    reverbPreDelayMs = clampFinite(edit.value, ToneLimits.REVERB_PREDELAY_MS, 0f),
+                )
+                EffectParam.COMP_THRESHOLD_DB -> current.effects.copy(
+                    compThresholdDb = autoOrClamp(edit.value, ToneLimits.COMP_THRESHOLD_DB),
+                )
+                EffectParam.COMP_RATIO -> current.effects.copy(
+                    compRatio = autoOrClamp(edit.value, ToneLimits.COMP_RATIO),
+                )
+                EffectParam.COMP_ATTACK_MS -> current.effects.copy(
+                    compAttackMs = autoOrClamp(edit.value, ToneLimits.COMP_ATTACK_MS),
+                )
+                EffectParam.COMP_RELEASE_MS -> current.effects.copy(
+                    compReleaseMs = autoOrClamp(edit.value, ToneLimits.COMP_RELEASE_MS),
+                )
             }
             if (effects == current.effects && current.enabled) return current
             current.copy(enabled = true, effects = effects)
@@ -89,4 +110,12 @@ object ToneReducer {
 
         ToneEdit.Reset -> if (current == Prescription()) current else Prescription()
     }
+
+    /**
+     * 压缩细化滑杆的裁决：0（[ToneLimits.COMP_AUTO]）是合法的「自动」位置，原样保留；
+     * 其余值夹取到显式区间，非法值回到自动。
+     */
+    private fun autoOrClamp(value: Float, range: ClosedFloatingPointRange<Float>): Float =
+        if (value == ToneLimits.COMP_AUTO) ToneLimits.COMP_AUTO
+        else clampFinite(value, range, ToneLimits.COMP_AUTO)
 }

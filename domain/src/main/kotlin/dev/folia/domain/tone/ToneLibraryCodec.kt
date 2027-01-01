@@ -13,7 +13,10 @@ import dev.folia.domain.model.ToneScheme
  */
 object ToneLibraryCodec {
 
-    const val SCHEMA_VERSION = 3
+    const val SCHEMA_VERSION = 4
+
+    /** v3 = 细化参数之前的版本；解码时缺失的键落到中性默认值，保证旧导出文本仍可导入。 */
+    private val SUPPORTED_VERSIONS = 3..SCHEMA_VERSION
 
     fun encode(library: SchemeLibrary): String {
         val sb = StringBuilder(512)
@@ -38,7 +41,7 @@ object ToneLibraryCodec {
     fun decode(encoded: String): SchemeLibrary? {
         val root = runCatching { SimpleJson.parse(encoded) }.getOrNull() as? Map<*, *> ?: return null
         val version = (root["v"] as? Number)?.toInt() ?: return null
-        if (version != SCHEMA_VERSION) return null
+        if (version !in SUPPORTED_VERSIONS) return null
         val activeId = root["active"] as? String ?: return null
         val schemesJson = root["schemes"] as? List<*> ?: return null
         val schemes = schemesJson.mapNotNull { item ->
@@ -75,6 +78,13 @@ object ToneLibraryCodec {
         sb.append(",\"width\":").appendNumber(e.width)
         sb.append(",\"space\":").appendNumber(e.space)
         sb.append(",\"punch\":").appendNumber(e.punch)
+        sb.append(",\"reverbRoom\":").appendNumber(e.reverbRoom)
+        sb.append(",\"reverbDamp\":").appendNumber(e.reverbDamp)
+        sb.append(",\"reverbPreDelayMs\":").appendNumber(e.reverbPreDelayMs)
+        sb.append(",\"compThresholdDb\":").appendNumber(e.compThresholdDb)
+        sb.append(",\"compRatio\":").appendNumber(e.compRatio)
+        sb.append(",\"compAttackMs\":").appendNumber(e.compAttackMs)
+        sb.append(",\"compReleaseMs\":").appendNumber(e.compReleaseMs)
         sb.append('}')
         sb.append(",\"master\":{")
         val m = p.master
@@ -136,6 +146,13 @@ object ToneLibraryCodec {
                 width = e.float("width", ToneLimits.WIDTH_NEUTRAL),
                 space = e.float("space", 0f),
                 punch = e.float("punch", 0f),
+                reverbRoom = e.float("reverbRoom", ToneLimits.REVERB_ROOM_DEFAULT),
+                reverbDamp = e.float("reverbDamp", ToneLimits.REVERB_DAMP_DEFAULT),
+                reverbPreDelayMs = e.float("reverbPreDelayMs", 0f),
+                compThresholdDb = e.float("compThresholdDb", ToneLimits.COMP_AUTO),
+                compRatio = e.float("compRatio", ToneLimits.COMP_AUTO),
+                compAttackMs = e.float("compAttackMs", ToneLimits.COMP_AUTO),
+                compReleaseMs = e.float("compReleaseMs", ToneLimits.COMP_AUTO),
             )
         } ?: Prescription.Effects()
         val master = map.obj("master")?.let { m ->

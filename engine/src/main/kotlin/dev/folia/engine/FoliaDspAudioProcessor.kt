@@ -335,6 +335,13 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         smoothTgt[IDX_LIM_THRESHOLD] = m.limiterThresholdDb
         smoothTgt[IDX_CEILING] = m.outputCeilingDb
         smoothTgt[IDX_DITHER] = m.dither
+        smoothTgt[IDX_REV_ROOM] = e.reverbRoom
+        smoothTgt[IDX_REV_DAMP] = e.reverbDamp
+        smoothTgt[IDX_REV_PREDELAY] = e.reverbPreDelayMs
+        smoothTgt[IDX_COMP_TH] = e.compThresholdDb
+        smoothTgt[IDX_COMP_RATIO] = e.compRatio
+        smoothTgt[IDX_COMP_ATK] = e.compAttackMs
+        smoothTgt[IDX_COMP_REL] = e.compReleaseMs
         smoothTgt[IDX_WET] = if (p.enabled) 1f else 0f
 
         val activeGains = p.activeGains
@@ -501,13 +508,19 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
             // 位深压缩：bits = 16 - sqrt(amount)*12，steps = 2^(bits-1)。
             val crushSteps = if (crush > 0f) max(2f, 2f.pow(15f - sqrt(crush) * 12f)) else 0f
 
-            // 动态（punch）：Web Audio DynamicsCompressor 的映射。
-            val compThreshold = -6f - punch * 26f
-            val compRatio = 1f + punch * 7f
+            // 动态（punch）：Web Audio DynamicsCompressor 的映射；
+            // 细化滑杆拉离「自动」(0) 时逐项显式接管，仍沿用强度滑杆的拐点与补偿。
+            val compThreshold = if (smoothCur[IDX_COMP_TH] != 0f) smoothCur[IDX_COMP_TH] else -6f - punch * 26f
+            val compRatio = if (smoothCur[IDX_COMP_RATIO] != 0f) smoothCur[IDX_COMP_RATIO] else 1f + punch * 7f
             val compKnee = 30f - punch * 18f
-            val compAttack = (1.0 - exp(-dt / 0.008)).toFloat()
-            val compRelease = (1.0 - exp(-dt / 0.18)).toFloat()
+            val attackSec = if (smoothCur[IDX_COMP_ATK] != 0f) smoothCur[IDX_COMP_ATK] / 1000f else 0.008f
+            val releaseSec = if (smoothCur[IDX_COMP_REL] != 0f) smoothCur[IDX_COMP_REL] / 1000f else 0.18f
+            val compAttack = (1.0 - exp(-dt / attackSec)).toFloat()
+            val compRelease = (1.0 - exp(-dt / releaseSec)).toFloat()
             val compSlope = 1f - 1f / compRatio
+
+            // 空间混响细化：房间大小（梳状延迟缩放）、阻尼、预延迟逐子块跟随平滑值。
+            reverb.setParams(smoothCur[IDX_REV_ROOM], smoothCur[IDX_REV_DAMP], smoothCur[IDX_REV_PREDELAY])
 
             // 背景噪声增益：amount^1.4 * 0.55。
             val noiseGain = if (noise > 0f) noise.pow(1.4f) * ToneConstants.NOISE_MAX_GAIN else 0f
@@ -758,19 +771,27 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         }
     }
 
-    /** 轻量 Schroeder 混响（4 梳状 + 2 全通），左右独立，零分配。 */
+    /**
+     * 轻量 Schroeder 混响（可选预延迟 + 4 梳状 + 2 全通），左右独立，零分配。
+     *
+     * 参数化（对照 [dev.folia.domain.tone.ToneLimits] 的细化滑杆）：
+     *  - 房间大小：梳状/全通延迟按 [setParams] 的 roomScale 缩放，缓冲按最大房间 1.5 倍分配；
+     *  - 阻尼：梳状反馈内的一阶低通系数（出厂 0.5）；
+     *  - 预延迟：干声进混响网前的独立延迟线（出厂 0 ms，上限 100 ms）。
+     */
     private class Reverb(sampleRate: Int) {
-        private val combDelays = intArrayOf(
+        private val sampleRateHz = sampleRate
+        private val combBase = intArrayOf(
             (0.0297 * sampleRate).toInt(), (0.0371 * sampleRate).toInt(),
             (0.0411 * sampleRate).toInt(), (0.0437 * sampleRate).toInt(),
         )
-        private val allpassDelays = intArrayOf(
+        private val allpassBase = intArrayOf(
             (0.0050 * sampleRate).toInt(), (0.0117 * sampleRate).toInt(),
         )
-        private val combL = combDelays.map { FloatArray(max(2, it)) }.toTypedArray()
-        private val combR = combDelays.map { FloatArray(max(2, it)) }.toTypedArray()
-        private val allL = allpassDelays.map { FloatArray(max(2, it)) }.toTypedArray()
-        private val allR = allpassDelays.map { FloatArray(max(2, it)) }.toTypedArray()
+        private val combL = combBase.map { FloatArray(max(2, (it * 1.5f).toInt())) }.toTypedArray()
+        private val combR = combBase.map { FloatArray(max(2, (it * 1.5f).toInt())) }.toTypedArray()
+        private val allL = allpassBase.map { FloatArray(max(2, (it * 1.5f).toInt())) }.toTypedArray()
+        private val allR = allpassBase.map { FloatArray(max(2, (it * 1.5f).toInt())) }.toTypedArray()
         private val combIdxL = IntArray(4)
         private val combIdxR = IntArray(4)
         private val combFilterL = FloatArray(4)
@@ -778,44 +799,88 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         private val allIdxL = IntArray(2)
         private val allIdxR = IntArray(2)
 
+        private val predelaySize = max(2, (0.100 * sampleRate).toInt())
+        private val predelayL = FloatArray(predelaySize)
+        private val predelayR = FloatArray(predelaySize)
+        private var predelayWriteL = 0
+        private var predelayWriteR = 0
+
+        private val combLens = IntArray(4)
+        private val allLens = IntArray(2)
+        private var predelayFrames = 0
+        private var damping = DAMPING
+
+        init {
+            setParams(1f, DAMPING, 0f)
+        }
+
+        /** roomScale ∈ 0.25..1.5、阻尼系数 0..1（实际夹到 0.05..0.95）、预延迟毫秒。 */
+        fun setParams(roomScale: Float, damp: Float, predelayMs: Float) {
+            val scale = roomScale.coerceIn(0.25f, 1.5f)
+            for (i in 0 until 4) {
+                combLens[i] = (combBase[i] * scale).toInt().coerceIn(2, combL[i].size)
+            }
+            for (k in 0 until 2) {
+                allLens[k] = (allpassBase[k] * scale).toInt().coerceIn(2, allL[k].size)
+            }
+            damping = damp.coerceIn(0.05f, 0.95f)
+            predelayFrames = (predelayMs * sampleRateHz / 1000f).toInt().coerceIn(0, predelaySize - 1)
+        }
+
         fun reset() {
             combL.forEach { it.fill(0f) }
             combR.forEach { it.fill(0f) }
             allL.forEach { it.fill(0f) }
             allR.forEach { it.fill(0f) }
+            predelayL.fill(0f)
+            predelayR.fill(0f)
             java.util.Arrays.fill(combIdxL, 0)
             java.util.Arrays.fill(combIdxR, 0)
             java.util.Arrays.fill(combFilterL, 0f)
             java.util.Arrays.fill(combFilterR, 0f)
             java.util.Arrays.fill(allIdxL, 0)
             java.util.Arrays.fill(allIdxR, 0)
+            predelayWriteL = 0
+            predelayWriteR = 0
         }
 
         fun processL(x: Float): Float {
+            var input = x
+            if (predelayFrames > 0) {
+                predelayL[predelayWriteL] = x
+                input = predelayL[(predelayWriteL - predelayFrames + predelaySize) % predelaySize]
+                predelayWriteL = (predelayWriteL + 1) % predelaySize
+            }
             var sum = 0f
             for (i in 0 until 4) {
                 val buf = combL[i]
                 val idx = combIdxL[i]
                 val delayed = buf[idx]
-                val filtered = delayed * DAMPING + combFilterL[i] * (1f - DAMPING)
+                val filtered = delayed * damping + combFilterL[i] * (1f - damping)
                 combFilterL[i] = filtered
-                buf[idx] = x + filtered * COMB_FEEDBACK
-                combIdxL[i] = (idx + 1) % buf.size
+                buf[idx] = input + filtered * COMB_FEEDBACK
+                combIdxL[i] = (idx + 1) % combLens[i]
                 sum += delayed
             }
             return allpass(allL, allIdxL, sum * 0.25f)
         }
 
         fun processR(x: Float): Float {
+            var input = x
+            if (predelayFrames > 0) {
+                predelayR[predelayWriteR] = x
+                input = predelayR[(predelayWriteR - predelayFrames + predelaySize) % predelaySize]
+                predelayWriteR = (predelayWriteR + 1) % predelaySize
+            }
             var sum = 0f
             for (i in 0 until 4) {
                 val buf = combR[i]
                 val idx = combIdxR[i]
                 val delayed = buf[idx]
-                val filtered = delayed * DAMPING + combFilterR[i] * (1f - DAMPING)
+                val filtered = delayed * damping + combFilterR[i] * (1f - damping)
                 combFilterR[i] = filtered
-                buf[idx] = x + filtered * COMB_FEEDBACK
-                combIdxR[i] = (idx + 1) % buf.size
+                buf[idx] = input + filtered * COMB_FEEDBACK
+                combIdxR[i] = (idx + 1) % combLens[i]
                 sum += delayed
             }
             return allpass(allR, allIdxR, sum * 0.25f)
@@ -829,7 +894,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
                 val delayed = buf[idx]
                 val y = -ALLPASS_GAIN * x + delayed
                 buf[idx] = x + ALLPASS_GAIN * y
-                idxArray[k] = (idx + 1) % buf.size
+                idxArray[k] = (idx + 1) % allLens[k]
                 x = y
             }
             return x
@@ -878,7 +943,17 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         const val IDX_DITHER = 17
         const val IDX_WET = 18
         const val IDX_EQ_GAIN = 19
-        const val SMOOTH_COUNT = IDX_EQ_GAIN + ToneLimits.EQ_BANDS
+        const val SMOOTH_COUNT_EQ = ToneLimits.EQ_BANDS
+
+        // 混响细化与压缩细化（压缩细化 0 = 自动，跟随强度滑杆推导）
+        const val IDX_REV_ROOM = IDX_EQ_GAIN + SMOOTH_COUNT_EQ
+        const val IDX_REV_DAMP = IDX_REV_ROOM + 1
+        const val IDX_REV_PREDELAY = IDX_REV_ROOM + 2
+        const val IDX_COMP_TH = IDX_REV_ROOM + 3
+        const val IDX_COMP_RATIO = IDX_REV_ROOM + 4
+        const val IDX_COMP_ATK = IDX_REV_ROOM + 5
+        const val IDX_COMP_REL = IDX_REV_ROOM + 6
+        const val SMOOTH_COUNT = IDX_COMP_REL + 1
 
         fun dbToLinear(db: Float): Float = Math.pow(10.0, db / 20.0).toFloat()
 
