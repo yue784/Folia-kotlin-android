@@ -607,7 +607,11 @@ private fun resolveFumePrintedText(line: ParsedLyricLine, nowMs: Long): String {
             ((nowMs - word.startMs).toFloat() / (word.endMs - word.startMs).toFloat().coerceAtLeast(80f))
                 .coerceIn(0f, 1f)
         }
-        val partial = if (progress >= 1f) {
+        // 词区间可能为空（length == 0）：KRC 词文本与行文本的图素数不一致时，
+        // cursor 可能在中途就推到行尾，后续词的区间全部越界为空。
+        // 空区间直接按 0 处理，否则 progress > 0 时会走 coerceIn(1, 0) 抛出
+        // IllegalArgumentException（崩溃页表现为 "maximum 0 is less than minimum 1"）。
+        val partial = if (progress >= 1f || length <= 0) {
             length
         } else {
             (progress * length + 0.2f).toInt().coerceIn(if (progress > 0f) 1 else 0, length)
