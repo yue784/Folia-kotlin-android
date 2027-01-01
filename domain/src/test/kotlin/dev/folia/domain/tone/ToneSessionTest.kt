@@ -153,6 +153,51 @@ class ToneSessionTest {
         assertEquals(SchemeLibrary.DEFAULT_ID, session.schemes.value.activeId)
     }
 
+    @Test
+    fun `导入合法方案文本入库并激活且立即落盘`() = runTest {
+        val player = FakePlayer()
+        val presets = FakePresets()
+        val session = ToneSession(player, presets, this, persistDelayMs = 100, idFactory = { "imported" })
+        advanceUntilIdle()
+        player.applied.clear()
+
+        val source = SchemeLibrary.fallback(
+            Prescription(
+                enabled = true,
+                gains = List(ToneLimits.EQ_BANDS) { 3f },
+                effects = Prescription.Effects(width = 1.5f),
+            ),
+        )
+        assertTrue(session.importScheme(ToneLibraryCodec.encode(source)))
+        runCurrent()
+
+        assertEquals(2, session.schemes.value.schemes.size)
+        assertEquals("imported", session.schemes.value.activeId)
+        assertEquals(3f, session.state.value.gains[0], 0f)
+        assertEquals(1.5f, session.state.value.effects.width, 0f)
+        assertTrue(session.state.value.enabled)
+        assertEquals("导入的配方立即下发给引擎", 1, player.applied.size)
+        assertEquals("结构性改动立即落盘", 1, presets.saves)
+    }
+
+    @Test
+    fun `导入非法文本返回false且不改动任何状态`() = runTest {
+        val player = FakePlayer()
+        val presets = FakePresets()
+        val session = ToneSession(player, presets, this, persistDelayMs = 100)
+        advanceUntilIdle()
+        val before = session.schemes.value
+        player.applied.clear()
+
+        assertFalse(session.importScheme("不是 JSON"))
+        assertFalse(session.importScheme("{\"v\":1,\"active\":\"default\",\"schemes\":[]}"))
+        assertFalse(session.importScheme("{\"v\":2,\"active\":\"default\",\"schemes\":[]}"))
+
+        assertEquals(before, session.schemes.value)
+        assertEquals(0, player.applied.size)
+        assertEquals(0, presets.saves)
+    }
+
     private class FakePlayer : PlayerController {
         val applied = mutableListOf<Prescription>()
         override val snapshot: StateFlow<PlaybackSnapshot> = MutableStateFlow(PlaybackSnapshot())

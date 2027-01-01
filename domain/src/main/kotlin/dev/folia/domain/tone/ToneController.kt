@@ -31,6 +31,12 @@ interface ToneController {
     fun renameScheme(id: String, name: String)
 
     /**
+     * 导入一份 [dev.folia.domain.tone.ToneLibraryCodec] 编码的方案文本：
+     * 解析成功则作为新方案加入方案库并激活（返回 true）；解析失败不改动任何状态（返回 false）。
+     */
+    fun importScheme(encoded: String): Boolean
+
+    /**
      * 进程启动时调用：实现应在此把已保存的配方下发给引擎。
      * 默认空实现——测试假件/未来插件可以不关心初始化时机。
      */

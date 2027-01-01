@@ -1,23 +1,38 @@
 package dev.folia.player.ui.tone
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.folia.player.ui.kit.FoliaSettingBlock
+import androidx.compose.ui.unit.sp
 import dev.folia.player.ui.kit.FoliaSlider
 import dev.folia.player.ui.theme.FoliaTheme
 import java.util.Locale
@@ -56,24 +71,50 @@ internal fun logFreqToFraction(hz: Float, min: Float, max: Float): Float =
 internal fun logFractionToFreq(fraction: Float, min: Float, max: Float): Float =
     min * (max / min).pow(fraction.coerceIn(0f, 1f))
 
-/** 一行：标题 + 数值读数 + 横向滑杆（0..1 位置，调用方负责映射到真实参数）。 */
+/**
+ * 一条效果/母带滑杆（对照上游 AudioEffectGrid 的网格项）：
+ * 名称 + 「噪声」标记 + 右侧等宽值读数一行，滑杆在下铺满。
+ */
 @Composable
 internal fun ToneSliderRow(
     title: String,
     valueText: String,
     fraction: Float,
     modifier: Modifier = Modifier,
-    first: Boolean = false,
     enabled: Boolean = true,
+    /** 会自行产生噪声的滑块（上游 addsNoise：比特降质、黑胶噪声）显示「噪声」标记。 */
+    noisy: Boolean = false,
+    /** 该滑块当前偏离中性——噪声标记转为强调色，提醒噪声正在进来。 */
+    noisyActive: Boolean = false,
     onChange: (Float) -> Unit,
 ) {
-    FoliaSettingBlock(
-        title = title,
-        subtitle = valueText,
-        modifier = modifier,
-        first = first,
-        enabled = enabled,
-    ) {
+    val colors = FoliaTheme.colors
+    Column(modifier = modifier) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                color = colors.primary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (noisy) {
+                NoiseTag(active = noisyActive)
+                Spacer(Modifier.width(6.dp))
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = valueText,
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
         FoliaSlider(
             value = fraction.coerceIn(0f, 1f),
             onValueChange = onChange,
@@ -84,9 +125,28 @@ internal fun ToneSliderRow(
     }
 }
 
+/** 「噪声」小标签（上游 equalizerEffectNoiseTag）：中性时淡底灰字，离开中性转强调色。 */
+@Composable
+private fun NoiseTag(active: Boolean) {
+    val colors = FoliaTheme.colors
+    val description = "这个滑块本身会产生噪声，音乐越安静越明显"
+    Text(
+        text = "噪声",
+        color = if (active) colors.onAccent else colors.textSecondary,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (active) colors.accent else colors.fill2)
+            .padding(horizontal = 5.dp)
+            .semantics { contentDescription = description },
+    )
+}
+
 /**
- * 竖直推子（对照上游 Fader）：按下滑块不跳值、跟手拖动；按下轨道直接跳到该位置。
- * 中间刻度对应 0 dB，填充从中点连到滑块，主题色全部取自 [FoliaTheme.colors]。
+ * 竖直推子（对照上游 Fader）：按下滑块不跳值、跟手拖动；按下轨道直接跳到该位置；
+ * 双击回到中性位（上游 Fader 的双击复位在触屏上的对应实现）。
+ * 中间刻度对应中性值，填充从中点连到滑块，主题色全部取自 [FoliaTheme.colors]。
  */
 @Composable
 internal fun ToneFader(
@@ -102,6 +162,8 @@ internal fun ToneFader(
     val thumbRadius = 8.dp
     var held by remember { mutableStateOf(false) }
     var grabOffsetPx by remember { mutableFloatStateOf(0f) }
+    var lastTapUptimeMs by remember { mutableLongStateOf(0L) }
+    var lastTapY by remember { mutableFloatStateOf(0f) }
     val ratio by rememberUpdatedState(
         ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f),
     )
@@ -118,6 +180,12 @@ internal fun ToneFader(
             .pointerInput(Unit) {
                 val radius = with(density) { thumbRadius.toPx() }
                 val grabSlop = with(density) { 8.dp.toPx() }
+                val doubleTapSlop = with(density) { 24.dp.toPx() }
+                val neutral = (
+                    round(
+                        (range.start + (range.endInclusive - range.start) / 2f) / step,
+                    ) * step
+                    ).coerceIn(range.start, range.endInclusive)
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val h = size.height.toFloat()
@@ -125,7 +193,16 @@ internal fun ToneFader(
                     val centerY = radius + (1f - ratio) * travel
                     val offset = down.position.y - centerY
                     held = true
-                    if (abs(offset) <= radius + grabSlop) {
+                    // 双击归零：两次快速且位置相近的按下，回到中性值（仍可继续拖动）。
+                    val isDoubleTap = down.uptimeMillis - lastTapUptimeMs <=
+                        viewConfiguration.doubleTapTimeoutMillis &&
+                        abs(down.position.y - lastTapY) <= doubleTapSlop
+                    lastTapUptimeMs = down.uptimeMillis
+                    lastTapY = down.position.y
+                    if (isDoubleTap) {
+                        grabOffsetPx = offset
+                        preview(neutral)
+                    } else if (abs(offset) <= radius + grabSlop) {
                         grabOffsetPx = offset
                     } else {
                         grabOffsetPx = 0f

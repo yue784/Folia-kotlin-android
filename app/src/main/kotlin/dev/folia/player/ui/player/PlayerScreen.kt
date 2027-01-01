@@ -200,8 +200,8 @@ fun PlayerScreen(
     var timelineOpen by rememberSaveable { mutableStateOf(false) }
     var stylePickerOpen by rememberSaveable { mutableStateOf(false) }
     val scratchpadHost = LocalScratchpadHost.current
-    val toneState by toneViewModel.state.collectAsStateWithLifecycle()
-    val audioEffectsOn = toneState.enabled
+    // 只订阅总开关布尔流：整份 Prescription 在拖动滑杆时每帧都在变，订阅它会让播放页每帧全量重组。
+    val audioEffectsOn by toneViewModel.effectsEnabled.collectAsStateWithLifecycle()
     LaunchedEffect(openConsole) {
         if (openConsole) {
             consoleOpen = true
