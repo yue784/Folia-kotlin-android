@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,7 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -236,7 +236,9 @@ internal fun CappellaLyrics(
         flow.lineIndex, flow.emoActiveKey, heightCache,
     ) {
         val lineIndex = flow.lineIndex
-        val usable = heightDp
+        // 底部留出进场下移（rowEnterY）与 Column 顶部 8dp 内边距的余量，
+        // 对应上游 usableHeight = viewportHeight - 240 比容器实际可用高度多减出的预留空间。
+        val usable = max(200f, heightDp - 8f - motion.rowEnterY)
         val picked = ArrayDeque<Int>()
         var acc = 0f
         for (i in candidateIndices.asReversed()) {
@@ -271,46 +273,65 @@ internal fun CappellaLyrics(
     }
 
     Box(
-        modifier = Modifier.fillMaxSize().clipToBounds(),
+        // 上游容器是 `overflow-visible`，底部安全区已由 LyricStage 的 bottomPad 让出；
+        // 这里再做 clipToBounds 会把刚进场、尚未回到位的新句从中间腰斩。
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        Column(
+        // 自定义纵向排布而不是 Column：Column 会把「剩余高度」当约束传给下一行，
+        // 列总高一贴近画布高度，正在唱的那句就会被压矮，气泡自身的 clip(shape)
+        // 把文字腰斩成平口（上游 flex 容器 overflow-visible，子项从不收缩）。
+        // 行高一律用无界高度测量，彻底杜绝压缩。
+        Layout(
+            content = {
+                visible.forEach { i ->
+                    val row = rows.getOrNull(i) ?: return@forEach
+                    // 可见窗口在换行时会从头裁掉一条、尾部追加一条；没有 key 会按下标复用
+                    // 节点，把整列气泡的 row 参数整体错位替换，导致所有行重组/重排。
+                    androidx.compose.runtime.key(i) {
+                    if (row.kind == CappellaKind.EMO) {
+                        CappellaEmoRow(
+                            row = row,
+                            clock = clock,
+                            colors = colors,
+                            fontFamily = fontFamily,
+                            motion = motion,
+                            renderContext = renderContext,
+                        )
+                    } else {
+                        CappellaBubbleRow(
+                            row = row,
+                            currentLineIndex = index,
+                            clock = clock,
+                            colors = colors,
+                            fontFamily = fontFamily,
+                            wordColors = wordColors,
+                            keywordColoring = visuals.keywordColoringEnabled,
+                            baseFont = baseFont,
+                            maxTextWidth = maxTextWidth,
+                            motion = motion,
+                            renderContext = renderContext,
+                        )
+                    }
+                    }
+                }
+            },
             modifier = Modifier
                 .widthIn(max = maxPanelWidth.dp)
-                .fillMaxWidth()
-                .padding(top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            horizontalAlignment = Alignment.Start,
-        ) {
-            visible.forEach { i ->
-                val row = rows.getOrNull(i) ?: return@forEach
-                // 可见窗口在换行时会从头裁掉一条、尾部追加一条；没有 key 会按下标复用
-                // 节点，把整列气泡的 row 参数整体错位替换，导致所有行重组/重排。
-                androidx.compose.runtime.key(i) {
-                if (row.kind == CappellaKind.EMO) {
-                    CappellaEmoRow(
-                        row = row,
-                        clock = clock,
-                        colors = colors,
-                        fontFamily = fontFamily,
-                        motion = motion,
-                        renderContext = renderContext,
-                    )
-                } else {
-                    CappellaBubbleRow(
-                        row = row,
-                        currentLineIndex = index,
-                        clock = clock,
-                        colors = colors,
-                        fontFamily = fontFamily,
-                        wordColors = wordColors,
-                        keywordColoring = visuals.keywordColoringEnabled,
-                        baseFont = baseFont,
-                        maxTextWidth = maxTextWidth,
-                        motion = motion,
-                        renderContext = renderContext,
-                    )
-                }
+                .fillMaxWidth(),
+        ) { measurables, constraints ->
+            val gapPx = 12.dp.roundToPx()
+            val topPx = 8.dp.roundToPx()
+            val placeables = measurables.map { m ->
+                m.measure(Constraints(maxWidth = constraints.maxWidth))
+            }
+            val total = placeables.fold(topPx) { acc, p -> acc + p.height } +
+                gapPx * (placeables.size - 1).coerceAtLeast(0)
+            layout(constraints.maxWidth, total.coerceAtMost(constraints.maxHeight)) {
+                var y = topPx
+                for (p in placeables) {
+                    p.place(0, y)
+                    y += p.height + gapPx
                 }
             }
         }
@@ -688,10 +709,21 @@ private fun CappellaBubbleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // 进场 y 位移走布局偏移而非 graphicsLayer.translationY：后者会被行自身的
+            // 绘制层边界裁掉，导致刚出现的新句只剩顶部一条边缘。
+            .offset {
+                if (isTitle) {
+                    IntOffset.Zero
+                } else {
+                    val enter = (((clock.value - row.startMs) / motion.rowEnterDurationMs.toFloat()))
+                        .coerceIn(0f, 1f)
+                    val ease = 1f - (1f - enter) * (1f - enter)
+                    IntOffset(0, (motion.rowEnterY * (1f - ease) * localDensity.density).roundToInt())
+                }
+            }
             .graphicsLayer {
                 if (isTitle) {
                     alpha = 1f
-                    translationY = 0f
                     scaleX = 1f
                     scaleY = 1f
                 } else {
@@ -699,7 +731,6 @@ private fun CappellaBubbleRow(
                         .coerceIn(0f, 1f)
                     val ease = 1f - (1f - enter) * (1f - enter)
                     alpha = ease
-                    translationY = motion.rowEnterY * (1f - ease) * localDensity.density
                     val s = 1f + (motion.rowEnterScale - 1f) * (1f - ease)
                     scaleX = s
                     scaleY = s
@@ -844,12 +875,17 @@ private fun CappellaEmoRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 48.dp)
+            .offset {
+                val enter = (((clock.value - row.activationStartMs) / motion.rowEnterDurationMs.toFloat()))
+                    .coerceIn(0f, 1f)
+                val ease = 1f - (1f - enter) * (1f - enter)
+                IntOffset(0, (motion.rowEnterY * (1f - ease) * localDensity.density).roundToInt())
+            }
             .graphicsLayer {
                 val enter = (((clock.value - row.activationStartMs) / motion.rowEnterDurationMs.toFloat()))
                     .coerceIn(0f, 1f)
                 val ease = 1f - (1f - enter) * (1f - enter)
                 alpha = ease
-                translationY = motion.rowEnterY * (1f - ease) * localDensity.density
                 val s = 1f + (motion.rowEnterScale - 1f) * (1f - ease)
                 scaleX = s
                 scaleY = s
