@@ -165,7 +165,7 @@ object SettingsSchema {
                 visible = { isOn(it, "lattice_poster_tint") },
             ),
             toggle("lattice_badge_current_only", "仅当前卡显示角标", false),
-            toggle("auto_hide_player_chrome", "自动隐藏播放页控件", false),
+            toggle("auto_hide_player_chrome", "自动隐藏播放页控件", true),
             toggle(
                 "transparent_player_background", "播放页背景透明", false,
                 subtitle = "窗口底色让开，播放页只留内容与胶囊（面板里的同名开关写同一个值）",
@@ -518,8 +518,10 @@ object SettingsSchema {
     private val developer = SettingsPage(
         id = "developer", group = "高级", title = "开发者",
         specs = listOf(
-            toggle("perf_diagnostics", "性能诊断", false,
-            unavailable = "帧率 / 内存浮层尚未接入（诊断导出与崩溃日志已有）"),
+            toggle(
+                "perf_diagnostics", "性能诊断", false,
+                subtitle = "开启后左上角显示实时 FPS 与堆内存；与「限制全局动效帧率」共用同一帧时钟",
+            ),
             toggle("enable_run_log", "运行日志", false,
             subtitle = "只记启动、服务、登录、播放换曲和异常这几类关键事件。默认关闭，关闭时不占运行内存；开启后最多保留 800 条，可在下方导出成 txt。"),
         ),

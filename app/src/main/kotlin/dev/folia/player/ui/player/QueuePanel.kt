@@ -20,8 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.ClearAll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,6 +35,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.model.Track
 import dev.folia.player.ui.kit.FoliaCover
+import dev.folia.player.ui.kit.FoliaMenu
+import dev.folia.player.ui.kit.FoliaMenuAnchor
+import dev.folia.player.ui.kit.FoliaMenuEntry
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaTextButton
@@ -193,20 +194,25 @@ private fun QueueRow(
                 iconSize = 20.dp,
                 tint = colors.textSecondary,
             )
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text("下一首播放") },
-                    onClick = { menuOpen = false; onMoveToNext() },
-                )
-                DropdownMenuItem(
-                    text = { Text("移到队尾") },
-                    onClick = { menuOpen = false; onMoveToEnd() },
-                )
-                DropdownMenuItem(
-                    text = { Text("移除", color = colors.error) },
-                    onClick = { menuOpen = false; onRemove() },
-                )
-            }
+            FoliaMenu(
+                expanded = menuOpen,
+                onDismiss = { menuOpen = false },
+                entries = listOf(
+                    FoliaMenuEntry("next", "下一首播放") {
+                        menuOpen = false
+                        onMoveToNext()
+                    },
+                    FoliaMenuEntry("end", "移到队尾") {
+                        menuOpen = false
+                        onMoveToEnd()
+                    },
+                    FoliaMenuEntry("remove", "移除", danger = true, dividerBefore = true) {
+                        menuOpen = false
+                        onRemove()
+                    },
+                ),
+                anchor = FoliaMenuAnchor.BelowEnd,
+            )
         }
     }
 }

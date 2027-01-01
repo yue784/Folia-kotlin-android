@@ -8,9 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -18,6 +16,9 @@ import dev.folia.domain.model.Prescription
 import dev.folia.domain.model.ToneEdit
 import dev.folia.domain.model.TonePreset
 import dev.folia.domain.tone.ToneLimits
+import dev.folia.player.ui.kit.FoliaButton
+import dev.folia.player.ui.theme.FoliaTheme
+import dev.folia.player.ui.theme.FoliaType
 import kotlin.math.roundToInt
 
 /**
@@ -65,9 +66,10 @@ internal fun SimpleTonePanel(
         ) {
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                 TonePreset.entries.forEach { preset ->
-                    TextButton(onClick = { onEdit(ToneEdit.ApplyPreset(preset)) }) {
-                        Text(preset.label)
-                    }
+                    FoliaButton(
+                        text = preset.label,
+                        onClick = { onEdit(ToneEdit.ApplyPreset(preset)) },
+                    )
                 }
             }
         }
@@ -134,10 +136,11 @@ internal fun SimpleTonePanel(
         ToneSection(title = "高级层") {
             Text(
                 text = "PEQ 共 ${prescription.peq.size} 段，其中 ${prescription.peq.count { it.enabled }} 段启用。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = FoliaType.hint,
+                lineHeight = FoliaType.hintLineHeight,
+                color = FoliaTheme.colors.textSecondary,
             )
-            TextButton(onClick = onOpenAdvanced) { Text("去高级层逐段调整") }
+            FoliaButton(text = "去高级层逐段调整", onClick = onOpenAdvanced)
         }
     }
 }

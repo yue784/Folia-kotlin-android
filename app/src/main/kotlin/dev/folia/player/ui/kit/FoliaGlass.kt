@@ -18,6 +18,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.translate
@@ -45,8 +47,9 @@ import androidx.compose.ui.unit.dp
  * 1. 背景内容（必须是玻璃的**前面已画完的同级节点**）加 [foliaBackdropSource]；
  * 2. 玻璃表面用 [FoliaGlassBox]，传入同一个 [FoliaBackdrop]。
  *
- * 低版本（API < 31 没有 RenderEffect）退回 [fallbackFill]：用更高不透明度补足可读性，
- * 与上游文档 06/08 的降级策略一致。
+ * 低版本（API < 31 没有 RenderEffect，或独立窗口拿不到背景源）退回实色窗底 `--st-win`
+ * （[dev.folia.player.ui.theme.FoliaPanelColors.solidDark] / [dev.folia.player.ui.theme.FoliaPanelColors.solidLight]），
+ * 不自己调高半透明底的 alpha 去近似。
  */
 @Stable
 class FoliaBackdrop internal constructor(internal val layer: GraphicsLayer) {
@@ -79,7 +82,7 @@ private fun supportsBackdropBlur(): Boolean = Build.VERSION.SDK_INT >= 31
  * @param backdrop 背景录制句柄；null（如 Popup 独立窗口、低版本）时退回纯底色。
  * @param blurRadius 上游的 backdrop blur 半径（24/40dp）。
  * @param fill 上游那层底色（已含 alpha）。叠在模糊背景之上。
- * @param fallbackFill 没有模糊时用的底色（更高不透明度，保证可读）。
+ * @param fallbackFill 没有模糊时用的实色窗底（`--st-win`）。
  * @param shadowColor/​shadowElevation 上游投影（Compose shadow 的 elevation 近似 CSS 的 blur 半径）。
  */
 @Composable
@@ -94,6 +97,8 @@ fun FoliaGlassBox(
     borderWidth: Dp = 1.dp,
     shadowElevation: Dp = 0.dp,
     shadowColor: Color = Color.Black,
+    /** 背景饱和度（对齐上游面板的 `backdrop-saturate-[1.3]`）；1f = 不调。 */
+    saturation: Float = 1f,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val blurred = backdrop != null && supportsBackdropBlur()
@@ -118,9 +123,11 @@ fun FoliaGlassBox(
             BackdropBlurLayer(
                 backdrop = backdrop!!,
                 blurRadius = blurRadius,
+                saturation = saturation,
                 modifier = Modifier.matchParentSize(),
             )
         } else {
+            // 拿不到背景模糊（API < 31 / 独立窗口）时退回实色窗底。
             Box(Modifier.matchParentSize().background(fallbackFill))
         }
         if (fill.alpha > 0f) {
@@ -137,6 +144,7 @@ fun FoliaGlassBox(
 private fun BackdropBlurLayer(
     backdrop: FoliaBackdrop,
     blurRadius: Dp,
+    saturation: Float,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -146,8 +154,15 @@ private fun BackdropBlurLayer(
         modifier = modifier
             .onGloballyPositioned { origin = it.positionInRoot() }
             .graphicsLayer {
+                // 录制层只在自己的边界内被模糊/采样，避免整屏重绘与边缘溢出。
+                clip = true
                 renderEffect = if (radiusPx > 0f) {
                     BlurEffect(radiusPx, radiusPx, TileMode.Clamp)
+                } else {
+                    null
+                }
+                colorFilter = if (saturation != 1f) {
+                    ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(saturation) })
                 } else {
                     null
                 }

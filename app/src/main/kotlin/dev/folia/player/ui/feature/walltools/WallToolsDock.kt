@@ -239,6 +239,15 @@ fun WallToolsDock(
             // 点面板 / 浮岛的空底不当作点外部（只消费指针，不加点击语义、不进焦点顺序）。
             .pointerInput(Unit) { detectTapGestures { } }
 
+        // 窗口四周的 padding（bottomInset / endInset / ShadowRoom）是为了把面板定在胶囊上方、
+        // 给投影留位置，它们仍属于 Popup 窗口：落在这一片死区的点击既不会触发 onDismissRequest
+        // （没出窗口），也传不到宿主窗口——正好盖住胶囊右端的叉号和播放条右段。
+        // 因此给整窗（padding 之前）补一层「点死区＝点外部」：点叉号收起面板，点播放条先收起面板，
+        // 下一次点击即可正常操作控制栏。面板 / 浮岛内容区由上面 keyModifier 的 consume 拦下，不会误关。
+        val deadZoneDismiss = Modifier.pointerInput(Unit) {
+            detectTapGestures { onDismiss() }
+        }
+
         val island: @Composable () -> Unit = {
             WallToolsQueueIsland(
                 queue = queue,
@@ -305,6 +314,7 @@ fun WallToolsDock(
         if (landscape) {
             Row(
                 modifier = Modifier
+                    .then(deadZoneDismiss)
                     .padding(
                         start = ShadowRoom,
                         top = landTopPad,
@@ -334,6 +344,7 @@ fun WallToolsDock(
             val shadowStart = (screenWidth - endInset - dockWidth - DockEndInset).coerceIn(0.dp, ShadowRoom)
             Column(
                 modifier = Modifier
+                    .then(deadZoneDismiss)
                     .padding(start = shadowStart, top = ShadowTopRoom, end = endInset, bottom = bottomInset)
                     .width(dockWidth)
                     // 高度上限：面板与浮岛一起不出视口；内容自己按需滚动 / 压缩。
@@ -606,8 +617,8 @@ fun WallToolsQueueIsland(
     }
     val islandFallback = when {
         windowBlur -> islandFill
-        dark -> FoliaPanelColors.wallFillDark.copy(alpha = FoliaPanelColors.WALL_FALLBACK_ALPHA_DARK)
-        else -> FoliaPanelColors.wallFillLight.copy(alpha = FoliaPanelColors.WALL_FALLBACK_ALPHA_LIGHT)
+        dark -> FoliaPanelColors.solidDark
+        else -> FoliaPanelColors.solidLight
     }
 
     FoliaGlassBox(
@@ -1132,17 +1143,15 @@ fun WallToolsStandaloneButton(
                 },
         ) {
             // 上游 `SlideActionButton` 非 docked：`shadow-lg backdrop-blur-md bg-black/40`（日光 `bg-white/70`）。
-            val fill = if (dark) Color.Black.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.70f)
-            val fallback = if (dark) {
-                Color.Black.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK)
-            } else {
-                Color.White.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT)
-            }
             FoliaGlassBox(
                 backdrop = backdrop,
-                blurRadius = 12.dp,
-                fill = fill,
-                fallbackFill = fallback,
+                blurRadius = FoliaPanelColors.ROUND_BLUR_DP.dp,
+                fill = if (dark) {
+                    FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.ROUND_ALPHA_DARK)
+                } else {
+                    FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.ROUND_ALPHA_LIGHT)
+                },
+                fallbackFill = if (dark) FoliaPanelColors.solidDark else FoliaPanelColors.solidLight,
                 shape = CircleShape,
                 shadowElevation = 10.dp,
                 shadowColor = Color.Black.copy(alpha = 0.24f),

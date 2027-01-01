@@ -40,9 +40,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -91,6 +88,10 @@ import dev.folia.player.ui.feature.bravais.LocalBravaisHandoffIncoming
 import dev.folia.player.ui.feature.bravais.BravaisCardUi
 import dev.folia.player.ui.feature.bravais.BravaisStage
 import dev.folia.player.ui.kit.FoliaCover
+import dev.folia.player.ui.kit.FoliaMenu
+import dev.folia.player.ui.kit.FoliaMenuAnchor
+import dev.folia.player.ui.kit.FoliaMenuEntry
+import dev.folia.player.ui.kit.FoliaSpinner
 import dev.folia.player.ui.kit.foliaBackdropSource
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.rememberFoliaBackdrop
@@ -634,11 +635,19 @@ private fun PosterCard(
                 }
             }
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("下一首播放") }, onClick = { menu = false; onMoveToNext() })
-            DropdownMenuItem(text = { Text("移到队尾") }, onClick = { menu = false; onMoveToEnd() })
-            DropdownMenuItem(text = { Text("从队列移除") }, onClick = { menu = false; onRemove() })
-        }
+        FoliaMenu(
+            expanded = menu,
+            onDismiss = { menu = false },
+            entries = listOf(
+                FoliaMenuEntry("next", "下一首播放") { menu = false; onMoveToNext() },
+                FoliaMenuEntry("end", "移到队尾") { menu = false; onMoveToEnd() },
+                FoliaMenuEntry("remove", "从队列移除", danger = true, dividerBefore = true) {
+                    menu = false
+                    onRemove()
+                },
+            ),
+            anchor = FoliaMenuAnchor.BelowEnd,
+        )
         }
     }
 }
@@ -705,10 +714,11 @@ private fun LatticePosterLyrics(
         }
 
         is LatticeLyricsState.Loading -> if (!compact) {
-            CircularProgressIndicator(
+            FoliaSpinner(
                 color = Color.White.copy(alpha = 0.8f),
+                size = 20.dp,
                 strokeWidth = 2.dp,
-                modifier = modifier.size(20.dp),
+                modifier = modifier,
             )
         }
 
@@ -1122,10 +1132,10 @@ private fun LatticeWallLyrics(
             }
         }
 
-        is LatticeLyricsState.Loading -> CircularProgressIndicator(
+        is LatticeLyricsState.Loading -> FoliaSpinner(
             color = Color.White.copy(alpha = 0.8f),
+            size = 48.dp,
             strokeWidth = 4.dp,
-            modifier = Modifier.size(48.dp),
         )
 
         is LatticeLyricsState.Empty -> Text(
@@ -1703,27 +1713,30 @@ private fun LatticeChrome(
             IconPlate(onClick = { menu = true }) {
                 Icon(FoliaIcons.MoreVert, contentDescription = "更多", tint = FoliaTheme.colors.primary)
             }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                // 两种拼贴都可选：海报浮卡 / 歌词墙。
-                LatticeWallForm.entries.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(if (option == form) "· ${option.label()}" else option.label()) },
-                        onClick = {
-                            menu = false
-                            onSwitchForm(option)
-                        },
-                    )
-                }
-                if (onStopFm != null) {
-                    DropdownMenuItem(
-                        text = { Text("退出私人 FM") },
-                        onClick = {
-                            menu = false
-                            onStopFm()
-                        },
-                    )
-                }
-            }
+            FoliaMenu(
+                expanded = menu,
+                onDismiss = { menu = false },
+                entries = buildList {
+                    // 两种拼贴都可选：海报浮卡 / 歌词墙（选中态走 kit 的 checked）。
+                    LatticeWallForm.entries.forEach { option ->
+                        add(
+                            FoliaMenuEntry(option.name, option.label(), checked = option == form) {
+                                menu = false
+                                onSwitchForm(option)
+                            },
+                        )
+                    }
+                    if (onStopFm != null) {
+                        add(
+                            FoliaMenuEntry("stopFm", "退出私人 FM", dividerBefore = true) {
+                                menu = false
+                                onStopFm()
+                            },
+                        )
+                    }
+                },
+                anchor = FoliaMenuAnchor.BelowEnd,
+            )
         }
     }
 }

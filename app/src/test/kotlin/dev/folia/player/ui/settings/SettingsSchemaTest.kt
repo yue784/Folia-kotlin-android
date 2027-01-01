@@ -39,6 +39,8 @@ class SettingsSchemaTest {
             // 字幕页此前整组标不适用，现在共享底部字幕层与字幕页签都已接线。
             "hide_player_translation_subtitle", "subtitle_overlay_opacity", "subtitle_overlay_background",
             "subtitle_upcoming_lyrics_blur", "subtitle_font_scale", "subtitle_content_mode",
+            // 性能诊断浮层已接线（实时 FPS + 堆内存，共用全局帧时钟）。
+            "perf_diagnostics",
         ).forEach { id ->
             val spec = specs.firstOrNull { it.id == id }
             assertNotNull("缺少设置项 $id", spec)

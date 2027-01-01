@@ -21,12 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,7 +45,12 @@ import dev.folia.player.tone.ToneViewModel
 import dev.folia.player.ui.kit.FoliaChip
 import dev.folia.player.ui.kit.FoliaIconButton
 import dev.folia.player.ui.kit.FoliaSegmented
+import dev.folia.player.ui.kit.FoliaConfirmDialog
+import dev.folia.player.ui.kit.FoliaMenu
+import dev.folia.player.ui.kit.FoliaMenuAnchor
+import dev.folia.player.ui.kit.FoliaMenuEntry
 import dev.folia.player.ui.kit.FoliaTextButton
+import dev.folia.player.ui.kit.FoliaTextInputDialog
 import dev.folia.player.ui.kit.FoliaToggle
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
@@ -299,42 +299,31 @@ fun AudioConsoleSheet(
             },
         )
 
-        is SchemeDialog.Delete -> AlertDialog(
+        is SchemeDialog.Delete -> FoliaConfirmDialog(
+            open = true,
+            title = "删除方案？",
+            description = "「${current.name}」及其全部调音参数将被删除，无法恢复。",
+            confirmText = "删除",
+            danger = true,
+            onConfirm = {
+                viewModel.deleteScheme(current.id)
+                dialog = null
+            },
             onDismissRequest = { dialog = null },
-            title = { Text("删除方案？") },
-            text = { Text("「${current.name}」及其全部调音参数将被删除，无法恢复。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.deleteScheme(current.id)
-                        dialog = null
-                    },
-                ) { Text("删除") }
-            },
-            dismissButton = {
-                TextButton(onClick = { dialog = null }) { Text("取消") }
-            },
         )
     }
 
-    if (confirmReset) {
-        AlertDialog(
-            onDismissRequest = { confirmReset = false },
-            title = { Text("恢复默认？") },
-            text = { Text("直通开启、清空所有 EQ 段、宽度回到 100%。只影响当前方案。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.reset()
-                        confirmReset = false
-                    },
-                ) { Text("恢复") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmReset = false }) { Text("取消") }
-            },
-        )
-    }
+    FoliaConfirmDialog(
+        open = confirmReset,
+        title = "恢复默认？",
+        description = "直通开启、清空所有 EQ 段、宽度回到 100%。只影响当前方案。",
+        confirmText = "恢复",
+        onConfirm = {
+            viewModel.reset()
+            confirmReset = false
+        },
+        onDismissRequest = { confirmReset = false },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -484,23 +473,27 @@ private fun SchemeRow(
         FoliaTextButton(text = "＋ 新建", onClick = onCreate)
         Box {
             FoliaTextButton(text = "⋯", onClick = { onMenuOpenChange(true) })
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenuOpenChange(false) }) {
-                DropdownMenuItem(
-                    text = { Text("重命名当前方案") },
-                    onClick = {
+            FoliaMenu(
+                expanded = menuOpen,
+                onDismiss = { onMenuOpenChange(false) },
+                entries = listOf(
+                    FoliaMenuEntry("rename", "重命名当前方案") {
                         onMenuOpenChange(false)
                         onRename()
                     },
-                )
-                DropdownMenuItem(
-                    text = { Text("删除当前方案") },
-                    enabled = library.schemes.size > 1,
-                    onClick = {
+                    FoliaMenuEntry(
+                        id = "delete",
+                        label = "删除当前方案",
+                        danger = true,
+                        disabled = library.schemes.size <= 1,
+                        dividerBefore = true,
+                    ) {
                         onMenuOpenChange(false)
                         onDelete()
                     },
-                )
-            }
+                ),
+                anchor = FoliaMenuAnchor.BelowEnd,
+            )
         }
         FoliaTextButton(text = "重置", onClick = onReset, color = FoliaTheme.colors.textSecondary)
     }
@@ -514,27 +507,18 @@ private fun NameDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
-    var text by remember(initial) { mutableStateOf(initial) }
-    val cleaned = SchemeLibrary.sanitizeName(text)
-
-    AlertDialog(
+    FoliaTextInputDialog(
+        open = true,
+        title = title,
+        initialValue = initial,
+        description = "方案名最多 ${SchemeLibrary.MAX_NAME_LENGTH} 个字符",
+        placeholder = "方案名",
+        confirmLabel = confirmLabel,
+        onConfirm = {
+            val cleaned = SchemeLibrary.sanitizeName(it.take(SchemeLibrary.MAX_NAME_LENGTH))
+            if (cleaned.isNotEmpty()) onConfirm(cleaned)
+        },
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it.take(SchemeLibrary.MAX_NAME_LENGTH) },
-                singleLine = true,
-                label = { Text("方案名") },
-                supportingText = { Text("最多 ${SchemeLibrary.MAX_NAME_LENGTH} 个字符") },
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(cleaned) }, enabled = cleaned.isNotEmpty()) { Text(confirmLabel) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
     )
 }
 

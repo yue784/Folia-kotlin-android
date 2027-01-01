@@ -18,8 +18,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -27,12 +25,8 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
@@ -47,14 +41,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.folia.player.ui.kit.FoliaIconButton
+import dev.folia.player.ui.kit.FoliaSearchField
+import dev.folia.player.ui.kit.FoliaSpinner
 import dev.folia.player.ui.kit.foliaClickable
 import dev.folia.player.ui.kit.foliaTap
 import dev.folia.domain.model.OnlineSong
@@ -98,9 +93,7 @@ fun SearchScreen(
     onCollect: ((Track) -> Unit)? = null,
     viewModel: SearchWorkspaceViewModel = hiltViewModel(),
 ) {
-    var query by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(initialQuery))
-    }
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val sources by viewModel.sources.collectAsStateWithLifecycle()
@@ -113,7 +106,7 @@ fun SearchScreen(
         if (initialQuery.isNotBlank()) viewModel.onQueryChange(initialQuery, tracks)
     }
 
-    val q = query.text.trim()
+    val q = query.trim()
 
     Box(
         modifier = modifier
@@ -140,37 +133,41 @@ fun SearchScreen(
         ) {
             Spacer(Modifier.height(FoliaSpacing.md))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                IconButton(onClick = onBack) {
-                    Icon(FoliaIcons.ArrowBack, "返回", tint = colors.primary)
-                }
+                FoliaIconButton(
+                    icon = FoliaIcons.ArrowBack,
+                    contentDescription = "返回",
+                    onClick = onBack,
+                    tint = colors.primary,
+                )
                 Spacer(Modifier.width(8.dp))
-                TextField(
+                FoliaSearchField(
                     value = query,
                     onValueChange = {
                         query = it
-                        viewModel.onQueryChange(it.text, tracks)
+                        viewModel.onQueryChange(it, tracks)
                     },
-                    placeholder = {
-                        Text(
-                            if (state.sourceId == SearchWorkspaceViewModel.SOURCE_LOCAL) "搜索本地曲库" else "搜索单曲、歌手、专辑",
-                            fontSize = 13.sp,
-                            color = colors.textTertiary,
-                        )
+                    onSubmit = { viewModel.submit(query, tracks) },
+                    placeholder = if (state.sourceId == SearchWorkspaceViewModel.SOURCE_LOCAL) {
+                        "搜索本地曲库"
+                    } else {
+                        "搜索单曲、歌手、专辑"
                     },
-                    leadingIcon = {
-                        Icon(
-                            FoliaIcons.Search,
-                            "搜索",
-                            tint = colors.textTertiary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                    trailingIcon = {
-                        if (query.text.isNotEmpty()) {
-                            IconButton(onClick = {
-                                query = TextFieldValue("")
-                                viewModel.onQueryChange("", tracks)
-                            }) {
+                    leadingIcon = FoliaIcons.Search,
+                    leadingIconSize = 18.dp,
+                    height = 48.dp,
+                    fontSize = 13.sp,
+                    container = colors.fill2,
+                    trailing = if (query.isNotEmpty()) {
+                        {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .foliaClickable {
+                                        query = ""
+                                        viewModel.onQueryChange("", tracks)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Icon(
                                     FoliaIcons.Close,
                                     "清空",
@@ -179,25 +176,11 @@ fun SearchScreen(
                                 )
                             }
                         }
+                    } else {
+                        null
                     },
-                    singleLine = true,
-                    shape = RoundedCornerShape(50),
-                    colors = TextFieldDefaults.colors(
-                        // 纸面已经是不透明的深底，输入框再用 7% 的白会糊成一片；
-                        // 提到 12%，它才看得出是个"可以按进去"的框。
-                        focusedContainerColor = colors.fill2,
-                        unfocusedContainerColor = colors.fill2,
-                        focusedTextColor = colors.primary,
-                        unfocusedTextColor = colors.primary,
-                        cursorColor = colors.primary,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = { viewModel.submit(query.text, tracks) },
-                    ),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
                         .ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.SEARCH_FIELD),
                 )
             }
@@ -251,7 +234,7 @@ fun SearchScreen(
                 HistorySection(
                     history = history,
                     onPick = { word ->
-                        query = TextFieldValue(word)
+                        query = word
                         viewModel.submit(word, tracks)
                     },
                     onRemove = viewModel::removeHistory,
@@ -346,14 +329,14 @@ private fun HistorySection(
                         .foliaTap { onPick(word) }
                         .padding(horizontal = 4.dp, vertical = 10.dp),
                 )
-                IconButton(onClick = { onRemove(word) }) {
-                    Icon(
-                        FoliaIcons.Close,
-                        "删除这条历史",
-                        tint = colors.textTertiary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
+                FoliaIconButton(
+                    icon = FoliaIcons.Close,
+                    contentDescription = "删除这条历史",
+                    onClick = { onRemove(word) },
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                    tint = colors.textTertiary,
+                )
             }
         }
     }
@@ -380,8 +363,9 @@ private fun Results(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CircularProgressIndicator(
+            FoliaSpinner(
                 modifier = Modifier.size(16.dp),
+                size = 16.dp,
                 strokeWidth = 2.dp,
                 color = colors.textSecondary,
             )
@@ -641,14 +625,14 @@ private fun OnlineRow(
 @Composable
 private fun RowAction(icon: ImageVector, label: String, onClick: (() -> Unit)?) {
     if (onClick == null) return
-    IconButton(onClick = onClick, modifier = Modifier.size(32.dp)) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = FoliaTheme.colors.textTertiary,
-            modifier = Modifier.size(16.dp),
-        )
-    }
+    FoliaIconButton(
+        icon = icon,
+        contentDescription = label,
+        onClick = onClick,
+        size = 32.dp,
+        iconSize = 16.dp,
+        tint = FoliaTheme.colors.textTertiary,
+    )
 }
 
 /** 登录失效横幅（L4）：一行说清 + 一个可点的「重新登录」。 */

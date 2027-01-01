@@ -15,8 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -108,15 +106,11 @@ fun PosterTintSurface(
                 fontWeight = FontWeight.Medium,
             )
         }
-        Slider(
+        dev.folia.player.ui.kit.FoliaSlider(
             value = intensity,
             onValueChange = onIntensity,
             valueRange = 0f..1f,
-            colors = SliderDefaults.colors(
-                thumbColor = colors.accent,
-                activeTrackColor = colors.accent,
-                inactiveTrackColor = colors.track,
-            ),
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

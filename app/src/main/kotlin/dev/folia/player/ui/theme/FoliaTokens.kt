@@ -566,71 +566,69 @@ object FoliaControl {
 }
 
 /**
- * 播放页 / 墙面工具面板 / 底部胶囊的玻璃材质色（上游 `panelTheme.ts`、`WallToolsButton.css`、
- * `FloatingPlayerControls.tsx`）。
+ * 播放页 / 墙面工具面板 / 底部胶囊的表面材质色——全部照抄上游真值，不做任何「近似档」：
  *
- * 上游的材质是「底色 + backdrop-filter: blur + 1px 边 + 投影」；安卓端用
- * `ui/kit/FoliaGlass.kt` 的 [FoliaGlassBox] 做真实背景模糊，这里只放上游的数值真源。
- * 低版本（API < 31）没有 RenderEffect，按 [FALLBACK_ALPHA_*] 提高不透明度兜底。
+ * - 面板 `PanelShell.tsx`：`bg-[var(--pn-glass)]`(80%) + `backdrop-blur-[40px]` + `backdrop-saturate-[1.3]`；
+ * - 胶囊 `FloatingPlayerControls.tsx`：展开暗 `bg-black/40`、日 `bg-white/60`，收起暗 `bg-black/20`、日 `bg-white/40`，
+ *   配 `backdrop-blur-xl`(24px) 与 `border-white/5` / `border-white/20`；
+ * - 浮层 `capsuleGlass.ts`：与展开胶囊同底，边沿用面板的 1px 线；
+ * - 墙工具面板 `WallToolsButton.css`：暗 `rgb(0 0 0 / 40%)`、日 `rgb(255 255 255 / 62%)`，`blur(24px)`；
+ * - 圆形工具钮 `SlideActionButton` / `PanelHandle`：暗 `bg-black/40`、日 `bg-white/70`，`backdrop-blur-md`(12px)。
+ *
+ * 拿不到背景模糊（Android 11 及以下没有 RenderEffect，或独立窗口拿不到背景源）时退回上游的实色窗底
+ * `--st-win`（[solidDark] / [solidLight]），而不是自己调高不透明度。
  */
 object FoliaPanelColors {
-    /** 暗色玻璃底（rgba(28,28,31,.8) 的基色）。 */
+    /** `--st-win` 实色窗底（无模糊时的实色兜底）：暗 `#1a1a1d` / 日 `#f3f3f4`。 */
+    val solidDark = Color(0xFF1A1A1D)
+    val solidLight = Color(0xFFF3F3F4)
+
+    /** 暗色玻璃底（`--pn-glass` = rgba(28,28,31,.8) 的基色）。 */
     val glassDark = Color(0xFF1C1C1F)
 
-    /** 日光玻璃底（rgba(244,244,245,.8) 的基色）。 */
+    /** 日光玻璃底（`--pn-glass` = rgba(244,244,245,.8) 的基色）。 */
     val glassLight = Color(0xFFF4F4F5)
 
-    /** 暗色面板描边 rgba(255,255,255,.09)。 */
+    /** 暗色面板描边 rgba(255,255,255,.09)（`panelEdgeColor(false)`）。 */
     val edgeDark = Color(0x17FFFFFF)
 
-    /** 日光面板描边 rgba(0,0,0,.06)。 */
+    /** 日光面板描边 rgba(0,0,0,.06)（`panelEdgeColor(true)`）。 */
     val edgeLight = Color(0x0F000000)
 
-    /** 喜欢心（暗）。 */
+    /** 喜欢心（暗 `#f2607a` / 日 `#e0354f`，`--pn-like`）。 */
     val likeDark = Color(0xFFF2607A)
-
-    /** 喜欢心（日光）。 */
     val likeLight = Color(0xFFE0354F)
 
-    /** 面板内抬升层（--st-raise 覆写，暗）。 */
+    /** 面板内抬升层（暗：`panelTokens` 的 `--st-raise` = rgba(255,255,255,.18)；日：`--st-raise` = #ffffff）。 */
     val raiseDark = Color(0x2EFFFFFF)
+    val raiseLight = Color(0xFFFFFFFF)
 
-    /** 面板玻璃底不透明度（上游 `--pn-glass` 的 `.8`）。 */
+    /** `--pn-glass` 不透明度：暗 / 日都是 .8。 */
     const val GLASS_ALPHA_DARK = 0.80f
-
-    /** 面板玻璃底不透明度（上游 `--pn-glass` 的 `.8`）。 */
     const val GLASS_ALPHA_LIGHT = 0.80f
 
-    /** 无模糊（API < 31）时的兜底不透明度：略高于上游，保证叠在封面上可读。 */
-    const val GLASS_FALLBACK_ALPHA_DARK = 0.93f
-    const val GLASS_FALLBACK_ALPHA_LIGHT = 0.95f
-
-    /** 上游面板 / 胶囊的 backdrop blur 半径（dp）。 */
+    /** 上游 backdrop blur 半径（dp）；面板另有 `backdrop-saturate-[1.3]`。 */
     const val PANEL_BLUR_DP = 40f
     const val WALL_BLUR_DP = 24f
     const val CAPSULE_BLUR_DP = 24f
+    const val ROUND_BLUR_DP = 12f
+    const val PANEL_SATURATE = 1.3f
 
-    /**
-     * 播放胶囊玻璃底色（`capsuleGlass.ts:11-13`）：
-     * 深色 `bg-black/40`、浅色 `bg-white/60`。
-     */
+    /** 胶囊底色（`bg-black/40`、`bg-white/60` 的基色）。 */
     val capsuleDark = Color(0xFF000000)
     val capsuleLight = Color(0xFFFFFFFF)
 
-    /** 胶囊底色不透明度：展开 `bg-black/40`（日光 `bg-white/60`）、收起 `bg-black/20`（日光 `bg-white/40`）。 */
+    /** 胶囊不透明度：展开暗 40% / 日 60%，收起暗 20% / 日 40%。 */
     const val CAPSULE_ALPHA_DARK = 0.40f
     const val CAPSULE_ALPHA_LIGHT = 0.60f
     const val CAPSULE_ALPHA_DARK_REST = 0.20f
     const val CAPSULE_ALPHA_LIGHT_REST = 0.40f
 
-    /** 无模糊兜底（胶囊收起 / 展开）。 */
-    const val CAPSULE_FALLBACK_DARK = 0.66f
-    const val CAPSULE_FALLBACK_LIGHT = 0.78f
+    /** 胶囊描边：暗 `border-white/5`、日 `border-white/20`。 */
+    val capsuleEdgeDark = Color(0x0DFFFFFF)
+    val capsuleEdgeLight = Color(0x33FFFFFF)
 
-    /**
-     * 墙面工具面板 / 队列浮岛（`WallToolsButton.css` / `WallToolsQueueIsland.css`）：
-     * 暗 `rgb(0 0 0 / 40%)`、日光 `rgb(255 255 255 / 62%)`；描边暗 `rgb(255 255 255 / 8%)`、日光 `rgb(0 0 0 / 7%)`。
-     */
+    /** 墙面工具面板 / 队列浮岛（`WallToolsButton.css`）：暗 `rgb(0 0 0 / 40%)`、日 `rgb(255 255 255 / 62%)`。 */
     val wallFillDark = Color(0xFF000000)
     val wallFillLight = Color(0xFFFFFFFF)
     const val WALL_FILL_ALPHA_DARK = 0.40f
@@ -638,9 +636,9 @@ object FoliaPanelColors {
     val wallEdgeDark = Color(0x14FFFFFF)
     val wallEdgeLight = Color(0x12000000)
 
-    /** 墙面工具面板无模糊兜底：上游 `@media` 之外没有其它叠层，这里提高到底色足够挡字。 */
-    const val WALL_FALLBACK_ALPHA_DARK = 0.76f
-    const val WALL_FALLBACK_ALPHA_LIGHT = 0.84f
+    /** 圆形工具钮（`SlideActionButton` / `PanelHandle` 非 docked）：暗 `bg-black/40`、日 `bg-white/70`。 */
+    const val ROUND_ALPHA_DARK = 0.40f
+    const val ROUND_ALPHA_LIGHT = 0.70f
 }
 
 /**

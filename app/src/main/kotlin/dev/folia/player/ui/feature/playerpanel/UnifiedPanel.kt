@@ -139,6 +139,7 @@ fun UnifiedPanel(
             borderWidth = FoliaSize.panelLine,
             shadowElevation = FoliaSize.panelElevation,
             shadowColor = skin.shadowColor,
+            saturation = skin.saturation,
             modifier = Modifier
                 .width(surfaceWidth)
                 .heightIn(max = maxHeight)

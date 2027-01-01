@@ -10,13 +10,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,7 +28,11 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.folia.data.online.lx.LxSource
+import dev.folia.player.ui.kit.FoliaSheetButton
+import dev.folia.player.ui.kit.FoliaSheetButtonVariant
 import dev.folia.player.ui.kit.FoliaTextButton
+import dev.folia.player.ui.kit.FoliaTextField
+import dev.folia.player.ui.kit.FoliaThemedDialog
 import dev.folia.player.ui.kit.FoliaToggle
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
@@ -142,12 +142,12 @@ fun LxSourceSettings(
                 fontSize = FoliaType.hint,
                 fontWeight = FontWeight.Medium,
             )
-            OutlinedTextField(
+            FoliaTextField(
                 value = url,
                 onValueChange = { url = it },
-                singleLine = true,
                 enabled = !busy,
-                label = { Text("音源网址（.js）") },
+                label = "音源网址（.js）",
+                placeholder = "粘贴 .js 音源网址",
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.xs)) {
@@ -184,34 +184,33 @@ fun LxSourceSettings(
         Spacer(Modifier.height(FoliaSpacing.lg))
     }
 
-    if (pasteOpen) {
-        AlertDialog(
-            onDismissRequest = { pasteOpen = false },
-            title = { Text("粘贴音源脚本") },
-            text = {
-                OutlinedTextField(
-                    value = pasted,
-                    onValueChange = { pasted = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 260.dp),
-                    placeholder = { Text("把 .js 的内容整段粘进来") },
-                    label = { Text("脚本内容") },
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pasteOpen = false
-                        viewModel.importFromText(pasted)
-                        pasted = ""
-                    },
-                    enabled = pasted.isNotBlank() && !busy,
-                ) { Text("导入") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pasteOpen = false }) { Text("取消") }
-            },
+    FoliaThemedDialog(
+        open = pasteOpen,
+        onDismissRequest = { pasteOpen = false },
+        title = "粘贴音源脚本",
+        description = "把 .js 的内容整段粘进来",
+        footer = {
+            FoliaSheetButton(text = "取消", onClick = { pasteOpen = false })
+            FoliaSheetButton(
+                text = "导入",
+                variant = FoliaSheetButtonVariant.Primary,
+                enabled = pasted.isNotBlank() && !busy,
+                onClick = {
+                    pasteOpen = false
+                    viewModel.importFromText(pasted)
+                    pasted = ""
+                },
+            )
+        },
+    ) {
+        FoliaTextField(
+            value = pasted,
+            onValueChange = { pasted = it },
+            singleLine = false,
+            height = 160.dp,
+            placeholder = "把 .js 的内容整段粘进来",
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

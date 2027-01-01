@@ -238,7 +238,10 @@ fun PlayerCapsule(
         }
     }
 
-    val surface = capsuleSurface(colors.isDark, expanded = effectiveExpanded || effectiveQuick)
+    val surface = capsuleSurface(
+        colors.isDark,
+        expanded = effectiveExpanded || effectiveQuick,
+    )
 
     Box(
         modifier = modifier

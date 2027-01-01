@@ -616,29 +616,23 @@ private fun AccountOrb(
         // 头像只有远端 URL：直接走共享 CoverRepository（D4 同一份缓存/去重）。
         value = avatarUrl?.takeIf { it.isNotBlank() }?.let { CoverRepository.loadUrl(it, 128) }
     }
-    // 与胶囊同一套玻璃：上游 `bg-black/40`（日光 `bg-white/60`）+ backdrop-blur-xl + 1px 边 + shadow-2xl。
-    val glass = if (colors.isDark) {
-        FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_DARK)
-    } else {
-        FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_LIGHT)
-    }
-    val fallback = if (colors.isDark) {
-        FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK)
-    } else {
-        FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT)
-    }
+    // 与 `SlideActionButton` 同一档：`backdrop-blur-md` + 暗 `bg-black/40` / 日 `bg-white/70`。
     FoliaGlassBox(
         backdrop = backdrop,
-        blurRadius = FoliaPanelColors.CAPSULE_BLUR_DP.dp,
-        fill = glass,
-        fallbackFill = fallback,
+        blurRadius = FoliaPanelColors.ROUND_BLUR_DP.dp,
+        fill = if (colors.isDark) {
+            FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.ROUND_ALPHA_DARK)
+        } else {
+            FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.ROUND_ALPHA_LIGHT)
+        },
+        fallbackFill = if (colors.isDark) FoliaPanelColors.solidDark else FoliaPanelColors.solidLight,
         shape = CircleShape,
         borderColor = if (signedIn) colors.accent.copy(alpha = 0.55f) else {
             if (colors.isDark) FoliaPanelColors.edgeDark else FoliaPanelColors.edgeLight
         },
         borderWidth = 1.dp,
         shadowElevation = 8.dp,
-        shadowColor = Color.Black.copy(alpha = 0.25f),
+        shadowColor = Color.Black.copy(alpha = 0.24f),
         modifier = modifier.size(ORB_SIZE).foliaClickable(onClick = onClick),
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

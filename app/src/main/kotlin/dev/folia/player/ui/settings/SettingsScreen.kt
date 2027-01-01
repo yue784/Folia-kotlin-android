@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -101,17 +102,18 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 设置页（复刻 sonnet `SettingsModal.tsx` 的紧凑档）。
+ * 设置页（对齐上游 `SettingsModal.tsx` 的宽 / 紧凑双档）。
  *
- * 骨架照 `SettingsModal.tsx:1146,1158,1212`：
- * - 遮罩 `fixed inset-0 z-[100]`（深 `rgba(0,0,0,.5)` / 浅 `.32`），`px-4 py-8` 居中；
- * - 窗口 `h-[90vh] w-full rounded-2xl` + `--st-win` 底 + `0 0 0 1px --st-line2` 描边；
- * - 顶栏（`SettingsCompactNav.tsx:102`）：☰ + 搜索框 + ×，`--st-side` 底 + 底部 1px 线；
- * - 页头（`PageHeader.tsx:36-37`）：大标题 `text-xl font-semibold leading-8`；
- * - 页内分组导航（`Tabs.tsx`）：accent 下划线 tab；
- * - 内容区 `px-4 pb-12`。
+ * 骨架照 `SettingsModal.tsx:1209,1220,1255,1272`：
+ * - 遮罩 `fixed inset-0 z-[100]`（深 `rgba(0,0,0,.5)` / 浅 `.32`），`px-4 py-8 sm:px-5 sm:py-12` 居中；
+ * - 宽档（`min-width: 768px`，安卓横屏 ≥600dp 也进宽档）窗口 `md:h-[86vh] md:w-[960px]` +
+ *   `md:grid-cols-[212px_minmax(0,1fr)]`：左侧常驻 [SettingsSideList]（搜索框 + 分类 + 底部帮助），
+ *   右侧 [SettingsPageHeader]（含关闭键）+ 内容区 `px-8 pb-16`；
+ * - 紧凑档窗口 `h-[90vh] w-full`：顶栏 ☰ + 搜索 + ×，分类收进同一个侧栏的抽屉，内容区 `px-4 pb-12`；
+ * - 页内所有项来自 [SettingsSchema]，值落 DataStore（[SettingsViewModel]），无占位、无假控件。
  *
- * 页内所有项来自 [SettingsSchema]，值落 DataStore（[SettingsViewModel]），无占位、无假控件。
+ * 横竖屏适配要点：宽档侧栏与内容分列，内容区 `min-w-0` 且设置行按上游 `flex-wrap` 自适应，
+ * 窄屏控件换行而不是把标题压成竖排单字列。
  */
 @Composable
 fun SettingsScreen(
@@ -129,16 +131,20 @@ fun SettingsScreen(
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
 
-    val groups = SettingsSchema.groups
-    val group = groups[groupIndex.coerceIn(groups.indices)]
+    // 上游帮助是侧栏脚部固定入口，不进设置分类导航（HelpPage.tsx:18-24）。
+    val navGroups = remember { SettingsSchema.groups.filter { it != "帮助" } }
+    val group = navGroups[groupIndex.coerceIn(navGroups.indices)]
     val pages = SettingsSchema.pagesOf(group)
     val page = pages.firstOrNull { it.id == pageId } ?: pages.first()
+    val searching = query.isNotBlank()
 
     val colors = FoliaTheme.colors
     val windowShape = RoundedCornerShape(FoliaControl.windowRadius)
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
     val anchors = remember { mutableStateMapOf<String, Int>() }
+    val configuration = LocalConfiguration.current
+    val landscape = configuration.screenWidthDp > configuration.screenHeightDp
 
     val tabs = remember(page.id) { sectionsOf(page.id) }
     val activeSection by remember(tabs.size) {
@@ -154,10 +160,18 @@ fun SettingsScreen(
     } else {
         Color.Black.copy(alpha = 0.32f)
     }
+    val onSelectPage: (String, SettingsPage) -> Unit = { pickedGroup, pickedPage ->
+        groupIndex = navGroups.indexOf(pickedGroup).coerceAtLeast(0)
+        pageId = pickedPage.id
+        query = ""
+        scope.launch { scrollState.scrollTo(0) }
+        drawerOpen = false
+    }
 
-    // 返回键先关设置：底下的主界面也活着（可能是 Collection / Lattice，它们各自注册了
-    // BackHandler），这里必须显式接管，否则返回会退到底层那一屏而不是关设置。
-    BackHandler(onBack = onBack)
+    // 抽屉开着时返回键先收抽屉；否则先关设置：底下的主界面也活着（可能是 Collection / Lattice，
+    // 它们各自注册了 BackHandler），这里必须显式接管，否则返回会退到底层那一屏。
+    BackHandler(enabled = drawerOpen) { drawerOpen = false }
+    BackHandler(enabled = !drawerOpen, onBack = onBack)
 
     Box(
         modifier = modifier
@@ -171,174 +185,328 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .pointerInput(Unit) { detectTapGestures { onBack() } },
         )
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
-                    horizontal = FoliaControl.overlayPaddingH,
-                    vertical = FoliaControl.overlayPaddingV,
+                    horizontal = if (configuration.screenWidthDp >= 640) 20.dp else FoliaControl.overlayPaddingH,
+                    vertical = if (configuration.screenWidthDp >= 640) 48.dp else FoliaControl.overlayPaddingV,
                 ),
-            verticalArrangement = Arrangement.Center,
+            contentAlignment = Alignment.Center,
         ) {
+            // 上游 isWideSettingsLayout = (min-width: 768px)；安卓横屏常见 600–760dp，
+            // 横屏 ≥600dp 一并进双栏，避免窄长的内容列与顶栏抽屉。
+            val wide = maxWidth >= 768.dp || (landscape && maxWidth >= 600.dp)
+            val windowWidth = if (wide) minOf(maxWidth, FoliaControl.windowMaxWidth) else maxWidth
+            val windowHeight = maxHeight * if (wide) 0.86f else FoliaControl.windowHeightFraction
+            val contentPaddingH = if (wide) 32.dp else FoliaControl.contentPaddingH
+            val contentPaddingBottom = if (wide) 64.dp else FoliaControl.contentPaddingBottom
+
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(FoliaControl.windowHeightFraction)
+                    .width(windowWidth)
+                    .height(windowHeight)
                     .clip(windowShape)
                     .background(colors.window)
                     .border(FoliaControl.hairline, colors.line2, windowShape)
                     // 窗口自身吃掉点击，别让冒泡到遮罩层把设置关掉。
                     .pointerInput(Unit) { detectTapGestures { } },
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Box(Modifier.ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.SETTINGS_SEARCH)) {
-                        SettingsTopBar(
+                if (wide) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        SettingsSideList(
+                            groups = navGroups,
+                            pagesOf = SettingsSchema::pagesOf,
+                            activeId = when {
+                                searching -> null
+                                page.id == "help" -> "help"
+                                else -> page.id
+                            },
                             query = query,
                             onQueryChange = { query = it },
-                            onMenu = { drawerOpen = true },
-                            onClose = onBack,
+                            onSelectPage = onSelectPage,
+                            onSelectHelp = {
+                                groupIndex = navGroups.lastIndex
+                                pageId = "help"
+                                query = ""
+                                scope.launch { scrollState.scrollTo(0) }
+                            },
+                            showSearch = true,
+                            modifier = Modifier
+                                .width(FoliaControl.windowSideWidth)
+                                .fillMaxHeight(),
                         )
-                    }
-
-                    SettingsPageHeader(
-                        title = if (query.isNotBlank()) "搜索" else page.title,
-                        tabs = if (query.isNotBlank()) emptyList() else tabs,
-                        activeId = activeSection,
-                        onSelect = { id ->
-                            anchors[id]?.let { y -> scope.launch { scrollState.animateScrollTo(y) } }
-                        },
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.SETTINGS_CONTENT)
-                            .verticalScroll(scrollState)
-                            .padding(horizontal = FoliaControl.contentPaddingH)
-                            .padding(bottom = FoliaControl.contentPaddingBottom),
-                    ) {
-                        if (query.isNotBlank()) {
-                            SearchResults(
+                        // 上游 `border-r border-[var(--st-line)]`
+                        Box(
+                            modifier = Modifier
+                                .width(FoliaControl.hairline)
+                                .fillMaxHeight()
+                                .background(colors.line),
+                        )
+                        SettingsMainPane(
+                            title = if (searching) "搜索" else page.title,
+                            summary = if (searching) searchSummary(query) else null,
+                            tabs = if (searching) emptyList() else tabs,
+                            activeSection = activeSection,
+                            onSelectSection = { id ->
+                                anchors[id]?.let { y -> scope.launch { scrollState.animateScrollTo(y) } }
+                            },
+                            showClose = true,
+                            onClose = onBack,
+                            contentPaddingH = contentPaddingH,
+                            contentPaddingBottom = contentPaddingBottom,
+                            scrollState = scrollState,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        ) {
+                            SettingsContent(
+                                page = page,
                                 query = query,
-                                onOpen = { hit ->
-                                    groupIndex = groups.indexOf(hit.group)
+                                values = values,
+                                settingsViewModel = settingsViewModel,
+                                viewModel = viewModel,
+                                deviceViewModel = deviceViewModel,
+                                playerViewModel = playerViewModel,
+                                onOpenThemePark = onOpenThemePark,
+                                anchors = anchors,
+                                scope = scope,
+                                scrollState = scrollState,
+                                onOpenSearchHit = { hit ->
+                                    groupIndex = navGroups.indexOf(hit.group).coerceAtLeast(0)
                                     pageId = hit.id
                                     query = ""
                                     scope.launch { scrollState.scrollTo(0) }
                                 },
                             )
-                        } else {
-                            when (page.id) {
-                                "appearance" -> {
-                                    val onThemeSetting: (String, String) -> Unit = { key, value ->
-                                        settingsViewModel.set(key, value)
-                                        when (key) {
-                                            "prefer_custom_theme" -> if (value == "true") {
-                                                settingsViewModel.set("auto_switch_song_theme", "false")
-                                                settingsViewModel.set("auto_generate_song_theme", "false")
-                                                viewModel.selectSource(dev.folia.domain.model.ThemeSource.CUSTOM)
-                                            }
-                                            "auto_switch_song_theme" -> if (value == "false") {
-                                                settingsViewModel.set("auto_generate_song_theme", "false")
-                                            } else {
-                                                settingsViewModel.set("prefer_custom_theme", "false")
-                                            }
-                                            "auto_generate_song_theme" -> if (value == "true") {
-                                                settingsViewModel.set("auto_switch_song_theme", "true")
-                                                settingsViewModel.set("prefer_custom_theme", "false")
-                                            }
-                                        }
-                                    }
-                                    SectionAnchor("color", anchors) {
-                                        AppearanceThemeSection(
-                                            viewModel = viewModel,
-                                            onOpenThemePark = onOpenThemePark,
-                                            first = true,
-                                        )
-                                    }
-                                    SectionAnchor("device", anchors) {
-                                        AppearanceDeviceSection(deviceViewModel = deviceViewModel)
-                                    }
-                                    SpecList(page, values, onThemeSetting)
-                                }
-
-                                "home" -> {
-                                    HomeAndPlaylistPage()
-                                    SpecList(page, values, settingsViewModel::set, firstGroup = false)
-                                }
-
-                                "controlbar" -> {
-                                    PlayerControlLayoutSection(
-                                        settings = values,
-                                        onSet = settingsViewModel::set,
-                                    )
-                                }
-
-                                "integration" -> {
-                                    dev.folia.player.ui.account.NavidromeSettingsSection(
-                                        accountViewModel = hiltViewModel(),
-                                        first = true,
-                                    )
-                                    // sonnet 集成页还有同步服务器 / 舞台模式 / Discord / 歌词接口 /
-                                    // 市场五组；本端没有对应能力，按「不画假开关」收进折叠组。
-                                    IntegrationUnavailable()
-                                }
-
-                                "developer" -> {
-                                    SpecList(page, values, settingsViewModel::set, firstGroup = true)
-                                    CrashLogSection()
-                                    RunLogSection()
-                                }
-
-                                "storage" -> {
-                                    SpecList(page, values, settingsViewModel::set, firstGroup = true)
-                                    val scanning by playerViewModel.scanning.collectAsStateWithLifecycle()
-                                    val lastScanAt by playerViewModel.lastScanAt.collectAsStateWithLifecycle()
-                                    StorageExtras(
-                                        values = values,
-                                        onSetAll = settingsViewModel::setAll,
-                                        lastScanAt = lastScanAt,
-                                        scanning = scanning,
-                                        onRescan = playerViewModel::refreshLibrary,
-                                    )
-                                }
-
-                                "lyrics" -> {
-                                    SpecList(page, values, settingsViewModel::set, firstGroup = true)
-                                }
-
-                                "lx-sources" -> LxSourceSettings()
-
-                                "help" -> dev.folia.player.ui.settings.help.HelpPage()
-
-                                else -> SpecList(
-                                    page,
-                                    values,
-                                    settingsViewModel::set,
-                                    firstGroup = true,
-                                )
-                            }
                         }
                     }
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(Modifier.ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.SETTINGS_SEARCH)) {
+                            SettingsTopBar(
+                                query = query,
+                                onQueryChange = { query = it },
+                                onMenu = { drawerOpen = true },
+                                onClose = onBack,
+                            )
+                        }
+                        SettingsMainPane(
+                            title = if (searching) "搜索" else page.title,
+                            summary = if (searching) searchSummary(query) else null,
+                            tabs = if (searching) emptyList() else tabs,
+                            activeSection = activeSection,
+                            onSelectSection = { id ->
+                                anchors[id]?.let { y -> scope.launch { scrollState.animateScrollTo(y) } }
+                            },
+                            showClose = false,
+                            onClose = onBack,
+                            contentPaddingH = contentPaddingH,
+                            contentPaddingBottom = contentPaddingBottom,
+                            scrollState = scrollState,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        ) {
+                            SettingsContent(
+                                page = page,
+                                query = query,
+                                values = values,
+                                settingsViewModel = settingsViewModel,
+                                viewModel = viewModel,
+                                deviceViewModel = deviceViewModel,
+                                playerViewModel = playerViewModel,
+                                onOpenThemePark = onOpenThemePark,
+                                anchors = anchors,
+                                scope = scope,
+                                scrollState = scrollState,
+                                onOpenSearchHit = { hit ->
+                                    groupIndex = navGroups.indexOf(hit.group).coerceAtLeast(0)
+                                    pageId = hit.id
+                                    query = ""
+                                    scope.launch { scrollState.scrollTo(0) }
+                                },
+                            )
+                        }
+                    }
+                    SettingsDrawer(
+                        visible = drawerOpen,
+                        groups = navGroups,
+                        pagesOf = SettingsSchema::pagesOf,
+                        activeId = when {
+                            searching -> null
+                            page.id == "help" -> "help"
+                            else -> page.id
+                        },
+                        onSelectPage = onSelectPage,
+                        onSelectHelp = {
+                            groupIndex = navGroups.lastIndex
+                            pageId = "help"
+                            query = ""
+                            scope.launch { scrollState.scrollTo(0) }
+                            drawerOpen = false
+                        },
+                        onDismiss = { drawerOpen = false },
+                    )
                 }
-
-                SettingsDrawer(
-                    visible = drawerOpen,
-                    groups = groups,
-                    activeGroup = group,
-                    pagesOf = SettingsSchema::pagesOf,
-                    activePageId = page.id,
-                    onSelectPage = { pickedGroup, pickedPage ->
-                        groupIndex = groups.indexOf(pickedGroup)
-                        pageId = pickedPage.id
-                        scope.launch { scrollState.scrollTo(0) }
-                        drawerOpen = false
-                    },
-                    onDismiss = { drawerOpen = false },
-                )
             }
         }
+    }
+}
+
+/** 搜索命中数摘要（上游 PageHeader 的 `summary`）。 */
+private fun searchSummary(query: String): String {
+    val count = SettingsSchema.pages.sumOf { p ->
+        p.specs.count {
+            it.title.contains(query, ignoreCase = true) || it.subtitle?.contains(query, ignoreCase = true) == true
+        }
+    }
+    return if (count > 0) "找到 $count 项" else "没有匹配的设置项"
+}
+
+/** 右半区（页头 + 滚动内容），宽档与紧凑档共用同一套。 */
+@Composable
+private fun SettingsMainPane(
+    title: String,
+    summary: String?,
+    tabs: List<Pair<String, String>>,
+    activeSection: String?,
+    onSelectSection: (String) -> Unit,
+    showClose: Boolean,
+    onClose: () -> Unit,
+    contentPaddingH: Dp,
+    contentPaddingBottom: Dp,
+    scrollState: androidx.compose.foundation.ScrollState,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Column(modifier = modifier) {
+        SettingsPageHeader(
+            title = title,
+            summary = summary,
+            tabs = tabs,
+            activeId = activeSection,
+            onSelect = onSelectSection,
+            showClose = showClose,
+            onClose = onClose,
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.SETTINGS_CONTENT)
+                .verticalScroll(scrollState)
+                .padding(horizontal = contentPaddingH)
+                .padding(bottom = contentPaddingBottom),
+        ) {
+            content()
+        }
+    }
+}
+
+/** 具体设置页内容分发（两档共用，避免横竖屏两套实现漂移）。 */
+@Composable
+private fun SettingsContent(
+    page: SettingsPage,
+    query: String,
+    values: Map<String, String>,
+    settingsViewModel: SettingsViewModel,
+    viewModel: ThemeViewModel,
+    deviceViewModel: DeviceProfileViewModel,
+    playerViewModel: dev.folia.player.ui.PlayerViewModel,
+    onOpenThemePark: () -> Unit,
+    anchors: SnapshotStateMap<String, Int>,
+    scope: kotlinx.coroutines.CoroutineScope,
+    scrollState: androidx.compose.foundation.ScrollState,
+    onOpenSearchHit: (SettingsPage) -> Unit,
+) {
+    if (query.isNotBlank()) {
+        SearchResults(query = query, onOpen = onOpenSearchHit)
+        return
+    }
+    when (page.id) {
+        "appearance" -> {
+            val onThemeSetting: (String, String) -> Unit = { key, value ->
+                settingsViewModel.set(key, value)
+                when (key) {
+                    "prefer_custom_theme" -> if (value == "true") {
+                        settingsViewModel.set("auto_switch_song_theme", "false")
+                        settingsViewModel.set("auto_generate_song_theme", "false")
+                        viewModel.selectSource(dev.folia.domain.model.ThemeSource.CUSTOM)
+                    }
+                    "auto_switch_song_theme" -> if (value == "false") {
+                        settingsViewModel.set("auto_generate_song_theme", "false")
+                    } else {
+                        settingsViewModel.set("prefer_custom_theme", "false")
+                    }
+                    "auto_generate_song_theme" -> if (value == "true") {
+                        settingsViewModel.set("auto_switch_song_theme", "true")
+                        settingsViewModel.set("prefer_custom_theme", "false")
+                    }
+                }
+            }
+            SectionAnchor("color", anchors) {
+                AppearanceThemeSection(
+                    viewModel = viewModel,
+                    onOpenThemePark = onOpenThemePark,
+                    first = true,
+                )
+            }
+            SectionAnchor("device", anchors) {
+                AppearanceDeviceSection(deviceViewModel = deviceViewModel)
+            }
+            SpecList(page, values, onThemeSetting)
+        }
+
+        "home" -> {
+            HomeAndPlaylistPage()
+            SpecList(page, values, settingsViewModel::set, firstGroup = false)
+        }
+
+        "controlbar" -> {
+            PlayerControlLayoutSection(
+                settings = values,
+                onSet = settingsViewModel::set,
+            )
+        }
+
+        "integration" -> {
+            dev.folia.player.ui.account.NavidromeSettingsSection(
+                accountViewModel = hiltViewModel(),
+                first = true,
+            )
+            IntegrationUnavailable()
+        }
+
+        "developer" -> {
+            SpecList(page, values, settingsViewModel::set, firstGroup = true)
+            CrashLogSection()
+            RunLogSection()
+        }
+
+        "storage" -> {
+            SpecList(page, values, settingsViewModel::set, firstGroup = true)
+            val scanning by playerViewModel.scanning.collectAsStateWithLifecycle()
+            val lastScanAt by playerViewModel.lastScanAt.collectAsStateWithLifecycle()
+            StorageExtras(
+                values = values,
+                onSetAll = settingsViewModel::setAll,
+                lastScanAt = lastScanAt,
+                scanning = scanning,
+                onRescan = playerViewModel::refreshLibrary,
+            )
+        }
+
+        "lyrics" -> {
+            SpecList(page, values, settingsViewModel::set, firstGroup = true)
+        }
+
+        "lx-sources" -> LxSourceSettings()
+
+        "help" -> dev.folia.player.ui.settings.help.HelpPage()
+
+        else -> SpecList(
+            page,
+            values,
+            settingsViewModel::set,
+            firstGroup = true,
+        )
     }
 }
 
@@ -463,13 +631,16 @@ private fun SettingsSearchField(
     }
 }
 
-/** 页头（PageHeader.tsx:36-37）：大标题 20sp/600/32，有 tab 时由 tab 收边。 */
+/** 页头（PageHeader.tsx:36-37）：大标题 20sp/600/32，宽档自带关闭键，有 tab 时由 tab 收边。 */
 @Composable
 private fun SettingsPageHeader(
     title: String,
+    summary: String?,
     tabs: List<Pair<String, String>>,
     activeId: String?,
     onSelect: (String) -> Unit,
+    showClose: Boolean,
+    onClose: () -> Unit,
 ) {
     val colors = FoliaTheme.colors
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -482,17 +653,31 @@ private fun SettingsPageHeader(
                     top = FoliaControl.pageHeaderPaddingTop,
                 ),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FoliaSpacing.sm),
         ) {
-            Text(
-                text = title,
-                color = colors.primary,
-                fontSize = FoliaType.headline,
-                lineHeight = FoliaType.headlineLineHeight,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = colors.primary,
+                    fontSize = FoliaType.headline,
+                    lineHeight = FoliaType.headlineLineHeight,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (summary != null) {
+                    Text(
+                        text = summary,
+                        color = colors.textSecondary,
+                        fontSize = FoliaType.hint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (showClose) {
+                SettingsBarButton(icon = FoliaIcons.Close, description = "关闭设置", onClick = onClose)
+            }
         }
         if (tabs.isEmpty()) {
             Box(
@@ -518,17 +703,17 @@ private fun SettingsPageHeader(
 }
 
 /**
- * 抽屉侧栏（SettingsCompactNav.tsx:159 + SettingsSideList.tsx）：
- * 248dp 宽（最宽 82%）、`--st-side` 底、左滑入；分组名下挂分类项，选中 `fill2` 底。
+ * 紧凑档抽屉侧栏（SettingsCompactNav.tsx:159 + SettingsSideList.tsx）：
+ * 248dp 宽（最宽 82%）、`--st-side` 底、左滑入；抽屉不画搜索框（顶栏已有）。
  */
 @Composable
 private fun SettingsDrawer(
     visible: Boolean,
     groups: List<String>,
-    activeGroup: String,
     pagesOf: (String) -> List<SettingsPage>,
-    activePageId: String,
+    activeId: String?,
     onSelectPage: (String, SettingsPage) -> Unit,
+    onSelectHelp: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -553,10 +738,13 @@ private fun SettingsDrawer(
         ) {
             SettingsSideList(
                 groups = groups,
-                activeGroup = activeGroup,
                 pagesOf = pagesOf,
-                activePageId = activePageId,
+                activeId = activeId,
+                query = "",
+                onQueryChange = {},
                 onSelectPage = onSelectPage,
+                onSelectHelp = onSelectHelp,
+                showSearch = false,
                 modifier = Modifier
                     .width(drawerWidth)
                     .fillMaxHeight(),
@@ -565,14 +753,20 @@ private fun SettingsDrawer(
     }
 }
 
-/** 侧栏列表本体（SettingsSideList.tsx:55-77）。 */
+/**
+ * 侧栏列表本体（SettingsSideList.tsx:26-77）：宽档常驻（含搜索框与右边框），紧凑档进抽屉（无搜索框）。
+ * 图标 16dp + 文字 13sp 单行省略，选中 `fill2` 底；帮助固定在底部。
+ */
 @Composable
 private fun SettingsSideList(
     groups: List<String>,
-    activeGroup: String,
     pagesOf: (String) -> List<SettingsPage>,
-    activePageId: String,
+    activeId: String?,
+    query: String,
+    onQueryChange: (String) -> Unit,
     onSelectPage: (String, SettingsPage) -> Unit,
+    onSelectHelp: () -> Unit,
+    showSearch: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = FoliaTheme.colors
@@ -584,47 +778,115 @@ private fun SettingsSideList(
                 end = FoliaControl.sidePaddingH,
                 top = FoliaControl.sidePaddingTop,
                 bottom = FoliaControl.sidePaddingBottom,
-            )
-            .verticalScroll(rememberScrollState()),
+            ),
     ) {
-        groups.forEach { groupName ->
-            Text(
-                text = groupName,
-                color = colors.textTertiary,
-                fontSize = FoliaType.sideGroupLabel,
-                lineHeight = FoliaType.sideGroupLabelLineHeight,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = FoliaControl.sideItemPaddingH,
-                        end = FoliaControl.sideItemPaddingH,
-                        top = FoliaControl.sideGroupLabelPaddingTop,
-                        bottom = FoliaControl.sideGroupLabelPaddingBottom,
-                    ),
-            )
-            pagesOf(groupName).forEach { p ->
-                val active = groupName == activeGroup && p.id == activePageId
-                Box(
+        if (showSearch) {
+            Box(Modifier.ponderAnchor(dev.folia.domain.ponder.PonderAnchorIds.SETTINGS_SEARCH)) {
+                SettingsSearchField(
+                    query = query,
+                    onQueryChange = onQueryChange,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+        ) {
+            groups.forEach { groupName ->
+                Text(
+                    text = groupName,
+                    color = colors.textTertiary,
+                    fontSize = FoliaType.sideGroupLabel,
+                    lineHeight = FoliaType.sideGroupLabelLineHeight,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(FoliaControl.sideItemHeight)
-                        .clip(RoundedCornerShape(FoliaControl.sideItemRadius))
-                        .background(if (active) colors.fill2 else Color.Transparent)
-                        .foliaTap { onSelectPage(groupName, p) }
-                        .padding(horizontal = FoliaControl.sideItemPaddingH),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Text(
-                        text = p.title,
-                        color = if (active) colors.primary else colors.textSecondary,
-                        fontSize = FoliaType.sideItem,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        .padding(
+                            start = FoliaControl.sideItemPaddingH,
+                            end = FoliaControl.sideItemPaddingH,
+                            top = FoliaControl.sideGroupLabelPaddingTop,
+                            bottom = FoliaControl.sideGroupLabelPaddingBottom,
+                        ),
+                )
+                pagesOf(groupName).forEach { p ->
+                    SideItem(
+                        icon = iconForPage(p.id),
+                        label = p.title,
+                        active = activeId == p.id,
+                        onClick = { onSelectPage(groupName, p) },
                     )
                 }
             }
         }
+        // 上游 `mt-auto pt-3`：帮助固定在侧栏最下方，不随分类滚动。
+        SideItem(
+            icon = FoliaIcons.Help,
+            label = "帮助",
+            active = activeId == "help",
+            onClick = onSelectHelp,
+            modifier = Modifier.padding(top = 12.dp),
+        )
     }
+}
+
+/** 侧栏分类项（`h-8 rounded-lg px-2.5 gap-2.5 text-[13px]`）。 */
+@Composable
+private fun SideItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FoliaTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(FoliaControl.sideItemHeight)
+            .clip(RoundedCornerShape(FoliaControl.sideItemRadius))
+            .background(if (active) colors.fill2 else Color.Transparent)
+            .foliaTap(onClick = onClick)
+            .padding(horizontal = FoliaControl.sideItemPaddingH),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(FoliaControl.iconLabelGap),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = (if (active) colors.primary else colors.textSecondary).copy(alpha = if (active) 1f else 0.7f),
+            modifier = Modifier.size(FoliaControl.topBarIcon),
+        )
+        Text(
+            text = label,
+            color = if (active) colors.primary else colors.textSecondary,
+            fontSize = FoliaType.sideItem,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** 与上游 settingsNavModel.ts 的分类图标逐项对应（复用 FoliaIcons 的 Lucide 图标）。 */
+private fun iconForPage(id: String): androidx.compose.ui.graphics.vector.ImageVector = when (id) {
+    "appearance" -> FoliaIcons.Contrast
+    "player" -> FoliaIcons.MonitorPlay
+    "home" -> FoliaIcons.GridView
+    "graphics" -> FoliaIcons.Bolt
+    "controlbar" -> FoliaIcons.Tune
+    "playback" -> FoliaIcons.PlayArrow
+    "lyrics" -> FoliaIcons.Subtitles
+    "integration" -> FoliaIcons.Plug
+    "lx-sources" -> FoliaIcons.LibraryMusic
+    "general" -> FoliaIcons.Settings
+    "interaction" -> FoliaIcons.Bolt
+    "storage" -> FoliaIcons.StyleDiorama
+    "mods" -> FoliaIcons.StyleDiorama
+    "developer" -> FoliaIcons.ChartBar
+    else -> FoliaIcons.Settings
 }
 
 /** 锚点注册：把分组在滚动内容里的 y 记下来，供 tab 点击定位。 */

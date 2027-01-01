@@ -129,18 +129,16 @@ fun WallLocateButton(
 ) {
     val colors = FoliaTheme.colors
     val label = if (enabled) "定位正在播放" else "当前没有可定位的播放歌曲"
-    // 上游与 SlideActionButton 同形：`shadow-lg backdrop-blur-md bg-black/40`（日光 `bg-white/70`）。
-    val fill = if (colors.isDark) Color.Black.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.70f)
-    val fallback = if (colors.isDark) {
-        Color.Black.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK)
-    } else {
-        Color.White.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT)
-    }
+    // 上游 `GridLocateButton`：`shadow-lg backdrop-blur-md bg-black/40`（日光 `bg-white/70`）。
     FoliaGlassBox(
         backdrop = backdrop,
-        blurRadius = 12.dp,
-        fill = fill,
-        fallbackFill = fallback,
+        blurRadius = FoliaPanelColors.ROUND_BLUR_DP.dp,
+        fill = if (colors.isDark) {
+            FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.ROUND_ALPHA_DARK)
+        } else {
+            FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.ROUND_ALPHA_LIGHT)
+        },
+        fallbackFill = if (colors.isDark) FoliaPanelColors.solidDark else FoliaPanelColors.solidLight,
         shape = CircleShape,
         shadowElevation = 10.dp,
         shadowColor = Color.Black.copy(alpha = 0.24f),

@@ -98,9 +98,9 @@ fun PanelHandle(
         val buttonFill: Color = when {
             isOpen -> colors.primary
             docked -> Color.Transparent
-            colors.isDark -> FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_ALPHA_DARK)
-            // 上游 `isDaylight ? 'bg-white/70' : 'bg-black/40'`，闭合态日光用 70%。
-            else -> FoliaPanelColors.capsuleLight.copy(alpha = 0.70f)
+            colors.isDark -> FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.ROUND_ALPHA_DARK)
+            // 上游 `isDaylight ? 'bg-white/70' : 'bg-black/40'`。
+            else -> FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.ROUND_ALPHA_LIGHT)
         }
         val iconTint = when {
             isOpen -> colors.background
@@ -165,13 +165,13 @@ fun PanelHandle(
             val fallback = if (isOpen) {
                 buttonFill
             } else if (colors.isDark) {
-                FoliaPanelColors.capsuleDark.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_DARK)
+                FoliaPanelColors.solidDark
             } else {
-                FoliaPanelColors.capsuleLight.copy(alpha = FoliaPanelColors.CAPSULE_FALLBACK_LIGHT)
+                FoliaPanelColors.solidLight
             }
             FoliaGlassBox(
                 backdrop = if (isOpen) null else backdrop,
-                blurRadius = 12.dp,
+                blurRadius = FoliaPanelColors.ROUND_BLUR_DP.dp,
                 fill = buttonFill,
                 fallbackFill = fallback,
                 shape = buttonShape,
