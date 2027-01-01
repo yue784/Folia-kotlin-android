@@ -1,6 +1,5 @@
 package dev.folia.data.analysis
 
-import dev.folia.domain.analysis.DrumHit
 import dev.folia.domain.analysis.SectionTag
 import dev.folia.domain.analysis.TrackSection
 import dev.folia.domain.analysis.VocalRange
@@ -32,56 +31,6 @@ internal object FeatureJson {
             val array = JSONArray(raw)
             ArrayList<Long>(array.length()).also { out ->
                 for (i in 0 until array.length()) out.add(array.optLong(i))
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    fun encodeFloats(values: List<Float>): String {
-        val array = JSONArray()
-        values.forEach { array.put(it.toDouble()) }
-        return array.toString()
-    }
-
-    fun decodeFloats(raw: String): List<Float> {
-        if (raw.isBlank()) return emptyList()
-        return runCatching {
-            val array = JSONArray(raw)
-            ArrayList<Float>(array.length()).also { out ->
-                for (i in 0 until array.length()) out.add(array.optDouble(i, 0.0).toFloat())
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    /**
-     * 鼓点紧凑格式：`[[tMs, strength, kind], ...]`。几百个点约 8 KB，Binder/文件都放得下。
-     *
-     * 第三位是 kick/snare/hat（0/1/2）；旧版本写的是两个元素，解码时补 -1（未分类），
-     * 消费端据此退回「按强度统一驱动」，不会因为少一位就整条鼓点流丢掉。
-     */
-    fun encodeDrumHits(hits: List<DrumHit>): String {
-        val array = JSONArray()
-        hits.forEach { hit ->
-            array.put(JSONArray().put(hit.tMs).put(hit.strength.toDouble()).put(hit.kind))
-        }
-        return array.toString()
-    }
-
-    fun decodeDrumHits(raw: String): List<DrumHit> {
-        if (raw.isBlank()) return emptyList()
-        return runCatching {
-            val array = JSONArray(raw)
-            ArrayList<DrumHit>(array.length()).also { out ->
-                for (i in 0 until array.length()) {
-                    val pair = array.optJSONArray(i) ?: continue
-                    out.add(
-                        DrumHit(
-                            tMs = pair.optLong(0),
-                            strength = pair.optDouble(1, 1.0).toFloat().coerceIn(0f, 1f),
-                            kind = pair.optInt(2, DrumHit.KIND_UNKNOWN)
-                                .coerceIn(DrumHit.KIND_UNKNOWN, DrumHit.KIND_HAT),
-                        ),
-                    )
-                }
             }
         }.getOrDefault(emptyList())
     }

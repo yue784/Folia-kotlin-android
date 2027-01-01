@@ -50,7 +50,7 @@ class SonnetMgAssetsTest {
     @Test
     fun plannerBuildsEveryShotKind() {
         for (kind in SonnetShotKind.entries) {
-            val plan = SonnetMgPlanner.build(kind, "smoke-song", 0, 0, 540.0, 960.0, primary, secondary)
+            val plan = SonnetMgPlanner.build(kind, "smoke-song", 0, 0, 540.0, 960.0, primary, secondary, iconCount = 2)
             assertNotNull(plan.bg)
             assertNotNull(plan.decor)
         }

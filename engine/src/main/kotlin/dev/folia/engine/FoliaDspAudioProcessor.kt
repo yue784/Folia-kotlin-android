@@ -2,7 +2,6 @@ package dev.folia.engine
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
-import dev.folia.domain.model.FilterKind
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import dev.folia.domain.model.FilterType
@@ -107,63 +106,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
     private val peqR = Array(MAX_PEQ_BANDS) { Biquad() }
     private var activePeqCount = 0
 
-    /**
-     * 过渡滤波器：低通/高通各用一路，但同一时刻只启用一种。
-     *
-     * 与 PEQ 的 [Biquad] 分开是因为线程模型不同：PEQ 系数只在音频线程的
-     * `ensureCoefficients` 里改；过渡滤波器的截止频率由引擎每 16 ms 从主线程推一次。
-     * 所以这里用「不可变系数 + volatile 引用」做原子换血，绝不在音频线程算三角函数。
-     */
-    private val transL = TransitionFilter()
-    private val transR = TransitionFilter()
-
-    /** 过渡滤波器是否启用。音频线程每个缓冲区读一次，避免逐样本判空。 */
-    @Volatile
-    private var transActive = false
-
-    /**
-     * 主线程下发的滤波目标。`NONE` 表示「要求关掉」，但**不是立刻旁路**——
-     * 见 [advanceTransitionFilter]：截止频率要在一百多毫秒内扫回全开，否则
-     * 过渡收尾那一下高频会瞬间回来，听感就是「音量突然暴涨」。
-     */
-    @Volatile
-    private var transKindWanted = FilterKind.NONE
-
-    /** 与 [transKindWanted] 配对；先写它再写 kind，保证音频线程看到新 kind 时频率已就位。 */
-    @Volatile
-    private var transHzWanted = 0f
-
-    /** 音频线程自己的当前滤波状态（逐块向目标逼近）。 */
-    private var filterKind = FilterKind.NONE
-    private var filterHz = 0f
-
-    // ---- 过渡回声（延迟反馈）----------------------------------------------
-    // 「回声推远」需要让旧曲在淡出的同时留一串衰减重复。缓冲按帧懒分配：
-    // 只用这一种模式时才占内存，且只在主线程（setEcho）里建，音频线程只看引用。
-    /** 立体声延迟线：`[0]` 左、`[1]` 右，长度 [ECHO_FRAMES]（约 1.36 s @48 kHz）。 */
-    @Volatile
-    private var echoBuffers: Array<FloatArray>? = null
-
-    /** 写指针，只有音频线程推进。 */
-    @Volatile
-    private var echoWrite = 0
-
-    /** 延迟帧数；0 = 未配置，音频线程据此旁路（防「读到刚写的样本」自激）。 */
-    @Volatile
-    private var echoDelayFrames = 0
-
-    /** 反馈系数，< 0.6 才稳定。 */
-    @Volatile
-    private var echoFeedback = 0f
-
-    /**
-     * 湿声比例 0..1。它是**唯一**让回声生效的开关：引擎在过渡开始时配好延迟，
-     * 再用这个值做「渐入 → 保持 → 收尾归零」，保证旧实例 stop 时不会截断尾巴。
-     */
-    @Volatile
-    private var echoWet = 0f
-
-    // ---- 实时取样（智能动感）----------------------------------------------
+    // ---- 实时取样（律动视效）----------------------------------------------
     // 单生产者（音频线程）单消费者（特征总线协程）的无锁环。写端只推进 tapWrite，
     // 读端只推进 tapRead；读跟不上时写端直接覆盖旧数据——视效要的是「此刻」，
     // 丢掉几帧历史比阻塞音频线程正确得多。
@@ -254,16 +197,6 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         resetGainState()
         applied = null
         resetFilterState()
-        transL.reset()
-        transR.reset()
-        transActive = false
-        // 波形已断开：丢掉音频线程的滤波状态，下次启用时直接落到目标频率，
-        // 不要从旧频率扫过来（那会把新曲开头无谓地染一遍）。
-        filterKind = FilterKind.NONE
-        filterHz = 0f
-        echoWet = 0f
-        echoDelayFrames = 0
-        echoWrite = 0
         tapRead = 0
         tapWrite = 0
         limiterGain = 1f
@@ -276,15 +209,6 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         resetGainState()
         applied = null
         resetFilterState()
-        transL.reset()
-        transR.reset()
-        transActive = false
-        // 波形已断开：丢掉音频线程的滤波状态，下次启用时直接落到目标频率，
-        // 不要从旧频率扫过来（那会把新曲开头无谓地染一遍）。
-        filterKind = FilterKind.NONE
-        filterHz = 0f
-        echoWet = 0f
-        echoWrite = 0
         tapRead = 0
         tapWrite = 0
         limiterGain = 1f
@@ -294,15 +218,6 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         resetGainState()
         applied = null
         resetFilterState()
-        transL.reset()
-        transR.reset()
-        transActive = false
-        // 波形已断开：丢掉音频线程的滤波状态，下次启用时直接落到目标频率，
-        // 不要从旧频率扫过来（那会把新曲开头无谓地染一遍）。
-        filterKind = FilterKind.NONE
-        filterHz = 0f
-        echoWet = 0f
-        echoWrite = 0
         limiterGain = 1f
     }
 
@@ -385,120 +300,8 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         return gainNow
     }
 
-    /**
-     * 设置过渡滤波器。[kind] 为 [FilterKind.NONE] 时旁路并复位状态。
-     *
-     * 由引擎在主线程每 16 ms 调一次（滤波扫频时要连续改截止频率）。系数在这里
-     * 算好、整份换引用；音频线程只做 biquad 的乘加，不碰三角函数。
-     */
-    fun setTransitionFilter(kind: FilterKind, cutoffHz: Float) {
-        // 只下发目标，真正的系数推进在音频线程逐块完成（见 [advanceTransitionFilter]）。
-        // `NONE` 也是一条目标：它表示「扫回全开后再旁路」，而不是硬切。
-        transHzWanted = cutoffHz
-        transKindWanted = kind
-    }
-
-    /**
-     * 立刻旁路过渡滤波（不扫回）。
-     *
-     * 只给「波形本来就被切断」的路径用：换源、换队列、中止过渡。那里前后两段音频
-     * 没有连续性，再扫一遍只会让新曲开头无谓地闷一百毫秒。
-     */
-    fun clearTransitionFilter() {
-        transKindWanted = FilterKind.NONE
-        transHzWanted = 0f
-        transActive = false
-        filterKind = FilterKind.NONE
-        filterHz = 0f
-        transL.reset()
-        transR.reset()
-    }
-
-    /**
-     * 音频线程：每个缓冲区开始时把滤波截止频率向目标推进一步。
-     *
-     * 为什么不在主线程直接把系数换掉：16 ms 一次的控制率对上逐块（约 21 ms）的音频，
-     * 截止频率会一跳一跳地走；扫频结束时更是从「只剩低中频」直接跳到「全开」，
-     * 高频一整块冲回来，听起来就是音量暴涨。这里改成**对数域逐块插值**，
-     * 频率按倍频程均匀变化，人耳听到的是连续的「打开」而不是一次台阶。
-     */
-    private fun advanceTransitionFilter() {
-        val fs = sampleRate
-        if (fs <= 0) return
-        val wanted = transKindWanted
-        if (wanted != FilterKind.NONE) {
-            val hz = transHzWanted.coerceIn(20f, fs * 0.45f)
-            if (!transActive || filterKind != wanted) {
-                // 首次启用或换滤波类型：直接落到目标。
-                // 换类型时从上一轮的频率扫过去没有意义（低通 800 Hz ≠ 高通 800 Hz），
-                // 而首次启用本来就该从目标开始，不然会先听到一段莫名的扫频。
-                filterKind = wanted
-                filterHz = hz
-            } else {
-                filterHz = logStep(filterHz, hz, FILTER_STEP)
-            }
-            transL.configure(fs, filterKind, filterHz)
-            transR.configure(fs, filterKind, filterHz)
-            transActive = true
-            return
-        }
-        if (!transActive) return
-        // 关闭：扫回「全开」。足够接近才真正旁路并复位状态。
-        val open = if (filterKind == FilterKind.LOW_PASS) 20_000f else 20f
-        filterHz = logStep(filterHz, open, FILTER_STEP)
-        val settled = if (filterKind == FilterKind.LOW_PASS) filterHz >= 18_000f else filterHz <= 24f
-        if (settled) {
-            transActive = false
-            filterKind = FilterKind.NONE
-            filterHz = 0f
-            transL.reset()
-            transR.reset()
-        } else {
-            transL.configure(fs, filterKind, filterHz)
-            transR.configure(fs, filterKind, filterHz)
-        }
-    }
-
-    /** 在对数频率轴上按 [step]（0..1）向 [to] 靠近：倍频程等距，听感才是均匀的扫频。 */
-    private fun logStep(from: Float, to: Float, step: Float): Float {
-        val a = ln(from.coerceAtLeast(1f))
-        val b = ln(to.coerceAtLeast(1f))
-        return exp(a + (b - a) * step)
-    }
-
-    /** 当前输出采样率；`onConfigure` 之前为 0。 */
+    /** 当前输出采样率；调用方据此计算实时取样的频率。 */
     val sampleRateHz: Int get() = sampleRate
-
-    /**
-     * 配置过渡回声：一拍长度的延迟 + 固定反馈，湿声比例由 [setEchoWet] 控制。
-     *
-     * 主线程调用。[enabled] = false 时只关湿声，不释放缓冲（下次过渡复用，
-     * 释放/重建反而会在音频线程上制造一次不必要的 GC 压力）。
-     */
-    fun setEcho(enabled: Boolean, delayMs: Float, feedback: Float) {
-        if (!enabled) {
-            echoWet = 0f
-            echoFeedback = 0f
-            echoDelayFrames = 0
-            return
-        }
-        val fs = sampleRate.coerceAtLeast(8_000)
-        val frames = ((delayMs / 1000f) * fs).toInt().coerceIn(64, ECHO_FRAMES - 1)
-        // 先建缓冲、再放开延迟与反馈，最后才由引擎推湿声：顺序保证音频线程
-        // 读到「湿声 > 0」时，延迟帧数一定已经写好。
-        val buffers = echoBuffers ?: Array(2) { FloatArray(ECHO_FRAMES) }.also { echoBuffers = it }
-        // 清掉上一轮残留：湿声此刻还是 0，音频线程不会输出这些旧样本，
-        // 但如果不擦，它们会在湿声升起来的前半拍混进来。
-        buffers[0].fill(0f)
-        buffers[1].fill(0f)
-        echoDelayFrames = frames
-        echoFeedback = feedback.coerceIn(0f, 0.55f)
-    }
-
-    /** 过渡回声的湿声比例 0..1；任意线程安全。 */
-    fun setEchoWet(wet: Float) {
-        echoWet = wet.coerceIn(0f, 0.6f)
-    }
 
     /** 开启/关闭实时取样。播放页可见时开，切走即关。 */
     fun setTapEnabled(enabled: Boolean) {
@@ -536,19 +339,10 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         val p = prescriptionRef.get()
         // 消费主线程下发的目标：本块的线性步进在这里一次算好，循环里只做加法。
         beginGainBlock()
-        // 滤波截止频率也按块推进：扫频与收尾「扫回全开」都在这里完成，
-        // 所以下面读到的 transActive 是本块真正生效的状态。
-        advanceTransitionFilter()
         val fadeTarget = gainTargetRef.get() / GAIN_UNITY.toFloat()
-        val filtering = transActive
         // volatile 读提到循环外：逐样本读会带内存屏障，几十万次的开销不该付。
         val tapping = tapEnabled
-        // 回声生效时必须走完整路径：延迟线要读「未淡出」的干声，直通分支没有这个位置。
-        val echoBuf = echoBuffers.takeIf { echoWet > 0.0005f && echoDelayFrames > 0 }
-        val echoOn = echoBuf != null
-        // 过渡滤波期间即使 EQ 全中性也不能走直通：滤波扫频正是靠 biquad 起作用的，
-        // 旁路掉就等于模式失效（而且只在 fade≈1 的最初一小段失效，很难查）。
-        if (!filtering && !echoOn && (p.passthrough || isNeutral(p))) {
+        if (p.passthrough || isNeutral(p)) {
             // 直通时若没有淡出（fade≈1），原样逐字节拷贝，零染色；
             // 但过渡期间 fade<1 必须逐样本缩放，否则淡出听不出来。
             if (!tapping && gainFramesLeft == 0 && fadeTarget >= 0.999f && gainNow >= 0.999f) {
@@ -582,13 +376,7 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
 
         val stereo = channelCount == 2
         val frameCount = size / ((if (encoding == C.ENCODING_PCM_FLOAT) 4 else 2) * channelCount)
-        // 交叉淡化增益单独提出：回声要拿「淡出之前」的干声写进延迟线，
-        // 所以 fade 不能像以前那样并进总增益里，得留到最后一步再乘。
         val gain = dbToLinear(p.replayGainDb) * dbToLinear(p.preampDb)
-        val echoDelay = echoDelayFrames
-        val echoFb = echoFeedback
-        val echoAmount = echoWet
-        var echoW = echoWrite
         val crossfeed = p.crossfeed.coerceIn(0f, 1f)
         val width = p.width.coerceIn(0f, 2f)
         val balance = p.balance.coerceIn(-1f, 1f)
@@ -604,12 +392,6 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
             // 1) 响度增益 + 2) 前级：合并成一次乘法
             l *= gain
             r *= gain
-
-            // 2.5) 过渡滤波（滤波扫频 / 低频交换）：只在一路启用，另一路恒旁路。
-            if (filtering) {
-                l = transL.process(l)
-                if (stereo) r = transR.process(r)
-            }
 
             // 3) 参数均衡：逐段 biquad（左右各一份状态，系数共享）
             for (band in 0 until activePeqCount) {
@@ -682,20 +464,9 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
                 if (stereo) r += (nextNoise() - nextNoise())
             }
 
-            // 11) 过渡：淡出增益 + 回声。放在限幅之后，理由有两个：
-            //     - 回声要拿未淡出的干声写延迟线，否则湿声会跟着干声一起归零，听不出「推远」；
-            //     - 淡出期间限幅器仍按满电平工作，不会因为电平下降而放开，音色全程一致。
-            if (echoBuf != null) {
-                val read = (echoW - echoDelay) and ECHO_MASK
-                val wetL = echoBuf[0][read]
-                val wetR = echoBuf[1][read]
-                // 写入「干声 + 反馈」，反馈 < 0.6 保证衰减到 0 而不是自激。
-                echoBuf[0][echoW] = l + wetL * echoFb
-                echoBuf[1][echoW] = r + wetR * echoFb
-                echoW = (echoW + 1) and ECHO_MASK
-                l = l * fade + wetL * echoAmount
-                r = r * fade + wetR * echoAmount
-            } else if (fade < 0.999f) {
+            // 11) 过渡：淡出增益。放在限幅之后，淡出期间限幅器仍按满电平工作，
+            //     不会因为电平下降而放开，音色全程一致。
+            if (fade < 0.999f) {
                 l *= fade
                 if (stereo) r *= fade
             }
@@ -705,7 +476,6 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
             if (stereo) writeSample(output, r)
         }
 
-        if (echoOn) echoWrite = echoW
         gainSnapshot = gainNow
         inputBuffer.position(inputBuffer.limit())
         output.flip()
@@ -820,72 +590,6 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         if (p.limiterEnabled) return false
         if (p.ditherEnabled) return false
         return true
-    }
-
-    /**
-     * 单路过渡滤波器（Direct Form I）。
-     *
-     * 与 [Biquad] 的区别只有一个：系数是**不可变对象 + volatile 引用**。
-     * 引擎在主线程改截止频率，音频线程同时逐样本读；如果像 PEQ 那样逐个字段赋值，
-     * 音频线程会读到「新 b0 + 旧 a1」的混合系数，轻则染色、重则自激。
-     */
-    private class TransitionFilter {
-        private class Coeffs(
-            val b0: Float,
-            val b1: Float,
-            val b2: Float,
-            val a1: Float,
-            val a2: Float,
-        )
-
-        @Volatile
-        private var coeffs: Coeffs? = null
-
-        private var x1 = 0f
-        private var x2 = 0f
-        private var y1 = 0f
-        private var y2 = 0f
-
-        fun reset() {
-            x1 = 0f; x2 = 0f; y1 = 0f; y2 = 0f
-        }
-
-        /** 主线程调用：算好系数后整份替换。 */
-        fun configure(fs: Int, kind: FilterKind, cutoffHz: Float) {
-            // 上限压到 Nyquist 的 0.45：再高会让双线性变换后的极点跑出单位圆。
-            val hz = cutoffHz.coerceIn(20f, fs * 0.45f)
-            val w0 = 2.0 * PI * hz / fs
-            val cosW = cos(w0)
-            val alpha = sin(w0) / (2.0 * BUTTERWORTH_Q)
-            val a0 = 1.0 + alpha
-            val a1 = (-2.0 * cosW / a0).toFloat()
-            val a2 = ((1.0 - alpha) / a0).toFloat()
-            coeffs = if (kind == FilterKind.LOW_PASS) {
-                Coeffs(
-                    b0 = ((1.0 - cosW) / 2.0 / a0).toFloat(),
-                    b1 = ((1.0 - cosW) / a0).toFloat(),
-                    b2 = ((1.0 - cosW) / 2.0 / a0).toFloat(),
-                    a1 = a1,
-                    a2 = a2,
-                )
-            } else {
-                Coeffs(
-                    b0 = ((1.0 + cosW) / 2.0 / a0).toFloat(),
-                    b1 = (-(1.0 + cosW) / a0).toFloat(),
-                    b2 = ((1.0 + cosW) / 2.0 / a0).toFloat(),
-                    a1 = a1,
-                    a2 = a2,
-                )
-            }
-        }
-
-        fun process(x: Float): Float {
-            val c = coeffs ?: return x
-            val y = c.b0 * x + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2
-            x2 = x1; x1 = x
-            y2 = y1; y1 = y
-            return y
-        }
     }
 
     /**
@@ -1023,30 +727,9 @@ class FoliaDspAudioProcessor : BaseAudioProcessor() {
         /** 与目标差小于万分之一时直接对齐。 */
         const val GAIN_SNAP = 0.0001f
 
-        /** Butterworth Q：二阶节在 -3 dB 处无峰值，扫频时不会有共振尖。 */
-        const val BUTTERWORTH_Q = 0.70710678f
-
-        /**
-         * 滤波截止频率每块向目标推进的比例（对数域）。
-         *
-         * 一块约 21 ms（48 kHz / 1024 帧）。0.22 意味着每块走剩余距离的 22%，
-         * 从 800 Hz 扫回 20 kHz 约需 5~6 块、合 120 ms：足够让「高频回来」听起来
-         * 是一段打开而不是一个台阶，又不会让新曲开头一直闷着。
-         */
-        const val FILTER_STEP = 0.22f
-
         /** 取样环长度（2 的幂）：48 kHz 下约 340 ms，远超一次 FFT 窗口。 */
         const val TAP_RING_SIZE = 16_384
         const val TAP_MASK = TAP_RING_SIZE - 1
-
-        /**
-         * 回声延迟线长度（2 的幂）：48 kHz 下约 1.36 s。
-         *
-         * 一拍最长压在 900 ms（40 BPM 的慢歌），再长没有音乐意义；
-         * 用 2 的幂是为了把取模换成按位与，音频线程里不做整数除法。
-         */
-        const val ECHO_FRAMES = 1 shl 16
-        const val ECHO_MASK = ECHO_FRAMES - 1
 
         fun dbToLinear(db: Float): Float = 10.0.pow(db / 20.0).toFloat()
     }

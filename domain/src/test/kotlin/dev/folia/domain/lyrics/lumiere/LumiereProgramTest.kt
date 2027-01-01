@@ -215,6 +215,95 @@ class LumiereProgramTest {
         }
     }
 
+    /**
+     * 段落层帧（对齐上游 `lumiereSceneFrames.ts`）：出场窗口单层套 exit 帧、熄灯外层 alpha 例外保持 1；
+     * 进入窗口两层交叉渐变（上一段停在出场终点帧淡出、新段套 enter 帧淡入）；关掉转场时只有一层。
+     */
+    @Test
+    fun `段落层帧在出场与进入窗口里按转场帧合成`() {
+        val compiled = compileLumiereProgram(lines(), "lumiere-transition", LumiereParams(), 46.0)
+        val n = compiled.paragraphs.size
+        assertTrue("需要至少两个段落", n >= 2)
+        val kinds = listOf(
+            LumiereTransitionKind.LIGHTS_OUT,
+            LumiereTransitionKind.FLARE_CUT,
+            LumiereTransitionKind.FOCUS_PULL,
+        )
+        val paragraphs = compiled.paragraphs.mapIndexed { index, paragraph ->
+            if (index == n - 1) {
+                paragraph.copy(transitionOut = null)
+            } else {
+                val next = compiled.paragraphs[index + 1]
+                val kind = kinds[index % kinds.size]
+                val duration = lumiereTransitionDuration(kind, next.startTime - paragraph.endTime)
+                paragraph.copy(
+                    transitionOut = LumiereTransitionOut(
+                        kind = kind,
+                        startTime = maxOf(paragraph.startTime, next.startTime - duration),
+                        endTime = next.startTime,
+                    ),
+                )
+            }
+        }
+        val program = LumiereProgram(
+            seed = compiled.seed,
+            instrumental = compiled.instrumental,
+            paragraphGapThreshold = compiled.paragraphGapThreshold,
+            duration = compiled.duration,
+            lyricEndTime = compiled.lyricEndTime,
+            paragraphs = paragraphs,
+        )
+        for (index in 0 until n - 1) {
+            val paragraph = paragraphs[index]
+            val next = paragraphs[index + 1]
+            val out = paragraph.transitionOut!!
+
+            // 出场窗口中点：单层套 exit 帧；熄灯（lights-out）外层 alpha 保持 1。
+            val exitTime = (out.startTime + out.endTime) * 0.5
+            val exitFrames = resolveLumiereSceneFrames(program, exitTime, transitionsEnabled = true)
+            assertEquals(index, exitFrames.activeIndex)
+            assertEquals(1, exitFrames.layers.size)
+            val exitLayer = exitFrames.layers[0]
+            val exitFrame = lumiereTransitionFrame(out.kind, false, 0.5)
+            assertEquals(index, exitLayer.index)
+            assertEquals(
+                if (out.kind == LumiereTransitionKind.LIGHTS_OUT) 1.0 else exitFrame.alpha,
+                exitLayer.alpha,
+                1e-9,
+            )
+            assertEquals(exitFrame.scale, exitLayer.scale, 1e-9)
+            assertEquals(exitFrame.blur, exitLayer.blur, 1e-9)
+
+            // 进入窗口中点：下层上一段停在出场终点帧淡出，上层新段套 enter 帧。
+            val enterDuration = resolveLumiereEnterDuration(out.kind, out.startTime, out.endTime)
+            val enterTime = next.startTime + enterDuration * 0.5
+            val enterFrames = resolveLumiereSceneFrames(program, enterTime, transitionsEnabled = true)
+            assertEquals(index + 1, enterFrames.activeIndex)
+            assertEquals(2, enterFrames.layers.size)
+            val weight = lumiereSmooth(0.5)
+            val peakFrame = lumiereTransitionFrame(out.kind, false, 1.0)
+            val peakAlpha = if (out.kind == LumiereTransitionKind.LIGHTS_OUT) 1.0 else peakFrame.alpha
+            val enterFrame = lumiereTransitionFrame(out.kind, true, 0.5)
+            val previousLayer = enterFrames.layers[0]
+            assertEquals(index, previousLayer.index)
+            assertEquals(peakAlpha * (1.0 - weight), previousLayer.alpha, 1e-9)
+            assertEquals(peakFrame.scale, previousLayer.scale, 1e-9)
+            assertEquals(peakFrame.blur, previousLayer.blur, 1e-9)
+            val currentLayer = enterFrames.layers[1]
+            assertEquals(index + 1, currentLayer.index)
+            assertEquals(minOf(enterFrame.alpha, weight), currentLayer.alpha, 1e-9)
+            assertEquals(enterFrame.scale, currentLayer.scale, 1e-9)
+            assertEquals(enterFrame.blur, currentLayer.blur, 1e-9)
+        }
+
+        // 关掉转场：一律单层、无变换。
+        val off = resolveLumiereSceneFrames(program, paragraphs[0].transitionOut!!.startTime, transitionsEnabled = false)
+        assertEquals(1, off.layers.size)
+        assertEquals(1.0, off.layers[0].alpha, 1e-9)
+        assertEquals(1.0, off.layers[0].scale, 1e-9)
+        assertEquals(0.0, off.layers[0].blur, 1e-9)
+    }
+
     /** 等宽假字：中文 1em、拉丁 0.55em，字距 4%。 */
     private object MonospaceMeasurer : LumiereTextMeasurer {
         override fun spacing(px: Double): Double = px * 0.04

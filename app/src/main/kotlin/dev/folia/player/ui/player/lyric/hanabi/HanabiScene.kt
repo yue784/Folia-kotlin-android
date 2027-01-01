@@ -1,7 +1,6 @@
 package dev.folia.player.ui.player.lyric.hanabi
 
 import dev.folia.domain.lyrics.hanabi.BurstEvent
-import dev.folia.domain.lyrics.hanabi.HanabiBeat
 import dev.folia.domain.lyrics.hanabi.BurstKind
 import dev.folia.domain.lyrics.hanabi.BurstSpec
 import dev.folia.domain.lyrics.hanabi.HanabiCatalog
@@ -485,9 +484,6 @@ class HanabiScene private constructor(
             textures: IntArray,
             fontScale: Double,
             opening: HanabiCollage.Opening? = null,
-            beatsMs: List<Long> = emptyList(),
-            downbeatsMs: List<Long> = emptyList(),
-            beatBurstsStrength: Double = 0.0,
             typeface: android.graphics.Typeface? = null,
             density: Float = 2f,
             layout: HanabiLayoutProfile? = null,
@@ -523,15 +519,11 @@ class HanabiScene private constructor(
                     ),
                 )
             }
-            val beatShells = HanabiBeat.shells(
-                beatsMs, downbeatsMs, seed, beatBurstsStrength,
-            )
             return build(
                 shotData, width, height, seed, program.seed, theme, tuning, textures,
                 fontScale, paragraph.startTime, paragraph.endTime, paragraph.transitionOut?.startTime,
                 spinDirection(program.seed),
                 if (index == 0) opening else null,
-                beatShells,
                 typeface,
                 density,
                 layout,
@@ -560,7 +552,6 @@ class HanabiScene private constructor(
             exitStart: Double?,
             spinDir: Double,
             opening: HanabiCollage.Opening? = null,
-            beatShells: List<HanabiBeat.Shell> = emptyList(),
             typeface: android.graphics.Typeface? = null,
             density: Float = 2f,
             layout: HanabiLayoutProfile? = null,
@@ -637,13 +628,6 @@ class HanabiScene private constructor(
                 ),
             )
 
-            // 随拍烟花归属：每拍只属于它发生时刻所在的镜头（上游 timeline.shotAt）。
-            val beatByShot = List(shots.size) { ArrayList<HanabiBeat.Shell>() }
-            for (shell in beatShells) {
-                if (shell.t < startTime || shell.t > endTime) continue
-                val owner = timeline.shotAt(shell.t)
-                if (owner in beatByShot.indices) beatByShot[owner].add(shell)
-            }
 
             val lead = shots.firstOrNull()
             val ambient = if (graphicsOn && tuning.ambient > 0 && lead != null) {
@@ -700,7 +684,7 @@ class HanabiScene private constructor(
                     planShotEvents(
                         shot = shot, index = index, timing = timing, palette = palette, text = text,
                         region = region, seed = seed, width = width, height = height, unit = unit,
-                        tuning = tuning, timeline = timeline, beatShells = beatByShot[index],
+                        tuning = tuning, timeline = timeline,
                         mains = mains, collageLaunches = collageLaunches,
                     )
                 } else {
@@ -848,7 +832,6 @@ class HanabiScene private constructor(
             unit: Double,
             tuning: HanabiTuning,
             timeline: HanabiTimeline.Timeline,
-            beatShells: List<HanabiBeat.Shell>,
             mains: MutableList<BurstEvent>,
             collageLaunches: MutableList<LaunchEvent>,
         ): Pair<List<BurstEvent>, List<LaunchEvent>> {
@@ -897,36 +880,6 @@ class HanabiScene private constructor(
                 Shape(1.0, 0.0)
             }
 
-            /**
-             * 随拍开花：把落在本镜头时间窗里的拍，按画面比例换算进镜头容器坐标。
-             * 小节第一拍照样从画面底边升空、正好在拍上开花。
-             */
-            fun appendBeat() {
-                if (beatShells.isEmpty()) return
-                for (shell in beatShells) {
-                    val p = locate(shell.sx * width, shell.sy * height, shell.t)
-                    bursts += BurstEvent(
-                        x = p[0], y = p[1], at = shell.t, spec = shell.spec, seed = shell.seed, scale = 1.0,
-                    )
-                    if (shell.launch && tuning.launches) {
-                        val at = shell.t - HanabiTimeline.LAUNCH_DURATION
-                        val bottom = locate(shell.sx * width, height * 1.03, at)
-                        launches += LaunchEvent(
-                            fromX = p[0],
-                            fromY = max(bottom[1], p[1] + height * 0.2),
-                            toX = p[0],
-                            toY = p[1],
-                            at = at,
-                            duration = HanabiTimeline.LAUNCH_DURATION,
-                            color = palette.glow,
-                            seed = "${shell.seed}:launch",
-                        )
-                    }
-                }
-                bursts.sortBy { it.at }
-            }
-
-
             if (shot.isBridge) {
                 // 间奏：スターマイン / 千輪 连发，沿画面随机高处开，每朵都有尾迹。
                 val from = timing.start + 0.15
@@ -958,7 +911,6 @@ class HanabiScene private constructor(
                     if (tuning.launches) launchTo(p[0], p[1], at, "b$k")
                 }
                 mains += bursts
-                appendBeat()
                 return bursts to launches
             }
 
@@ -1048,7 +1000,6 @@ class HanabiScene private constructor(
                 }
             }
 
-            appendBeat()
             bursts.sortBy { it.at }
             return bursts to launches
         }

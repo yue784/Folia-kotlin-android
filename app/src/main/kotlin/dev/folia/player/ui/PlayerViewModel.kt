@@ -8,8 +8,6 @@ import dev.folia.domain.model.OnlineProviderError
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
-import dev.folia.domain.analysis.AudioFeatureRepository
-import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.domain.model.RealtimeFeatureSource
 import dev.folia.domain.model.RealtimeFrame
 import dev.folia.domain.model.RepeatMode
@@ -39,8 +37,6 @@ import dev.folia.domain.repository.ScratchpadRepository
 import dev.folia.domain.repository.SongNotesRepository
 import dev.folia.player.integration.CoverLoader
 import dev.folia.player.integration.RunLog
-import dev.folia.domain.lyrics.beatfx.BeatEffectIds
-import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.player.integration.LibraryCatalog
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,10 +82,8 @@ class PlayerViewModel @Inject constructor(
     private val settings: SettingsRepository,
     /** 私人 FM 要按平台现要歌（推荐接口在数据层，由门面统一补封面 / 吞单平台失败）。 */
     private val online: OnlineMusicFacade,
-    /** 实时频谱（智能动感）：只在播放页可见时采样。 */
+    /** 实时频谱（律动视效）：只在播放页可见时采样。 */
     private val realtime: RealtimeFeatureSource,
-    /** 曲目分析档案：花火读整曲节拍表做随拍烟花。 */
-    private val featureRepo: AudioFeatureRepository,
     /** 全应用统一的连续音频时钟：歌词逐字 / 换行过渡 / 拍点相位共用同一个时间源。 */
     private val audioClock: AudioClock,
 ) : ViewModel() {
@@ -101,19 +95,6 @@ class PlayerViewModel @Inject constructor(
 
     /** 律动视效的输入；没在看播放页时恒为静音。 */
     val realtimeFrame: StateFlow<RealtimeFrame> = realtime.frames
-
-    /**
-     * 花火的随拍节拍表（毫秒）。按当前曲目从分析档案读，分析结果落库后自动更新；
-     * 没分析过 / 在线歌 / 空拍都发空表——花火会退化成不随拍，画面照常。
-     */
-    data class BeatGrid(val beatsMs: List<Long> = emptyList(), val downbeatsMs: List<Long> = emptyList())
-
-    private val _hanabiBeats = MutableStateFlow(BeatGrid())
-    val hanabiBeats: StateFlow<BeatGrid> = _hanabiBeats.asStateFlow()
-
-    /** 凝彩「墨染奥行」的鼓点时间线（秒）；没有分析结果时为 null。 */
-    private val _temperaDrumHits = MutableStateFlow<TemperaDrumHits?>(null)
-    val temperaDrumHits: StateFlow<TemperaDrumHits?> = _temperaDrumHits.asStateFlow()
 
     /**
      * 播放页进入/离开时调用。
@@ -217,50 +198,6 @@ class PlayerViewModel @Inject constructor(
     /** 每次起播 +1，用来判断「这条提示还是不是当前这次的」。 */
     private var prepareToken = 0L
 
-
-    init {
-        startListeningRecorder()
-        // 花火随拍 / 凝彩墨染 / 时计鼓面：当前曲目的拍点与鼓点落库后推给歌词层。
-        // 用 flatMapLatest 语义的手动 collect，换歌时取消上一首的观察，避免旧档案覆盖新曲。
-        // 注意这里必须用 [Track.stableId]：分析结果（Room 主键）按 stableId 写入
-        // （本地曲目是 `local:<sha256>`，在线曲目是 `online:<provider>:<mediaId>`），
-        // 用 MediaStore 的 [Track.id] 去查本地曲目永远查不到，鼓点会一直为空。
-        var beatJob: kotlinx.coroutines.Job? = null
-        viewModelScope.launch {
-            snapshot.map { it.currentTrack?.stableId }.distinctUntilChanged().collect { id ->
-                beatJob?.cancel()
-                _hanabiBeats.value = BeatGrid()
-                _temperaDrumHits.value = null
-                if (id == null) return@collect
-                val smart = SmartBeatSettings.fromSettings(settingsValues.value)
-                RunLog.i(
-                    "SmartBeat",
-                    "曲目 ${id.take(24)} 模式=${smart.mode.key} 鼓面强度=${smart.strengthOf(BeatEffectIds.PENDOLO_DRUMHEAD)}",
-                )
-                beatJob = launch {
-                    var lastLogged = ""
-                    featureRepo.observe(id).distinctUntilChanged().collect { profile ->
-                        val dsp = profile?.dsp
-                        _hanabiBeats.value = if (dsp == null) BeatGrid() else
-                            BeatGrid(dsp.beatGridMs, dsp.downbeatsMs)
-                        val hits = profile?.heavy?.drumHits.orEmpty()
-                        _temperaDrumHits.value = if (hits.isEmpty()) null else TemperaDrumHits(
-                            times = DoubleArray(hits.size) { hits[it].tMs / 1000.0 },
-                            strengths = DoubleArray(hits.size) { hits[it].strength.toDouble() },
-                            kinds = IntArray(hits.size) { hits[it].kind },
-                        )
-                        // 只记变化，便于真机日志定位「没鼓点」是没分析、失败还是空结果。
-                        val heavy = profile?.heavy
-                        val signature = "${heavy?.status}:${hits.size}:${heavy?.lastError.orEmpty().take(60)}"
-                        if (profile != null && signature != lastLogged) {
-                            lastLogged = signature
-                            RunLog.i("Analysis", "鼓点 ${id.take(24)}：${hits.size} 个，状态=${heavy?.status} ${heavy?.lastError.orEmpty().take(60)}")
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     init {
         // `auto_skip_unplayable`：引擎报错时自动跳下一首（只读状态、不改播放核心）。

@@ -432,7 +432,7 @@ class MainActivity : ComponentActivity() {
             ) || staticMode
             val reducedMotion = surfaceReduced("reduce_motion_ui_micro_motion")
             // 契约 18 号 §5.1：精简装饰档 → 去噪点 / 暗角 / 大投影。
-            val performanceMode = settings["transition_performance"] == "true" || staticMode
+            val performanceMode = settings["performance_mode"] == "true" || staticMode
             // 「降低拼贴动态」只作用于 bravais 墙；「降低集合变形」只作用于 grid 级联 / morph；
             // 「降低转场覆盖」只作用于缝翻转与进出层。
             val latticeReduced = surfaceReduced("reduce_motion_lattice")
@@ -850,8 +850,8 @@ private fun AppNav(
                 { toggle("reduce_motion_ui_micro_motion") },
             ),
             CommandEntry(
-                AppCommand("performance-mode", "切换性能模式", "动画", "去掉噪点、暗角与大投影", listOf("performance", "gpu", "speed")),
-                { toggle("transition_performance") },
+                AppCommand("performance-mode", "切换精简装饰", "动画", "去掉噪点、暗角与大投影", listOf("performance", "gpu", "speed")),
+                { toggle("performance_mode") },
             ),
             CommandEntry(
                 AppCommand("rescan", "重新扫描曲库", "资料库", "重新读取设备上的音频文件", listOf("scan", "refresh", "rescan")),

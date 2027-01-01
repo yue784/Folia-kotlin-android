@@ -136,6 +136,9 @@ private class LumiereRenderer(
     private var sprites: LumiereSprites? = null
     private var atlas: GlTextAtlas? = null
     private var raster: LumiereGlyphRaster? = null
+    /** 背景空心字专用图集与栅格器：不跟窗口文字共用图集，避免巨型空心字把窗口字形挤掉触发整表重建。 */
+    private var echoAtlas: GlTextAtlas? = null
+    private var echoRaster: LumiereGlyphRaster? = null
     private var measurer: LumierePaintMeasurer? = null
     private var batch: GlFlexBatch? = null
     private var field: LumiereLightField? = null
@@ -144,6 +147,8 @@ private class LumiereRenderer(
     private var tTarget: GlRenderTarget? = null
     private var gComposite: GlRenderTarget? = null
     private var tComposite: GlRenderTarget? = null
+    /** 转场叠层用的整层纹理（场景的图形组 + 文字组 + 前景合成到这一张）。 */
+    private var layerTarget: GlRenderTarget? = null
 
     // 下面这些都会在构造时编译着色器 / 建纹理，**必须**在 GL 线程上有上下文之后才建。
     // 本类是在 `LumiereView` 的 init 里（主线程）构造的，那时 `glCreateShader` 全是 0，
@@ -151,10 +156,12 @@ private class LumiereRenderer(
     private var graphicsBloom: GlBloom? = null
     private var textBloom: GlBloom? = null
     private var compositePass: GlFullscreenPass? = null
+    private var layerPass: GlFullscreenPass? = null
+    private var layerBlur: LumiereLayerBlur? = null
 
-    private var scene: LumiereSceneGl? = null
-    private var sceneIndex = -1
-    private var sceneKey: Any? = null
+    /** 当前在画的段落场景（进入窗口里同时有上一段与当前段两层）。 */
+    private val scenes = HashMap<Int, LumiereSceneGl>()
+    private var scenesPrepared: LumierePrepared? = null
 
     // ─── 下一段场景后台预构建 ────────────────────────────────────────────────
     // 换歌词/换段落时若在 GL 线程现场构造 LumiereSceneGl（窗口几何四种排版预计算等），
@@ -187,6 +194,8 @@ private class LumiereRenderer(
     private var surfaceHeight = 1
     private var density = 1f
     private var activeQuality: LyricRenderQuality? = null
+    /** 画布像素 / 逻辑像素（resize 时的 ratio），转场模糊与背景空心字的分辨率封顶按它换算。 */
+    private var renderRatio = 1.0
 
     /** GL 线程上出过一次不可恢复的错误：之后只清屏，不再每帧重试（否则会持续刷异常日志）。 */
     private var broken = false
@@ -215,23 +224,31 @@ private class LumiereRenderer(
         broken = false
         val s = LumiereSprites().also { it.create(view.context.resources.displayMetrics.density) }
         sprites = s
-        atlas = GlTextAtlas(2048).also { it.create() }
+        // 图集 4096²：栅格字号是 heroPx × 1.5（大屏 2K 上单字 ≈ 300² px），2048² 只有约
+        // 180 个条目——转场重叠期新旧两段窗口的字形挤不下，图集反复写满触发每秒一次的
+        // 全量重建（clear + 全部重栅格），正是「转场移动卡一下」的来源。按硬件上限封顶。
+        val maxTextureSize = IntArray(1)
+        GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, maxTextureSize, 0)
+        val atlasSize = min(4096, max(maxTextureSize[0], 2048))
+        atlas = GlTextAtlas(atlasSize).also { it.create() }
+        echoAtlas = GlTextAtlas(min(2048, atlasSize)).also { it.create() }
         val typeface = lumiereTypeface(500)
         measurer = LumierePaintMeasurer(typeface, LETTER_SPACING)
         raster = LumiereGlyphRaster(atlas!!, typeface, LETTER_SPACING)
+        echoRaster = LumiereGlyphRaster(echoAtlas!!, typeface, LETTER_SPACING)
         batch = GlFlexBatch(8192)
         graphicsBloom = GlBloom(6, 0.9)
         textBloom = GlBloom(5, 0.95)
         compositePass = GlFullscreenPass(PASSTHROUGH)
+        layerPass = GlFullscreenPass(LUMIERE_LAYER_SHADER)
+        layerBlur = LumiereLayerBlur()
         field = LumiereLightField(widthPx, heightPx)
         gTarget = null
         tTarget = null
         gComposite = null
         tComposite = null
-        invalidatePrefetch()
-        scene = null
-        sceneIndex = -1
-        sceneKey = null
+        layerTarget = null
+        releaseScenes()
         lastNow = 0.0
     }
 
@@ -254,21 +271,29 @@ private class LumiereRenderer(
         val scale = ratio / max(0.0001, density.toDouble())
         widthPx = max(1, (surfaceWidth * scale).roundToInt())
         heightPx = max(1, (surfaceHeight * scale).roundToInt())
+        renderRatio = ratio
         activeQuality = quality
         releaseTargets()
         gTarget = GlRenderTarget(widthPx, heightPx, GLES30.GL_RGBA8, GLES20.GL_UNSIGNED_BYTE)
         tTarget = GlRenderTarget(widthPx, heightPx, GLES30.GL_RGBA8, GLES20.GL_UNSIGNED_BYTE)
         gComposite = GlRenderTarget(widthPx, heightPx, GLES30.GL_RGBA8, GLES20.GL_UNSIGNED_BYTE)
         tComposite = GlRenderTarget(widthPx, heightPx, GLES30.GL_RGBA8, GLES20.GL_UNSIGNED_BYTE)
+        layerTarget = GlRenderTarget(widthPx, heightPx, GLES30.GL_RGBA8, GLES20.GL_UNSIGNED_BYTE)
         graphicsBloom?.ensureSize(widthPx, heightPx)
         textBloom?.ensureSize(widthPx, heightPx)
+        layerBlur?.ensureSize(widthPx, heightPx)
         field?.resize(widthPx, heightPx)
         view.onSurfaceSize?.invoke(widthPx, heightPx)
         // 尺寸变了：场景要按新尺寸重建，旧的预取也失效。
+        releaseScenes()
+    }
+
+    /** 释放当前缓存的全部段落场景并作废预取（尺寸 / 程序变化时调用）。 */
+    private fun releaseScenes() {
+        for (scene in scenes.values) runCatching { scene.release() }
+        scenes.clear()
+        scenesPrepared = null
         invalidatePrefetch()
-        scene = null
-        sceneIndex = -1
-        sceneKey = null
     }
 
     override fun onDrawFrame() {
@@ -335,40 +360,183 @@ private class LumiereRenderer(
             playClock.seconds
         }
 
-        val index = prepared.program.paragraphIndexAt(time)
-        if (scene == null || sceneIndex != index || sceneKey !== prepared) {
-            scene?.let { old -> runCatching { old.release() } }
-            val prebuilt = takePrefetched(prepared, index)
-            scene = prebuilt ?: buildScene(prepared, index, glyphRaster, text, measure, sprite)
-            sceneIndex = index
-            sceneKey = prepared
-            requestedPrepared = null
-            requestedIndex = -1
+        if (scenesPrepared !== prepared) {
+            for (old in scenes.values) runCatching { old.release() }
+            scenes.clear()
+            scenesPrepared = prepared
+            invalidatePrefetch()
         }
-        val current = scene ?: return
-        current.update(
-            time = time,
-            bass = view.bass.toDouble(),
-            treble = view.treble.toDouble(),
-            power = view.rms.toDouble(),
+
+        // 与上游 `resolveLumiereSceneFrames` 同一套层帧：出场窗口 / 进入窗口里会有两层交叉渐变。
+        val frames = dev.folia.domain.lyrics.lumiere.resolveLumiereSceneFrames(
+            prepared.program, time, transitionsEnabled = true,
         )
-        // 当前段一就绪就开始在后台准备下一段，并给当前段尚未入图集的字做少量预热。
-        maybeRequestPrefetch(prepared, index + 1, glyphRaster, text, sprite)
-        current.prewarmGlyphs(2)
+        if (frames.activeIndex < 0) {
+            clearScreen()
+            return
+        }
+        // 丢掉不再参与这一帧的段落场景（上一段在进入窗口结束后释放）。
+        if (scenes.isNotEmpty()) {
+            val keep = frames.layers.mapTo(HashSet()) { it.index }
+            val iterator = scenes.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.key !in keep) {
+                    runCatching { entry.value.release() }
+                    iterator.remove()
+                }
+            }
+        }
+        for (layer in frames.layers) {
+            if (scenes.containsKey(layer.index)) continue
+            val built = takePrefetched(prepared, layer.index)
+                ?: buildScene(
+                    prepared = prepared,
+                    index = layer.index,
+                    glyphRaster = glyphRaster,
+                    textAtlas = text,
+                    measure = measure,
+                    sprite = sprite,
+                    echoRaster = echoRaster ?: glyphRaster,
+                    echoAtlas = echoAtlas ?: text,
+                )
+            if (built != null) scenes[layer.index] = built
+        }
+        if (scenes.isEmpty()) return
+
+        val bass = view.bass.toDouble()
+        val treble = view.treble.toDouble()
+        val power = view.rms.toDouble()
+        for (layer in frames.layers) {
+            scenes[layer.index]?.update(time = time, bass = bass, treble = treble, power = power)
+        }
+        // 当前段一就绪就开始在后台准备下一段，并给当前段 / 预取段尚未入图集的字与空心字做少量预热。
+        maybeRequestPrefetch(prepared, frames.activeIndex + 1, glyphRaster, text, sprite)
+        scenes[frames.activeIndex]?.let {
+            it.prewarmGlyphs(4)
+            it.prewarmEcho(time, 1)
+        }
+        for (layer in frames.layers) {
+            if (layer.index == frames.activeIndex) continue
+            scenes[layer.index]?.let {
+                it.prewarmGlyphs(2)
+                it.prewarmEcho(time, 1)
+            }
+        }
         synchronized(prefetchLock) {
             val pre = prefetched
             if (pre != null && pre.prepared === prepared && pre.scene != null && pre.token == prefetchToken) {
                 pre.scene
             } else null
-        }?.prewarmGlyphs(2)
+        }?.let {
+            it.prewarmGlyphs(8)
+            it.prewarmEcho(time, 1)
+        }
 
+        // ── 屏幕底：暗场底（不属于任何段落层，转场时不被层透明度/缩放/模糊影响） ──
+        GlRenderTarget.unbind()
+        GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        if (prepared.darkFieldAlpha > 0.001) {
+            b.begin(widthPx, heightPx)
+            b.blend(false)
+            b.quad(
+                textureId = b.whiteTexture,
+                cx = widthPx / 2.0,
+                cy = heightPx / 2.0,
+                halfW = widthPx / 2.0,
+                halfH = heightPx / 2.0,
+                r = prepared.darkField.r.toFloat(),
+                g = prepared.darkField.g.toFloat(),
+                b = prepared.darkField.b.toFloat(),
+                a = prepared.darkFieldAlpha.toFloat(),
+            )
+            b.end()
+        }
+
+        // 单层且没有转场变换时走直接合成（和原先完全一致，不中转让层纹理的一跳）。
+        val single = frames.layers.size == 1
+        val onlyLayer = frames.layers.firstOrNull()
+        val direct = single && onlyLayer != null &&
+            onlyLayer.alpha >= 0.999 && kotlin.math.abs(onlyLayer.scale - 1.0) < 1e-3 &&
+            onlyLayer.blur <= LAYER_BLUR_EPSILON &&
+            scenes[onlyLayer.index] != null
+        if (direct) {
+            val current = scenes[onlyLayer.index]!!
+            renderSceneGroups(current, prepared, g, t, gc, tc, b, gBloom, tBloom, lightField, treble)
+            // GlBloom.render 结束时会解绑到默认帧缓冲；这里显式恢复屏幕视口再叠层。
+            GlRenderTarget.unbind()
+            GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
+            composite.drawAlpha(gc.textureId)
+            composite.drawAlpha(tc.textureId)
+            b.begin(widthPx, heightPx, current.cameraAffine())
+            current.drawFront(b)
+            b.end()
+            return
+        }
+
+        // 多层 / 带转场帧：每层先合成到整层纹理，按 alpha / 绕中心缩放 / 模糊贴回屏幕。
+        for (layer in frames.layers) {
+            if (layer.alpha <= 0.002) continue
+            val scene = scenes[layer.index] ?: continue
+            renderSceneGroups(scene, prepared, g, t, gc, tc, b, gBloom, tBloom, lightField, treble)
+            val target = layerTarget ?: continue
+            target.bind()
+            GLES20.glClearColor(0f, 0f, 0f, 0f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            composite.drawAlpha(gc.textureId)
+            composite.drawAlpha(tc.textureId)
+            b.begin(widthPx, heightPx, scene.cameraAffine())
+            scene.drawFront(b)
+            b.end()
+            var layerTexture = target.textureId
+            if (layer.blur > LAYER_BLUR_EPSILON) {
+                val blur = layerBlur
+                if (blur != null) {
+                    blur.ensureSize(widthPx, heightPx)
+                    // 上游 strength 是逻辑像素；层纹理是渲染像素，按 renderRatio 换算成渲染像素再模糊。
+                    layerTexture = blur.blur(target.textureId, layer.blur * renderRatio)
+                }
+            }
+            GlRenderTarget.unbind()
+            GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
+            val pass = layerPass
+            if (pass != null) {
+                pass.drawAlpha(layerTexture) { p ->
+                    GLES20.glUniform1f(p.uniform("uScale"), layer.scale.toFloat())
+                    GLES20.glUniform1f(p.uniform("uAlpha"), layer.alpha.toFloat())
+                }
+            } else {
+                composite.drawAlpha(layerTexture)
+            }
+        }
+    }
+
+    /**
+     * 把一个场景的图形组（光场 + 图形，跑图形辉光）与文字组（爆闪 + 窗口，跑文字辉光）
+     * 分别渲染并合成到 [gComposite] / [tComposite]。
+     */
+    private fun renderSceneGroups(
+        scene: LumiereSceneGl,
+        prepared: LumierePrepared,
+        g: GlRenderTarget,
+        t: GlRenderTarget,
+        gc: GlRenderTarget,
+        tc: GlRenderTarget,
+        b: GlFlexBatch,
+        gBloom: GlBloom,
+        tBloom: GlBloom,
+        lightField: LumiereLightField,
+        treble: Double,
+    ) {
         // ── 图形组 ──
         g.bind()
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        current.drawField(lightField)
-        b.begin(widthPx, heightPx, current.cameraAffine())
-        current.drawGraphics(b, treble = view.treble.toDouble())
+        scene.drawField(lightField)
+        b.begin(widthPx, heightPx, scene.cameraAffine())
+        scene.drawGraphics(b, treble = treble)
         b.end()
 
         val gGlow = gBloom.render(g.textureId, 0.42, 0.3)
@@ -388,8 +556,8 @@ private class LumiereRenderer(
         t.bind()
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        b.begin(widthPx, heightPx, current.cameraAffine())
-        current.drawText(b)
+        b.begin(widthPx, heightPx, scene.cameraAffine())
+        scene.drawText(b)
         b.end()
 
         val tGlow = tBloom.render(t.textureId, 0.12, 0.2)
@@ -404,36 +572,6 @@ private class LumiereRenderer(
             viewportWidth = widthPx,
             viewportHeight = heightPx,
         )
-
-        // ── 屏幕：暗场底 → 图形组 → 文字组 → 前景 ──
-        GlRenderTarget.unbind()
-        GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
-        GLES20.glClearColor(0f, 0f, 0f, 0f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-
-        if (prepared.darkFieldAlpha > 0.001) {
-            b.begin(widthPx, heightPx)
-            b.blend(false)
-            b.quad(
-                textureId = b.whiteTexture,
-                cx = widthPx / 2.0,
-                cy = heightPx / 2.0,
-                halfW = widthPx / 2.0,
-                halfH = heightPx / 2.0,
-                r = prepared.darkField.r.toFloat(),
-                g = prepared.darkField.g.toFloat(),
-                b = prepared.darkField.b.toFloat(),
-                a = prepared.darkFieldAlpha.toFloat(),
-            )
-            b.end()
-        }
-
-        composite.drawAlpha(gc.textureId)
-        composite.drawAlpha(tc.textureId)
-
-        b.begin(widthPx, heightPx, current.cameraAffine())
-        current.drawFront(b)
-        b.end()
     }
 
     private fun invalidatePrefetch() {
@@ -450,21 +588,20 @@ private class LumiereRenderer(
 
     private fun takePrefetched(prepared: LumierePrepared, index: Int): LumiereSceneGl? {
         var chosen: LumiereSceneGl? = null
-        var discard: LumiereSceneGl? = null
         synchronized(prefetchLock) {
             val pre = prefetched
-            if (pre != null) {
-                if (pre.token == prefetchToken && pre.prepared === prepared && pre.index == index &&
-                    pre.widthPx == widthPx && pre.heightPx == heightPx
-                ) {
-                    chosen = pre.scene
-                } else {
-                    discard = pre.scene
-                }
+            if (pre != null && pre.token == prefetchToken && pre.prepared === prepared && pre.index == index &&
+                pre.widthPx == widthPx && pre.heightPx == heightPx
+            ) {
+                chosen = pre.scene
                 prefetched = null
             }
         }
-        discard?.release()
+        if (chosen != null) {
+            // 预取已被这一帧取走：放开请求标记，让下一段的预取马上排上。
+            requestedPrepared = null
+            requestedIndex = -1
+        }
         return chosen
     }
 
@@ -490,6 +627,10 @@ private class LumiereRenderer(
         discard?.release()
         val w = widthPx
         val h = heightPx
+        // 预取线程只保存引用，不触碰图集；实际栅格仍在 GL 线程绘制时发生，所以这里先取出快照。
+        val echoTextAtlas = echoAtlas ?: textAtlas
+        val echoGlyphRaster = echoRaster ?: glyphRaster
+        val ratio = renderRatio
         try {
             buildExecutor.execute {
                 if (released || broken) return@execute
@@ -507,7 +648,8 @@ private class LumiereRenderer(
                             sprites = sprite,
                             atlas = textAtlas,
                             raster = glyphRaster,
-                            measurer = builderMeasurer.get(),
+                            measurer = builderMeasurer.get()
+                                ?: LumierePaintMeasurer(lumiereTypeface(500), LETTER_SPACING),
                             seed = "${prepared.seed}:${paragraph.id}",
                             tuning = prepared.tuning,
                             palette = prepared.palette,
@@ -516,6 +658,9 @@ private class LumiereRenderer(
                             animationIntensity = prepared.animationIntensity,
                             wordColors = prepared.wordColors,
                             themeIcons = prepared.themeIcons,
+                            echoAtlas = echoTextAtlas,
+                            echoRaster = echoGlyphRaster,
+                            renderRatio = ratio,
                         )
                     }
                 } catch (t: Throwable) {
@@ -544,6 +689,8 @@ private class LumiereRenderer(
         textAtlas: GlTextAtlas,
         measure: LumierePaintMeasurer,
         sprite: LumiereSprites,
+        echoRaster: LumiereGlyphRaster,
+        echoAtlas: GlTextAtlas,
     ): LumiereSceneGl? {
         val program = prepared.program
         val paragraph: LumiereParagraph = program.paragraphs.getOrNull(index) ?: return null
@@ -566,6 +713,9 @@ private class LumiereRenderer(
             animationIntensity = prepared.animationIntensity,
             wordColors = prepared.wordColors,
             themeIcons = prepared.themeIcons,
+            echoAtlas = echoAtlas,
+            echoRaster = echoRaster,
+            renderRatio = renderRatio,
         )
     }
 
@@ -588,17 +738,16 @@ private class LumiereRenderer(
         if (resourcesReleased) return
         resourcesReleased = true
         released = true
-        invalidatePrefetch()
+        releaseScenes()
         buildExecutor.shutdownNow()
-        runCatching { scene?.release() }
-        scene = null
-        sceneIndex = -1
-        sceneKey = null
         releaseTargets()
         runCatching { field?.release() }
         field = null
         runCatching { sprites?.release() }
         sprites = null
+        runCatching { echoAtlas?.release() }
+        echoAtlas = null
+        echoRaster = null
         runCatching { atlas?.release() }
         atlas = null
         raster = null
@@ -611,6 +760,10 @@ private class LumiereRenderer(
         textBloom = null
         runCatching { compositePass?.release() }
         compositePass = null
+        runCatching { layerPass?.release() }
+        layerPass = null
+        runCatching { layerBlur?.release() }
+        layerBlur = null
     }
 
     private fun releaseTargets() {
@@ -618,15 +771,19 @@ private class LumiereRenderer(
         tTarget?.release()
         gComposite?.release()
         tComposite?.release()
+        layerTarget?.release()
         gTarget = null
         tTarget = null
         gComposite = null
         tComposite = null
+        layerTarget = null
     }
 
     private companion object {
         const val TAG = "LumiereView"
         const val LETTER_SPACING = 0.04
+        /** 低于这个模糊值的层直接按原样贴回（与上游 `BLUR_EPSILON = 0.3` 一致）。 */
+        const val LAYER_BLUR_EPSILON = 0.3
 
         const val PASSTHROUGH = """#version 300 es
 precision mediump float;

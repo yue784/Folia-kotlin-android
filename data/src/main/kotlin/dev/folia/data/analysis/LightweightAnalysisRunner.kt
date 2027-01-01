@@ -1,5 +1,7 @@
 package dev.folia.data.analysis
 
+import android.content.Context
+import android.net.Uri
 import dev.folia.data.online.EncryptedAudioCache
 import dev.folia.domain.analysis.AnalysisStatus
 import dev.folia.domain.analysis.AudioFeatureRepository
@@ -45,15 +47,10 @@ class LightweightAnalysisRunner(
     }
 
     /**
-     * @param trackId `StableTrackId` 语义的稳定 id。
-     * @param fileName 缓存文件名（`EncryptedAudioCache.fileName` 的产物）。
-     * @return 分析结果；文件不存在 / 密钥不可用 / 解码失败时返回 null。
-     */
-    /**
      * 是否需要补算段落（P3）。
      *
      * 只对「轻量段已完成、但段落为空」的曲目返回 true——也就是从旧版本升级上来的存量。
-     * 补算走 [analyzeSections]，它**不写 dsp 段**：那条路径会把模型拍点覆盖成空网格。
+     * 补算走 [analyzeSections]，它**不写 dsp 段**：那条路径会把已有拍网格覆盖成空。
      */
     suspend fun needsSections(trackId: String): Boolean {
         val profile = repository.get(trackId) ?: return false
@@ -61,17 +58,25 @@ class LightweightAnalysisRunner(
     }
 
     /**
-     * 只补算段落：流式解码一遍，攒能量包络，切段，写 sectionsJson。
-     *
-     * 为什么值得为存量曲目多解一次：段落是视效「安静段压暗 / 副歌提亮」的唯一依据，
-     * 而它不依赖模型、不吃整轨内存，代价就是一次顺序解码（通常几秒）。
+     * 只补算段落（加密缓存）。流式解码一遍，攒能量包络，切段，写 sectionsJson。
      */
     suspend fun analyzeSections(trackId: String, fileName: String): Boolean {
         val encrypted = cache.cachedFile(fileName) ?: return false
         val key = cache.cipherFor(fileName) ?: return false
+        return sectionsWith(trackId) { onSamples -> decoder.decode(encrypted, key, onSamples) }
+    }
+
+    /** 只补算段落（本地 URI）。 */
+    suspend fun analyzeSectionsUri(context: Context, trackId: String, uri: Uri): Boolean =
+        sectionsWith(trackId) { onSamples -> decoder.decodeUri(context, uri, onSamples) }
+
+    private suspend fun sectionsWith(
+        trackId: String,
+        decode: suspend (onSamples: suspend (FloatArray, Int, Int) -> Unit) -> AudioPcmDecoder.Info,
+    ): Boolean {
         var envelope: EnergyEnvelopeCollector? = null
         val info = try {
-            decoder.decode(encrypted, key) { samples, count, sampleRate ->
+            decode { samples, count, sampleRate ->
                 val collector = envelope ?: EnergyEnvelopeCollector(sampleRate).also { envelope = it }
                 collector.accept(samples, 0, count)
             }
@@ -85,18 +90,44 @@ class LightweightAnalysisRunner(
         return repository.putSections(trackId, sections)
     }
 
+    /**
+     * 分析一首加密缓存曲目。
+     *
+     * @param trackId `StableTrackId` 语义的稳定 id。
+     * @param fileName 缓存文件名（`EncryptedAudioCache.fileName` 的产物）。
+     * @return 分析结果；文件不存在 / 密钥不可用 / 解码失败时返回 null。
+     */
     suspend fun analyze(trackId: String, fileName: String): LightweightAnalysis? {
         // 顺序很重要：cachedFile 已经内含「密钥不可用就当作未命中」的判断，
         // 所以先拿文件再拿密钥，两步都过才说明这份密文真的可解。
         val encrypted = cache.cachedFile(fileName) ?: return null
         val key = cache.cipherFor(fileName) ?: return null
+        return analyzeWith(
+            trackId = trackId,
+            meta = TrackMeta(trackId = trackId, title = "", artist = "", album = "", durationMs = 0),
+        ) { onSamples -> decoder.decode(encrypted, key, onSamples) }
+    }
 
+    /** 分析一首本地曲目（content:// 或 file://），不经过加密缓存。 */
+    suspend fun analyzeUri(
+        context: Context,
+        trackId: String,
+        uri: Uri,
+        meta: TrackMeta? = null,
+    ): LightweightAnalysis? = analyzeWith(
+        trackId = trackId,
+        meta = meta ?: TrackMeta(trackId = trackId, title = "", artist = "", album = "", durationMs = 0),
+    ) { onSamples -> decoder.decodeUri(context, uri, onSamples) }
+
+    private suspend fun analyzeWith(
+        trackId: String,
+        meta: TrackMeta,
+        decode: suspend (onSamples: suspend (FloatArray, Int, Int) -> Unit) -> AudioPcmDecoder.Info,
+    ): LightweightAnalysis? {
         val existing = repository.get(trackId)
         if (existing == null) {
             // 先建骨架，后面的 putDsp/putVad 才有行可改。
-            // 标题元信息此刻拿不到（缓存事件只带 provider/media id）：
-            // 刻意留空而不是猜，等 Provider 阶段由 MediaSession 的 metadata 补齐。
-            repository.ensure(TrackMeta(trackId = trackId, title = "", artist = "", album = "", durationMs = 0))
+            repository.ensure(meta)
         }
 
         // 采样率要到解码出第一个块才知道，分析器因此懒创建。
@@ -106,7 +137,7 @@ class LightweightAnalysisRunner(
         // 不能用 runCatching 兜一切：它会把 CancellationException 也吞掉，
         // 于是「超时/取消」被当成「解不出数据」，上层会继续往下跑，中断就失效了。
         val info = try {
-            decoder.decode(encrypted, key) { samples, count, sampleRate ->
+            decode { samples, count, sampleRate ->
                 val active = analyzer ?: LightweightAnalyzer(sampleRate).also { analyzer = it }
                 active.accept(samples, 0, count)
                 val collector = envelope
@@ -133,13 +164,12 @@ class LightweightAnalysisRunner(
             if (sections.isNotEmpty()) repository.putSections(trackId, sections)
         }
 
-        // 骨架里 duration 是 0（缓存事件不带时长），分析完补上：
+        // 骨架里 duration 可能为 0（缓存事件不带时长），分析完补上：
         // vocalActiveRanges 与 beatGrid 都以「距音频起点的毫秒」为基准，
         // 没有总时长，下游就无法判断区间是否越界。
-        if (durationMs > 0 && (existing == null || existing.meta.durationMs <= 0)) {
-            val meta = existing?.meta?.copy(durationMs = durationMs)
-                ?: TrackMeta(trackId, "", "", "", durationMs)
-            repository.ensure(meta)
+        if (durationMs > 0) {
+            val base = existing?.meta ?: meta
+            if (base.durationMs <= 0) repository.ensure(base.copy(durationMs = durationMs))
         }
         return analysis
     }

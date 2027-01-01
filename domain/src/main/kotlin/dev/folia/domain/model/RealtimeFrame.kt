@@ -1,7 +1,7 @@
 package dev.folia.domain.model
 
 /**
- * 播放中的实时频谱快照（智能动感的输入）。
+ * 播放中的实时频谱快照（律动视效与拍点驱动的输入）。
  *
  * 与 `TrackFeatureProfile` 的区别：那一份是**离线分析**的结果（播完一次才有、写库、
  * 描述整首歌的宏观结构）；这一份是**当下这一刻**的声音在三个频段上的能量，
@@ -36,7 +36,7 @@ data class RealtimeFrame(
     val beatPhase: Float = 0f,
     /** 当前 BPM；无网格时为 0。 */
     val bpm: Float = 0f,
-    /** 拍点来源：MODEL / TRACKER_FALLBACK / FFT_FALLBACK / NONE。 */
+    /** 拍点来源：TRACKER_FALLBACK（网格）/ NONE（FFT 兜底或静音）。 */
     val beatSource: String = "NONE",
 
     /**

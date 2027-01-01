@@ -31,7 +31,6 @@ import dev.folia.data.MediaStoreMusicLibrary
 import dev.folia.data.lyrics.LocalLyricFileResolver
 import dev.folia.data.lyrics.OnlineLyricCache
 import dev.folia.data.theme.DataThemeSongTextSource
-import dev.folia.data.analysis.BeatAnalysisRequest
 import dev.folia.data.analysis.FeatureAnalysisScheduler
 import dev.folia.data.analysis.FoliaFeatureDatabase
 import dev.folia.data.analysis.RoomAudioFeatureRepository
@@ -141,92 +140,29 @@ object AppModule {
             audioCache = audioCache,
             featureRepository = featureRepository,
             /*
-             * 播到哪首就把哪首投给节拍链：
-             *  - 本地曲目（content:// / file://）不在加密缓存里，`CacheAnalysisCoordinator`
-             *    永远看不到它们，direct 解码即可；
-             *  - 在线曲目只能读**加密缓存**（流式地址有时效，也不该为分析把整首再拉一遍），
-             *    所以这里先看缓存是否已落盘：已在就投 fileName，没在就交给「缓存完成事件」
-             *    那条链（`CacheAnalysisCoordinator`）在下载完成后补投。
-             *
-             * 之前这里只处理本地曲目，在线曲目全靠缓存事件——而缓存对酷狗/飞牛/洛雪
-             * 又从来没生效过（见 `OnlinePlaybackProvider.getCacheAudioSource` 的默认值），
-             * 两条链一起断，表现就是「模型好像没工作」。
+             * 本地曲目（content:// / file://）不进加密缓存，缓存事件那条链看不到它们；
+             * 播到哪首就把当前曲 + 后两首投给轻量分析：WorkManager 负责进程被杀后的兜底，
+             * 前台分析器保证当前曲立刻算完。
              */
-            onNeedsBeatAnalysis = { track ->
-                // 这个回调是从引擎的状态轮询里同步打出来的（主线程）。取缓存文件名要摸
-                // Keystore、判断缓存是否落盘要 stat 文件，放到 IO 上做，别为一次投递卡住播放。
+            onNeedsLocalAnalysis = { track ->
                 scope.launch(Dispatchers.IO) {
-                    when {
-                        track.uri.startsWith("${OnlineTrackUri.SCHEME}:") -> {
-                            val ref = OnlineTrackUri.parse(track.uri)
-                            val fileName = ref?.let { audioCache.fileName(it.providerId, it.mediaId) }
-                            // 缓存没落盘时不投：Worker 只会白跑一次解码再退回 PENDING。
-                            if (fileName != null && audioCache.cachedFile(fileName) != null) {
-                                analysisScheduler.enqueueBeat(
-                                    BeatAnalysisRequest(
-                                        trackId = track.stableId,
-                                        fileName = fileName,
-                                        title = track.title,
-                                        artist = track.artist,
-                                        album = track.album,
-                                        durationMs = track.durationMs,
-                                    ),
-                                )
-                                // 重型分离（鼓点）：时计「鼓面」动感与凝彩续拍依赖它。
-                                // 缓存已落盘时随播放补投一次（已完成的会直接跳过）。
-                                analysisScheduler.enqueueHeavy(
-                                    trackId = track.stableId,
-                                    fileName = fileName,
-                                    title = track.title,
-                                    artist = track.artist,
-                                    album = track.album,
-                                    durationMs = track.durationMs,
-                                )
-                                // 进程内重型兜底：国产 ROM 的 WorkManager 常被长期延后，
-                                // 智能动感开启时由前台分析器立刻给当前这首算鼓点。
-                                foregroundAnalysis.offerPlayback(
-                                    trackId = track.stableId,
-                                    fileName = fileName,
-                                    uri = null,
-                                    title = track.title,
-                                    artist = track.artist,
-                                    album = track.album,
-                                    durationMs = track.durationMs,
-                                )
-                            }
-                        }
-
-                        track.uri.startsWith("content://") || track.uri.startsWith("file://") -> {
-                            analysisScheduler.enqueueBeat(
-                                BeatAnalysisRequest(
-                                    trackId = track.stableId,
-                                    uri = track.uri,
-                                    title = track.title,
-                                    artist = track.artist,
-                                    album = track.album,
-                                    durationMs = track.durationMs,
-                                ),
-                            )
-                            // 本地曲目同样投重型分析：直接从 content:// 解码 PCM，不再只认加密缓存。
-                            analysisScheduler.enqueueHeavy(
-                                trackId = track.stableId,
-                                uri = track.uri,
-                                title = track.title,
-                                artist = track.artist,
-                                album = track.album,
-                                durationMs = track.durationMs,
-                            )
-                            // 本地曲目没有缓存事件，进程内重型只能由播放回调触发。
-                            foregroundAnalysis.offerPlayback(
-                                trackId = track.stableId,
-                                fileName = null,
-                                uri = track.uri,
-                                title = track.title,
-                                artist = track.artist,
-                                album = track.album,
-                                durationMs = track.durationMs,
-                            )
-                        }
+                    if (track.uri.startsWith("content://") || track.uri.startsWith("file://")) {
+                        analysisScheduler.enqueueLightweightUri(
+                            trackId = track.stableId,
+                            uri = track.uri,
+                            title = track.title,
+                            artist = track.artist,
+                            album = track.album,
+                            durationMs = track.durationMs,
+                        )
+                        foregroundAnalysis.offerLocal(
+                            trackId = track.stableId,
+                            uri = track.uri,
+                            title = track.title,
+                            artist = track.artist,
+                            album = track.album,
+                            durationMs = track.durationMs,
+                        )
                     }
                 }
             },
@@ -273,7 +209,7 @@ object AppModule {
     /**
      * 全应用共用的音频时钟（地基）。
      *
-     * 歌词逐字、背景律动、智能动感统一注入它，而不是各自读 `snapshot.positionMs`。
+     * 歌词逐字、背景律动、律动视效统一注入它，而不是各自读 `snapshot.positionMs`。
      * 单例来自引擎：引擎是唯一写入者，UI 侧只读，保证「同一瞬间只有一个时间」。
      */
     @Provides
@@ -293,7 +229,7 @@ object AppModule {
         FoliaFeatureDatabase.get(context)
 
     /**
-     * 特征档案仓储：智能过渡、动感视效、以及将来的跨应用 Provider 都读同一个实例，
+     * 特征档案仓储：智能过渡、律动视效、以及跨应用 Provider 都读同一个实例，
      * 保证「谁看到的数据都一样」。
      */
     @Provides
@@ -470,10 +406,6 @@ object AppModule {
             analysisScheduler.enqueueLightweight(
                 "online:${ref.providerId}:${ref.mediaId}",
                 fileName,
-            )
-            analysisScheduler.enqueueHeavy(
-                trackId = "online:${ref.providerId}:${ref.mediaId}",
-                fileName = fileName,
             )
             return@OnlineAudioResolver ResolvedAudio(Uri.fromFile(file).toString())
         }

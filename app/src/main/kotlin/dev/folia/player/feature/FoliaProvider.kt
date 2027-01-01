@@ -402,23 +402,11 @@ class FoliaProvider : ContentProvider() {
         if (profile == null) return cursor
         val beatGrid = JSONArray().apply { profile.dsp.beatGridMs.forEach { put(it) } }
         val downbeats = JSONArray().apply { profile.dsp.downbeatsMs.forEach { put(it) } }
-        val drumHits = JSONArray().apply {
-            profile.heavy.drumHits.forEach { hit ->
-                put(
-                    JSONObject()
-                        .put("t", hit.tMs)
-                        .put("strength", hit.strength)
-                        // 0=底鼓 1=军鼓 2=踩镲 -1=未分类（旧分析结果）。
-                        .put("kind", hit.kind),
-                )
-            }
-        }
         val vocalRanges = JSONArray().apply {
             profile.vad.vocalActiveRanges.forEach { range ->
                 put(JSONArray().put(range.startMs).put(range.endMs))
             }
         }
-        val vocalEnergy = JSONArray().apply { profile.heavy.vocalEnergyCurve.forEach { put(it) } }
         val sections = JSONArray().apply {
             profile.sections.forEach { s ->
                 put(
@@ -442,16 +430,10 @@ class FoliaProvider : ContentProvider() {
                 profile.dsp.bpm,
                 beatGrid.toString(),
                 downbeats.toString(),
-                drumHits.toString(),
                 vocalRanges.toString(),
-                vocalEnergy.toString(),
-                if (profile.heavy.bassActive) 1 else 0,
                 profile.dsp.status.name,
                 profile.updatedAtMs,
                 sections.toString(),
-                profile.dsp.beatSource,
-                profile.dsp.beatMeter,
-                profile.dsp.beatConfidence,
             ),
         )
         return cursor
@@ -740,9 +722,9 @@ class FoliaProvider : ContentProvider() {
 
         private val PROFILE_COLUMNS = arrayOf(
             "track_id", "schema_version", "title", "artist", "album", "duration_ms",
-            "timeline_base", "bpm", "beat_grid", "downbeats", "drum_hits",
-            "vocal_ranges", "vocal_energy", "bass_active", "status", "updated_at",
-            "sections", "beat_source", "beat_meter", "beat_confidence",
+            "timeline_base", "bpm", "beat_grid", "downbeats",
+            "vocal_ranges", "status", "updated_at",
+            "sections",
         )
     }
 }

@@ -54,12 +54,6 @@ fun HanabiLyrics(
     album: String,
     colors: FoliaColors,
     fontScale: Float,
-    beatsMs: List<Long> = emptyList(),
-    downbeatsMs: List<Long> = emptyList(),
-    /** 智能动感 `hanabi.beatBursts` 效果强度 0..2，0 表示关闭。 */
-    beatBurstsStrength: Float = 0f,
-    /** 智能动感 `hanabi.beatPulse` 效果强度 0..2，0 表示关闭。 */
-    beatPulseStrength: Float = 0f,
     /** 主题词色（0xRRGGBB / ARGB Long）：花火关键字染色。 */
     wordColors: List<dev.folia.domain.model.WordColor> = emptyList(),
     /** 主题 animationIntensity：影响 timeline 的摆动幅度（calm .6 / normal 1 / chaotic 1.4）。 */
@@ -115,7 +109,7 @@ fun HanabiLyrics(
     // 编译只需要歌、配色、字体这些「内容」参数——排版与画布尺寸由渲染器在 GL 线程按
     // onSurfaceChanged 的真值来做。这里不再掺一份 Compose 侧的 dp→px 尺寸，
     // 也就没有「两份尺寸对不上导致整幅不画」的可能，进播放页更是第一帧就开始编译。
-    LaunchedEffect(lyrics, songKey, title, artist, album, typeface, overlayTypeface, theme, tuning, fontScale, beatsMs, downbeatsMs, beatBurstsStrength, beatPulseStrength, lyricsIcons) {
+    LaunchedEffect(lyrics, songKey, title, artist, album, typeface, overlayTypeface, theme, tuning, fontScale, lyricsIcons) {
         val source = lyrics ?: EMPTY_LYRICS
         // 先把旧程序撤掉，避免用上一首的段落硬画一帧。
         prepared = null
@@ -135,10 +129,6 @@ fun HanabiLyrics(
                     typeface = typeface,
                     overlayTypeface = overlayTypeface,
                     detailWeight = detailWeight,
-                    beatsMs = beatsMs,
-                    downbeatsMs = downbeatsMs,
-                    beatBurstsStrength = beatBurstsStrength.toDouble().coerceIn(0.0, 2.0),
-                    beatPulseStrength = beatPulseStrength.toDouble().coerceIn(0.0, 2.0),
                     icons = HanabiLucide.resolveNames(lyricsIcons),
                 )
             } catch (c: CancellationException) {

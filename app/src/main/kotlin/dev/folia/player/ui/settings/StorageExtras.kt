@@ -98,8 +98,6 @@ fun StorageExtras(
     var notice by remember { mutableStateOf<String?>(null) }
 
     val cacheEnabled = values["enable_media_cache"] != "false"
-    // 模型开关默认关：关着时不要显示「N 首待算」让人以为只是还没轮到。
-    val beatModelOn = values["beat_model_enabled"] == "true"
 
     // 「所有文件访问」是跳系统设置授权的，用户回来后页面不会重建，得自己重查一次。
     val context = LocalContext.current
@@ -183,16 +181,7 @@ fun StorageExtras(
     FoliaSettingsGroup(title = "音轨分析数据") {
         FoliaSettingRow(
             title = "已分析曲目",
-            subtitle = buildString {
-                append("过渡靠它对齐鼓点、跳过首尾静音、判断低频厚不厚；没分析过的曲子会退化为固定时长。")
-                if (beatModelOn) {
-                    append("拍点一首约十几秒到半分钟，播到哪首就先算哪首、顺带算后面两首")
-                } else {
-                    append("节拍模型当前关闭：只用轻量追踪器算 BPM + 段落，拍点/重拍不写入；可在「播放页」打开")
-                }
-                val s = featureStats
-                if (s != null && s.separated > 0) append("；其中 ${s.separated} 首做过四轨分离")
-            },
+            subtitle = "过渡靠它对齐鼓点、跳过首尾静音；没分析过的曲子会退化为固定时长。",
             first = true,
         ) {
             val s = featureStats
@@ -205,17 +194,14 @@ fun StorageExtras(
                         a.running -> buildString {
                             append("分析中 ${a.done}/${a.total}")
                             val stage = when (a.stage) {
-                                AnalysisStage.LOADING_MODEL -> "加载模型"
                                 AnalysisStage.DECODING -> "解码"
-                                AnalysisStage.INFERRING -> "推理"
                                 AnalysisStage.IDLE -> null
                             }
                             if (stage != null) append(" · $stage")
                         }
                         s.tracks == 0 && cached > 0 -> "0 首已分析（已缓存 $cached 首）"
                         s.tracks == 0 -> "暂无"
-                        else -> "${s.tracks} 首中 ${s.analyzed} 首 · ${formatBytes(s.bytes)}" +
-                            beatBreakdown(s, beatModelOn)
+                        else -> "${s.tracks} 首中 ${s.analyzed} 首 · ${formatBytes(s.bytes)}"
                     },
                     color = colors.textTertiary,
                     fontSize = FoliaType.tag,
@@ -231,11 +217,7 @@ fun StorageExtras(
         }
         FoliaSettingRow(
             title = "立即分析",
-            subtitle = if (beatModelOn) {
-                "不等后台调度，现在就把已缓存歌曲的 BPM 与拍点算出来；每首十几秒到半分钟"
-            } else {
-                "不等后台调度，现在就把已缓存歌曲的 BPM、段落与首尾静音算出来（节拍模型关闭，不算拍点）"
-            },
+            subtitle = "不等后台调度，现在就把已缓存歌曲的 BPM、拍网格、段落与首尾静音算出来",
         ) {
             FoliaTextButton(
                 text = if (analysisState.running) "分析中…" else "开始",
@@ -248,7 +230,7 @@ fun StorageExtras(
             subtitle = when {
                 featureClearing -> "正在删除…"
                 confirmingFeatureClear -> "删除后不可恢复；下次播放会重新分析，首播时过渡会退化为固定时长"
-                else -> "只删 BPM / 拍点 / 静音 / 分离结果，不动歌本身与在线缓存"
+                else -> "只删 BPM / 拍网格 / 静音 / 段落 / 人声区间，不动歌本身与在线缓存"
             },
         ) {
             Row(
@@ -493,23 +475,6 @@ fun StorageExtras(
 
 private fun autoScanHint(values: Map<String, String>): Boolean =
     values["local_library_auto_scan"] == "true"
-
-/**
- * 节拍链的分解：有模型拍点 / 待算 / 失败。
- *
- * 三者分开显示，是因为它们的含义完全不同——「待算」还会自己往前跑，
- * 「失败」则永远不会变；只报一个「已分析 N 首」会让「模型没工作」看起来像「还没轮到」。
- */
-private fun beatBreakdown(stats: FeatureCacheStats, modelEnabled: Boolean): String {
-    val parts = buildList {
-        if (stats.beatReady > 0) add("${stats.beatReady} 首有模型拍点")
-        if (stats.beatPending > 0) {
-            add(if (modelEnabled) "${stats.beatPending} 首待算" else "${stats.beatPending} 首未算（模型关闭）")
-        }
-        if (stats.beatFailed > 0) add("${stats.beatFailed} 首失败")
-    }
-    return if (parts.isEmpty()) "" else "（${parts.joinToString("，")}）"
-}
 
 private fun formatTime(millis: Long): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(millis))

@@ -43,7 +43,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.BackgroundKeys
 import dev.folia.domain.model.BackgroundMode
@@ -176,8 +175,6 @@ fun PlayerScreen(
     val volume by viewModel.volume.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
-    val hanabiBeats by viewModel.hanabiBeats.collectAsStateWithLifecycle()
-    val temperaDrumHits by viewModel.temperaDrumHits.collectAsStateWithLifecycle()
     val scanning by viewModel.scanning.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
     val beatVisualizerOn = settings["beat_visualizer"] != "false"
@@ -396,7 +393,6 @@ fun PlayerScreen(
     val themeSource = activeSource
     val transparentBackground = settings["transparent_player_background"] == "true"
     val monetVisuals = remember(settings) { MonetVisuals.fromSettings(settings) }
-    val smartBeat = remember(settings) { SmartBeatSettings.fromSettings(settings) }
     val lyricStyle = remember(settings) { LyricVisualStyle.fromKey(settings[LyricStyleKeys.STYLE]) }
     // 动画强度偏好（sonnet 把 theme_animation_intensity 存为全局偏好，覆盖任意主题自带的档位）。
     val animationIntensity = remember(settings["theme_animation_intensity"], activeTheme.animationIntensity) {
@@ -518,14 +514,11 @@ fun PlayerScreen(
                         onSeek = { viewModel.seekTo(it) },
                         songKey = monetLyricsReady?.trackId ?: track?.id.orEmpty(),
                         nextSong = nextSong,
-                        beatsMs = hanabiBeats.beatsMs,
-                        downbeatsMs = hanabiBeats.downbeatsMs,
                         durationMs = track?.durationMs ?: 0L,
                         realtime = realtimeFrames,
                         coverUrl = track?.coverUrl,
                         albumId = track?.albumId ?: -1L,
                         loadCover = viewModel::loadCover,
-                        drumHits = temperaDrumHits,
                         fontWeight = activeTheme.fontWeight,
                         lyricsIcons = activeTheme.lyricsIcons,
                         transparentBackground = transparentBackground,
@@ -541,7 +534,6 @@ fun PlayerScreen(
                             )
                         },
                         modifier = Modifier.fillMaxSize(),
-                        smartBeat = smartBeat,
                     )
                 }
             }
@@ -827,7 +819,6 @@ fun PlayerScreen(
                     styleSettings = lyricStyleSettings,
                     onSetting = settingsViewModel::set,
                     onDismiss = { lyricSettingsTab = null },
-                    smartBeat = smartBeat,
                     subtitle = subtitleSettings,
                     backgroundPreferences = backgroundPreferences,
                     soraTuning = soraBackgroundTuning,

@@ -16,8 +16,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import dev.folia.domain.lyrics.ParsedLyrics
-import dev.folia.domain.lyrics.beatfx.BeatEffectIds
-import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.domain.lyrics.hanabi.HanabiRenderQuality
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.FontStyle as FoliaFontStyle
@@ -40,7 +38,6 @@ import dev.folia.player.ui.player.lyric.nebbia.NebbiaLyrics
 import dev.folia.player.ui.player.lyric.sonnet.SonnetLyrics
 import dev.folia.player.ui.player.lyric.tempera.TemperaLyrics
 import dev.folia.player.ui.player.lyric.tune.TuneLyrics
-import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.player.ui.player.monet.toFontFamily
 import dev.folia.player.ui.theme.FoliaColors
 
@@ -80,9 +77,6 @@ fun LyricStage(
     songKey: String = "",
     /** 下一首（歌词已提前解析）：雾笺与花火会在后台把它也烤好，切歌瞬间直接上字。 */
     nextSong: NextSong? = null,
-    /** 花火：整曲节拍表（毫秒），随拍烟花用；没有分析结果时为空。 */
-    beatsMs: List<Long> = emptyList(),
-    downbeatsMs: List<Long> = emptyList(),
     /** 歌曲总时长（毫秒）：绘光的尾奏与纯音乐间奏镜头按它铺满，0 表示未知。 */
     durationMs: Long = 0L,
     /** 实时频谱：绘光的低频抬亮光柱。用 State 传，避免每帧把整棵歌词层重组。 */
@@ -91,8 +85,6 @@ fun LyricStage(
     coverUrl: String? = null,
     albumId: Long = -1L,
     loadCover: (suspend (Long, Int) -> android.graphics.Bitmap?)? = null,
-    /** 当前曲目的鼓点时间线（凝彩墨染用）。 */
-    drumHits: TemperaDrumHits? = null,
     /** 主题字重（调谐用来解析像素横幅的加粗/收细；null 走上游默认 500）。 */
     fontWeight: Int? = null,
     /** 主题 lyricsIcons（花火拼贴图标贴纸 / 片尾图标）。 */
@@ -111,8 +103,6 @@ fun LyricStage(
     coverImage: ImageBitmap? = null,
     /** 莫奈肖像拖动位置写回（-150..0）。 */
     onPortraitOffsetChange: (Float) -> Unit = {},
-    /** 智能动感设置：各样式按效果 id 取自己的强度（0..2）。 */
-    smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
     /** 主题乐园等小尺寸预览：收紧上下留白，避免歌词被挤成一条缝。 */
     compactInsets: Boolean = false,
     /** 静态模式（`enable_static_mode`）：米偌雪夜纸面停在 t = 74 且不随音频起伏。 */
@@ -243,10 +233,6 @@ fun LyricStage(
                         fontScale = 1f,
                         songKey = songKey,
                         next = nextSong,
-                        beatsMs = beatsMs,
-                        downbeatsMs = downbeatsMs,
-                        beatBurstsStrength = smartBeat.strengthOf(BeatEffectIds.HANABI_BEAT_BURSTS),
-                        beatPulseStrength = smartBeat.strengthOf(BeatEffectIds.HANABI_BEAT_PULSE),
                         wordColors = wordColors,
                         intensity = intensity,
                         fontWeight = fontWeight,
@@ -273,9 +259,7 @@ fun LyricStage(
                         wordColors = wordColors,
                         songKey = songKey,
                         intensity = intensity,
-                        beatsMs = beatsMs,
-                        downbeatsMs = downbeatsMs,
-                        beatStrength = smartBeat.strengthOf(BeatEffectIds.SONNET_LENS_TEAR),
+                        lyricsIcons = lyricsIcons,
                         lyricRenderQuality = lyricRenderQuality,
                     )
 
@@ -301,8 +285,6 @@ fun LyricStage(
                         coverUrl = coverUrl,
                         albumId = albumId,
                         loadCover = loadCover,
-                        drumHits = drumHits,
-                        beatStrength = smartBeat.strengthOf(BeatEffectIds.TEMPERA_INK_FLASH),
                     )
 
                     LyricVisualStyle.DIORAMA -> DioramaLyrics(
@@ -317,11 +299,8 @@ fun LyricStage(
                         wordColors = wordColors,
                         songKey = songKey,
                         nextSong = nextSong,
-                        beatsMs = beatsMs,
-                        downbeatsMs = downbeatsMs,
                         durationMs = durationMs,
                         realtime = realtime,
-                        beatStrength = smartBeat.strengthOf(BeatEffectIds.DIORAMA_RIPPLE),
                     )
 
                     LyricVisualStyle.TUNE -> TuneLyrics(
@@ -337,10 +316,7 @@ fun LyricStage(
                         songKey = songKey,
                         fontWeight = fontWeight,
                         transparentBackground = transparentBackground,
-                        beatsMs = beatsMs,
-                        downbeatsMs = downbeatsMs,
                         realtime = realtime,
-                        beatStrength = smartBeat.strengthOf(BeatEffectIds.TUNE_ACTOR_BEAT),
                     )
 
                     LyricVisualStyle.MIRO -> MiroLyrics(
@@ -603,9 +579,8 @@ fun LyricStage(
                         colors = stageColors,
                         fontFamily = fontFamily,
                         wordColors = wordColors,
-                        beatStrength = smartBeat.strengthOf(BeatEffectIds.PENDOLO_DRUMHEAD),
-                        drumHits = drumHits,
                         coverImage = coverImage,
+                        lyricsIcons = lyricsIcons,
                         quality = lyricRenderQuality,
                     )
                 }

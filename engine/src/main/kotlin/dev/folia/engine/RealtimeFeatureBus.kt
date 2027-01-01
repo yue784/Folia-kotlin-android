@@ -39,7 +39,7 @@ import kotlin.math.sqrt
  *
  *  - **频段能量**：这一帧有多响，反映的是「现在」。
  *  - **拍包络**（[RealtimeFrame.beatEnvelope]）：这一拍走到哪了，反映的是「节奏位置」。
- *    有模型网格时按相位算，没有时按 FFT 命中后指数衰减。
+ *    有落库拍网格时按相位算，没有时按 FFT 命中后指数衰减。
  *  - **段落亮度**（[RealtimeFrame.sectionLevel]）：这一段整体多满，反映的是「结构」。
  *    慢速平滑，不参与逐帧跳变，只把整条视效往上/往下抬一档。
  *
@@ -290,21 +290,19 @@ internal class RealtimeFeatureBus(
             val meter = ctx.effectiveMeter
             val isDownbeat = triggered && when {
                 ctx.downbeatsMs.isNotEmpty() -> hitsDownbeat(ctx.downbeatsMs, beats[idx])
-                // 模型没给重拍（老数据 / 弱拍检测失败）时按拍号推：每小节第一拍。
+                // 没有重拍表（老数据 / 极短曲）时按 4/4 推：每小节第一拍。
                 else -> idx >= 0 && idx % meter == 0
             }
-            // 低置信度网格只用来推进相位，不做重拍强调：错拍的曲子满幅强跳比不跳更糟。
-            val trusted = ctx.confidence <= 0f || ctx.confidence >= MIN_CONFIDENCE
-            val downbeat = isDownbeat && trusted
 
             lastBeatAtMs = System.currentTimeMillis()
             return BeatState(
                 triggered = triggered,
-                downbeat = downbeat,
+                downbeat = isDownbeat,
                 envelope = envelope,
                 phase = phase,
                 bpm = TrackVisualContext.bpmOf(beats),
-                source = ctx.effectiveSource.name,
+                // 拍网格来自轻量分析（BeatTracker），没有网格就是 NONE。
+                source = "TRACKER_FALLBACK",
             )
         }
 
@@ -322,7 +320,7 @@ internal class RealtimeFeatureBus(
             phase = 0f,
             bpm = 0f,
             // 没有网格时明确告诉消费端「这是兜底」，不要显示 BPM。
-            source = TrackVisualContext.EMPTY.source.name,
+            source = "NONE",
         )
     }
 
@@ -524,7 +522,5 @@ internal class RealtimeFeatureBus(
         const val SILENCE_DUCK = 0.35f
         const val INSTRUMENTAL_DUCK = 0.82f
 
-        /** 低于这个置信度的网格不做重拍强调（仍用于相位推进）。 */
-        const val MIN_CONFIDENCE = 0.35f
     }
 }

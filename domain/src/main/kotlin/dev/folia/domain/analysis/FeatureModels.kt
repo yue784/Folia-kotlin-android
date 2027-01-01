@@ -24,47 +24,23 @@ object TimelineBase {
 /**
  * 契约版本号。字段增删改语义时 +1，并在读侧按版本丢弃/迁移。
  *
- * v2：引入 Beat This! 模型节拍。bpm / beatGridMs / downbeatsMs 的语义从
- * 「轻量能量法的等间隔铺格」升级为「模型的逐拍真实检测（可能变速）」；
- * 读侧据此丢弃 v1 的旧网格并重算，避免把等间隔格当成真拍点。
+ * v3：移除模型节拍与离线分离特征；bpm / beatGridMs / downbeatsMs 只由轻量分析产出。
  */
 object FeatureSchema {
-    const val CURRENT: Int = 2
+    const val CURRENT: Int = 3
 }
 
 /**
  * 分析段的状态机。
  *
  * `PENDING → PROCESSING → COMPLETED | FAILED`，`FAILED` 可回到 `PENDING`（退避重试）。
- * 轻量段（dsp / vad）正常应当一次到 `COMPLETED`；重型段因为资源门槛可能长期停在
- * `PENDING`——这正是消费端必须同时支持「兜底路径」和「完整路径」的原因。
+ * 轻量段（dsp / vad）正常应当一次到 `COMPLETED`。
  */
 enum class AnalysisStatus {
     PENDING,
     PROCESSING,
     COMPLETED,
     FAILED,
-}
-
-/**
- * 一次鼓点。`strength` 是 0..1 的相对强度，供视效分级（强鼓点爆发、弱鼓点脉冲）。
- *
- * [kind]：0=底鼓、1=军鼓、2=踩镲，-1=未分类（旧版本分析出来的行）。
- * 判据与 Web 侧的 `drumHitPicking.ts` 一致：三条频带（<150 Hz / 150–4000 Hz / >6000 Hz）
- * 里上升最强的带。消费端（律动视效的仿真鼓面、墨染、涟漪）要按类别分别驱动，
- * 没有它就只能把每个鼓点都当军鼓处理。
- */
-data class DrumHit(
-    val tMs: Long,
-    val strength: Float,
-    val kind: Int = KIND_UNKNOWN,
-) {
-    companion object {
-        const val KIND_UNKNOWN = -1
-        const val KIND_KICK = 0
-        const val KIND_SNARE = 1
-        const val KIND_HAT = 2
-    }
 }
 
 /** 一段人声区间（闭开区间语义：`startMs` 有声，`endMs` 那一刻停止）。 */
@@ -114,15 +90,6 @@ data class DspFeatures(
      * 也可能是「旧版本没测过」。前者可以放心用，后者必须退化成不裁剪。
      */
     val silenceAnalyzed: Boolean = false,
-    /**
-     * 拍网格来源（P1）：MODEL=模型逐拍检测，TRACKER_FALLBACK=轻量能量法，NONE=未分析。
-     * 消费端据此决定信任级别；默认 NONE 保证旧数据只读到「没来源」时安全退回。
-     */
-    val beatSource: String = "NONE",
-    /** 拍号：0=未知，3/4/5。默认 0 让消费端退回既有假设。 */
-    val beatMeter: Int = 0,
-    /** 网格置信度 0..1；默认 0。 */
-    val beatConfidence: Float = 0f,
 )
 
 /** 轻量段：人声活动时间线（粗粒度兜底，精度到几十毫秒即可）。 */
@@ -130,33 +97,6 @@ data class VadFeatures(
     val status: AnalysisStatus = AnalysisStatus.PENDING,
     val vocalActiveRanges: List<VocalRange> = emptyList(),
 )
-
-/**
- * 重型段：由离线分离模型异步补充，可能永远不来。
- *
- * 这里**只存特征，不存分离出的音频**——原始 stem 用完即弃，既省存储也避免
- * 明文音频长期落在磁盘上（在线缓存本身是密文）。
- */
-data class HeavyFeatures(
-    val status: AnalysisStatus = AnalysisStatus.PENDING,
-    /** 鼓轨起音点，按时间升序。 */
-    val drumHits: List<DrumHit> = emptyList(),
-    /**
-     * 人声轨逐秒能量，下标 i 对应 `[i*1000, (i+1)*1000)`。
-     *
-     * 长度约定为 `ceil(durationMs / 1000)`；缺失的秒用 0 补齐，宁可显示「没人声」
-     * 也不要让曲线整体错位。
-     */
-    val vocalEnergyCurve: List<Float> = emptyList(),
-    /** 贝斯轨是否有持续低频活动（整曲级粗判，用于背景律动强度）。 */
-    val bassActive: Boolean = false,
-    /** 已尝试次数，用于退避重试。 */
-    val attempts: Int = 0,
-    /** 最近一次失败原因（可读文本），成功时置空。 */
-    val lastError: String = "",
-) {
-    val isUsable: Boolean get() = status == AnalysisStatus.COMPLETED && drumHits.isNotEmpty()
-}
 
 /**
  * 曲目元信息（分析表的冗余列）。
@@ -182,11 +122,10 @@ data class TrackFeatureProfile(
     val timelineBase: String = TimelineBase.AUDIO_START_MS,
     val dsp: DspFeatures = DspFeatures(),
     val vad: VadFeatures = VadFeatures(),
-    val heavy: HeavyFeatures = HeavyFeatures(),
     /**
      * 段落粗分（P3）：整轨能量台阶切出来的段，用于视效的段落级明暗编排。
      *
-     * 独立于 [dsp] / [heavy]：它由轻量流式解码顺手算出，不依赖模型，
+     * 独立于 [dsp]：它由轻量流式解码顺手算出，不依赖模型，
      * 也不随模型开关变化。空列表 = 还没算过（旧数据或超短曲）。
      */
     val sections: List<TrackSection> = emptyList(),
@@ -198,12 +137,12 @@ data class TrackFeatureProfile(
 }
 
 /** 特征变更通知的粒度：消费端据此决定要不要重新拉整份档案。 */
-enum class FeatureSection { DSP, VAD, HEAVY, SECTIONS }
+enum class FeatureSection { DSP, VAD, SECTIONS }
 
 /**
  * 特征写库后的变更信号（A4 伏笔）。
  *
- * 现在只有内部消费（智能动感、将来的 ContentProvider 的 `notifyChange`）。
+ * 内部消费（引擎缓存刷新、ContentProvider 的 `notifyChange`）。
  * 做成热流是因为它表达的是「刚刚发生了什么」，不是「现在是什么状态」——
  * 状态该由 [AudioFeatureRepository.get] 提供，两者不要混用。
  */

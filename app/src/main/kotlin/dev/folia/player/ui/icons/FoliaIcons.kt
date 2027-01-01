@@ -176,7 +176,7 @@ object FoliaIcons {
     val Crosshair: ImageVector get() = Lucide.Crosshair
     /** 胶囊快捷行 / 滑轨的「命令面板」。 */
     val Command: ImageVector get() = Lucide.Command
-    /** 声音格「智能动感」。 */
+    /** 声音格「混合 / 智能过渡 / 背景透明」等开关。 */
     val Blend: ImageVector get() = Lucide.Blend
     /** 链路格。 */
     val Route: ImageVector get() = Lucide.Route

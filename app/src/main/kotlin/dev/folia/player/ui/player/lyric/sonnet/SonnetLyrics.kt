@@ -17,22 +17,33 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.Path as ComposePath
-import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
@@ -40,7 +51,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import dev.folia.domain.lyrics.ParsedLyrics
-import dev.folia.domain.lyrics.sonnet.SonnetBeatFx
 import dev.folia.domain.lyrics.sonnet.SonnetCamera
 import dev.folia.domain.lyrics.sonnet.SonnetCameraState
 import dev.folia.domain.lyrics.sonnet.SonnetLayout
@@ -62,11 +72,9 @@ import dev.folia.domain.lyrics.style.WordColoring
 import dev.folia.domain.model.AnimationIntensity
 import dev.folia.domain.model.WordColor
 import java.util.IdentityHashMap
-import com.composables.icons.lucide.Flower
-import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.Speaker
 import dev.folia.domain.model.LyricRenderQuality
 import dev.folia.domain.model.LyricStyleSettings
+import dev.folia.player.ui.player.lyric.hanabi.HanabiLucide
 import dev.folia.player.ui.player.monet.toFontFamily
 import dev.folia.player.ui.theme.FoliaColors
 import kotlinx.coroutines.Dispatchers
@@ -74,8 +82,10 @@ import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -106,10 +116,8 @@ fun SonnetLyrics(
     wordColors: List<WordColor> = emptyList(),
     songKey: String,
     intensity: AnimationIntensity = AnimationIntensity.NORMAL,
-    /** 整曲节拍表（智能动感 `sonnet.lensTear`：镜头推近 / 轻摆 / 撕裂 / 辉光）。 */
-    beatsMs: List<Long> = emptyList(),
-    downbeatsMs: List<Long> = emptyList(),
-    beatStrength: Float = 0f,
+    /** 主题 lyricsIcons（上游 `sonnetIconTextures` 的图集来源；空时按上游回退单朵花）。 */
+    lyricsIcons: List<String> = emptyList(),
     /** 全局渲染分辨率与抗锯齿（由 LyricStage 透传，乘在 textureResolution 上）。 */
     lyricRenderQuality: LyricRenderQuality = LyricRenderQuality.DEFAULT,
     modifier: Modifier = Modifier,
@@ -149,8 +157,17 @@ fun SonnetLyrics(
         sonnetKeywordColors(program, wordColors, visuals.keywordColoringEnabled)
     }
     val tuning = remember(settings) { settings.toSonnetTuning() }
-    val flowerPainter = rememberVectorPainter(Lucide.Flower)
-    val speakerPainter = rememberVectorPainter(Lucide.Speaker)
+    // 主题图标：上游 `loadSonnetIconNames` 解析主题 lyricsIcons，为空时回退单朵 Flower；
+    // 每个图标按 24×24 路径以 3.5px 绝对线宽描边（`buildSonnetIconDataUrl` 的 strokeWidth=3.5 / absoluteStrokeWidth）。
+    val iconArt = remember(lyricsIcons) {
+        val names = HanabiLucide.resolveNames(lyricsIcons).ifEmpty { listOf(SONNET_FALLBACK_ICON) }
+        names.mapIndexed { index, name ->
+            SonnetIconArt(
+                path = HanabiLucide.path(name)?.asComposePath(),
+                strokeWidthInViewBox = 3.5f * 24f / (192f + (index % 4) * 32f),
+            )
+        }
+    }
     val widthDp = (widthPx / density.density).toDouble()
     val heightDp = (heightPx / density.density).toDouble()
     val themeAnimationScale = SonnetCamera.animationScale(
@@ -203,7 +220,7 @@ fun SonnetLyrics(
     val sceneSeed = (sceneHash xor (sceneHash ushr 32)).toInt()
     val sceneCache = remember(
         program, widthPx, heightPx, widthDp, heightDp, density.density,
-        tuning, typeface, colors.primary, colors.secondary, colors.accent,
+        tuning, typeface, colors.primary, colors.secondary, colors.accent, iconArt,
     ) {
         SonnetSceneCache()
     }
@@ -228,6 +245,7 @@ fun SonnetLyrics(
                     colors = colors,
                     typeface = typeface,
                     sceneHash = sceneHash,
+                    iconCount = iconArt.size,
                 )
             }
         }
@@ -237,7 +255,7 @@ fun SonnetLyrics(
     LaunchedEffect(
         sceneCache, program, active, shot, paragraphIndex, shotIndex,
         widthPx, heightPx, tuning, typeface,
-        colors.primary, colors.secondary, colors.accent,
+        colors.primary, colors.secondary, colors.accent, iconArt,
     ) {
         val p = program ?: return@LaunchedEffect
         val para = active ?: return@LaunchedEffect
@@ -270,6 +288,7 @@ fun SonnetLyrics(
                             colors = colors,
                             typeface = typeface,
                             sceneHash = SonnetRandom.hash("${p.seed}:sonnet-p$targetParagraphIndex"),
+                            iconCount = iconArt.size,
                         ),
                     )
                 }
@@ -304,7 +323,9 @@ fun SonnetLyrics(
     val sceneAlpha = remember(transition) {
         derivedStateOf { transition.value.alpha.toFloat().coerceIn(0f, 1f) }
     }
-    // 后处理链（1:1 上游 sonnetPostProcess.ts）；总开关关时全 0，但仍可应用转场模糊/撕裂。
+    // 后处理链（1:1 上游 sonnetPostProcess.ts）；总开关关时全 0。
+    // 转场模糊/撕裂不依赖总开关（上游它们挂在场景容器上，始终可用），默认路径在 Compose 图层里做，
+    // 不因为转场临时切换绘制管线——那样每次转场都会重建 GL 视图与离屏位图，画面会「重置再重渲」。
     val postProfile = remember(tuning, themeAnimationScale) {
         SonnetPostProfile.resolve(tuning, staticMode = false, themeAnimationScale = themeAnimationScale)
     }
@@ -312,9 +333,11 @@ fun SonnetLyrics(
     // Robolectric 没有真实 EGL 与 TextureView 硬件层，单测里跳过 GL 后处理视图，
     // 场景绘制本身照常走 Compose Canvas（真机上不受影响）。
     val hasGlSurface = !Build.FINGERPRINT.contains("robolectric", ignoreCase = true)
-    val usePost = hasGlSurface && !tuning.showOnlyText &&
-        (postProfile.active || transition.value.blur > 0 || transition.value.glitch > 0)
+    val usePost = hasGlSurface && !tuning.showOnlyText && postProfile.active
     var postView by remember { mutableStateOf<SonnetPostGl?>(null) }
+    // 转场用的图层与虚化缓存：常驻同一个 GraphicsLayer / BlurEffect，转场开始与结束都不重建。
+    val transitionLayer = rememberGraphicsLayer()
+    val transitionBlurCache = remember { SonnetBlurCache() }
     // 逐字宽度缓存：drawPlacement 每帧画多份字层，不再反复 measureText。
     val glyphWidthCache = remember { HashMap<Long, Float>() }
     Box(modifier = modifier.fillMaxSize()) {
@@ -325,11 +348,6 @@ fun SonnetLyrics(
     ) {
         val drawScene: DrawScope.() -> Unit = drawScene@{
         val now = clock.value / 1000.0
-        val beatFrame = if (beatStrength > 0f) {
-            SonnetBeatFx.frame(beatsMs, downbeatsMs, now, beatStrength)
-        } else {
-            SonnetBeatFx.Frame()
-        }
         val accent = colors.accent
         val primary = colors.primary
         val secondary = colors.secondary
@@ -375,6 +393,17 @@ fun SonnetLyrics(
         val cy = heightPx / 2f
         val paintAlpha = 255
 
+        // 子节点坐标以布局中心为 0；容器按下式变换：pos + R*S*(child - pivot)。
+        withTransform({
+            translate(
+                (camera.positionX * density.density).toFloat(),
+                (camera.positionY * density.density).toFloat(),
+            )
+            rotate((camera.rotation * 180.0 / PI).toFloat())
+            scale(camera.scale.toFloat(), camera.scale.toFloat())
+            translate((-camera.pivotX * density.density).toFloat(), (-camera.pivotY * density.density).toFloat())
+        }) {
+
         // 上游 `updateTime`：rawProgress 覆盖该 shot 的歌词时长；最后一 cue 之外再至少
         // 铺到 95% 的镜头时长，避免长音时 MG 早早画完僵住。
         val targetFinish = minOf(
@@ -384,19 +413,6 @@ fun SonnetLyrics(
         val drawDuration = maxOf(1.0, targetFinish - shot.start)
         val mgProgress = ((now - shot.start) / drawDuration).coerceIn(0.0, 1.0)
 
-        // 子节点坐标以布局中心为 0；容器按下式变换：pos + R*S*(child - pivot)。
-        val beatZoom = beatFrame.zoom.toFloat()
-        val beatRotDeg = (beatFrame.rotationRad * 180.0 / PI).toFloat()
-        val beatTearX = SonnetBeatFx.tearOffset(beatFrame.tear, now, 0).toFloat() * density.density
-        withTransform({
-            translate(
-                (camera.positionX * density.density).toFloat() + beatTearX,
-                (camera.positionY * density.density).toFloat(),
-            )
-            rotate((camera.rotation * 180.0 / PI).toFloat() + beatRotDeg)
-            scale(camera.scale.toFloat() * beatZoom, camera.scale.toFloat() * beatZoom)
-            translate((-camera.pivotX * density.density).toFloat(), (-camera.pivotY * density.density).toFloat())
-        }) {
             // 原版 MG 素材层（geo → fixedGeo → bg → 粒子/主题图标）在场景中心坐标系。
             scene.mgPlan?.let { plan ->
                 drawSonnetMgLayers(
@@ -409,8 +425,7 @@ fun SonnetLyrics(
                     camera = camera,
                     widthDp = widthDp,
                     heightDp = heightDp,
-                    flower = flowerPainter,
-                    speaker = speakerPainter,
+                    icons = iconArt,
                     colors = colors,
                     tuning = tuning,
                 )
@@ -504,34 +519,20 @@ fun SonnetLyrics(
                 )
             }
         }
-        // 重拍辉光（上游 sonnetBeatFx 的 halo flare）：在镜头之上叠一层径向光晕。
-        if (beatFrame.flare > 0.01) {
-            val radius = maxOf(widthPx, heightPx).toFloat() * 0.72f
-            val glow = accent.copy(alpha = (0.42 * beatFrame.flare).toFloat().coerceIn(0f, 1f))
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(glow, Color.Transparent),
-                    center = Offset(cx, cy),
-                    radius = radius,
-                ),
-                radius = radius,
-                center = Offset(cx, cy),
-            )
-        }
         }
         if (usePost) {
             val view = postView
             if (view != null) {
+                val tr = transition.value
                 val bmp = SonnetOffscreen.draw(
                     widthPx, heightPx, postScale.toFloat(), density.density, drawScene,
                 )
-                val tr = transition.value
                 view.submit(
                     SonnetPostFrame(
                         bitmap = bmp,
                         profile = postProfile,
                         seed = sceneSeed,
-                        blur = tr.blur,
+                        blurSigma = tr.blur * density.density * postScale,
                         glitch = tr.glitch,
                         glitchSeed = tr.glitchSeed,
                     ),
@@ -540,7 +541,26 @@ fun SonnetLyrics(
                 drawScene()
             }
         } else {
-            drawScene()
+            // 默认路径（总开关关闭）：转场的 alpha 走外层 graphicsLayer，模糊与撕裂在本层 Canvas
+            // 用图层效果完成，和普通帧共用同一条 Compose 管线，不切换 GL 离屏视图。
+            val tr = transition.value
+            val blurRadius = (tr.blur * density.density).toFloat()
+            if (tr.glitch > 0.002 || blurRadius > 0.5f) {
+                val w = size.width
+                val h = size.height
+                transitionLayer.renderEffect = transitionBlurCache.effect(blurRadius)
+                transitionLayer.compositingStrategy = CompositingStrategy.Offscreen
+                transitionLayer.record(
+                    IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1)),
+                ) { drawScene() }
+                if (tr.glitch > 0.002) {
+                    drawSonnetGlitch(transitionLayer, tr.glitch, tr.glitchSeed, w, h)
+                } else {
+                    drawLayer(transitionLayer)
+                }
+            } else {
+                drawScene()
+            }
         }
     }
     if (usePost) {
@@ -614,6 +634,7 @@ private fun buildSonnetScene(
     colors: FoliaColors,
     typeface: Typeface,
     sceneHash: Long,
+    iconCount: Int,
 ): SonnetSceneData {
     // 独立画笔：预建跑在后台线程，不与绘制线程共用 Paint。
     val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -695,6 +716,7 @@ private fun buildSonnetScene(
         heightDp = heightDp,
         primary = colors.primary,
         secondary = colors.secondary,
+        iconCount = iconCount,
     )
     return SonnetSceneData(
         placements = placements,
@@ -1046,8 +1068,7 @@ private fun DrawScope.drawSonnetMgLayers(
     camera: SonnetCameraState,
     widthDp: Double,
     heightDp: Double,
-    flower: Painter,
-    speaker: Painter,
+    icons: List<SonnetIconArt>,
     colors: FoliaColors,
     tuning: SonnetTuning,
 ) {
@@ -1083,8 +1104,7 @@ private fun DrawScope.drawSonnetMgLayers(
             shotStart = shotStart,
             shotEnd = shotEnd,
             density = density,
-            flower = flower,
-            speaker = speaker,
+            icons = icons,
             colors = colors,
         )
     }
@@ -1096,8 +1116,7 @@ private fun DrawScope.drawDecorParticles(
     shotStart: Double,
     shotEnd: Double,
     density: Float,
-    flower: Painter,
-    speaker: Painter,
+    icons: List<SonnetIconArt>,
     colors: FoliaColors,
 ) {
     val iconCount = plan.particles.count { it.graphics == null }
@@ -1134,15 +1153,15 @@ private fun DrawScope.drawDecorParticles(
         val alpha = minOf(1.0, particle.iconBaseAlpha * entryEased * (0.72 + loopPulse * 0.03))
         if (alpha <= 0.004) return@forEach
         val scale = (0.72 + entryEased * 0.28) * (1.0 + loopPulse * 0.025)
-        val icon = if (particle.iconIndex % 2 == 0) flower else speaker
+        val icon = icons.getOrNull(particle.iconIndex) ?: return@forEach
         // 上游 iconTextures 的颜色按 [accent, secondary, primary] 轮转。
         val color = when (particle.iconIndex % 3) {
             0 -> colors.accent
             1 -> colors.secondary
             else -> colors.primary
         }
-        drawLucide(
-            painter = icon,
+        drawSonnetIcon(
+            art = icon,
             cx = (particle.x * density).toFloat(),
             cy = (particle.y * density).toFloat(),
             size = (particle.iconSize * scale * density).toFloat(),
@@ -1202,8 +1221,12 @@ private fun DrawScope.drawCross(x: Float, y: Float, size: Float, color: Color, d
     drawLine(color, Offset(x, y - size), Offset(x, y + size), 1f * density)
 }
 
-private fun DrawScope.drawLucide(
-    painter: Painter,
+/**
+ * 主题图标：24×24 路径按 [SonnetIconArt.strokeWidthInViewBox] 描边（上游 SVG `strokeWidth=3.5`、
+ * `absoluteStrokeWidth`，并渲染在 `192 + index % 4 * 32` 像素的纹理上再缩放）。
+ */
+private fun DrawScope.drawSonnetIcon(
+    art: SonnetIconArt,
     cx: Float,
     cy: Float,
     size: Float,
@@ -1211,12 +1234,122 @@ private fun DrawScope.drawLucide(
     rotation: Float,
     alpha: Float,
 ) {
+    val path = art.path ?: return
     rotate((rotation * 180.0 / PI).toFloat(), Offset(cx, cy)) {
-        withTransform({ translate(cx - size / 2f, cy - size / 2f) }) {
-            with(painter) {
-                draw(Size(size, size), alpha, ColorFilter.tint(color))
+        withTransform({
+            translate(cx - size / 2f, cy - size / 2f)
+            scale(size / 24f, size / 24f, pivot = Offset.Zero)
+        }) {
+            drawPath(
+                path = path,
+                color = color,
+                alpha = alpha.coerceIn(0f, 1f),
+                style = Stroke(
+                    width = art.strokeWidthInViewBox,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                ),
+            )
+        }
+    }
+}
+
+/** 上游 `SONNET_FALLBACK_ICON`：主题没有可用 lyricsIcons 时使用的单朵花。 */
+private const val SONNET_FALLBACK_ICON = "Flower"
+
+/** 一个主题图标的可绘制形态：24×24 路径 + 线宽（24 坐标系）。 */
+private class SonnetIconArt(val path: ComposePath?, val strokeWidthInViewBox: Float)
+
+// ─── 转场（默认路径的 Compose 图层实现） ─────────────────────────────
+
+/**
+ * 转场虚化的 `RenderEffect` 缓存：半径按 0.25px 量化，避免每帧新建原生对象。
+ * 半径语义与上游 `BlurFilter.strength` 一致：逻辑像素 × display density = 屏幕像素。
+ * Android 12 以下没有 `RenderEffect`，退化为只保留透明度转场。
+ */
+private class SonnetBlurCache {
+    private var radius = -1f
+    private var effect: RenderEffect? = null
+
+    fun effect(radiusPx: Float): RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        if (radiusPx <= 0.5f) return null
+        val q = kotlin.math.round(radiusPx * 4f) / 4f
+        if (q != radius) {
+            radius = q
+            effect = BlurEffect(q, q, TileMode.Clamp)
+        }
+        return effect
+    }
+}
+
+private const val SONNET_GLITCH_COARSE_BANDS = 14
+private const val SONNET_GLITCH_FINE_BANDS = 58
+
+/** 上游 `sonnetGlitchFilter.ts` 的 `hash(vec2)`。 */
+private fun sonnetGlitchHash(x: Float, y: Float): Float {
+    val v = sin(x * 12.9898f + y * 78.233f) * 43758.5453f
+    return v - floor(v)
+}
+
+private fun sonnetBrightnessFilter(scale: Float): ColorFilter =
+    // 图层内容是预乘 alpha：四个通道一起放大，撕裂处才真正变亮（只放大 RGB 会被混合时的 clamp 吃掉）。
+    ColorFilter.colorMatrix(ColorMatrix().apply { setToScale(scale, scale, scale, scale) })
+
+/**
+ * 单色水平切片撕裂（1:1 移植上游 `sonnetGlitchFilter.ts` 的着色器规则）：
+ * 14 条粗带 + 58 条细带按 `uSeed` 取伪随机，门槛通过的带水平位移（粗带 ±10% 宽、细带 ±3.7% 宽 × 撕裂量），
+ * 带内亮度按撕裂量提亮（`1 + tear * 0.42`）。用同一个 [GraphicsLayer] 按切片裁剪重画，
+ * 不把整个场景重新栅格化。
+ */
+private fun DrawScope.drawSonnetGlitch(
+    layer: GraphicsLayer,
+    amount: Double,
+    seed: Double,
+    width: Float,
+    height: Float,
+) {
+    if (width <= 0f || height <= 0f) return
+    val a = amount.toFloat().coerceIn(0f, 1f)
+    val s = seed.toFloat()
+    val coarseStep = height / SONNET_GLITCH_COARSE_BANDS
+    val fineStep = height / SONNET_GLITCH_FINE_BANDS
+    var ci = 0
+    var fi = 0
+    var y = 0f
+    while (ci < SONNET_GLITCH_COARSE_BANDS && fi < SONNET_GLITCH_FINE_BANDS && y < height - 1e-3f) {
+        val cEnd = (ci + 1) * coarseStep
+        val fEnd = (fi + 1) * fineStep
+        val end = min(cEnd, fEnd)
+        if (end > y + 1e-3f) {
+            val mid = (y + end) * 0.5f
+            val coarseBand = floor(mid / coarseStep)
+            val fineBand = floor(mid / fineStep)
+            val coarseNoise = sonnetGlitchHash(coarseBand, s)
+            val fineNoise = sonnetGlitchHash(fineBand + 41f, s * 1.37f)
+            val coarseGate = if (coarseNoise >= 0.58f) 1f else 0f
+            val fineGate = if (fineNoise >= 0.88f) 1f else 0f
+            val shift = (
+                (sonnetGlitchHash(coarseBand + 17f, s) * 2f - 1f) * coarseGate * a * 0.1f +
+                    (sonnetGlitchHash(fineBand + 73f, s) * 2f - 1f) * fineGate * a * 0.037f
+                ) * width
+            val tear = (coarseGate * (coarseNoise - 0.58f) + fineGate * 0.12f) * a
+            // 每个带整段从图层取一次（带位移），位移后的空隙透出下层而不是叠一层原位画面。
+            layer.colorFilter = if (tear > 0.002f) sonnetBrightnessFilter(1f + tear * 0.42f) else null
+            clipRect(0f, y, width, end) {
+                withTransform({ translate(shift, 0f) }) {
+                    drawLayer(layer)
+                }
             }
         }
+        y = end
+        if (cEnd <= end + 1e-3f) ci += 1
+        if (fEnd <= end + 1e-3f) fi += 1
+    }
+    layer.colorFilter = null
+    // 极窄的边界残缝（累积浮点误差）补一条；通常不会进来。
+    if (y < height - 1e-3f) {
+        clipRect(0f, y, width, height) { drawLayer(layer) }
     }
 }
 

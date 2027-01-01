@@ -6,7 +6,6 @@ import dev.folia.domain.analysis.DspFeatures
 import dev.folia.domain.analysis.FeatureChange
 import dev.folia.domain.analysis.FeatureSchema
 import dev.folia.domain.analysis.FeatureSection
-import dev.folia.domain.analysis.HeavyFeatures
 import dev.folia.domain.analysis.TrackSection
 import dev.folia.domain.analysis.TrackFeatureProfile
 import dev.folia.domain.analysis.TrackMeta
@@ -21,7 +20,7 @@ import kotlinx.coroutines.flow.map
  * [AudioFeatureRepository] 的 Room 实现。
  *
  * 只用单段 UPDATE（见 [TransitionProfileDao] 的说明），因此这里没有任何锁：
- * 轻量段与重型段并发写同一首，各自只碰自己那几列。
+ * 轻量与段落并发写同一首，各自只碰自己那几列。
  */
 class RoomAudioFeatureRepository(
     private val dao: TransitionProfileDao,
@@ -92,7 +91,7 @@ class RoomAudioFeatureRepository(
             dao.resetForSchema(meta.trackId, FeatureSchema.CURRENT, clock())
             emitChange(FeatureChange(meta.trackId, FeatureSection.DSP))
             emitChange(FeatureChange(meta.trackId, FeatureSection.VAD))
-            emitChange(FeatureChange(meta.trackId, FeatureSection.HEAVY))
+            emitChange(FeatureChange(meta.trackId, FeatureSection.SECTIONS))
             return dao.find(meta.trackId)?.toDomain() ?: row.toDomain()
         }
         return row.toDomain()
@@ -137,85 +136,6 @@ class RoomAudioFeatureRepository(
         return updated > 0
     }
 
-    override suspend fun putBeat(
-        trackId: String,
-        bpm: Float,
-        beatsMs: List<Long>,
-        downbeatsMs: List<Long>,
-        source: String,
-        confidence: Float,
-        meter: Int,
-        status: AnalysisStatus,
-    ): Boolean {
-        val updated = dao.updateBeat(
-            trackId = trackId,
-            bpm = bpm,
-            beats = FeatureJson.encodeLongs(beatsMs),
-            downbeats = FeatureJson.encodeLongs(downbeatsMs),
-            source = source,
-            confidence = confidence,
-            meter = meter,
-            status = status.name,
-            now = clock(),
-        )
-        if (updated > 0) emitChange(FeatureChange(trackId, FeatureSection.DSP))
-        return updated > 0
-    }
-
-    override suspend fun putHeavy(trackId: String, heavy: HeavyFeatures): Boolean {
-        val updated = dao.updateHeavy(
-            trackId = trackId,
-            status = heavy.status.name,
-            drumHits = FeatureJson.encodeDrumHits(heavy.drumHits),
-            energyCurve = FeatureJson.encodeFloats(heavy.vocalEnergyCurve),
-            bassActive = heavy.bassActive,
-            attempts = heavy.attempts,
-            lastError = heavy.lastError,
-            now = clock(),
-        )
-        if (updated > 0) emitChange(FeatureChange(trackId, FeatureSection.HEAVY))
-        return updated > 0
-    }
-
-    override suspend fun claimHeavy(trackId: String): Boolean {
-        val now = clock()
-        // 超过这个时长仍停在 PROCESSING 的条目视为上一任已死（进程被杀等），允许回收重跑。
-        // 比单曲最长推理时间宽一档，避免把仍在正常跑的条目抢走。
-        val staleBefore = now - STALE_HEAVY_PROCESSING_MS
-        return dao.claimHeavy(trackId, now, staleBefore) > 0
-    }
-
-    /** 没有行 = 还没建骨架，等同于「需要节拍分析」。 */
-    override suspend fun needsBeat(trackId: String): Boolean =
-        dao.beatStatusOf(trackId)?.let { it == AnalysisStatus.PENDING.name } ?: true
-
-    override suspend fun claimBeat(trackId: String): Boolean =
-        dao.claimBeat(trackId, clock()) > 0
-
-    override suspend fun markBeatFailed(trackId: String) {
-        if (dao.markBeatFailed(trackId, clock()) > 0) {
-            emitChange(FeatureChange(trackId, FeatureSection.DSP))
-        }
-    }
-
-    override suspend fun releaseBeat(trackId: String) {
-        dao.releaseBeat(trackId, clock())
-    }
-
-    /**
-     * 运行环境换代后重排失败的节拍条目，返回重排数量。
-     *
-     * 不发 [FeatureChange]：这条 UPDATE 跨所有曲目，事件总线的 key 是单曲 trackId，
-     * 用空 id 广播反而会让订阅方误判。调用时机是启动扫描之前，UI 拿到的已经是新状态。
-     */
-    suspend fun requeueFailedBeats(): Int = dao.requeueFailedBeats(clock())
-
-    /** 启动时回收上一进程残留的 PROCESSING 重型条目。返回回收数量。 */
-    suspend fun resetProcessingHeavy(): Int = dao.resetProcessingHeavy(clock())
-
-    override suspend fun heavyQueue(limit: Int, maxAttempts: Int): List<TrackMeta> =
-        dao.heavyQueue(limit, maxAttempts).map { it.toMeta() }
-
     override suspend fun forget(trackId: String) {
         dao.delete(trackId)
     }
@@ -224,8 +144,4 @@ class RoomAudioFeatureRepository(
         dao.deleteAll()
     }
 
-    private companion object {
-        /** 重型分析单曲最长预计耗时约几分钟，15 分钟还没回写视为「上一任已死」。 */
-        const val STALE_HEAVY_PROCESSING_MS = 15L * 60L * 1000L
-    }
 }
