@@ -323,26 +323,7 @@ class DioramaDomainTest {
         assertEquals(DioramaConst.PARTICLE_AUDIO_SCALE_MAX, state.value, 1e-6)
     }
 
-    // ─── 节拍涟漪 / 关键字着色 / 调参 ────────────────────────────────────────────
-
-    @Test
-    fun `beat ripple 与 hop`() {
-        val down = resolveDioramaBeatRipple("downbeat", lowTone = false, intensity = 1.0)
-        assertEquals(0, down.index)
-        assertEquals(DIORAMA_DOWNBEAT_RIPPLE_STRENGTH, down.strength, 1e-9)
-        val beat = resolveDioramaBeatRipple("beat", lowTone = false, intensity = 0.5)
-        assertEquals(1, beat.index)
-        assertEquals(DIORAMA_BEAT_RIPPLE_STRENGTH * 0.5, beat.strength, 1e-9)
-        assertEquals(0.0, resolveDioramaLyricHop(0.0, 0.0), 1e-9)
-        assertEquals(DIORAMA_LYRIC_HOP_MAX, resolveDioramaLyricHop(5.0, 5.0), 1e-9)
-        val counter = DioramaBeatCounter()
-        val first = stepDioramaBeatCounter(counter, 5, 2)
-        assertFalse(first.beat); assertFalse(first.downbeat)
-        val second = stepDioramaBeatCounter(counter, 6, 2)
-        assertTrue(second.beat); assertFalse(second.downbeat)
-        val third = stepDioramaBeatCounter(counter, 7, 3)
-        assertFalse(third.beat); assertTrue(third.downbeat)
-    }
+    // ─── 关键字着色 / 调参 ──────────────────────────────────────────────────────
 
     @Test
     fun `keyword color 对比度与分离`() {

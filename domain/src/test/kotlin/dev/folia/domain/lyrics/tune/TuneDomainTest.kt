@@ -48,14 +48,6 @@ class TuneDomainTest {
         power = 120.0,
         bass = 160.0,
         signal = true,
-        beats = listOf(
-            TuneBeatMark(0.5, true),
-            TuneBeatMark(1.0, false),
-            TuneBeatMark(1.5, true),
-        ),
-        heard = now,
-        lift = 1.0,
-        playingBeat = true,
     )
 
     private fun lines(): List<ParsedLyricLine> = listOf(

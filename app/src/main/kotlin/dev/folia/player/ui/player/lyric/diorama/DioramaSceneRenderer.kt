@@ -30,7 +30,6 @@ import dev.folia.domain.lyrics.diorama.layoutDioramaActiveUnits
 import dev.folia.domain.lyrics.diorama.prepareDioramaKeywordMatchers
 import dev.folia.domain.lyrics.diorama.recycleDioramaMoteWindow
 import dev.folia.domain.lyrics.diorama.resolveDioramaKeywordUnitColors
-import dev.folia.domain.lyrics.diorama.resolveDioramaLyricHop
 import dev.folia.domain.lyrics.diorama.resolveDioramaMoteCircumference
 import dev.folia.domain.lyrics.diorama.resolveDioramaMoteRadial
 import dev.folia.domain.lyrics.diorama.resolveDioramaMotionParams
@@ -107,8 +106,6 @@ internal class DioramaSceneRenderer(
     private var unitRasters = emptyList<UnitRaster>()
     private var placedUnits = emptyList<PlacedUnitSlot>()
     private var activeLineWidthWorld = 0.0
-    private var hopUnit = -1
-    private var hopBeats: Int? = null
 
     // ─── 增量键 ───────────────────────────────────────────────────────────────
     private var clusterKey: String? = null
@@ -260,7 +257,7 @@ internal class DioramaSceneRenderer(
     private fun resetState() {
         damped = null; trebleEnv = 0.0; powerEnv = 0.0
         prevActiveGlobal = -1; lightVals = FloatArray(0); soulVals = FloatArray(0)
-        disposeUnitRasters(); hopUnit = -1; hopBeats = null
+        disposeUnitRasters()
         clearPrefetchedUnits()
         unitRasterKey = null; writtenInitialized = false
         cameraRig.reset()
@@ -500,7 +497,6 @@ internal class DioramaSceneRenderer(
         prepared: DioramaPrepared,
         owner: DioramaSequencerStateHolder,
         now: Double, delta: Double, elapsedTime: Double,
-        beatClock: DioramaBeatClock,
         bass: Double, mid: Double, treble: Double,
         showLyrics: Boolean,
     ) {
@@ -611,7 +607,7 @@ internal class DioramaSceneRenderer(
             if (adopted != null) {
                 disposeUnitRasters()
                 unitRasters = adopted
-                lightVals = FloatArray(units.size); soulVals = FloatArray(units.size); hopUnit = -1
+                lightVals = FloatArray(units.size); soulVals = FloatArray(units.size)
             } else {
                 rebuildUnitRasters(units)
             }
@@ -665,14 +661,13 @@ internal class DioramaSceneRenderer(
         if (showLyrics) drawNeighborLines(visibleLines, globalIndex, outgoingIndex, camPos, prepared.lyricsFontScale)
         meshProgram.end()
 
-        drawParticles(prepared, tuning, motion, seq, globalIndex, outgoingIndex, now, delta, beatClock,
+        drawParticles(prepared, tuning, motion, seq, globalIndex, outgoingIndex, now, delta,
             bass, mid, treble, camPos, camQuat, fog, mounted)
 
         if (showLyrics && activeLine != null && activeEntry != null && units.isNotEmpty() && unitRasters.size == units.size) {
             meshProgram.begin(proj, fog)
             drawActiveUnits(activeEntry, units, unitRasters, placedUnits, activeFit, unitLife,
-                now, delta, elapsedTime, powerEnv, damped!!, keywordColors, tuning, beatClock,
-                prepared.beatStrength > 0f, camPos)
+                now, delta, elapsedTime, powerEnv, damped!!, keywordColors, tuning, camPos)
             meshProgram.end()
         }
         prefetchNextUnits(prepared, activeResolved, fontKey, linesEpoch)
@@ -694,7 +689,7 @@ internal class DioramaSceneRenderer(
                 DioramaUnitRasterMetrics(bmp.advancePx, bmp.canvasWidthPx.toDouble(), bmp.canvasHeightPx.toDouble()),
             )
         }
-        lightVals = FloatArray(units.size); soulVals = FloatArray(units.size); hopUnit = -1
+        lightVals = FloatArray(units.size); soulVals = FloatArray(units.size)
     }
 
     private fun disposeUnitRasters() {
@@ -795,7 +790,7 @@ internal class DioramaSceneRenderer(
     private fun drawParticles(
         prepared: DioramaPrepared, tuning: DioramaTuning, motion: DioramaMotionParams,
         seq: SequencerState, globalIndex: Int, outgoingIndex: Int?,
-        now: Double, delta: Double, beatClock: DioramaBeatClock,
+        now: Double, delta: Double,
         bass: Double, mid: Double, treble: Double,
         camPos: Vec3, camQuat: Quat, fog: Rgb, mountedIndices: List<Int>,
     ) {
@@ -844,7 +839,6 @@ internal class DioramaSceneRenderer(
             transitionActive = outgoingIndex != null,
             readHeadLine = globalIndex,
             resetKey = activeSegment(seq)?.key ?: "x",
-            beatClock = beatClock,
             view = view, proj = proj, cameraPos = camPos,
             viewportHeight = height,
             glowEnabled = tuning.particleGlowEnabled, glowIntensity = tuning.particleGlowIntensity,
@@ -865,12 +859,10 @@ internal class DioramaSceneRenderer(
         dampedColors: DampedColors,
         keywordColors: Map<Int, Rgb>,
         tuning: DioramaTuning,
-        beatClock: DioramaBeatClock,
-        beatReactive: Boolean,
         camPos: Vec3,
     ) {
         if (shouldResetDioramaUnitState(prevActiveGlobal, entry.index, lightVals.size, units.size)) {
-            lightVals = FloatArray(units.size); soulVals = FloatArray(units.size); hopUnit = -1
+            lightVals = FloatArray(units.size); soulVals = FloatArray(units.size)
         }
         prevActiveGlobal = entry.index
         val lv = lightVals; val sv = soulVals
@@ -893,18 +885,6 @@ internal class DioramaSceneRenderer(
         val gradDeep = sungTint * (0.8 - 0.18 * gradHot01)
         val breath = 0.9 + 0.1 * sin(elapsedTime * 1.9)
 
-        // hop（智能动感）
-        val fired = beatClock.firedBeats()
-        if (beatReactive && hopBeats != null && fired > hopBeats!!) {
-            var picked = -1
-            for (index in units.indices) {
-                if (units[index].startTime <= now) picked = index
-            }
-            hopUnit = picked
-        }
-        hopBeats = fired
-        val hop = if (beatReactive) resolveDioramaLyricHop(beatClock.scaledBeatImpact, beatClock.scaledDownbeatImpact) else 0.0
-
         glowCount = 0; soulCount = 0; baseCount = 0
         for (i in units.indices) {
             val u = units[i]
@@ -921,7 +901,7 @@ internal class DioramaSceneRenderer(
             val progress = if (tuning.gradientIntensity > 0) gradientEnergy else lv[i] * 1.15
             val baseColor = resolveDioramaUnitFill(dampedColors.primary, target, progress)
 
-            val lift = if (i == hopUnit) hop * slot.height else 0.0
+            val lift = 0.0
             val planeW = slot.width
             val planeH = slot.height
 

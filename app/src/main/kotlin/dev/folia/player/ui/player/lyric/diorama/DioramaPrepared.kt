@@ -36,11 +36,6 @@ internal data class DioramaPrepared(
     val fontStyleKey: String,
     /** 字体粗细（上游 resolveThemeFontWeight(theme,700)）。 */
     val fontWeight: Int,
-    /** 节拍表（毫秒），由 PlayViewModel 的 BeatGrid 传入。 */
-    val beatsMs: List<Long>,
-    val downbeatsMs: List<Long>,
-    /** 智能动感 `diorama.ripple` 的效果强度 0..2（0 = 关闭）。 */
-    val beatStrength: Float,
     /** 歌词总时长（毫秒），纯音乐尾奏镜头用。 */
     val durationMs: Long,
 ) {

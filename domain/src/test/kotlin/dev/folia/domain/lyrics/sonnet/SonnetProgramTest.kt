@@ -161,4 +161,21 @@ class SonnetProgramTest {
         val program = SonnetProgramCompiler.compile(lyrics, "auto")
         assertEquals(listOf("星光", "落在", "海面"), program.lines.single().segments.map { it.text })
     }
+
+    @Test
+    fun `transition scene seed matches upstream paragraph id`() {
+        val lyrics = ParsedLyrics(
+            lines = listOf(
+                line(0, 2_000, "第一段"),
+                line(20_000, 22_000, "第二段"),
+            ),
+            isWordByWord = false,
+        )
+        val program = SonnetProgramCompiler.compile(lyrics, "demo")
+        assertTrue(program.paragraphs.size >= 2)
+        // 上游 hashSonnetSeed(`${program.seed}:${paragraph.id}:transition-frame`)，id = sonnet-p${index}。
+        assertEquals(2351658163L, SonnetTransitions.sceneSeed(program, 0))
+        assertEquals(2173421990L, SonnetTransitions.sceneSeed(program, 1))
+        assertEquals(0L, SonnetTransitions.sceneSeed(program, program.paragraphs.size))
+    }
 }

@@ -188,7 +188,7 @@ void main(void) {
     finalColor = mix(color, vec4(0.0, 0.0, 0.0, 1.0), vignette);
 }"""
 
-    /** `sonnetGlitchFilter.ts`：黑白安全的水平切片撕裂（转场/智能动感）。 */
+    /** `sonnetGlitchFilter.ts`：黑白安全的水平切片撕裂（转场）。 */
     const val GLITCH_FS = HEADER + """
 uniform float uAmount;
 uniform float uSeed;

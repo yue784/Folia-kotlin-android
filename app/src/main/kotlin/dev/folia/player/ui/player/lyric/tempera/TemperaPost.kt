@@ -267,43 +267,4 @@ void main() {
 }
 """
 
-    // 墨染奥行（上游 `temperaInkFlash.ts` 的 GLSL 逐字转写）。
-    const val INK_FLASH = """#version 300 es
-precision highp float;
-in vec2 vUv;
-out vec4 finalColor;
-
-uniform vec2 uLogicalSize;
-uniform sampler2D uStainTexture;
-uniform sampler2D uFlashTextureA;
-uniform sampler2D uFlashTextureB;
-uniform vec4 uRows[3];
-uniform vec2 uOffsets[3];
-uniform vec3 uAlphas;
-uniform vec3 uInk;
-uniform float uThreshold;
-
-float inkDensity(sampler2D field, int layer, vec2 position) {
-    vec2 uv = vec2(dot(uRows[layer].xy, position), dot(uRows[layer].zw, position)) + uOffsets[layer];
-    vec3 texel = texture(field, uv).rgb;
-    float n = texel.r * (65280.0 / 65535.0) + texel.g * (255.0 / 65535.0);
-    float edge = max(fwidth(n) * 0.75, 1e-5);
-    float body = smoothstep(uThreshold - edge, uThreshold + edge, n);
-    float rim = body * (1.0 - smoothstep(uThreshold + 0.01, uThreshold + 0.07, n));
-    return clamp(body * (0.88 + 0.12 * texel.b) + rim * 0.3, 0.0, 1.0);
-}
-
-void main() {
-    vec2 position = vec2(vUv.x * uLogicalSize.x, (1.0 - vUv.y) * uLogicalSize.y);
-    float alpha = inkDensity(uStainTexture, 0, position) * uAlphas.x;
-    vec3 color = vec3(0.0);
-    float a = inkDensity(uFlashTextureA, 1, position) * uAlphas.y;
-    color = uInk * a + color * (1.0 - a);
-    alpha = a + alpha * (1.0 - a);
-    a = inkDensity(uFlashTextureB, 2, position) * uAlphas.z;
-    color = uInk * a + color * (1.0 - a);
-    alpha = a + alpha * (1.0 - a);
-    finalColor = vec4(color, alpha);
-}
-"""
 }

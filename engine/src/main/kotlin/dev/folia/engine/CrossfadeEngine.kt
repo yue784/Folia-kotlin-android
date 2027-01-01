@@ -5,22 +5,18 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
-import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import dev.folia.domain.analysis.SilenceTrim
-import dev.folia.domain.model.AutoTransitionChooser
-import dev.folia.domain.model.FilterKind
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.PlaybackStatus
 import dev.folia.domain.model.Prescription
 import dev.folia.domain.model.RepeatMode
+import dev.folia.domain.model.CrossfadeCurve
 import dev.folia.domain.model.TransitionConfig
-import dev.folia.domain.model.TransitionFxCurve
 import dev.folia.domain.model.TransitionMode
 import dev.folia.domain.model.TransitionPlanner
-import dev.folia.domain.model.TransitionTiming
 import dev.folia.domain.model.Track
 import dev.folia.domain.model.TrackTiming
 import dev.folia.domain.playback.AudioClock
@@ -100,7 +96,7 @@ internal class CrossfadeEngine(
      * 全应用共用的音频时钟（地基）。
      *
      * 引擎是它唯一的写入者：[publish] 每轮询一次喂采样，换曲 / seek / 暂停各补一次。
-     * 过渡曲线、播放页背景、歌词、智能动感都从这里读时间，保证同一瞬间看到同一个
+     * 过渡曲线、播放页背景、歌词、律动视效都从这里读时间，保证同一瞬间看到同一个
      * 位置——不再各自拿 `currentPosition` 去凑，也就没有 50 ms 阶梯与互相漂移。
      */
     val clock: AudioClock = AudioClock()
@@ -175,22 +171,6 @@ internal class CrossfadeEngine(
     private var seekJob: Job? = null
 
     /**
-     * 上一次下发给 ExoPlayer 的减速倍率。
-     *
-     * 「减速刹车」每 16 ms 算一次曲线，但 `setPlaybackParameters` 会让 Sonic 重建
-     * 时间伸缩器，不能逐帧调。只在变化超过 1.5% 时下发，听感上是连续的滑音。
-     */
-    private var lastSpinSpeed = 1f
-
-    /**
-     * 上一次「智能过渡」实际选中的手法。
-     *
-     * 只用来避开连续重复：候选池里还有别的选择时，不会再选同一个。
-     * 不参与计划计算，也不落盘——重启后从「没有历史」开始，本来就是新会话。
-     */
-    private var lastAutoMode: TransitionMode? = null
-
-    /**
      * 过渡计划的一格缓存（当前曲 → 下一首）。
      *
      * 开启无缝过渡后，轮询每 50 ms 都会问一次「下一首计划是什么、用哪种手法」：
@@ -211,7 +191,6 @@ internal class CrossfadeEngine(
         val toTiming: TrackTiming,
         val measuredFromMs: Long,
         val transition: TransitionConfig,
-        val avoid: TransitionMode?,
         val decision: PlanDecision,
     )
 
@@ -770,19 +749,15 @@ internal class CrossfadeEngine(
 
     // ---- 淡化调度 -----------------------------------------------------------
 
-    /** 当前配置下的静音裁剪；开关关闭或曲目未分析都退化为「不裁」。 */
+    /** 当前曲目分析出的静音裁剪；曲目未分析时退化为「不裁」。 */
     private fun trimOf(track: Track?): SilenceTrim =
-        if (track != null && transition.skipSilence) timingOf(track).trim else SilenceTrim.NONE
+        if (track != null) timingOf(track).trim else SilenceTrim.NONE
 
     /**
      * 算一次过渡计划。纯内存计算，每次调用只做几次二分，轮询里现算即可。
      *
-     * 自动混音与淡入淡出的区别就落在这里：前者强制节拍对齐、窗口至少 8 拍，
-     * 后者听用户的「节拍对齐」开关与时长设置。
-     *
-     * [mode] 是**已经解析过**的具体模式：设置里选「智能过渡」时，调用方先用
-     * [resolveMode] 把它翻译成这一次真正要用的手法，计划与曲线必须基于同一个值，
-     * 否则会出现「按 8 拍算窗口、却用 30 ms 硬切执行」的错位。
+     * 自动混音与淡入淡出的区别就落在这里：前者按拍网格对齐入口与窗口、窗口至少
+     * 8 拍；后者是固定时长等功率交叉，只看曲长与首尾静音，不按拍。
      */
     private fun planFor(
         fromIndex: Int,
@@ -803,45 +778,14 @@ internal class CrossfadeEngine(
             return if (timing.durationMs == d) timing else timing.copy(durationMs = d)
         }
 
-        val cut = mode == TransitionMode.CUT
-        // 门控与双曲叠加在 2 拍窗口里只剩 4 个门 / 一次冲刺，听不出编排感；
-        // 抬到 4 拍（一小节）是这两种模式的最低可听门槛。
-        val rhythmic = mode.needsBeat || mode == TransitionMode.DROP
         return TransitionPlanner.plan(
             TransitionPlanner.Input(
                 from = withDuration(timingOf(from), from, active.duration),
                 to = withDuration(timingOf(to), to, 0L),
                 requestedFadeMs = transition.effectiveCrossfadeMs,
-                beatMatch = automix || transition.beatMatch,
-                minBeats = when {
-                    automix -> AUTOMIX_MIN_BEATS
-                    rhythmic -> RHYTHMIC_MIN_BEATS
-                    else -> TransitionPlanner.MIN_BEATS
-                },
-                // 硬切不取整拍：窗口固定 30 ms，取整会被拉成几百毫秒，听感就变成淡化了。
-                snapToBeats = !cut,
-                minFadeMs = if (cut) TransitionConfig.CUT_WINDOW_MS else TransitionPlanner.MIN_FADE_MS,
-                minAutoFadeMs = if (cut) TransitionConfig.CUT_WINDOW_MS else TransitionPlanner.MIN_AUTO_FADE_MS,
-            )
-        )
-    }
-
-    /**
-     * 把设置里的模式解析成这一次具体要用的手法。
-     *
-     * 非智能模式原样返回；智能模式按两首歌的分析结果与「上一次用过什么」现选。
-     * 纯函数调用（不写状态），所以轮询里算计划、真正启动时再算一次，结果一致。
-     */
-    private fun resolveMode(fromIndex: Int, toIndex: Int): TransitionMode {
-        if (!transition.mode.isDeferred) return transition.mode
-        val fromTrack = tracks.getOrNull(fromIndex)
-        val toTrack = tracks.getOrNull(toIndex)
-        if (fromTrack == null || toTrack == null) return TransitionMode.CROSSFADE
-        return AutoTransitionChooser.choose(
-            from = timingOf(fromTrack),
-            to = timingOf(toTrack),
-            seed = AutoTransitionChooser.seedOf(fromTrack.stableId, toTrack.stableId),
-            avoid = lastAutoMode,
+                alignBeats = automix,
+                minBeats = if (automix) AUTOMIX_MIN_BEATS else TransitionPlanner.MIN_BEATS,
+            ),
         )
     }
 
@@ -849,9 +793,8 @@ internal class CrossfadeEngine(
      * 「这次该用哪种手法 + 计划」的缓存入口。
      *
      * 轮询里（preloadNext / maybeTriggerCrossfade / maybeSkipTailSilence）会反复问
-     * 同一个问题；输入不变时直接返回同一份 [PlanDecision]，不再每次都让
-     * `AutoTransitionChooser` 分配候选池、拼字符串、跑二分。换曲 / 换队列 / 特征更新 /
-     * 设置变化后按 [PlanMemo] 的判据自然失效。
+     * 同一个问题；输入不变时直接返回同一份 [PlanDecision]，不再每次重算规划。
+     * 换曲 / 换队列 / 特征更新 / 设置变化后按 [PlanMemo] 的判据自然失效。
      */
     private fun planAndMode(fromIndex: Int, toIndex: Int): PlanDecision? {
         val from = tracks.getOrNull(fromIndex) ?: return null
@@ -865,12 +808,11 @@ internal class CrossfadeEngine(
             memo.queueVersion == queueVersion &&
             memo.fromTiming === fromTiming && memo.toTiming === toTiming &&
             memo.measuredFromMs == measured &&
-            memo.transition == transition && memo.avoid == lastAutoMode
+            memo.transition == transition
         ) {
             return memo.decision
         }
-        val mode = resolveMode(fromIndex, toIndex)
-        val decision = PlanDecision(mode, planFor(fromIndex, toIndex, mode))
+        val decision = PlanDecision(transition.mode, planFor(fromIndex, toIndex))
         planMemo = PlanMemo(
             fromIndex = fromIndex,
             toIndex = toIndex,
@@ -879,7 +821,6 @@ internal class CrossfadeEngine(
             toTiming = toTiming,
             measuredFromMs = measured,
             transition = transition,
-            avoid = lastAutoMode,
             decision = decision,
         )
         return decision
@@ -896,7 +837,7 @@ internal class CrossfadeEngine(
      * 属于音乐的一部分，切掉反而突兀。
      */
     private fun maybeSkipTailSilence() {
-        if (!transition.skipSilence || transitioning || pausePending) return
+        if (transitioning || pausePending) return
         if (currentIndex < 0) return
         val track = tracks.getOrNull(currentIndex) ?: return
         val trim = timingOf(track).trim
@@ -1015,8 +956,6 @@ internal class CrossfadeEngine(
         }
         if (!hasNext) return
         val target = nextIndex()
-        // 先解析模式，再用同一个值算计划：智能模式下 planFor 与曲线必须一致。
-        // 缓存命中时 mode/plan 是同一个 decision，保证计划与曲线不会各算各的。
         val decision = planAndMode(currentIndex, target) ?: return
         val mode = decision.mode
         val plan = decision.plan ?: return
@@ -1054,7 +993,7 @@ internal class CrossfadeEngine(
     private fun startCrossfadeTo(
         targetIndex: Int,
         plan: TransitionPlanner.Plan? = null,
-        mode: TransitionMode = resolveMode(currentIndex, targetIndex),
+        mode: TransitionMode = transition.mode,
         anchorMs: Long = -1L,
     ) {
         if (targetIndex !in tracks.indices) return
@@ -1063,9 +1002,6 @@ internal class CrossfadeEngine(
         // 每次过渡重新计时，进度只从这一轮算。
         lastTransitionP = 0f
         lastXfadeLogMs = 0L
-        // 记为「上一次用过的手法」，下一次智能选择会避开它——
-        // 连听十几首时，同一个接缝手法不重复出现，这是用户能直接听出来的差别。
-        if (transition.mode.isDeferred) lastAutoMode = mode
 
         var fadeMs = plan?.fadeMs?.takeIf { it > 0L } ?: transition.effectiveCrossfadeMs
         // 旧曲的淡出起点：计划给的 outStartMs，或调用方指定的「此刻」。
@@ -1077,7 +1013,6 @@ internal class CrossfadeEngine(
         // 旧曲有效内容到哪儿结束：planner 保证 outStart + fade ≤ fromEnd，反推即可。
         // 只用于迟到裁剪，所以算不出来时（没有计划）就不裁。
         val contentEnd = plan?.let { it.outStartMs + it.fadeMs }?.takeIf { it > 0L } ?: 0L
-        val beatMs = beatMsOf(currentIndex)
         // 新曲从计划入场点起播：既跳过开头静音，又落在它自己的小节头上。
         val headMs = plan?.inStartMs?.takeIf { it >= 0L }
             ?: trimOf(tracks[targetIndex]).headMs.coerceAtLeast(0L)
@@ -1093,15 +1028,6 @@ internal class CrossfadeEngine(
             "xfade start mode=$mode fade=${fadeMs}ms inStart=$headMs anchor=$anchor " +
                 "out=${active.currentPosition}/${active.duration} preloaded=$reuse",
         )
-
-        // 回声：先配好延迟线，湿声由淡化循环从 0 推上去（顺序保证不会先出声再配参）。
-        if (mode == TransitionMode.ECHO_OUT) {
-            activeDsp.setEcho(
-                enabled = true,
-                delayMs = beatMs.coerceIn(ECHO_MIN_DELAY_MS, ECHO_MAX_DELAY_MS),
-                feedback = ECHO_FEEDBACK,
-            )
-        }
 
         // 顺序同 loadActive：先压静音、再装载、最后才允许出声，否则第一块满音量。
         standbyDsp.holdSilence()
@@ -1150,7 +1076,6 @@ internal class CrossfadeEngine(
                     fadeMs = room
                 }
             }
-            val timing = TransitionTiming(beatMs = beatMs, fadeMs = fadeMs)
             if (drift > XFADE_LATE_TOLERANCE_MS || fadeMs != plan?.fadeMs) {
                 Log.i(TAG, "xfade late drift=${drift}ms -> anchor=$anchor fade=${fadeMs}ms")
             }
@@ -1164,21 +1089,18 @@ internal class CrossfadeEngine(
                 if (active.playbackState == Player.STATE_ENDED) p = 1f
                 // 曲线只许前进：缓冲回退时 currentPosition 会退一两帧，跟着算就是一次抖动。
                 if (p < lastTransitionP) p = lastTransitionP else lastTransitionP = p
-                val fx = TransitionFxCurve.at(mode, p, timing)
-                activeDsp.setFadeGain(fx.outGain)
-                standbyDsp.setFadeGain(fx.inGain)
-                activeDsp.setTransitionFilter(fx.outFilter.kind, fx.outFilter.cutoffHz)
-                standbyDsp.setTransitionFilter(fx.inFilter.kind, fx.inFilter.cutoffHz)
-                if (fx.outSpeed < 1f) applySpinSpeed(fx.outSpeed)
-                if (mode == TransitionMode.ECHO_OUT) activeDsp.setEchoWet(fx.outEcho)
+                val outGain = CrossfadeCurve.gainOut(p)
+                val inGain = CrossfadeCurve.gainIn(p)
+                activeDsp.setFadeGain(outGain)
+                standbyDsp.setFadeGain(inGain)
                 // 每 500 ms 打一行：p / 曲线给出的两路增益 / 两路 DSP 的实际增益。
                 // 三者应当同步；若 DSP 实际值长期低于曲线值，问题在增益链路而不是曲线。
                 if (played - lastXfadeLogMs >= XFADE_LOG_STEP_MS) {
                     lastXfadeLogMs = played
                     Log.i(
                         TAG,
-                        "xfade p=${"%.3f".format(p)} out=${"%.3f".format(fx.outGain)}" +
-                            " in=${"%.3f".format(fx.inGain)}" +
+                        "xfade p=${"%.3f".format(p)} out=${"%.3f".format(outGain)}" +
+                            " in=${"%.3f".format(inGain)}" +
                             " dsp=${"%.3f".format(activeDsp.currentGain())}" +
                             "/${"%.3f".format(standbyDsp.currentGain())} pos=$played",
                     )
@@ -1202,26 +1124,6 @@ internal class CrossfadeEngine(
     }
 
     /**
-     * 下发给 ExoPlayer 的减速倍率。
-     *
-     * 速度与音高同时降（`pitch = speed`）才是黑胶停转；只降 speed 会变成
-     * 「慢放但不变调」，ExoPlayer 默认就保持音高，那听起来只是拖沓，不是刹车。
-     * 同时降 pitch 会让 Sonic 多做一层重采样，音质略糊——这正是这个模式的听感。
-     */
-    private fun applySpinSpeed(speed: Float) {
-        val s = speed.coerceIn(SPIN_MIN_SPEED, 1f)
-        if (abs(s - lastSpinSpeed) < SPIN_SPEED_STEP) return
-        lastSpinSpeed = s
-        active.setPlaybackParameters(PlaybackParameters(s, s))
-    }
-
-    /** 旧曲的拍长（毫秒）；没分析出 BPM 时回落 120 BPM。 */
-    private fun beatMsOf(index: Int): Float {
-        val t = tracks.getOrNull(index)?.let { timingOf(it) } ?: return DEFAULT_BEAT_MS
-        return TransitionTiming.safeBeatMs(t.beatMs)
-    }
-
-    /**
      * 切歌（非淡化路径 / 用户手动切）。淡化开启时，手动切也走短交叉；
      * 关闭时直接换源硬切，行为与单实例一致。
      */
@@ -1240,7 +1142,7 @@ internal class CrossfadeEngine(
         val canCrossfade = transition.enabled && transition.effectiveCrossfadeMs > 0L &&
             active.playbackState == Player.STATE_READY && active.isPlaying
         if (canCrossfade) {
-            val mode = resolveMode(currentIndex, target)
+            val mode = transition.mode
             // 手动切歌是「我现在就要听下一首」，不是「帮我把两首编排在一起」。
             // 用完整窗口（默认 5 s，自动混音可达 12 s）会把两首混很久：旧曲一路淡出，
             // 新曲又可能从很轻的前奏开始，主观就是「切完声音变小、过一会儿才回来」。
@@ -1288,8 +1190,6 @@ internal class CrossfadeEngine(
         standbyDsp.setFadeGain(0f, rampMs = 0)
         // 当前曲换了，standby 上预载的那首（旧队列的下一首）不再可信，下一轮轮询重备。
         preloadedTrackId = ""
-        // 换源：波形已断，滤波立即清掉（不要扫回，否则新曲开头发闷）。
-        resetTransitionFilters(immediate = true)
         // 换曲瞬间把共同时钟钉到新曲起点（暂停外推，等真正 READY 再由采样接管）。
         clock.freezeAt(startMs)
         // 起播统一在这里淡入：所有换源入口（setQueue / switchTo / playAt / removeAt / enqueue）
@@ -1318,33 +1218,6 @@ internal class CrossfadeEngine(
 
     /** 当前 active 的采样率；还没配置时返回 0，调用方自行兜底。 */
     fun realtimeSampleRate(): Int = activeDsp.sampleRateHz
-
-    /**
-     * 两路滤波一并旁路。过渡结束、换边、中止、装新曲时都要调。
-     *
-     * [immediate] 决定「怎么旁路」：
-     *  - `false`（默认）：交给 DSP 把截止频率扫回全开再关。过渡被中途走完时正需要它
-     *    ——滤波还停在 800 Hz 的旧曲突然恢复全频，就是那声「音量暴涨」；
-     *  - `true`：立刻断掉。只给换源用：波形本来就断了，再扫一遍只会让新曲开头发闷。
-     */
-    private fun resetTransitionFilters(immediate: Boolean = false) {
-        if (immediate) {
-            activeDsp.clearTransitionFilter()
-            standbyDsp.clearTransitionFilter()
-        } else {
-            activeDsp.setTransitionFilter(FilterKind.NONE, 0f)
-            standbyDsp.setTransitionFilter(FilterKind.NONE, 0f)
-        }
-        // 减速刹车把旧曲留在 0.55 倍速：换边 / 中止必须复位，否则下一首一开口就是慢的。
-        if (lastSpinSpeed != 1f) {
-            lastSpinSpeed = 1f
-            active.setPlaybackParameters(PlaybackParameters.DEFAULT)
-            standby.setPlaybackParameters(PlaybackParameters.DEFAULT)
-        }
-        // 回声湿声归零；延迟缓冲保留，下次过渡直接复用（释放重建会白压一次 GC）。
-        activeDsp.setEchoWet(0f)
-        standbyDsp.setEchoWet(0f)
-    }
 
     /**
      * 焦点只给 active，standby 恒不请求。
@@ -1379,9 +1252,6 @@ internal class CrossfadeEngine(
         }
         standby.volume = 0f
         standbyDsp.setFadeGain(0f, rampMs = 0)
-        // 滤波状态必须清掉：接任的那一路刚才可能是「被低通到 300 Hz」的旧曲，
-        // 不清的话新曲一开口就是闷的，要等下一次过渡才会自己恢复。
-        resetTransitionFilters()
         // 取样跟着走到新的 active 上，旧的那路立刻关掉。
         activeDsp.setTapEnabled(realtimeTapWanted)
         standbyDsp.setTapEnabled(false)
@@ -1437,7 +1307,6 @@ internal class CrossfadeEngine(
             // 不能一步对齐——那一下就是「啪」。120 ms 与暂停淡出同量级。
             activeDsp.setFadeGain(1f, ABORT_RAMP_MS)
         }
-        resetTransitionFilters()
     }
 
     /** 卸载两路里的媒体但不释放实例（空队列 / 删空时用）。 */
@@ -1737,23 +1606,5 @@ internal class CrossfadeEngine(
         /** 自动混音的最短窗口：8 拍约等于两个小节，混合才听得出「编排」而不是「接缝」。 */
         const val AUTOMIX_MIN_BEATS = 8
 
-        /** 节奏类模式（门控 / 双曲叠加）的最短窗口：4 拍一小节。 */
-        const val RHYTHMIC_MIN_BEATS = 4
-
-        /** 没检测出 BPM 时的拍长（120 BPM）。 */
-        const val DEFAULT_BEAT_MS = 500f
-
-        /** 减速刹车的下限：再低 Sonic 的音质会露出明显毛刺。 */
-        const val SPIN_MIN_SPEED = 0.5f
-
-        /** 减速倍率的最小下发步长：小于它就不调 ExoPlayer，避免逐帧重建 Sonic。 */
-        const val SPIN_SPEED_STEP = 0.015f
-
-        /** 回声延迟取一拍，但夹在 180..900 ms：太短是梳状滤波，太长就听不出「跟着拍」。 */
-        const val ECHO_MIN_DELAY_MS = 180f
-        const val ECHO_MAX_DELAY_MS = 900f
-
-        /** 回声反馈：0.36 大约 6 次重复后降到 -18 dB，够听到「尾巴」又不糊。 */
-        const val ECHO_FEEDBACK = 0.36f
     }
 }

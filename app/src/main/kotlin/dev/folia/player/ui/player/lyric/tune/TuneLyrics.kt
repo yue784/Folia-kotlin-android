@@ -44,11 +44,7 @@ fun TuneLyrics(
     songKey: String = "",
     fontWeight: Int? = null,
     transparentBackground: Boolean = false,
-    beatsMs: List<Long> = emptyList(),
-    downbeatsMs: List<Long> = emptyList(),
     realtime: State<RealtimeFrame>? = null,
-    /** 智能动感「演员踩点」（tune.actorBeat）效果强度 0..2，0 表示关闭。 */
-    beatStrength: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -60,7 +56,7 @@ fun TuneLyrics(
 
     LaunchedEffect(
         paperCss, inkCss, wordColors, fontWeight, visuals.fontScale,
-        tuning, intensity, transparentBackground, beatStrength,
+        tuning, intensity, transparentBackground,
     ) {
         view.setStyleConfig(
             TuneView.StyleConfig(
@@ -72,7 +68,6 @@ fun TuneLyrics(
                 character = tuning.character,
                 scene = tuning.scene,
                 keywordColors = tuning.keywordColors,
-                beatStrength = beatStrength,
                 calm = intensity == AnimationIntensity.CALM,
                 transparent = transparentBackground,
             ),
@@ -86,10 +81,6 @@ fun TuneLyrics(
     LaunchedEffect(positionMs, playing, audioClock) {
         view.audioClock = audioClock
         view.update(positionMs, playing)
-    }
-
-    LaunchedEffect(beatsMs, downbeatsMs) {
-        view.setExtras(beatsMs, downbeatsMs)
     }
 
     if (realtime != null) {

@@ -2,21 +2,14 @@ package dev.folia.engine
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
-import dev.folia.domain.model.FilterKind
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * DSP 过渡路径的算术验收。
- *
- * 为什么值得单独测：`fade` 与回声的先后顺序被改过一次——延迟线必须写入
- * **未淡出**的干声，否则湿声会跟着干声一起归零，「回声推远」就变成了普通淡出。
- * 这个顺序在真机上只能靠听，出问题时又很难定位，所以在 JVM 上用一段脉冲
- * 直接把「干声衰减」和「回声出现在第几帧」量出来。
+ * DSP 过渡路径的算术验收：增益斜坡、交叉淡化与调音链。
  */
 @androidx.media3.common.util.UnstableApi
 class FoliaDspAudioProcessorTest {
@@ -95,85 +88,6 @@ class FoliaDspAudioProcessorTest {
         out.forEach { assertEquals(0f, it, 0.0005f) }
     }
 
-    @Test
-    fun `回声在延迟之后出现且幅度等于湿声比例`() {
-        val processor = newProcessor()
-        // 10 ms ≈ 480 帧；反馈 0，只测一次反射。
-        processor.setEcho(enabled = true, delayMs = 10f, feedback = 0f)
-        processor.setEchoWet(0.5f)
-        processor.setFadeGain(1f)
-
-        val frames = 700
-        val values = FloatArray(frames)
-        values[0] = 0.5f
-        processor.queueInput(pcm(*values))
-        val out = drain(processor)
-
-        // 干声：第 0 帧原样 0.5。
-        assertEquals(0.5f, out[0], 0.005f)
-        // 湿声：第 480 帧应是 0.5 × 0.5 = 0.25，且之前那一段必须是安静的
-        // （否则说明延迟读取用错了索引，变成了「同一帧立刻反射」）。
-        assertEquals(0.25f, out[480], 0.01f)
-        assertTrue("延迟前不应有回声", abs(out[240]) < 0.005f)
-        assertEquals("回声只反射一次", 0f, out[481], 0.005f)
-    }
-
-    @Test
-    fun `回声写的是未淡出的干声`() {
-        val processor = newProcessor()
-        processor.setEcho(enabled = true, delayMs = 10f, feedback = 0f)
-        processor.setEchoWet(0.5f)
-        // 旧曲在淡出：干声被压到 0，但延迟线里应该还留着满幅内容。
-        processor.setFadeGain(0f)
-
-        val frames = 700
-        val values = FloatArray(frames)
-        values[0] = 0.5f
-        processor.queueInput(pcm(*values))
-        val out = drain(processor)
-
-        assertEquals("干声应被淡出归零", 0f, out[0], 0.005f)
-        assertEquals("回声应仍是满幅的一半", 0.25f, out[480], 0.01f)
-    }
-
-    @Test
-    fun `反馈会让回声逐次衰减`() {
-        val processor = newProcessor()
-        processor.setEcho(enabled = true, delayMs = 5f, feedback = 0.5f) // 240 帧
-        // 湿声上限是 0.6（再高会把新曲也糊掉），所以第一次反射是 0.4 × 0.6。
-        processor.setEchoWet(0.6f)
-        processor.setFadeGain(1f)
-
-        val frames = 1_200
-        val values = FloatArray(frames)
-        values[0] = 0.4f
-        processor.queueInput(pcm(*values))
-        val out = drain(processor)
-
-        // 第一次反射 0.24，之后每次乘反馈 0.5。
-        assertEquals(0.24f, out[240], 0.01f)
-        assertEquals(0.12f, out[480], 0.01f)
-        assertEquals(0.06f, out[720], 0.01f)
-    }
-
-    @Test
-    fun `关闭回声后不再有湿声`() {
-        val processor = newProcessor()
-        processor.setEcho(enabled = true, delayMs = 10f, feedback = 0f)
-        processor.setEchoWet(0.5f)
-        processor.queueInput(pcm(*FloatArray(700) { 0f }))
-        drain(processor)
-
-        processor.setEcho(enabled = false, delayMs = 0f, feedback = 0f)
-        processor.setFadeGain(1f)
-        val values = FloatArray(700)
-        values[0] = 0.5f
-        processor.queueInput(pcm(*values))
-        val out = drain(processor)
-        // 关掉之后连延迟线也不再被读取：第 480 帧必须是安静的。
-        assertEquals(0f, out[480], 0.005f)
-    }
-
     /**
      * 起播不炸音的验收。
      *
@@ -219,58 +133,5 @@ class FoliaDspAudioProcessorTest {
 
         assertTrue("起手应仍接近原音量", out[0] > 0.95f)
         assertEquals("480 帧后应精确停在 0.25", 0.25f, out[frames - 1], 0.01f)
-    }
-
-    /**
-     * 关闭过渡滤波必须是「扫回全开」，不能瞬间旁路。
-     *
-     * 真机上过渡收尾时若把低通直接摘掉，被压到 800 Hz 的那一路会在一帧之内
-     * 恢复全部高频——听感就是「声音突然暴涨」。这里用 4 kHz 正弦量出三段：
-     * 滤波中（很闷）、刚关闭的第一块（应已抬起来但还没到干声）、几块之后（全开）。
-     */
-    @Test
-    fun `关闭过渡滤波时截止频率逐块扫回而不是瞬切`() {
-        val processor = newProcessor()
-        // 先用一段静音把增益稳到 1，避免淡入斜坡干扰 RMS。
-        processor.queueInput(pcm(*FloatArray(64) { 0f }))
-        drain(processor)
-
-        processor.setTransitionFilter(FilterKind.LOW_PASS, 800f)
-        processor.queueInput(sine(4_000f, 8_192))
-        val filtered = rms(drain(processor))
-
-        processor.setTransitionFilter(FilterKind.NONE, 0f)
-        processor.queueInput(sine(4_000f, 8_192))
-        val firstChunk = rms(drain(processor))
-
-        repeat(5) {
-            processor.queueInput(sine(4_000f, 8_192))
-            drain(processor)
-        }
-        processor.queueInput(sine(4_000f, 8_192))
-        val settled = rms(drain(processor))
-
-        assertTrue("滤波中应明显被压低：$filtered", filtered < 0.12f)
-        assertTrue("关闭后的第一块应仍在恢复中：$firstChunk", firstChunk > filtered)
-        assertTrue("但不该一步到位：$firstChunk vs 干声 $settled", firstChunk < settled * 0.92f)
-        assertTrue("几块之后应基本全开：$settled", settled > 0.30f)
-    }
-
-    private fun sine(hz: Float, frames: Int, amp: Float = 0.5f): ByteBuffer {
-        val buffer = ByteBuffer.allocateDirect(frames * channels * 2).order(ByteOrder.nativeOrder())
-        for (i in 0 until frames) {
-            val v = amp * kotlin.math.sin(2.0 * Math.PI * hz * i / sampleRate)
-            val s = (v.coerceIn(-1.0, 1.0) * 32_767.0).toInt().toShort()
-            repeat(channels) { buffer.putShort(s) }
-        }
-        buffer.flip()
-        return buffer
-    }
-
-    private fun rms(samples: FloatArray): Float {
-        if (samples.isEmpty()) return 0f
-        var sum = 0.0
-        for (v in samples) sum += v.toDouble() * v
-        return kotlin.math.sqrt(sum / samples.size).toFloat()
     }
 }

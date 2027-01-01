@@ -95,12 +95,13 @@ object SonnetTransitions {
         )
     }
 
-    /** 某段落的转场随机种子（只依赖 program.seed / 段落起点 / 段落下标，可预先缓存）。 */
+    /**
+     * 某段落的转场随机种子，与上游 `hashSonnetSeed(\`${program.seed}:${scene.paragraph.id}:transition-frame\`)`
+     * 同源：上游段落 id 固定为 `sonnet-p${index}`（见 `sonnetProgram.ts`），所以只依赖 program.seed 与段落序号。
+     */
     fun sceneSeed(program: SonnetProgram, paragraphIndex: Int): Long {
-        val paragraph = program.paragraphs.getOrNull(paragraphIndex) ?: return 0L
-        return SonnetRandom.hash(
-            "${program.seed}:${paragraph.start}:$paragraphIndex:transition-frame",
-        )
+        if (program.paragraphs.getOrNull(paragraphIndex) == null) return 0L
+        return SonnetRandom.hash("${program.seed}:sonnet-p$paragraphIndex:transition-frame")
     }
 
     /** 段落场景当前的转场帧：优先镜头转场，其次段落入场/出场。 */

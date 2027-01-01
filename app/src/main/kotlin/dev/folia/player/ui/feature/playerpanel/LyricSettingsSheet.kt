@@ -42,13 +42,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.folia.player.ui.icons.FoliaIcons
-import dev.folia.domain.lyrics.beatfx.BEAT_EFFECT_STRENGTH_MAX
-import dev.folia.domain.lyrics.beatfx.BeatEffectDef
-import dev.folia.domain.lyrics.beatfx.BeatEffectDefs
-import dev.folia.domain.lyrics.beatfx.BeatEffectSetting
-import dev.folia.domain.lyrics.beatfx.SmartBeatKeys
-import dev.folia.domain.lyrics.beatfx.SmartBeatMode
-import dev.folia.domain.lyrics.beatfx.SmartBeatSettings
 import dev.folia.domain.model.LyricStyleKeys
 import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.LyricVisualStyle
@@ -158,15 +151,14 @@ enum class LyricSettingsTab(val label: String) {
     BACKGROUND("背景"),
     TYPOGRAPHY("排版"),
     SUBTITLE("字幕"),
-    MOTION("动感"),
 }
 
 /**
  * 歌词与外观设置弹层（对齐 major `VisPlayground` 的二级页签 + 三级分组）：
  *
- * - 二级：顶部 [FoliaSettingsTabs] 五个页签（歌词样式 / 背景 / 排版 / 字幕 / 动感）；
+ * - 二级：顶部 [FoliaSettingsTabs] 四个页签（歌词样式 / 背景 / 排版 / 字幕）；
  * - 三级：每个页签内的 [FoliaSettingsGroup] 分组卡片（样式选择与样式参数、背景类型与背景参数、
- *   字体与字幕 / 封面肖像 / 音频可视化、共享字幕层设置、智能动感与动感效果）。
+ *   字体与字幕 / 封面肖像 / 音频可视化、共享字幕层设置）。
  *
  * 控制页「歌词样式」「背景」两行步进选择层的「更多设置」都落到这里，并按入口指定初始页签；
  * 不再占用面板的歌词页签。写的是通用设置表，改动即时生效、退出重进保留。
@@ -180,7 +172,6 @@ fun LyricSettingsSheet(
     onSetting: (String, String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
     subtitle: SubtitleSettings = SubtitleSettings.DEFAULT,
     backgroundPreferences: BackgroundPreferences = BackgroundPreferences.DEFAULT,
     soraTuning: SoraBackgroundTuning = SoraBackgroundTuning.DEFAULT,
@@ -219,7 +210,6 @@ fun LyricSettingsSheet(
                     .fillMaxWidth(if (landscape) 0.94f else 0.96f)
                     .widthIn(max = if (landscape) 920.dp else 560.dp)
                     .fillMaxHeight(if (tight) 0.96f else 0.88f),
-                smartBeat = smartBeat,
                 subtitle = subtitle,
                 backgroundPreferences = backgroundPreferences,
                 soraTuning = soraTuning,
@@ -241,7 +231,6 @@ internal fun LyricSettingsCard(
     onSetting: (String, String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    smartBeat: SmartBeatSettings = SmartBeatSettings.DEFAULT,
     subtitle: SubtitleSettings = SubtitleSettings.DEFAULT,
     backgroundPreferences: BackgroundPreferences = BackgroundPreferences.DEFAULT,
     soraTuning: SoraBackgroundTuning = SoraBackgroundTuning.DEFAULT,
@@ -285,7 +274,6 @@ internal fun LyricSettingsCard(
                         LyricSettingsTab.BACKGROUND -> resetBackgroundSettings(backgroundPreferences.mode, onSetting)
                         LyricSettingsTab.TYPOGRAPHY -> resetTypographySettings(onSetting)
                         LyricSettingsTab.SUBTITLE -> resetSubtitleSettings(onSetting)
-                        LyricSettingsTab.MOTION -> resetMotionSettings(onSetting)
                     }
                 },
                 color = colors.textSecondary,
@@ -328,7 +316,6 @@ internal fun LyricSettingsCard(
                 )
                 LyricSettingsTab.TYPOGRAPHY -> TypographySettingsPage(style, styleSettings, visuals, onSetting)
                 LyricSettingsTab.SUBTITLE -> SubtitleSettingsPage(subtitle, onSetting)
-                LyricSettingsTab.MOTION -> MotionSettingsPage(style, smartBeat, onSetting)
             }
         }
     }
@@ -1454,10 +1441,6 @@ private fun TemperaSettingsPanel(settings: LyricStyleSettings, onSetting: (Strin
             step = 0.05f,
             format = ::styleTimes,
             onSetting = onSetting,
-        )
-        FoliaSettingRow(
-            title = "墨染奥行强度",
-            subtitle = "需在智能动感里开启「墨染奥行」；墨渍浓淡用那里的效果强度。",
         )
         StyleSliderRow(
             title = "景深",
@@ -3599,69 +3582,13 @@ private fun SubtitleSliderBlock(
     }
 }
 
-/** 动感页签：智能动感模式 + 当前样式的逐效果设置。 */
-@Composable
-private fun MotionSettingsPage(
-    style: LyricVisualStyle,
-    smartBeat: SmartBeatSettings,
-    onSetting: (String, String) -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    FoliaSettingsGroup(title = "智能动感", first = true) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
-            verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
-        ) {
-        FoliaSegmented(
-            options = SmartBeatMode.entries,
-            selected = smartBeat.mode,
-            onSelect = { mode -> onSetting(SmartBeatKeys.MODE, mode.key) },
-            label = { mode ->
-                when (mode) {
-                    SmartBeatMode.OFF -> "关闭"
-                    SmartBeatMode.CACHED -> "只用已分析"
-                    SmartBeatMode.ON -> "开启"
-                }
-            },
-        )
-        Text(
-            text = when (smartBeat.mode) {
-                SmartBeatMode.OFF -> "所有画面保持原来的频谱响应，不读取节拍 / 鼓点分析。"
-                SmartBeatMode.CACHED -> "动感效果照常生效，但只用本机已有的分析结果，不新触发分析。"
-                SmartBeatMode.ON -> "动感效果跟着音乐驱动画面，缺少分析时由本机分析排程补上。"
-            },
-            color = colors.textSecondary,
-            fontSize = FoliaType.tag,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-        }
-    }
-    FoliaSettingsGroup(title = "动感效果") {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = FoliaSpacing.md, vertical = FoliaSpacing.sm),
-            verticalArrangement = Arrangement.spacedBy(FoliaSpacing.xs),
-        ) {
-            SmartBeatEffectsSection(
-                smartBeat = smartBeat,
-                style = style,
-                onSetting = onSetting,
-            )
-        }
-    }
-}
-
 /**
  * 页签级「默认」：只重置当前页签负责的内容（对应上游窗口里每个调参 / 背景各自的 reset）。
  *
  * - 样式页签：当前样式的调参键写回默认；
  * - 背景页签：当前背景类型的调参写回默认（嵌入背景没有可重置项）；
  * - 排版页签：字体 / 字幕内容 / 肖像 / 音频可视化这些排版侧键；
- * - 字幕页签：共享底部字幕的设置；
- * - 动感页签：智能动感模式与逐效果设置。
+ * - 字幕页签：共享底部字幕的设置。
  */
 private fun resetStyleTuning(style: LyricVisualStyle, onSetting: (String, String) -> Unit) {
     when (style) {
@@ -3996,14 +3923,6 @@ private fun resetSubtitleSettings(onSetting: (String, String) -> Unit) {
     onSetting(MonetKeys.SHOW_ROMANIZATION, SubtitleSettings.DEFAULT.showsRomanization.toString())
 }
 
-/** 动感页签的「默认」：智能动感模式、逐效果设置与旧版律动键。 */
-private fun resetMotionSettings(onSetting: (String, String) -> Unit) {
-    onSetting(SmartBeatKeys.MODE, SmartBeatMode.OFF.key)
-    onSetting(SmartBeatKeys.EFFECTS, "")
-    onSetting(SmartBeatKeys.LEGACY_BEAT_REACTIVE, "false")
-    onSetting(SmartBeatKeys.LEGACY_BEAT_INTENSITY, "0")
-}
-
 /**
  * 群唱设置（对齐上游 `CappellaSettingsPanel`）：头像来源、自定义头像预览与上传/清空、
  * 「显示表情包」开关、表情包来源、自定义表情预览与上传/清空、导入反馈行。
@@ -4289,110 +4208,6 @@ private fun CappellaImageSlots(
                         fontSize = 11.sp,
                     )
                 }
-            }
-        }
-    }
-}
-
-/**
- * 智能动感的逐效果设置（对齐上游 `BeatEffectsGroup.tsx`）：每个效果一个开关，
- * 开了之后按 0..2 调强度（有分项的按分项各一条）。模式关闭时整组置灰并显示提示。
- */
-@Composable
-private fun SmartBeatEffectsSection(
-    smartBeat: SmartBeatSettings,
-    style: LyricVisualStyle,
-    onSetting: (String, String) -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    val defs = BeatEffectDefs.offered(BeatEffectDefs.forStyle(style))
-    if (defs.isEmpty()) {
-        Text(
-            text = "当前歌词样式暂无智能动感效果。",
-            color = colors.textSecondary,
-            fontSize = FoliaType.tag,
-            modifier = Modifier.padding(top = 8.dp),
-        )
-        return
-    }
-    val enabled = smartBeat.isActive
-
-    fun update(id: String, transform: (BeatEffectSetting) -> BeatEffectSetting) {
-        val next = smartBeat.effects + (id to transform(smartBeat.setting(id)))
-        onSetting(SmartBeatKeys.EFFECTS, SmartBeatSettings.encodeEffects(next))
-    }
-
-    if (!enabled) {
-        Text(
-            text = "智能动感已关闭；打开上面的模式后，下面的效果才会生效。",
-            color = colors.textSecondary,
-            fontSize = FoliaType.tag,
-            modifier = Modifier.padding(bottom = 4.dp),
-        )
-    }
-    defs.forEach { def ->
-        BeatEffectRows(
-            def = def,
-            setting = smartBeat.setting(def.id),
-            partStrength = { part -> smartBeat.partStrength(def.id, part) },
-            enabled = enabled,
-            onToggle = { on -> update(def.id) { it.copy(on = on) } },
-            onStrength = { value -> update(def.id) { it.copy(strength = value) } },
-            onPartStrength = { part, value ->
-                update(def.id) { it.copy(parts = it.parts + (part to value)) }
-            },
-        )
-    }
-}
-
-@Composable
-private fun BeatEffectRows(
-    def: BeatEffectDef,
-    setting: BeatEffectSetting,
-    partStrength: (String) -> Float,
-    enabled: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onStrength: (Float) -> Unit,
-    onPartStrength: (String, Float) -> Unit,
-) {
-    val colors = FoliaTheme.colors
-    Column(modifier = Modifier.padding(top = 6.dp)) {
-        ToggleRow(
-            label = def.name,
-            checked = setting.on,
-            onCheckedChange = onToggle,
-            enabled = enabled,
-        )
-        Text(
-            text = def.desc,
-            color = colors.textSecondary,
-            fontSize = FoliaType.tag,
-            modifier = Modifier.padding(top = 2.dp, bottom = 2.dp).alpha(if (enabled) 1f else 0.38f),
-        )
-        if (enabled && setting.on) {
-            val strengthMarks = listOf(0f to "弱", 1f to "中", BEAT_EFFECT_STRENGTH_MAX to "强")
-            if (def.parts.isNotEmpty()) {
-                def.parts.forEach { part ->
-                    val value = partStrength(part.key)
-                    SliderRow(
-                        label = part.name,
-                        valueText = String.format("%.2f", value),
-                        value = value,
-                        range = 0f..BEAT_EFFECT_STRENGTH_MAX,
-                        steps = 39,
-                        onCommit = { onPartStrength(part.key, it) },
-                    )
-                }
-            } else {
-                SliderRow(
-                    label = "${def.name}强度",
-                    valueText = String.format("%.2f", setting.strength),
-                    value = setting.strength,
-                    range = 0f..BEAT_EFFECT_STRENGTH_MAX,
-                    steps = 39,
-                    onCommit = onStrength,
-                    marks = strengthMarks,
-                )
             }
         }
     }

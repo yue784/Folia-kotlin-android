@@ -9,12 +9,9 @@ import dev.folia.domain.lyrics.diorama.DioramaParticleElasticState
 import dev.folia.domain.lyrics.diorama.DioramaParticleGeometryData
 import dev.folia.domain.lyrics.diorama.DioramaBandSignal
 import dev.folia.domain.lyrics.diorama.DioramaBandTracker
-import dev.folia.domain.lyrics.diorama.DioramaBeatTriggers
 import dev.folia.domain.lyrics.diorama.RIPPLE_BANDS
 import dev.folia.domain.lyrics.diorama.RIPPLE_SLOTS_PER_BAND
 import dev.folia.domain.lyrics.diorama.Rgb
-import dev.folia.domain.lyrics.diorama.resolveDioramaBeatClusterPulse
-import dev.folia.domain.lyrics.diorama.resolveDioramaBeatRipple
 import dev.folia.domain.lyrics.diorama.resolveDioramaParticleAudioResponse
 import dev.folia.domain.lyrics.diorama.resolveDioramaParticleContrastColors
 import dev.folia.domain.lyrics.diorama.stepDioramaParticleElasticResponse
@@ -34,7 +31,7 @@ import kotlin.math.sqrt
  * 镜台粒子场（上游 `DioramaParticleField.tsx` + `dioramaParticleShaders.ts` + `dioramaParticleMaterials.ts`）。
  *
  * 一次确定性点云绘制 + 可选加色辉光 pass，共享一份几何。音频→几何的唯一边界是 [RipplePool]：
- * 频段 onset 或智能动感拍点各写入一个涟漪源，之后着色器按自己的时钟传播/衰减，所以表面不会逐帧抖动。
+ * 频段 onset 写入一个涟漪源，之后着色器按自己的时钟传播/衰减，所以表面不会逐帧抖动。
  *
  * 本端与 three 的差异（已按项目先例处理）：
  *  - GLSL ES 300：three 注入的 `position/projectionMatrix/viewMatrix/cameraPosition/modelMatrix` 在这里
@@ -405,7 +402,6 @@ void main() {
      * @param audioLevel 响应滑杆 gain（motion.audioLevel）；@param now 播放秒；
      * @param delta 帧间隔秒；@param transitionActive 转场飞行中；
      * @param readHeadLine 读头行号；@param resetKey 换歌重置键；
-     * @param beatClock 全局节拍时钟（智能动感）；@param view/proj/cameraPos/cameraQuat 相机；
      * @param viewportHeight 绘制缓冲像素高；@param glowEnabled/glowIntensity 辉光；
      * @param primary/accent/secondary/background 主题色（线性 Rgb）。
      */
@@ -417,7 +413,6 @@ void main() {
         transitionActive: Boolean,
         readHeadLine: Int,
         resetKey: String,
-        beatClock: DioramaBeatClock,
         view: FloatArray, proj: FloatArray, cameraPos: dev.folia.domain.lyrics.diorama.Vec3,
         viewportHeight: Int,
         glowEnabled: Boolean, glowIntensity: Double,
@@ -436,9 +431,6 @@ void main() {
         val trebleSig = stepDioramaBandTracker(trackers[2], trebleTarget, dt)
         val response = resolveDioramaParticleAudioResponse(bassSig, midSig)
 
-        // 拍计数由时钟自己步进（本端在 BeatClock.step 里维护单调 fired counts）；这里只差分。
-        val beatTriggers = beatClock.consumeTriggers()
-        val beatFxActive = beatClock.isReadyNow()
         val gain = max(0.0, audioLevel)
 
         // flowTime 跟播放走；不连续时重置时钟与涟漪池。
@@ -465,33 +457,12 @@ void main() {
                     else -> trebleSig
                 }
                 if (!sig.onset) continue
-                if (beatFxActive && index < 2) continue
                 spawnRipple(index, sig.transient, flowTime, isCorridor, readHeadAlong)
-            }
-            if (beatFxActive) {
-                if (beatTriggers.downbeat && beatClock.intensityOf("downbeat") > 0) {
-                    val ripple = resolveDioramaBeatRipple(
-                        "downbeat", false, beatClock.intensityOf("downbeat"), beatClock.getTrackScale(),
-                    )
-                    if (ripple.strength > 0) spawnRipple(ripple.index, ripple.strength, flowTime, isCorridor, readHeadAlong)
-                }
-                if (beatTriggers.beat && beatClock.intensityOf("beat") > 0) {
-                    val ripple = resolveDioramaBeatRipple(
-                        "beat", false, beatClock.intensityOf("beat"), beatClock.getTrackScale(),
-                    )
-                    if (ripple.strength > 0) spawnRipple(ripple.index, ripple.strength, flowTime, isCorridor, readHeadAlong)
-                }
             }
         }
 
-        // 弹性脉冲：智能动感时用已乘强度的两条包络，否则用音频响应。
-        val pulseTarget = if (beatFxActive) {
-            resolveDioramaBeatClusterPulse(beatClock.scaledBeatImpact, beatClock.scaledDownbeatImpact)
-        } else {
-            response.clusterPulse
-        }
         val elasticPulse = stepDioramaParticleElasticResponse(
-            elastic, resolveDioramaPulseTarget(pulseTarget, gain, isCorridor), dt,
+            elastic, resolveDioramaPulseTarget(response.clusterPulse, gain, isCorridor), dt,
         )
 
         // 颜色：目标对比适配只在输入色变化时重算（内含多次 WCAG/幂运算），否则沿用缓存目标色。

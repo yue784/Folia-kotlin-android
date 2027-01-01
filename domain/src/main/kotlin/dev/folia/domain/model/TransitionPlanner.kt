@@ -19,35 +19,10 @@ data class TrackTiming(
     val beatGridMs: List<Long> = emptyList(),
     /** 每小节第一拍，是 [beatGridMs] 的子集（4/4 假设）。 */
     val downbeatsMs: List<Long> = emptyList(),
-    /**
-     * 重型分离判定的「低频确实在响」（不是只有底噪）。
-     *
-     * 智能过渡用它决定要不要走低频交换：两首都低频厚的时候，等功率交叉会把
-     * 两股低频叠成糊，这是最需要避开的一种接缝。
-     */
-    val bassActive: Boolean = false,
-    /** 拍网格来源（P4）：MODEL / TRACKER_FALLBACK / NONE。默认 NONE 保证旧调用点兼容。 */
-    val beatSource: dev.folia.domain.analysis.BeatSource = dev.folia.domain.analysis.BeatSource.NONE,
-    /**
-     * 拍号（4 = 4/4）与模型置信度（P4 补齐）。
-     *
-     * 这两个值模型早就算出来了，但一直停在库里没往上带：结果是视效拿到的网格
-     * `meter` 恒为 0，做不出「每四拍一次强跳」；置信度也不可见，错拍的曲子照样满幅闪。
-     */
-    val meter: Int = 0,
-    val confidence: Float = 0f,
     /** 人声区间（毫秒，相对音频起点）：视效用它区分「有人在唱」与纯伴奏的亮度。 */
     val vocalRanges: List<dev.folia.domain.analysis.VocalRange> = emptyList(),
     /** 段落粗分（P3）：慢速明暗编排的依据，见 [dev.folia.domain.analysis.TrackSection]。 */
     val sections: List<dev.folia.domain.analysis.TrackSection> = emptyList(),
-    /**
-     * 重型分离（鼓点）是否已经算完。
-     *
-     * 投递分析时不能只看拍网格：拍点可能早已是 MODEL（旧版本 / 别的入口算过），
-     * 而鼓点还没算——只按 beatSource 跳过投递的话，重型任务永远不会被排上，
-     * 时计「仿真鼓面」就永远没有数据。
-     */
-    val heavyComplete: Boolean = false,
 ) {
     val beatMs: Float get() = if (bpm > 0f) 60_000f / bpm else 0f
     val hasBeat: Boolean get() = bpm > 0f && beatGridMs.isNotEmpty()
@@ -64,6 +39,8 @@ data class TrackTiming(
 
 /**
  * 过渡决策：给定「上一首怎么收尾、下一首怎么进入」，算出一份能直接执行的计划。
+ *
+ * `automix` 用它按拍对齐；`crossfade` 传 `alignBeats = false`，退化为固定时长 + 静音裁剪。
  *
  * 为什么需要它（而不是继续用「固定 5 秒 + 从 0 起播」）：
  *
@@ -107,20 +84,17 @@ object TransitionPlanner {
         val to: TrackTiming,
         /** 用户配置的窗口长度（毫秒）。 */
         val requestedFadeMs: Long,
-        /** 节拍对齐总开关。关闭后整条链路退化成「固定时长 + 跳静音」。 */
-        val beatMatch: Boolean = true,
+        /**
+         * 是否按拍对齐入口与窗口。
+         *
+         * `automix` 传 true；`crossfade` 传 false——固定时长等功率、只看曲长与首尾静音。
+         */
+        val alignBeats: Boolean = true,
         /** 窗口下限（拍）。自动混音传 8，普通淡化传 [MIN_BEATS]。 */
         val minBeats: Int = MIN_BEATS,
-        /**
-         * 是否把窗口取整拍、并把出口吸附到拍点。
-         *
-         * 硬切传 false：它的窗口固定 30 ms，取整拍会把它拉成几百毫秒，
-         * 听感就从「切」变成「快速淡化」了。入口仍然对齐小节头。
-         */
-        val snapToBeats: Boolean = true,
-        /** 窗口下限（毫秒）。硬切传 30，普通模式用 [MIN_FADE_MS]。 */
+        /** 窗口下限（毫秒）。 */
         val minFadeMs: Long = MIN_FADE_MS,
-        /** 自动过渡的最低窗口（毫秒）。硬切传 30，普通模式用 [MIN_AUTO_FADE_MS]。 */
+        /** 自动过渡的最低窗口（毫秒）。 */
         val minAutoFadeMs: Long = MIN_AUTO_FADE_MS,
     )
 
@@ -157,8 +131,8 @@ object TransitionPlanner {
 
         // ---- 1) 新曲入口 ----
         // 只在「两边都有拍且速率可比」时才谈对齐：BPM 不兼容时对齐小节头没有收益，
-        // 只会把入口推到歌曲中间。
-        val tempoOk = input.beatMatch && from.hasBeat && to.hasBeat &&
+        // 只会把入口推到歌曲中间。crossfade 不按拍对齐（对齐上游的固定等功率策略）。
+        val tempoOk = input.alignBeats && from.hasBeat && to.hasBeat &&
             periodsCompatible(from.beatMs, to.beatMs)
 
         var inStartMs = toHead
@@ -180,7 +154,7 @@ object TransitionPlanner {
         var beats = 0f
         val reason: String
         when {
-            tempoOk && input.snapToBeats -> {
+            tempoOk -> {
                 // 入口对齐了就用新曲的拍长做锚点（淡入的拍点跟着新曲走）；
                 // 入口没对齐时退回旧曲拍长，至少保证窗口是整拍。
                 val anchor = if (entryAligned) to.beatMs else from.beatMs
@@ -190,17 +164,13 @@ object TransitionPlanner {
                 beats = if (anchor > 0f) fadeMs / anchor else 0f
                 reason = if (entryAligned) "beat" else "beats-only"
             }
-            // 有拍但刻意不取整（硬切）：保持请求的短窗口。
-            tempoOk -> {
-                fadeMs = minOf(requested, hardLimit)
-                reason = "plain"
-            }
-            // 想要对齐但缺拍网格（新歌还没分析完）：保持用户时长，不做吸附。
-            !input.beatMatch -> {
+            !input.alignBeats -> {
+                // crossfade：固定时长，只看曲长与首尾静音。
                 fadeMs = minOf(requested, hardLimit)
                 reason = "plain"
             }
             !from.hasBeat || !to.hasBeat -> {
+                // 想要对齐但缺拍网格（新歌还没分析完）：保持用户时长，不做吸附。
                 fadeMs = minOf(requested, hardLimit)
                 reason = "no-beat"
             }
@@ -217,7 +187,7 @@ object TransitionPlanner {
 
         // ---- 3) 旧曲出口 ----
         var outStartMs = (fromEnd - fadeMs).coerceAtLeast(fromHead)
-        if (tempoOk && input.snapToBeats && from.beatGridMs.isNotEmpty()) {
+        if (tempoOk && from.beatGridMs.isNotEmpty()) {
             // 只往前吸（取不晚于 outStartMs 的最后一个拍点）：往后吸会让
             // `outStart + fade` 越过有效内容末尾，把尾巴静音又拖回来。
             val floorBeat = lastAtOrBefore(from.beatGridMs, outStartMs)

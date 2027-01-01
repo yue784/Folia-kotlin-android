@@ -74,8 +74,8 @@ class CrossfadeCurveTest {
     fun `transition config parses settings with defaults`() {
         val defaults = TransitionConfig.fromSettings(emptyMap())
         assertFalse("过渡默认关闭", defaults.enabled)
-        // 缺键 = 从没打开过设置页，与 SettingsSchema 的默认值一致：智能过渡。
-        assertEquals(TransitionMode.AUTO, defaults.mode)
+        // 缺键 = 从没打开过设置页，与 SettingsSchema 的默认值一致：自动混音。
+        assertEquals(TransitionMode.AUTOMIX, defaults.mode)
         assertEquals(5_000L, defaults.durationMs)
         assertTrue(defaults.playbackFade)
 
@@ -95,10 +95,10 @@ class CrossfadeCurveTest {
     }
 
     @Test
-    fun `unknown transition key falls back to crossfade`() {
-        // 枚举层面的兜底仍是淡入淡出：读到坏值时不猜「智能」，也不静音。
-        assertEquals(TransitionMode.CROSSFADE, TransitionMode.fromKey("nope"))
-        assertEquals(TransitionMode.CROSSFADE, TransitionMode.fromKey(null))
+    fun `unknown transition key falls back to automix`() {
+        // 枚举层面的兜底是默认策略自动混音：读到坏值时不猜旧模式，也不静音。
+        assertEquals(TransitionMode.AUTOMIX, TransitionMode.fromKey("nope"))
+        assertEquals(TransitionMode.AUTOMIX, TransitionMode.fromKey(null))
     }
 
     @Test

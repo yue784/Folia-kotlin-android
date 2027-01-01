@@ -54,9 +54,6 @@ class LyricSettingsSheetScreenshotTest {
     @Config(sdk = [35], qualifiers = "w852dp-h393dp-xxhdpi")
     fun subtitleTabLandscape() = shot("lyric-settings-subtitle-landscape", LyricSettingsTab.SUBTITLE, LyricVisualStyle.MONET)
 
-    @Test
-    fun motionTab() = shot("lyric-settings-motion", LyricSettingsTab.MOTION, LyricVisualStyle.CLASSIC)
-
     private fun shot(name: String, tab: LyricSettingsTab, style: LyricVisualStyle) {
         val colors = FoliaColors.from(DomainFoliaTheme.MIDNIGHT)
         compose.mainClock.autoAdvance = false

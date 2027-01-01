@@ -7,7 +7,6 @@ import androidx.room.PrimaryKey
 import dev.folia.domain.analysis.AnalysisStatus
 import dev.folia.domain.analysis.DspFeatures
 import dev.folia.domain.analysis.FeatureSchema
-import dev.folia.domain.analysis.HeavyFeatures
 import dev.folia.domain.analysis.TimelineBase
 import dev.folia.domain.analysis.TrackFeatureProfile
 import dev.folia.domain.analysis.TrackMeta
@@ -28,8 +27,6 @@ import dev.folia.domain.analysis.VadFeatures
 @Entity(
     tableName = "track_feature_profile",
     indices = [
-        // 重型分析队列按状态 + 更新时间取前 N 条，这是唯一的批量查询路径。
-        Index(value = ["heavyStatus", "updatedAtMs"]),
         // 跨应用按「歌名 + 歌手」反查。
         Index(value = ["title", "artist"]),
     ],
@@ -64,28 +61,6 @@ data class TransitionProfileEntity(
     @ColumnInfo(name = "vadStatus") val vadStatus: String,
     @ColumnInfo(name = "vocalRangesJson") val vocalRangesJson: String,
 
-    // ---- 重型：离线分离 ----
-    @ColumnInfo(name = "heavyStatus") val heavyStatus: String,
-    @ColumnInfo(name = "drumHitsJson") val drumHitsJson: String,
-    @ColumnInfo(name = "vocalEnergyCurveJson") val vocalEnergyCurveJson: String,
-    @ColumnInfo(name = "bassActive") val bassActive: Boolean,
-    @ColumnInfo(name = "heavyAttempts") val heavyAttempts: Int,
-    @ColumnInfo(name = "heavyLastError") val heavyLastError: String,
-
-    // ---- 模型节拍来源（v3 新增）----
-    // 带默认值：AutoMigration 2→3 给已有行填 NONE / 0，语义是「没分析过」。
-    @ColumnInfo(name = "beatSource", defaultValue = "'NONE'") val beatSource: String = "NONE",
-    @ColumnInfo(name = "beatMeter", defaultValue = "0") val beatMeter: Int = 0,
-    @ColumnInfo(name = "beatConfidence", defaultValue = "0") val beatConfidence: Float = 0f,
-    /**
-     * 模型节拍的**独立**进度（v4 新增）。
-     *
-     * 为什么不能借用 heavyStatus：节拍与 SCNet 是两条独立的链——节拍几十秒就能出结果，
-     * SCNet 要几分钟、还要 Wi-Fi。以前节拍寄生在重型 Worker 里，结果是「SCNet 已完成
-     * 的旧曲目永远不再跑节拍」，智能过渡对这些曲子永久退化成固定时长。
-     */
-    @ColumnInfo(name = "beatStatus", defaultValue = "'PENDING'") val beatStatus: String = "PENDING",
-
     /**
      * 段落粗分（v5 新增）：整轨能量台阶切出来的段，`[[start,end,level×1000,tag], ...]`。
      *
@@ -115,21 +90,10 @@ data class TransitionProfileEntity(
             headSilenceMs = headSilenceMs,
             tailSilenceMs = tailSilenceMs,
             silenceAnalyzed = silenceAnalyzed,
-            beatSource = beatSource,
-            beatMeter = beatMeter,
-            beatConfidence = beatConfidence,
         ),
         vad = VadFeatures(
             status = parseStatus(vadStatus),
             vocalActiveRanges = FeatureJson.decodeVocalRanges(vocalRangesJson),
-        ),
-        heavy = HeavyFeatures(
-            status = parseStatus(heavyStatus),
-            drumHits = FeatureJson.decodeDrumHits(drumHitsJson),
-            vocalEnergyCurve = FeatureJson.decodeFloats(vocalEnergyCurveJson),
-            bassActive = bassActive,
-            attempts = heavyAttempts,
-            lastError = heavyLastError,
         ),
         sections = FeatureJson.decodeSections(sectionsJson),
         updatedAtMs = updatedAtMs,
@@ -166,13 +130,6 @@ data class TransitionProfileEntity(
             silenceAnalyzed = false,
             vadStatus = AnalysisStatus.PENDING.name,
             vocalRangesJson = "[]",
-            heavyStatus = AnalysisStatus.PENDING.name,
-            drumHitsJson = "[]",
-            vocalEnergyCurveJson = "[]",
-            bassActive = false,
-            heavyAttempts = 0,
-            heavyLastError = "",
-            beatStatus = AnalysisStatus.PENDING.name,
             sectionsJson = "",
         )
     }

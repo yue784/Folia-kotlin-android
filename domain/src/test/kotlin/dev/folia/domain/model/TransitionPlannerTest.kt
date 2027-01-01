@@ -217,7 +217,7 @@ class TransitionPlannerTest {
                 from = timing(durationMs = 200_000, bpm = 120f),
                 to = timing(durationMs = 200_000, bpm = 120f, headMs = 3_000),
                 requestedFadeMs = 5_000,
-                beatMatch = false,
+                alignBeats = false,
             )
         )
         assertEquals("plain", plan.reason)

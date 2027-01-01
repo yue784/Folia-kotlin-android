@@ -12,11 +12,6 @@ package dev.folia.domain.analysis
 data class TrackVisualContext(
     val beatsMs: List<Long> = emptyList(),
     val downbeatsMs: List<Long> = emptyList(),
-    /** 拍号（4 = 4/4）。0 表示模型没给出，消费端按 4 处理。 */
-    val meter: Int = 0,
-    /** 模型置信度 0..1；低置信度的网格只用来提示，不拿来做强拍强调。 */
-    val confidence: Float = 0f,
-    val source: BeatSource = BeatSource.NONE,
     val headSilenceMs: Long = 0L,
     val tailSilenceMs: Long = 0L,
     /** 首尾静音是否真的测过。false 时 [headSilenceMs]/[tailSilenceMs] 一律不可信。 */
@@ -28,11 +23,8 @@ data class TrackVisualContext(
 ) {
     val hasBeat: Boolean get() = beatsMs.isNotEmpty()
 
-    /** 有效拍号：模型没给就按 4/4，与 `inferMeter` 的默认一致。 */
-    val effectiveMeter: Int get() = if (meter in 2..8) meter else 4
-
-    val effectiveSource: BeatSource
-        get() = if (hasBeat) source else BeatSource.NONE
+    /** 拍号：轻量追踪器只做 4/4 的等间隔铺格，统一按 4/4 处理。 */
+    val effectiveMeter: Int get() = 4
 
     companion object {
         val EMPTY = TrackVisualContext()

@@ -8,31 +8,8 @@ package dev.folia.domain.analysis
  */
 data class FeatureCacheStats(
     val tracks: Int = 0,
-    /** 轻量段完成的数量（BPM / 拍点 / 首尾静音 / VAD）。 */
+    /** 轻量段完成的数量（BPM / 拍网格 / 重拍 / 首尾静音 / VAD）。 */
     val analyzed: Int = 0,
-    /** 重型分离完成的数量（SCNet 四轨，最有价值也最耗电）。 */
-    val separated: Int = 0,
-    /**
-     * 有**模型拍点**的数量（Beat This!，智能过渡真正用来对拍的那一层）。
-     *
-     * 单独一列而不是并进 [analyzed]：本地曲目只跑节拍、不跑轻量/重型，dspStatus
-     * 永远是 PENDING；只看 analyzed 会让用户以为「分析没动」，其实接缝早已对齐。
-     */
-    val beatReady: Int = 0,
-    /**
-     * 节拍任务还在排队 / 正在跑的曲目数。
-     *
-     * 与 [beatReady] 一起看才有意义：这里长期不为 0 而 [beatReady] 不涨，
-     * 说明节拍任务在反复失败或被杀，而不是「还没轮到」。
-     */
-    val beatPending: Int = 0,
-    /**
-     * 节拍任务已判定失败的曲目数（模型加载失败、音频解不了、一个拍点都没检到）。
-     *
-     * 单独暴露出来是为了让「模型没工作」可被发现：之前失败只写日志，
-     * 界面上和「还没分析」长得一模一样。
-     */
-    val beatFailed: Int = 0,
     val bytes: Long = 0L,
 ) {
     val isEmpty: Boolean get() = tracks == 0

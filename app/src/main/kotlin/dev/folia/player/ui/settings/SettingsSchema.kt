@@ -278,6 +278,10 @@ object SettingsSchema {
         id = "graphics", group = "界面", title = "动画与性能",
         specs = listOf(
             toggle("enable_static_mode", "静态模式", false),
+            toggle(
+                "performance_mode", "精简装饰", false,
+                subtitle = "去掉噪点、暗角与大投影，花火默认画质降到 balanced；不降动画速度",
+            ),
             toggle("disable_home_dynamic_background", "禁用首页动态背景", false),
             toggle("enable_player_page_native_blur", "播放页原生模糊", false,
             unavailable = "播放页由 Compose 直接绘制，尚未接离屏模糊"),
@@ -334,49 +338,30 @@ object SettingsSchema {
         specs = listOf(
             toggle(
                 "automix_enabled", "无缝过渡", false,
-                subtitle = "曲末提前叠入下一首，按下面的模式交接；关闭则直接切换。" +
-                    "第一次播放的曲子会先跑一次节拍分析（一首约一分钟），跑完接缝才谈得上对拍",
+                subtitle = "曲末提前叠入下一首，按下面的模式交接；关闭则直接切换",
             ),
             select(
-                "transition_mode", "过渡模式", "auto",
-                // 十一种模式一行分段控件放不下（每个只剩 30dp，两字标签都会被截），
-                // 改用下拉：菜单里能把名字写全，也能按「智能 / 基础 / 频谱 / 节奏」的顺序扫读。
-                // 下拉宽度上限 240dp，13sp 下约 18 字：标签压到 11 字内才不会截断，
-                // 详细听感交给 subtitle 和构建文档。
+                "transition_mode", "过渡模式", "automix",
                 opts(
-                    "auto" to "智能过渡 · 按分析选",
-                    "crossfade" to "淡入淡出 · 等功率",
-                    "automix" to "自动混音 · 对齐 8 拍",
-                    "filter_sweep" to "滤波扫频 · 旧闷新亮",
-                    "filter_rise" to "反向扫频 · 旧薄新揭",
-                    "bass_swap" to "低频交换 · 只留一路",
-                    "echo_out" to "回声推远 · 一拍延迟",
-                    "gate" to "节奏门控 · 1/8 拍断续",
-                    "drop" to "双曲叠加 · 同响后抽走",
-                    "spin_down" to "减速刹车 · 降速降调",
-                    "cut" to "硬切 · 小节头瞬切",
+                    "crossfade" to "淡入淡出",
+                    "automix" to "自动混音",
                 ),
-                subtitle = "智能＝按两首的 BPM 差、拍网格、首尾静音、低频活跃度现挑手法，并避开上一次用过的；" +
-                    "其余是固定手法：频谱类改音色，节奏类改律动——拍点检测不准的曲子会退化成普通淡化",
-                // 总开关关着时这一行整体不出现：以前它始终可见，选了「智能过渡」也没有任何
-                // 声音变化，看起来像坏了，其实是「无缝过渡」没打开。
+                subtitle = "淡入淡出＝固定时长等功率交叉；自动混音＝按拍网格对齐入口与窗口；" +
+                    "没有拍点分析结果的曲子自动退回淡入淡出",
                 visible = { isOn(it, "automix_enabled") },
             ),
             slider(
-                "crossfade_max_seconds", "淡入淡出时长", 5f, 1f, 25f, unit = "s",
-                // 自动混音固定至少 8 拍、硬切固定 30 ms，这两档下时长没有意义。
+                "crossfade_max_seconds", "过渡最长时长", 5f, 1f, 25f, unit = "s",
                 visible = {
-                    isOn(it, "automix_enabled") &&
-                        it["transition_mode"] != "automix" && it["transition_mode"] != "cut"
+                    isOn(it, "automix_enabled") && it["transition_mode"] == "crossfade"
                 },
-                subtitle = "重叠时长（自动取整拍）；整首短于这个长度的曲子不淡化，播完直接切",
+                subtitle = "淡入淡出模式的最长重叠时长；自动混音自行计算时长，不使用这一项",
             ),
             toggle(
-                "beat_match", "节拍对齐", true,
-                subtitle = "把下一首的入口对齐到它自己的小节头，两首的鼓点才不会互相踩；拍点检测失败的曲子自动跳过",
-                visible = { isOn(it, "automix_enabled") },
+                "transition_performance", "表现模式", false,
+                subtitle = "更激进的过渡表现，需要音轨分离能力；本端不提供",
+                unavailable = "本端没有音轨分离能力，表现模式不可用",
             ),
-            toggle("transition_performance", "过渡性能模式", false),
             toggle("transition_animation_ring", "过渡环形动画", false,
             unavailable = "本端没有过渡环形动画层，开关没有作用对象"),
             toggle("transition_animation_card", "过渡卡片动画", false,
@@ -385,17 +370,8 @@ object SettingsSchema {
             unavailable = "曲目没有 ReplayGain 扫描数据，响度归一无法计算"),
             toggle("playback_fade", "播放淡入淡出", true),
             toggle(
-                "skip_silence", "跳过首尾静音", true,
-                subtitle = "自动略过歌曲开头/结尾的空白段，让过渡真正无缝；未分析过的曲子首次播放可能还不生效",
-            ),
-            toggle(
                 "beat_visualizer", "律动视效", true,
                 subtitle = "播放页底部跟随音乐跳动的频谱条；关闭后不再做实时采样，省一点电",
-            ),
-            toggle(
-                "beat_model_enabled", "节拍模型分析", false,
-                subtitle = "用 Beat This! 模型提取每首歌的拍点与重拍，智能过渡和律动视效靠它对齐；" +
-                    "关闭时只用轻量追踪器与 FFT 兜底，省电、省内存。默认关闭",
             ),
             toggle(
                 "mix_with_other_audio", "与其他音源同时播放", true,
@@ -476,7 +452,7 @@ object SettingsSchema {
             toggle("keep_screen_awake", "保持屏幕常亮", false),
             toggle(
                 "lite_link_enabled", "Folia Lite 联动", false,
-                subtitle = "允许 Folia Lite 读取播放队列与智能动感特征，并遥控本机播放。" +
+                subtitle = "允许 Folia Lite 读取播放队列与播放状态，并遥控本机播放。" +
                     "需要安装 Folia Lite、且在它那侧也打开同一个开关；两端安装包必须使用同一签名",
             ),
             // 跳转按钮：只在联动开关打开时出现，避免没装 Lite 的人看到一个无效入口。

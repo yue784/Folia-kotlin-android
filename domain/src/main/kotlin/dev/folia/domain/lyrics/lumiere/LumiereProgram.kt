@@ -120,6 +120,82 @@ fun lumiereTransitionDuration(kind: LumiereTransitionKind, gap: Double): Double 
     else -> min(1.1, max(0.5, if (gap > 0) gap * 0.6 else 0.8))
 }
 
+/**
+ * 某一时刻在画的段落层与各自的转场帧（透明度 / 以画面中心为原点的缩放 / 模糊强度）。
+ * 移植自上游 `lumiereSceneFrames.ts`：通常只有当前段落一层，段落边界后的进入窗口里
+ * 上一段停在出场终点帧在下层淡出、当前段套入场帧在上层淡入。
+ */
+data class LumiereLayerFrame(
+    val index: Int,
+    val alpha: Double,
+    val scale: Double,
+    /** 模糊强度（逻辑像素，对齐上游 BlurFilter 的 strength）。 */
+    val blur: Double,
+)
+
+data class LumiereSceneFrames(
+    val activeIndex: Int,
+    /** 从下往上画的层。 */
+    val layers: List<LumiereLayerFrame>,
+)
+
+/** 段落出场帧：`transitionOut` 窗口里套 `resolveFrame('exit')`；熄灯（lights-out）外层 alpha 保持 1，变暗交给场景自己的收光。 */
+private fun lumiereExitFrame(program: LumiereProgram, index: Int, time: Double): LumiereTransitionFrame {
+    val out = program.paragraphs.getOrNull(index)?.transitionOut
+        ?: return LumiereTransitionFrame(alpha = 1.0, scale = 1.0, blur = 0.0)
+    if (time < out.startTime) return LumiereTransitionFrame(alpha = 1.0, scale = 1.0, blur = 0.0)
+    val progress = (time - out.startTime) / max(out.endTime - out.startTime, 1e-3)
+    val frame = lumiereTransitionFrame(out.kind, false, progress)
+    return if (out.kind == LumiereTransitionKind.LIGHTS_OUT) frame.copy(alpha = 1.0) else frame
+}
+
+/**
+ * 某一时刻的段落层与转场帧（纯函数）。
+ * `transitionsEnabled=false` 时段落之间硬切；没有段落时 layers 为空。
+ */
+fun resolveLumiereSceneFrames(
+    program: LumiereProgram,
+    time: Double,
+    transitionsEnabled: Boolean,
+): LumiereSceneFrames {
+    if (program.paragraphs.isEmpty()) return LumiereSceneFrames(-1, emptyList())
+    val activeIndex = program.paragraphIndexAt(time)
+    if (!transitionsEnabled) {
+        return LumiereSceneFrames(activeIndex, listOf(LumiereLayerFrame(activeIndex, 1.0, 1.0, 0.0)))
+    }
+    val paragraph = program.paragraphs[activeIndex]
+    val current = lumiereExitFrame(program, activeIndex, time)
+    val layers = ArrayList<LumiereLayerFrame>(2)
+    val previousOut = if (activeIndex > 0) program.paragraphs[activeIndex - 1].transitionOut else null
+    if (previousOut != null) {
+        val enterDuration = resolveLumiereEnterDuration(previousOut.kind, previousOut.startTime, previousOut.endTime)
+        val progress = (time - paragraph.startTime) / enterDuration
+        if (progress >= 0.0 && progress < 1.0) {
+            val enter = lumiereTransitionFrame(previousOut.kind, true, progress)
+            val weight = lumiereSmooth(progress)
+            // 上一段停在出场终点那一帧，随进入进度淡掉。
+            val peak = lumiereExitFrame(program, activeIndex - 1, previousOut.endTime)
+            if (peak.alpha * (1.0 - weight) > 0.002) {
+                layers += LumiereLayerFrame(
+                    index = activeIndex - 1,
+                    alpha = peak.alpha * (1.0 - weight),
+                    scale = peak.scale,
+                    blur = peak.blur,
+                )
+            }
+            layers += LumiereLayerFrame(
+                index = activeIndex,
+                alpha = min(enter.alpha, weight) * current.alpha,
+                scale = enter.scale * current.scale,
+                blur = max(enter.blur, current.blur),
+            )
+            return LumiereSceneFrames(activeIndex, layers)
+        }
+    }
+    layers += LumiereLayerFrame(activeIndex, current.alpha, current.scale, current.blur)
+    return LumiereSceneFrames(activeIndex, layers)
+}
+
 /** 进入阶段时长的钳制（进入时长 = 上一段转场窗口的长度钳在这个区间里）。 */
 fun lumiereEnterClamp(kind: LumiereTransitionKind): Pair<Double, Double> = when (kind) {
     LumiereTransitionKind.FOCUS_PULL -> Pair(0.3, 0.6)

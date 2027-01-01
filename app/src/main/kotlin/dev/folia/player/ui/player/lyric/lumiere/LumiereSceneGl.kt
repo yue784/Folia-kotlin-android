@@ -59,18 +59,27 @@ class LumiereSceneGl(
     private val seed: String,
     private val tuning: LumiereSceneTuning,
     private val palette: LumierePalette,
+    /** 这一段的画面（上游 `paragraph.opening`：第一段或与上一段间隔够久才播星空点亮开场）。 */
     private val opening: Boolean,
     private val sections: List<LumiereSection>? = null,
     private val animationIntensity: String? = null,
     private val wordColors: List<WordColor> = emptyList(),
     private val themeIcons: List<String> = emptyList(),
+    /** 背景歌词碎片专用的图集与栅格器：不与窗口字形争用同一张图集。 */
+    private val echoAtlas: GlTextAtlas = atlas,
+    private val echoRaster: LumiereGlyphRaster = raster,
+    /** 当前画布像素 / 逻辑像素（与上游 renderResolution 同口径），用于限制背景空心字的栅格倍率。 */
+    private val renderRatio: Double = 1.0,
 ) {
 
     /** 一帧计算出来的共享状态。 */
     class Frame(
         val time: Double,
         val local: Double,
+        /** 入场淡入 × 熄灯收光（上游 `scene.ts` 的 `enter * exit`）。 */
         val intensity: Double,
+        /** 熄灯（lights-out）转场窗口内的收光系数，其余转场恒为 1。 */
+        val exit: Double,
         val beams: List<ResolvedBeam>,
         val rig: LightRig,
         val color: Rgb,
@@ -169,12 +178,18 @@ class LumiereSceneGl(
             seed = seed,
             sizeRatio = lead.echo?.size ?: 0.34,
             opacity = tuning.echo,
-            raster = raster,
-            atlas = atlas,
+            raster = echoRaster,
+            atlas = echoAtlas,
             measurer = measurer,
+            resolution = renderRatio,
         )
     } else {
         null
+    }
+
+    /** 熄灯转场：段落自己的收光窗口（上游 `lumiereUnit.ts` 只把 lights-out 的段落转成 fadeOut）。 */
+    private val fadeOut = paragraph.transitionOut?.takeIf {
+        it.kind == dev.folia.domain.lyrics.lumiere.LumiereTransitionKind.LIGHTS_OUT
     }
 
     private val window: LumiereWindow = LumiereWindow(
@@ -275,7 +290,11 @@ class LumiereSceneGl(
         // 开场各段交叠：光柱在点亮前 0.4 秒就开始慢慢升起、1.6 秒才到满。
         val enter = if (canOpen) lumiereSmooth((local - ignition + 0.4) / 1.6) else 1.0
         val ignite = if (canOpen && local >= ignition) 1.8 * Math.exp(-(local - ignition) / 0.35) else 0.0
-        val intensity = enter
+        // 熄灯收光：光、线稿、浮尘、字一起渐暗，暗场底留着（上游 `scene.ts` 的 fadeOut → exit）。
+        val exit = fadeOut?.let { out ->
+            1.0 - lumiereSmooth((time - out.startTime) / max(out.endTime - out.startTime, 0.05))
+        } ?: 1.0
+        val intensity = enter * exit
 
         // 正在进行的爆闪（最多 14 个），以及它们给整个光场的一下提亮。
         burstEvents.clear()
@@ -329,6 +348,7 @@ class LumiereSceneGl(
             time = time,
             local = local,
             intensity = intensity,
+            exit = exit,
             beams = beams,
             rig = rig,
             color = palette.light,
@@ -399,14 +419,14 @@ class LumiereSceneGl(
         val f = frame ?: return
         if (tuning.textOnly) return
         batch.blend(true)
-        echo?.draw(batch, f.time, f.beams, f.color, lumiereSmooth(f.local / 1.2))
-        starfall?.draw(batch, f.local + starOffset, f.time, f.beams, f.color, 1.0)
+        echo?.draw(batch, f.time, f.beams, f.color, lumiereSmooth(f.local / 1.2) * f.exit)
+        starfall?.draw(batch, f.local + starOffset, f.time, f.beams, f.color, f.exit)
         // 线稿：每个镜头提前 0.6 秒开始描，镜头结束后 0.8 秒淡出。
         if (tuning.lineArt) {
             for (i in shots.indices) {
                 val begin = if (i == 0) paragraph.startTime + ignition - 0.6 else shots[i].startTime - 0.6
                 val out = if (i == shots.size - 1) 1.0 else 1 - lumiereSmooth((f.time - shots[i].endTime) / 0.8)
-                val base = lumiereSmooth((f.time - begin) / 1.2) * out
+                val base = lumiereSmooth((f.time - begin) / 1.2) * out * f.exit
                 val fade = base * (LumiereCatalog.profileOf(shots[i].kind).artGain)
                 if (fade <= 0.003) continue
                 lineArts[i].draw(batch, f.time, (f.time - begin) / 3.6, fade, f.beams, f.color)
@@ -416,16 +436,19 @@ class LumiereSceneGl(
         for (i in iconArts.indices) {
             val begin = if (i == 0) paragraph.startTime + ignition - 0.6 else shots[i].startTime - 0.6
             val out = if (i == shots.size - 1) 1.0 else 1 - lumiereSmooth((f.time - shots[i].endTime) / 0.8)
-            val base = lumiereSmooth((f.time - begin) / 1.2) * out
+            val base = lumiereSmooth((f.time - begin) / 1.2) * out * f.exit
             if (base <= 0.003) continue
             iconArts[i].draw(batch, f.time, (f.time - begin) / 3.6, base, f.beams, f.color)
         }
         // 高频让浮尘闪得更亮（最多 +50%）。
-        motes.draw(batch, f.time, f.beams, f.color, 1 + 0.5 * min(1.0, treble) * tuning.audioResponse)
+        motes.draw(batch, f.time, f.beams, f.color, f.exit * (1 + 0.5 * min(1.0, treble) * tuning.audioResponse))
     }
 
     /** 在当前上下文中提前把少量新字栅格进图集（GL 线程调用，供视图在空帧预热）。 */
     fun prewarmGlyphs(budget: Int = 2): Int = window.prewarmGlyphs(budget)
+
+    /** 提前把快要出现（或正在漂）的背景空心字栅格出来，把巨型字形摊到前面的帧里。 */
+    fun prewarmEcho(time: Double, budget: Int = 1): Int = echo?.prewarm(time, budget) ?: 0
 
     /** 文字组：十字爆闪 → 窗口里的几行字。 */
     fun drawText(batch: GlFlexBatch) {
@@ -441,7 +464,7 @@ class LumiereSceneGl(
             litColor = palette.lit,
             unlitColor = palette.unlit,
             unlitAlpha = tuning.unlitOpacity,
-            intensity = lumiereSmooth(f.local / 0.6),
+            intensity =             lumiereSmooth(f.local / 0.6) * f.exit,
             hideTrails = tuning.hideTrails,
         )
     }
@@ -452,7 +475,7 @@ class LumiereSceneGl(
         if (tuning.textOnly) return
         val front = frontMotes ?: return
         batch.blend(true)
-        front.draw(batch, f.time, f.beams, f.color, 1.0)
+        front.draw(batch, f.time, f.beams, f.color, f.exit)
     }
 
     /** 释放：这个单元不持有独立 GL 资源（纹理与图集由视图共享），只断开引用。 */

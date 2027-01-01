@@ -10,13 +10,15 @@ import java.nio.ByteOrder
 
 /**
  * 一帧商籁后处理的输入（由 Compose 场景离屏绘制提供）。
- * `seed` 与上游 `sceneSeed` 同来源；`blur` / `glitch` 来自 `SonnetTransitions.sceneFrame`。
+ * `seed` 与上游 `sceneSeed` 同来源；`blurSigma` / `glitch` 来自 `SonnetTransitions.sceneFrame`，
+ * 其中 `blurSigma` 已换算成后处理纹理像素（= 逻辑强度 × density × 超采样倍率），与 Compose 直接绘制的
+ * `BlurEffect` 半径同一量纲。
  */
 data class SonnetPostFrame(
     val bitmap: Bitmap,
     val profile: SonnetPostProfile,
     val seed: Int,
-    val blur: Double = 0.0,
+    val blurSigma: Double = 0.0,
     val glitch: Double = 0.0,
     val glitchSeed: Double = 0.0,
 )
@@ -186,15 +188,15 @@ class SonnetPostGl(context: Context) : GlTextureView(context) {
             if (p.vignette > 0) {
                 pass("vignette") { prog -> uniform1f(prog, "uAmount", p.vignette.toFloat()) }
             }
-            if (frame.blur > 0) {
-                val sigma = maxOf(0.35, frame.blur * 0.35)
+            if (frame.blurSigma > 0) {
+                val sigma = maxOf(0.35, frame.blurSigma).toFloat()
                 pass("blur") { prog ->
                     uniform2f(prog, "uStep", 1f / w, 0f)
-                    uniform1f(prog, "uSigma", sigma.toFloat())
+                    uniform1f(prog, "uSigma", sigma)
                 }
                 pass("blur") { prog ->
                     uniform2f(prog, "uStep", 0f, 1f / h)
-                    uniform1f(prog, "uSigma", sigma.toFloat())
+                    uniform1f(prog, "uSigma", sigma)
                 }
             }
             if (frame.glitch > 0) {

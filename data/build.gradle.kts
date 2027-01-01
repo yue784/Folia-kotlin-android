@@ -51,9 +51,6 @@ dependencies {
     // 后台分析的调度器：Worker 定义在 data 层（它直接操作缓存与 Room），
     // 约束与去重由 WorkManager 负责。
     implementation(libs.androidx.work.runtime.ktx)
-
-    // SCNet 推理。模型文件在 assets/scnet.int8.onnx（13 MB，MIT 许可）。
-    implementation(libs.onnxruntime.android)
 }
 
 // 导出 schema：以后加字段时靠它做迁移校验，也便于 review「表结构到底改了什么」。

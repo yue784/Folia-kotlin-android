@@ -27,7 +27,6 @@ import dev.folia.domain.lyrics.tune.TunePixelFont
 import dev.folia.domain.lyrics.tune.TuneProps
 import dev.folia.domain.lyrics.tune.TuneSceneChoice
 import dev.folia.domain.lyrics.tune.TuneStage
-import dev.folia.domain.lyrics.tune.TuneBeatMark
 import dev.folia.domain.lyrics.tune.TuneTones
 import dev.folia.domain.lyrics.tune.TUNE_REST_POSE
 import dev.folia.domain.lyrics.tune.TuneDecorations
@@ -64,8 +63,6 @@ internal class TuneView(context: Context) : GlTextureView(context) {
     @Volatile var audioClock: AudioClock? = null
     @Volatile private var songInput: SongInput? = null
     @Volatile private var styleConfig: StyleConfig? = null
-    @Volatile private var beatsMs: List<Long> = emptyList()
-    @Volatile private var downbeatsMs: List<Long> = emptyList()
     @Volatile private var audio: RealtimeFrame = RealtimeFrame.SILENT
 
     data class SongInput(val seed: String, val lines: List<ParsedLyricLine>)
@@ -79,7 +76,6 @@ internal class TuneView(context: Context) : GlTextureView(context) {
         val character: TuneCharacter,
         val scene: TuneSceneChoice,
         val keywordColors: Boolean,
-        val beatStrength: Float,
         val calm: Boolean,
         val transparent: Boolean,
     )
@@ -98,12 +94,6 @@ internal class TuneView(context: Context) : GlTextureView(context) {
 
     fun setStyleConfig(config: StyleConfig) {
         styleConfig = config
-        invalidateFrame()
-    }
-
-    fun setExtras(beatsMs: List<Long>, downbeatsMs: List<Long>) {
-        this.beatsMs = beatsMs
-        this.downbeatsMs = downbeatsMs
         invalidateFrame()
     }
 
@@ -138,13 +128,6 @@ internal class TuneView(context: Context) : GlTextureView(context) {
 
     private class BannerSlot(val texture: Int, val width: Int, val height: Int)
 
-    private class BeatState(
-        val playing: Boolean,
-        val marks: List<TuneBeatMark>,
-        val heardAt: Double?,
-        val lift: Double,
-    )
-
     private inner class Renderer : GlTextureView.Renderer {
 
         private var widthPx = 0
@@ -175,16 +158,6 @@ internal class TuneView(context: Context) : GlTextureView(context) {
         private var lastTonesKey: String? = null
         private var lastWeightNorm = Double.NaN
         private val slots = IdentityHashMap<TuneBanner, BannerSlot>()
-
-        // ─── 节拍时钟（上游 beatFxLive.ts 在调谐用到的子集）────────────────────
-        private var beatTrackKey: String? = null
-        private var beatInstalledKey: String? = null
-        private var beatInstalledBeats: List<Long>? = null
-        private var beatInstalledDownbeats: List<Long>? = null
-        private var beatMarks: List<TuneBeatMark> = emptyList()
-        private var beatHoldUntilMs = 0L
-        private var beatHeardAt: Double? = null
-        private var lastStepMs = 0L
 
         override fun onSurfaceCreated() {
             try {
@@ -247,11 +220,6 @@ internal class TuneView(context: Context) : GlTextureView(context) {
             lastLyricGeneration = -1
             lastTonesKey = null
             lastWeightNorm = Double.NaN
-            // 节拍时钟的曲目状态跨上下文无需保留；下一帧按 songKey 重建。
-            beatTrackKey = null
-            beatInstalledKey = null
-            beatMarks = emptyList()
-            beatHeardAt = null
         }
 
         private fun newTexture(): Int {
@@ -322,7 +290,6 @@ internal class TuneView(context: Context) : GlTextureView(context) {
 
                 // 统一音频时钟给出连续位置；没有时退回快照值（预览 / 测试）。
                 val nowSec = (audioClock?.positionMs() ?: positionMs) / 1000.0
-                val beat = stepBeatFx(song.seed, cfg.beatStrength, wall, nowSec, playing)
                 val realtime = audio
                 val silent = realtime.rms <= 0f && realtime.bass <= 0f && realtime.mid <= 0f &&
                     realtime.treble <= 0f && realtime.bands.all { it <= 0f }
@@ -358,10 +325,6 @@ internal class TuneView(context: Context) : GlTextureView(context) {
                     power = power,
                     bass = bass,
                     signal = signal,
-                    beats = if (beat.playing && beat.marks.size > 1) beat.marks else null,
-                    heard = beat.heardAt ?: nowSec,
-                    lift = beat.lift,
-                    playingBeat = beat.playing,
                 )
                 eng.tick(deltaMs, wall.toDouble(), props, w, h)
                 render(eng, w, h, batch)
@@ -372,76 +335,6 @@ internal class TuneView(context: Context) : GlTextureView(context) {
                 }
                 clearTransparent()
             }
-        }
-
-        /**
-         * 上游 beatFxLive 的调谐子集：节拍表来自当前曲目的 beatsMs/downbeatsMs，切歌保持 1500ms 就绪，
-         * 暂停时 heard 为 null；效果强度直接取智能动感 `tune.actorBeat` 的 0..2。
-         */
-        private fun stepBeatFx(
-            songKey: String,
-            beatStrength: Float,
-            nowWallMs: Long,
-            nowSec: Double,
-            playingAudio: Boolean,
-        ): BeatState {
-            if (beatStrength <= 0f) {
-                if (beatTrackKey != null) {
-                    beatTrackKey = null
-                    beatInstalledKey = null
-                    beatInstalledBeats = null
-                    beatInstalledDownbeats = null
-                    beatMarks = emptyList()
-                    beatHoldUntilMs = 0L
-                }
-                beatHeardAt = null
-                lastStepMs = nowWallMs
-                return BeatState(false, emptyList(), null, 1.0)
-            }
-            if (songKey != beatTrackKey) {
-                val wasReady = beatTrackKey != null &&
-                    (beatMarks.isNotEmpty() || (beatHoldUntilMs > 0 && nowWallMs < beatHoldUntilMs))
-                beatHoldUntilMs = if (wasReady) max(beatHoldUntilMs, nowWallMs + READY_HOLD_MS) else 0L
-                beatTrackKey = songKey
-                beatInstalledKey = null
-                beatInstalledBeats = null
-                beatInstalledDownbeats = null
-                beatMarks = emptyList()
-            }
-            val b = beatsMs
-            val d = downbeatsMs
-            if (beatInstalledKey != songKey || beatInstalledBeats !== b || beatInstalledDownbeats !== d) {
-                beatInstalledKey = songKey
-                beatInstalledBeats = b
-                beatInstalledDownbeats = d
-                beatMarks = mergeBeatMarks(b, d)
-                if (beatMarks.isNotEmpty()) beatHoldUntilMs = 0L
-            }
-            lastStepMs = nowWallMs
-            val ready = beatTrackKey != null &&
-                (beatMarks.isNotEmpty() || (beatHoldUntilMs > 0 && nowWallMs < beatHoldUntilMs))
-            beatHeardAt = if (playingAudio) nowSec else null
-            val strength = beatStrength.toDouble().coerceIn(0.0, 2.0)
-            val playing = ready
-            return BeatState(
-                playing = playing,
-                marks = beatMarks,
-                heardAt = beatHeardAt,
-                lift = if (playing) strength else 1.0,
-            )
-        }
-
-        private fun mergeBeatMarks(beatsMs: List<Long>, downbeatsMs: List<Long>): List<TuneBeatMark> {
-            if (beatsMs.isEmpty() && downbeatsMs.isEmpty()) return emptyList()
-            val downbeatSet = downbeatsMs.toHashSet()
-            val beatSet = beatsMs.toHashSet()
-            val result = ArrayList<TuneBeatMark>(beatsMs.size + downbeatsMs.size)
-            for (ms in beatsMs) result += TuneBeatMark(ms / 1000.0, downbeatSet.contains(ms))
-            for (ms in downbeatsMs) {
-                if (!beatSet.contains(ms)) result += TuneBeatMark(ms / 1000.0, true)
-            }
-            result.sortBy { it.t }
-            return result
         }
 
         private fun render(eng: TuneEngine, w: Int, h: Int, batch: GlSpriteBatch) {
@@ -728,7 +621,6 @@ internal class TuneView(context: Context) : GlTextureView(context) {
     private companion object {
         const val ATLAS_WIDTH = 128 * 12
         const val ATLAS_HEIGHT = 24
-        const val READY_HOLD_MS = 1500L
 
         const val VERTEX_SHADER = """#version 300 es
 out vec2 vUV;

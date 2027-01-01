@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.Typeface
 import dev.folia.domain.playback.AudioClock
 import dev.folia.domain.lyrics.tempera.TemperaCreditsMetadata
-import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.domain.lyrics.tempera.TemperaMeasure
 import dev.folia.domain.lyrics.tempera.TemperaProgram
 import dev.folia.domain.lyrics.tempera.TemperaThemeColors
@@ -72,14 +71,6 @@ class TemperaView(context: Context) : GlTextureView(context) {
     /** 片尾署名。 */
     @Volatile
     var metadata: TemperaCreditsMetadata = TemperaCreditsMetadata()
-
-    /** 智能动感「墨染奥行」强度（0 关闭；>0 同时开启景深烘焙与视差）。 */
-    @Volatile
-    var inkStrength: Double = 0.0
-
-    /** 当前曲目的鼓点时间线；缺失时墨染不显示。 */
-    @Volatile
-    var drumHits: TemperaDrumHits? = null
 
     /** 表面实际逻辑尺寸（dp）回推；与排版尺寸同源。 */
     @Volatile

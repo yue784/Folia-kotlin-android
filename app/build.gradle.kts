@@ -52,24 +52,7 @@ android {
         jniLibs {
             // 压缩 so 以控制下载体积，保留 useLegacyPackaging 以维持既有安装行为。
             useLegacyPackaging = true
-            // 只打包 onnxruntime-android AAR 自带的完整版 libonnxruntime.so。
-            //
-            // 曾经为了省体积，把 libonnxruntime.so 用 `--include_ops_by_config` 裁到 7 MB
-            // 放到 jniLibs 里，再用 pickFirst 盖掉 AAR 的完整版。这条路有两个坑，
-            // 而且都是「静默失败」，非常难从日志反推：
-            //
-            // 1. 裁剪版只按 SCNet 的算子表生成，缺 Beat This! 所需的 int8 量化算子
-            //    （ConvInteger / MatMulInteger / DynamicQuantizeLinear / ReduceL2 等），
-            //    建会话时报 "Failed to find kernel for ..."。
-            // 2. 更彻底的一种：如果裁剪时带了 `--minimal_build`，产出的 so 是 ORT 最小构建，
-            //    它**根本不解析 .onnx 文件**，只认预转换过的 .ort 格式。设备上表现为
-            //    "ONNX format model is not supported in this build"——看起来像模型文件坏了，
-            //    实际上是运行库能力问题。
-            //
-            // 设备端实测结论：用完整版。体积 +9 MB 换「换模型不用重新裁剪 so」，
-            // 这笔交易划算；真要省体积，正确做法是把模型转成 .ort 并用与之匹配的
-            // minimal build，两件事必须成对做，不能只做一半。
-            // 所以这里不再声明 pickFirsts，让 AAR 的 so 正常参与合并。
+            // 共用的 C++ 运行时由任一依赖提供即可，避免重复打包。
             pickFirsts += listOf("lib/arm64-v8a/libc++_shared.so")
         }
     }

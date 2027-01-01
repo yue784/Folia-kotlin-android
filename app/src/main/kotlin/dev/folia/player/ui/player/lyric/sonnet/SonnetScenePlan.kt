@@ -31,6 +31,7 @@ internal object SonnetMgPlanner {
         heightDp: Double,
         primary: Color,
         secondary: Color,
+        iconCount: Int,
     ): SonnetMgPlan {
         val sceneSeed = SonnetRandom.hash("$programSeed:sonnet-p$paragraphIndex")
         val shotSeed = sceneSeed + shotIndex * 97L
@@ -90,7 +91,7 @@ internal object SonnetMgPlanner {
             seed = shotSeed,
             primary = primary,
             secondary = secondary,
-            iconCount = 2,
+            iconCount = iconCount,
         )
         return SonnetMgPlan(bg, geo, geoRotation, fixedGeo, decor)
     }

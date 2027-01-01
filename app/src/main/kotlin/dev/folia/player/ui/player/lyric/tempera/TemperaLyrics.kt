@@ -36,7 +36,6 @@ import dev.folia.domain.lyrics.ParsedLyricLine
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.tempera.TemperaColorExtractor
 import dev.folia.domain.lyrics.tempera.TemperaCreditsMetadata
-import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.domain.lyrics.tempera.TemperaMeasure
 import dev.folia.domain.lyrics.tempera.TemperaProgram
 import dev.folia.domain.lyrics.tempera.TemperaProgramCompiler
@@ -94,9 +93,6 @@ fun TemperaLyrics(
     coverUrl: String? = null,
     albumId: Long = -1L,
     loadCover: (suspend (Long, Int) -> Bitmap?)? = null,
-    drumHits: TemperaDrumHits? = null,
-    /** 智能动感「墨染奥行」（tempera.inkFlash）效果强度 0..2，0 表示关闭。 */
-    beatStrength: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -279,9 +275,6 @@ fun TemperaLyrics(
         }
     }
 
-    // 智能动感「墨染奥行」：上游效果强度 0..2（SmartBeatSettings.strengthOf 已夹取并处理开关）。
-    val inkStrength = if (beatStrength.isFinite()) beatStrength.toDouble().coerceIn(0.0, 2.0) else 0.0
-
     // 活跃行下标：有统一音频时钟时播放中 `positionMs` 被调用方保持在 0（避免每 50ms
     // 重组整层），不能直接拿它二分；用逐帧时钟 + derivedStateOf 只在换行时通知。
     val activeLineIndex by remember(lyrics?.lines, clock) {
@@ -315,8 +308,6 @@ fun TemperaLyrics(
                 v.tuning = tuning
                 v.themeColors = themeColors
                 v.metadata = metadata
-                v.inkStrength = inkStrength
-                v.drumHits = drumHits
                 v.update(positionMs, playing)
             },
             onRelease = { it.release() },

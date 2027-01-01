@@ -14,12 +14,9 @@ import dev.folia.domain.lyrics.tempera.TemperaCreditsOptions
 import dev.folia.domain.lyrics.tempera.TemperaCreditsPoster
 import dev.folia.domain.lyrics.tempera.TemperaDifferenceSpec
 import dev.folia.domain.lyrics.tempera.TemperaDrawNode
-import dev.folia.domain.lyrics.tempera.TemperaDrumHits
 import dev.folia.domain.lyrics.tempera.TemperaGeometry
 import dev.folia.domain.lyrics.tempera.TemperaGlyphMotionFrame
 import dev.folia.domain.lyrics.tempera.TemperaGroupTransform
-import dev.folia.domain.lyrics.tempera.TemperaInkFlash
-import dev.folia.domain.lyrics.tempera.TemperaInkNoise
 import dev.folia.domain.lyrics.tempera.TemperaMotion
 import dev.folia.domain.lyrics.tempera.TemperaOverlay
 import dev.folia.domain.lyrics.tempera.TemperaPalette
@@ -89,12 +86,6 @@ internal class TemperaRenderer(
     private var queuedSong: TemperaSongCtx? = null
     private val scenes = LinkedHashMap<Int, TemperaGpuScene>()
     private val retiredScenes = ArrayDeque<TemperaGpuScene>()
-    private var depthOn = false
-    private var depthMix = 0.0
-    private var depthMixAt: Double? = null
-    private var rebakeDeadlineSec: Double? = null
-    private var lastDrumHits: TemperaDrumHits? = null
-    private var drumTimeline: TemperaInkFlash.Timeline? = null
 
     // ─── GL 资源 ────────────────────────────────────────────────────────────────
     private var batch: TemperaFillBatch? = null
@@ -108,9 +99,7 @@ internal class TemperaRenderer(
     private var rgbShiftPass: TemperaFullscreenProgram? = null
     private var vignettePass: TemperaFullscreenProgram? = null
     private var blurPass: TemperaFullscreenProgram? = null
-    private var inkPass: TemperaFullscreenProgram? = null
     private val uploadedImages = HashMap<String, TemperaUploadedImage>()
-    private var inkTextures: Array<Int>? = null
 
     private var sceneTarget = TemperaManagedTarget(stencil = true)
     private var frameTarget = TemperaManagedTarget(stencil = false)
@@ -163,12 +152,7 @@ internal class TemperaRenderer(
             rgbShiftPass = TemperaFullscreenProgram(TemperaShaders.RGB_SHIFT)
             vignettePass = TemperaFullscreenProgram(TemperaShaders.VIGNETTE)
             blurPass = TemperaFullscreenProgram(TemperaShaders.BLUR)
-            inkPass = TemperaFullscreenProgram(TemperaShaders.INK_FLASH)
             lastNowSec = 0.0
-            depthMixAt = null
-            // 上游在运行时创建时按当前「墨染奥行」效果强度立即定下 depthOn / depthMix。
-            depthOn = view.inkStrength > 0.0
-            depthMix = if (depthOn) 1.0 else 0.0
             sized = false
             errorReported = false
             glReady = true
@@ -286,9 +270,7 @@ internal class TemperaRenderer(
         rgbShiftPass = null
         vignettePass = null
         blurPass = null
-        inkPass = null
         uploadedImages.clear()
-        inkTextures = null
         pending?.staged?.release()
         pending = null
         queuedSong = null
@@ -297,7 +279,6 @@ internal class TemperaRenderer(
         activeParagraphIndex = -1
         creditsPoster = null
         creditsPalette = null
-        rebakeDeadlineSec = null
         sceneTarget = TemperaManagedTarget(stencil = true)
         frameTarget = TemperaManagedTarget(stencil = false)
         pingA = TemperaManagedTarget(stencil = false)
@@ -320,11 +301,8 @@ internal class TemperaRenderer(
         activeParagraphIndex = -1
         creditsPoster = null
         creditsPalette = null
-        rebakeDeadlineSec = null
         runCatching { uploadedImages.values.forEach { TemperaGlUtil.deleteTexture(it.texture) } }
         uploadedImages.clear()
-        runCatching { inkTextures?.forEach { TemperaGlUtil.deleteTexture(it) } }
-        inkTextures = null
         runCatching { atlas?.release() }
         atlas = null
         runCatching { batch?.release() }
@@ -338,7 +316,6 @@ internal class TemperaRenderer(
         rgbShiftPass?.release(); rgbShiftPass = null
         vignettePass?.release(); vignettePass = null
         blurPass?.release(); blurPass = null
-        inkPass?.release(); inkPass = null
         runCatching {
             sceneTarget.release()
             frameTarget.release()
@@ -401,12 +378,6 @@ internal class TemperaRenderer(
         // 3) 歌曲级输入
         val nextPrepared = view.prepared
         if (nextPrepared !== currentPrepared) applyPrepared(nextPrepared)
-        // 4) 鼓点时间线
-        val hits = view.drumHits
-        if (hits !== lastDrumHits) {
-            lastDrumHits = hits
-            drumTimeline = hits?.let { TemperaInkFlash.Timeline(it) }
-        }
     }
 
     private fun applyTuning(next: TemperaTuning, nowSec: Double) {
@@ -425,9 +396,6 @@ internal class TemperaRenderer(
         } else {
             scenes.values.forEach { scene ->
                 scene.shots.forEach { shot -> shot.view.images.applyPool(next.layerImages) }
-            }
-            if (previous.depthOfField != next.depthOfField && depthOn) {
-                scheduleDepthBlurRebake(nowSec)
             }
         }
     }
@@ -549,7 +517,6 @@ internal class TemperaRenderer(
     }
 
     private fun rebuildScenes() {
-        rebakeDeadlineSec = null
         dropStaged()
         clearScenes()
         if (sized) refreshCreditsFromSceneCache()
@@ -566,10 +533,6 @@ internal class TemperaRenderer(
         val built = buildCreditsView(song, pal, width, height)
         creditsPoster = built?.first
         creditsPalette = built?.second
-    }
-
-    private fun scheduleDepthBlurRebake(nowSec: Double) {
-        rebakeDeadlineSec = nowSec + DEPTH_BLUR_REBAKE_MS / 1000.0
     }
 
     private fun buildScene(song: TemperaSongCtx, index: Int): TemperaGpuScene? {
@@ -604,7 +567,7 @@ internal class TemperaRenderer(
             paperWash = paperWash,
             shots = data.shots.map { TemperaShotGpu(it) },
             depthOfFieldAtBuild = currentTuning.depthOfField.toDouble(),
-            bakeActive = depthOn && !prepared.staticMode && currentTuning.depthOfField > 0f,
+            bakeActive = false,
             buildRenderResolution = renderResolution,
             buildWidth = data.width,
         )
@@ -654,32 +617,8 @@ internal class TemperaRenderer(
     // 每帧
     // ═══════════════════════════════════════════════════════════════════════════
 
-    private fun updateDepthSwitch(nowSec: Double) {
-        val on = view.inkStrength > 0.0
-        if (on != depthOn && pending == null) {
-            depthOn = on
-            clearScenes()
-        }
-        val dt = depthMixAt?.let { max(0.0, min(0.5, nowSec - it)) } ?: 0.0
-        depthMixAt = nowSec
-        val step = dt / DEPTH_EASE_SECONDS
-        depthMix = if (depthOn) min(1.0, depthMix + step) else max(0.0, depthMix - step)
-    }
-
     private fun renderFrame(time: Double, nowSec: Double) {
         advanceSwap(time)
-        updateDepthSwitch(nowSec)
-
-        val deadline = rebakeDeadlineSec
-        if (deadline != null && nowSec >= deadline) {
-            if (pending != null) {
-                rebakeDeadlineSec = nowSec + DEPTH_BLUR_REBAKE_MS / 1000.0
-            } else {
-                rebakeDeadlineSec = null
-                dropStaged()
-                clearScenes()
-            }
-        }
 
         val frameW = max(1, (width * renderResolution).roundToInt())
         val frameH = max(1, (height * renderResolution).roundToInt())
@@ -771,9 +710,6 @@ internal class TemperaRenderer(
         p.begin(frameW, frameH)
         drawCreditsIfAny(p, creditsFrame, time, finalParagraph?.endTime, song, frameW, frameH, frameRootXf)
         p.flush()
-
-        // 墨染奥行（片尾之上、画框之下）
-        drawInkFlash(time, paragraphIndex, song)
 
         // 画框与擦除块（舞台最上层）
         p.flush()
@@ -868,7 +804,7 @@ internal class TemperaRenderer(
                 height = logicalH,
                 tuning = tuning,
                 animationIntensity = prepared.animationIntensity,
-                depthMix = depthMix,
+                depthMix = 0.0,
             )
             val shotLocalXf = TemperaXf.node(
                 x = logicalW / 2.0 + pose.offsetX,
@@ -1904,67 +1840,6 @@ internal class TemperaRenderer(
         p.begin(frameW, frameH)
     }
 
-    private fun ensureInkTextures(): Boolean {
-        if (inkTextures != null) return true
-        val raw = TemperaInkNoiseCache.textures() ?: return false
-        val created = Array(TemperaInkNoise.TEXTURE_COUNT) { index ->
-            TemperaGlUtil.createTextureFromArgb(
-                pixels = raw[index],
-                width = TemperaInkNoise.TEX_W,
-                height = TemperaInkNoise.TEX_H,
-                repeat = true,
-            )
-        }
-        inkTextures = created
-        return true
-    }
-
-    private fun drawInkFlash(time: Double, paragraphIndex: Int, song: TemperaSongCtx) {
-        val strength = if (song.prepared.staticMode) 0.0 else view.inkStrength
-        if (strength <= 0.0) return
-        TemperaInkNoiseCache.start()
-        val texturesReady = ensureInkTextures()
-        val hits = view.drumHits
-        if (hits === null) return
-        val inkColor = scenes[paragraphIndex]?.data?.palette?.accent ?: song.prepared.themeColors.accentColor
-        val state = TemperaInkFlash.resolveFrame(
-            time, width, height, strength, hits, drumTimeline, paragraphIndex, inkColor, texturesReady,
-        ) ?: return
-        val ink = inkTextures ?: return
-        val pass = inkPass ?: return
-        val target = frameTarget.target ?: return
-        painter?.flush()
-        target.bind()
-        val layers = state.layers
-        val tex0 = ink[layers[0].textureIndex]
-        val tex1 = ink[layers[1].textureIndex]
-        val tex2 = ink[layers[2].textureIndex]
-        val rows = FloatArray(12)
-        val offsets = FloatArray(6)
-        for (i in 0 until 3) {
-            layers[i].rows.copyInto(rows, i * 4)
-            layers[i].offsets.copyInto(offsets, i * 2)
-        }
-        pass.draw({ prog ->
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex0)
-            GLES30.glUniform1i(prog.uniform("uStainTexture"), 0)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex1)
-            GLES30.glUniform1i(prog.uniform("uFlashTextureA"), 1)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex2)
-            GLES30.glUniform1i(prog.uniform("uFlashTextureB"), 2)
-            GLES30.glUniform2f(prog.uniform("uLogicalSize"), width.toFloat(), height.toFloat())
-            GLES30.glUniform4fv(prog.uniform("uRows[0]"), 3, rows, 0)
-            GLES30.glUniform2fv(prog.uniform("uOffsets[0]"), 3, offsets, 0)
-            GLES30.glUniform3fv(prog.uniform("uAlphas"), 1, state.alphas, 0)
-            GLES30.glUniform3fv(prog.uniform("uInk"), 1, state.ink, 0)
-            GLES30.glUniform1f(prog.uniform("uThreshold"), state.threshold)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        }, blend = true)
-    }
-
     private fun drawOverlayContent(
         p: TemperaShapePainter,
         frameW: Int,
@@ -2063,10 +1938,6 @@ internal class TemperaRenderer(
 
     private companion object {
         const val TAG = "TemperaRenderer"
-        /** 上游 `DEPTH_BLUR_REBAKE_MS`。 */
-        const val DEPTH_BLUR_REBAKE_MS = 250L
-        /** 上游 `DEPTH_EASE_SECONDS`。 */
-        const val DEPTH_EASE_SECONDS = 0.6
         /** 上游 `TEMPERA_BACK_BLUR` / `TEMPERA_FRONT_BLUR`（`temperaDepth.ts`）。 */
         const val TEMPERA_BACK_BLUR = 1.6
         const val TEMPERA_FRONT_BLUR = 6.0

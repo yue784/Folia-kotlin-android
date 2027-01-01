@@ -69,12 +69,6 @@ data class TuneProps(
     val bass: Double,
     /** 分析器有信号（对应 `!spectrum || spectrum.length > 0`）。 */
     val signal: Boolean,
-    /** 节拍表（只在 `playingBeat` 时使用）；null 表示按低音起音估拍。 */
-    val beats: List<TuneBeatMark>?,
-    val heard: Double,
-    /** 随拍跳跃强度（效果未播放时为 1）。 */
-    val lift: Double,
-    val playingBeat: Boolean,
 )
 
 /**
@@ -347,8 +341,6 @@ class TuneEngine(
     /** 只有心情：音乐的与歌词的动作（上游 `pace`）。 */
     private fun pace(props: TuneProps, now: Double, dt: Double, act: String): TuneMoodFrame {
         if (props.staticMode) return TuneMoodFrame(TUNE_REST_POSE, 0.0, false, TuneMoodKind.IDLE)
-        val playing = props.playingBeat
-        val beats = if (playing) props.beats else null
         return mood.step(
             TuneHearing(
                 now = now,
@@ -356,9 +348,6 @@ class TuneEngine(
                 power = props.power,
                 bass = props.bass,
                 signal = props.signal,
-                beats = if (beats != null && beats.size > 1) beats else null,
-                heard = if (playing) props.heard else now,
-                lift = if (playing) props.lift else 1.0,
                 calm = props.calm,
             ),
             cues,

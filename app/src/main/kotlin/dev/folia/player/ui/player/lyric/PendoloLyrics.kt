@@ -16,6 +16,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -38,8 +40,7 @@ import dev.folia.domain.model.LyricStyleSettings
 import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.PendoloGearDecor
 import dev.folia.domain.model.WordColor
-import dev.folia.domain.lyrics.pendolo.PendoloBeatFx
-import dev.folia.domain.lyrics.tempera.TemperaDrumHits
+import dev.folia.player.ui.player.lyric.hanabi.HanabiLucide
 import dev.folia.player.ui.player.lyrics.findLineIndex
 import dev.folia.player.ui.theme.FoliaColors
 import kotlin.math.PI
@@ -64,6 +65,8 @@ private const val PENDOLO_HUB_VIEW_TARGET_Y = 0.42f
 /** 上游 `pendoloParallax.ts`：各层离表盘平面的高度（轮盘半径的倍数）。 */
 private const val PENDOLO_LYRIC_LAYER_HEIGHT = 0.1f
 private const val PENDOLO_BALANCE_ICON_HEIGHT = 0.2f
+/** 上游 `VisualizerPendolo.tsx:3` 的 `Star` 回退：主题没有可用 lyricsIcons 时表盘中心画星。 */
+private const val PENDOLO_FALLBACK_ICON = "Star"
 private const val PENDOLO_TICK_LAYER_HEIGHT = 0.02f
 private const val PENDOLO_ESCAPEMENT_LAYER_HEIGHT = 0.05f
 private const val PENDOLO_SUN_LAYER_HEIGHT = 0.09f
@@ -118,12 +121,10 @@ internal fun PendoloLyrics(
     colors: FoliaColors,
     fontFamily: FontFamily,
     wordColors: List<WordColor> = emptyList(),
-    /** 智能动感 `pendolo.drumhead` 效果强度 0..2，0 表示关闭。 */
-    beatStrength: Float = 0f,
-    /** 整曲鼓点时间线：表盘当鼓面（底鼓鼓起、军鼓倾、镲片亮刻度）。 */
-    drumHits: TemperaDrumHits? = null,
     /** 当前曲目封面（表盘显示专辑封面用）。 */
     coverImage: ImageBitmap? = null,
+    /** 主题 lyricsIcons（表盘中心随摆轮的主题图标，上游 `theme.lyricsIcons?.[0]`）。 */
+    lyricsIcons: List<String> = emptyList(),
     quality: LyricRenderQuality = LyricRenderQuality.DEFAULT,
 ) {
     if (lyrics == null || lyrics.lines.isEmpty()) {
@@ -133,6 +134,13 @@ internal fun PendoloLyrics(
     val lines = lyrics.lines
     val index by remember(lines) { derivedStateOf { findLineIndex(lines, clock.value) } }
     if (widthPx <= 0 || heightPx <= 0) return
+
+    // 表盘中心随摆轮的主题图标：上游 `VisualizerPendolo.tsx:509-515` 用 `theme.lyricsIcons?.[0]`，
+    // lucide 没有的名字与无主题图标时都回退 Star。线宽 absoluteStrokeWidth=1.2（屏幕像素，不随图标缩放）。
+    val hubIconPath = remember(lyricsIcons) {
+        val name = HanabiLucide.resolveNames(lyricsIcons).firstOrNull() ?: PENDOLO_FALLBACK_ICON
+        HanabiLucide.path(name)?.asComposePath() ?: HanabiLucide.path(PENDOLO_FALLBACK_ICON)?.asComposePath()
+    }
 
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer(cacheSize = 48)
@@ -286,20 +294,6 @@ internal fun PendoloLyrics(
         val cy = centerY * densityScale
         val r = baseRadius * densityScale
 
-        // 智能动感 `pendolo.drumhead`：表盘当鼓面（按当前时间从鼓点表重算包络，可安全拖动进度）。
-        val drumFx = PendoloBeatFx.frame(drumHits, now / 1000.0, beatStrength)
-        if (drumFx.glow > 0.005) {
-            val haloR = r * 2.6f
-            val haloColor = colors.accent.copy(alpha = (0.30 * drumFx.glow).toFloat().coerceIn(0f, 0.6f))
-            drawDialGlow(dialProjection, centerX, centerY, cx, cy, haloR, densityScale, listOf(haloColor, Color.Transparent))
-        }
-        withTransform({
-            translate(drumFx.shakeX.toFloat() * densityScale, drumFx.shakeY.toFloat() * densityScale)
-            translate(drumFx.tiltPx.toFloat() * densityScale, 0f)
-            translate(cx, cy)
-            scale(drumFx.swellScale.toFloat(), drumFx.swellScale.toFloat())
-            translate(-cx, -cy)
-        }) {
         val dial = PendoloCanvas(this, dialProjection, centerX, centerY, densityScale)
         val showGearDecor = settings.pendoloShowGearDecor
         val showCenterGradient = settings.pendoloShowCenterGradient
@@ -336,8 +330,8 @@ internal fun PendoloLyrics(
                     secondGearAngle = motion.secondAngle,
                     colors = colors,
                     densityScale = densityScale,
-                    tickLight = drumFx.tickLight.toFloat(),
                     showGearDecor = showGearDecor,
+                    hubIconPath = hubIconPath,
                 )
             }
         }
@@ -420,7 +414,6 @@ internal fun PendoloLyrics(
                 alignX = if (standLyrics) 0f else if (mirrored) -1f else 1f,
                 alignY = if (standLyrics) 1f else 0.5f,
             )
-        }
         }
     }
 }
@@ -679,6 +672,39 @@ private class PendoloCanvas(
         scope.drawPath(path, strokeColor, style = Stroke(width = strokeWidth * depth))
     }
 
+    /**
+     * 24×24 视框的描边图标（表盘中心主题图标）。`glyphPath` 是 24 坐标系路径；
+     * 线宽 [strokeWidthPx] 是绝对屏幕像素（上游 lucide `absoluteStrokeWidth`），不随图标缩放。
+     */
+    fun glyph(
+        glyphPath: Path,
+        cx: Float,
+        cy: Float,
+        size: Float,
+        color: Color,
+        strokeWidthPx: Float,
+    ) {
+        val stroke = Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        if (layer.flat) {
+            scope.withTransform({
+                translate((cx - size / 2f) * densityScale, (cy - size / 2f) * densityScale)
+                scale(size / 24f * densityScale, size / 24f * densityScale, pivot = Offset.Zero)
+            }) {
+                scope.drawPath(glyphPath, color, style = stroke)
+            }
+            return
+        }
+        val (center, w, depth) = mapped(cx, cy)
+        if (w <= PENDOLO_PROJECTION_NEAR) return
+        val scale = size / 24f * depth * densityScale
+        scope.withTransform({
+            translate(center.x - size * scale / 2f, center.y - size * scale / 2f)
+            scale(scale, scale, pivot = Offset.Zero)
+        }) {
+            scope.drawPath(glyphPath, color, style = stroke)
+        }
+    }
+
     /** 在投影后的圆形区域内绘制封面。 */
     fun clipCircle(cx: Float, cy: Float, radius: Float, draw: (androidx.compose.ui.geometry.Rect) -> Unit) {
         val path = circlePath(cx, cy, radius)
@@ -868,8 +894,8 @@ private fun drawPendoloClockwork(
     secondGearAngle: Float,
     colors: FoliaColors,
     densityScale: Float,
-    tickLight: Float = 0f,
     showGearDecor: PendoloGearDecor = PendoloGearDecor.SUBTLE,
+    hubIconPath: Path? = null,
 ) {
     // 调色板（`pendoloClockworkScene.ts:71-101`）：subtle 0.6 / full 1.0。
     val m = if (showGearDecor == PendoloGearDecor.FULL) 1f else 0.6f
@@ -895,7 +921,7 @@ private fun drawPendoloClockwork(
             y0 = centerY + outer * sin(angle),
             x1 = centerX + (outer + len) * cos(angle),
             y1 = centerY + (outer + len) * sin(angle),
-            color = if (isMajor) accent(0.35f + 0.55f * tickLight) else primary(0.15f + 0.35f * tickLight),
+            color = if (isMajor) accent(0.35f) else primary(0.15f),
             strokeWidth = (if (isMajor) 1.5f else 1f) * densityScale,
         )
     }
@@ -948,6 +974,18 @@ private fun drawPendoloClockwork(
     val balanceR = baseRadius * 0.28f
     drawGearTeeth(balance, balanceCx, balanceCy, balanceR, 20, 7f, phase * 0.1f, accent(0.72f), 2.1f * densityScale, accent(0.10f))
     balance.circle(balanceCx, balanceCy, balanceR * 0.52f, primary(0.32f), 1.8f * densityScale)
+    // 表盘中心主题图标（`VisualizerPendolo.tsx:665-668`）：size=max(14, baseRadius·0.13)，
+    // 颜色 accentTextColor 0.62 透明度，只在齿轮装饰开启时出现。
+    if (hubIconPath != null) {
+        balance.glyph(
+            hubIconPath,
+            balanceCx,
+            balanceCy,
+            max(14f, baseRadius * 0.13f),
+            accent(0.62f),
+            1.2f * densityScale,
+        )
+    }
     drawHairspring(
         balance, balanceCx, balanceCy, balanceR * 0.56f, balanceR * 0.88f, 3.5f,
         bassOscillation * 0.6f + phase * 0.1f * 0.3f, accent(0.30f), 0.8f * densityScale,
