@@ -18,7 +18,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -42,7 +41,6 @@ import dev.folia.player.tone.ToneViewModel
 import dev.folia.player.ui.kit.FoliaChip
 import dev.folia.player.ui.kit.FoliaConfirmDialog
 import dev.folia.player.ui.kit.FoliaSettingsGroup
-import dev.folia.player.ui.kit.FoliaSettingsTabs
 import dev.folia.player.ui.kit.FoliaSheet
 import dev.folia.player.ui.kit.FoliaSheetButton
 import dev.folia.player.ui.kit.FoliaSheetButtonVariant
@@ -58,23 +56,13 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * 音频效果面板：对照上游 Folium major 的 `AudioEqualizerDialog`——
- * 标题「音频效果器」、副标题「频段均衡与音频效果」、头部总开关、预设 chips、
- * 「频段增益」十推子卡（上游 EqualizerBandGrid）与「效果链」滑杆网格（上游 AudioEffectGrid）
- * 的结构与样式全部对齐；母带为 Android 特有分组，沿用同一套卡片与滑杆样式。
- *
- * 上游是单页，Android 侧功能更多（母带与方案库），按功能自加页签：
- * 均衡 / 音效 / 母带 / 方案——卡片、滑杆、chips 均复用 kit 与 [FoliaTheme]，风格与全应用一致。
+ * 音频效果面板：对齐上游 Folium major 的 `AudioEqualizerDialog` 单页布局——
+ * 顶部一排预设 chips（不装卡，上游 PresetChips 形态）→「频段增益」十推子卡 →
+ * 「效果链」滑杆卡 → Android 特有的细化与母带分区卡 → 我的方案。
+ * 没有页签：分类就是单页里的一张张标题分区卡（上游 EqualizerSection 的框架）。
  *
  * 界面只发 [ToneEdit] 意图，所有夹取与联动由 `ToneReducer` 裁决。
  */
-private enum class ToneTab(val label: String) {
-    EQ("均衡"),
-    EFFECTS("音效"),
-    MASTER("母带"),
-    SCHEMES("方案"),
-}
-
 @Composable
 fun ToneSheet(
     snapshot: PlaybackSnapshot,
@@ -86,13 +74,14 @@ fun ToneSheet(
     val rawLibrary by viewModel.schemes.collectAsStateWithLifecycle()
     val library = remember(rawLibrary) { rawLibrary.normalized() }
     val dispatch = viewModel::dispatch
+    val onEffect: (EffectParam, Float) -> Unit = { param, value -> dispatch(ToneEdit.SetEffect(param, value)) }
+    val onMaster: (MasterParam, Float) -> Unit = { param, value -> dispatch(ToneEdit.SetMaster(param, value)) }
 
-    var tab by rememberSaveable { mutableStateOf(ToneTab.EQ.name) }
-    var createDialog by rememberSaveable { mutableStateOf(false) }
-    var renameId by rememberSaveable { mutableStateOf<String?>(null) }
-    var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
-    var resetDialog by rememberSaveable { mutableStateOf(false) }
-    var importOpen by rememberSaveable { mutableStateOf(false) }
+    var createDialog by remember { mutableStateOf(false) }
+    var renameDialog by remember { mutableStateOf(false) }
+    var deleteDialog by remember { mutableStateOf(false) }
+    var resetDialog by remember { mutableStateOf(false) }
+    var importOpen by remember { mutableStateOf(false) }
 
     FoliaSheet(
         open = true,
@@ -110,34 +99,81 @@ fun ToneSheet(
         },
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
         ) {
-            FoliaSettingsTabs(
-                tabs = ToneTab.entries.map { it.name to it.label },
-                activeId = tab,
-                onSelect = { tab = it },
+            // 上游 PresetChips：不装卡的一排 chips，处理关闭时不变淡。
+            TonePresetChips(
+                prescription = prescription,
+                onApplyPreset = { dispatch(ToneEdit.ApplyPreset(it)) },
             )
-            // 上游同款变淡：处理关闭时参数区仍可点（编辑会自动打开总开关），但明显退后一层。
-            val dim = if (prescription.enabled) 1f else 0.4f
-            Box(Modifier.fillMaxSize().alpha(dim)) {
-                when (tab) {
-                    ToneTab.EQ.name -> ToneEqPage(prescription.gains) { index, db ->
-                        dispatch(ToneEdit.SetBandGain(index, db))
+            // 上游同款变淡：分区卡在处理关闭时整体退后一层，仍可点（编辑会自动打开总开关）。
+            Box(Modifier.fillMaxSize().alpha(if (prescription.enabled) 1f else 0.4f)) {
+                Column {
+                    FoliaSettingsGroup(
+                        title = "频段增益",
+                        first = true,
+                    ) {
+                        ToneEqFaders(prescription.gains, Modifier.fillMaxWidth()) { index, db ->
+                            dispatch(ToneEdit.SetBandGain(index, db))
+                        }
                     }
-                    ToneTab.EFFECTS.name -> ToneEffectsPage(prescription) { param, value ->
-                        dispatch(ToneEdit.SetEffect(param, value))
+                    FoliaSettingsGroup(
+                        title = "效果链",
+                        foot = "「噪声」标记的滑块本身会产生噪声，音乐越安静越明显。",
+                    ) {
+                        ToneSliderGrid(itemCount = CHAIN_PARAMS.size) { index ->
+                            ToneEffectSlider(prescription, CHAIN_PARAMS[index], onEffect)
+                        }
                     }
-                    ToneTab.MASTER.name -> ToneMasterPage(prescription, snapshot) { param, value ->
-                        dispatch(ToneEdit.SetMaster(param, value))
+                    FoliaSettingsGroup(
+                        title = "混响细化",
+                        foot = "「空间混响」滑杆在效果链里决定湿声比例；这里塑形房间的感觉。",
+                    ) {
+                        ToneSliderGrid(itemCount = REVERB_FINE_PARAMS.size) { index ->
+                            ToneEffectSlider(prescription, REVERB_FINE_PARAMS[index], onEffect)
+                        }
                     }
-                    else -> ToneSchemesPage(
+                    FoliaSettingsGroup(
+                        title = "压缩细化",
+                        foot = "保持「自动」时由效果链里的「动态压缩」强度推导，拉离自动即显式接管。",
+                    ) {
+                        ToneSliderGrid(itemCount = COMP_FINE_PARAMS.size) { index ->
+                            ToneEffectSlider(prescription, COMP_FINE_PARAMS[index], onEffect)
+                        }
+                    }
+                    FoliaSettingsGroup(
+                        title = "前级",
+                        foot = "RG ${formatSignedDb(prescription.replayGainDb)} dB · ${snapshot.latencyMs} ms · 欠载 ${snapshot.xruns}",
+                    ) {
+                        ToneSliderGrid(itemCount = PREAMP_PARAMS.size) { index ->
+                            ToneMasterSlider(prescription, PREAMP_PARAMS[index], onMaster)
+                        }
+                    }
+                    FoliaSettingsGroup(
+                        title = "声像",
+                        foot = "戴耳机时用交叉馈送把声场从颅内拉到面前；左右平衡修正声道偏差。",
+                    ) {
+                        ToneSliderGrid(itemCount = IMAGE_PARAMS.size) { index ->
+                            ToneMasterSlider(prescription, IMAGE_PARAMS[index], onMaster)
+                        }
+                    }
+                    FoliaSettingsGroup(
+                        title = "输出",
+                        foot = "抖动仅在 16-bit 输出生效；限幅与上限双重保护不削波。",
+                    ) {
+                        ToneSliderGrid(itemCount = OUTPUT_PARAMS.size) { index ->
+                            ToneMasterSlider(prescription, OUTPUT_PARAMS[index], onMaster)
+                        }
+                    }
+                    ToneSchemesSection(
                         prescription = prescription,
                         library = library,
-                        onApplyPreset = { dispatch(ToneEdit.ApplyPreset(it)) },
                         onSelectScheme = viewModel::selectScheme,
                         onCreateScheme = { createDialog = true },
-                        onRenameScheme = { renameId = library.activeId },
-                        onDeleteScheme = { deleteId = library.activeId },
+                        onRenameScheme = { renameDialog = true },
+                        onDeleteScheme = { deleteDialog = true },
                         onReset = { resetDialog = true },
                         onOpenImport = { importOpen = true },
                     )
@@ -154,23 +190,23 @@ fun ToneSheet(
         onDismissRequest = { createDialog = false },
     )
     FoliaTextInputDialog(
-        open = renameId != null,
+        open = renameDialog,
         title = "重命名方案",
-        initialValue = library.schemes.firstOrNull { it.id == renameId }?.name.orEmpty(),
-        onConfirm = { name -> renameId?.let { viewModel.renameScheme(it, name) } },
-        onDismissRequest = { renameId = null },
+        initialValue = library.active.name,
+        onConfirm = { name -> viewModel.renameScheme(library.activeId, name) },
+        onDismissRequest = { renameDialog = false },
     )
     FoliaConfirmDialog(
-        open = deleteId != null,
+        open = deleteDialog,
         title = "删除方案",
-        description = library.schemes.firstOrNull { it.id == deleteId }?.name?.let { "确定删除「$it」吗？此操作不可撤销。" },
+        description = library.active.name.let { "确定删除「$it」吗？此操作不可撤销。" },
         confirmText = "删除",
         danger = true,
         onConfirm = {
-            deleteId?.let(viewModel::deleteScheme)
-            deleteId = null
+            viewModel.deleteScheme(library.activeId)
+            deleteDialog = false
         },
-        onDismissRequest = { deleteId = null },
+        onDismissRequest = { deleteDialog = false },
     )
     FoliaConfirmDialog(
         open = resetDialog,
@@ -190,184 +226,37 @@ fun ToneSheet(
     )
 }
 
-// ---- 页：均衡 ----
+// ---- 顶部预设 chips（上游 PresetChips：不装卡，选中转强调色） ----
 
-/**
- * 「频段增益」页（上游 EqualizerBandGrid）。
- * 竖屏时卡片撑满剩余高度、推子尽量长；横屏可用高度不足时退回滚动 + 最小推子高度。
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ToneEqPage(
-    gains: List<Float>,
-    onBandGain: (Int, Float) -> Unit,
-) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxHeight >= 300.dp) {
-            FoliaSettingsGroup(
-                title = "频段增益",
-                first = true,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                ToneEqFaders(gains, Modifier.fillMaxSize(), onBandGain = onBandGain)
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                FoliaSettingsGroup(title = "频段增益", first = true) {
-                    ToneEqFaders(gains, Modifier.fillMaxWidth(), onBandGain = onBandGain)
-                }
-            }
-        }
-    }
-}
-
-// ---- 页：音效 ----
-
-/**
- * 「效果链」页：滑杆按功能分成四张卡片（对照 JamesDSP 的模块卡片形态，
- * 卡片/滑杆样式沿用上游 AudioEffectGrid）——
- *  频段（高低频截止）→ 失真与复古（饱和/比特降质/抖晃/黑胶噪声）→
- *  空间（混响湿度与细化 + 立体声宽度）→ 动态（压缩强度与细化）。
- */
-@Composable
-private fun ToneEffectsPage(
+private fun TonePresetChips(
     prescription: Prescription,
-    onEffect: (EffectParam, Float) -> Unit,
+    onApplyPreset: (TonePreset) -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+    FlowRow(
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        EffectGroup(
-            title = "频段",
-            params = FILTER_PARAMS,
-            first = true,
-            foot = "截止滑到端点即旁路；两段滤波紧随均衡器之后。",
-            prescription = prescription,
-            onEffect = onEffect,
-        )
-        EffectGroup(
-            title = "失真与复古",
-            params = VINTAGE_PARAMS,
-            foot = "「噪声」标记的滑块本身会产生噪声，音乐越安静越明显。",
-            prescription = prescription,
-            onEffect = onEffect,
-        )
-        EffectGroup(
-            title = "空间",
-            params = SPACE_PARAMS,
-            foot = "湿度决定混响湿声比例；房间大小、阻尼与预延迟塑形空间感。",
-            prescription = prescription,
-            onEffect = onEffect,
-        )
-        EffectGroup(
-            title = "动态",
-            params = DYNAMICS_PARAMS,
-            foot = "细化滑杆保持「自动」时由压缩强度推导，拉离自动即显式接管。",
-            prescription = prescription,
-            onEffect = onEffect,
-        )
-    }
-}
-
-/** 一组效果滑杆卡片：组内滑杆自适应分列（上游 grid auto-fit minmax(200px,1fr)）。 */
-@Composable
-private fun EffectGroup(
-    title: String,
-    params: List<EffectParam>,
-    prescription: Prescription,
-    onEffect: (EffectParam, Float) -> Unit,
-    first: Boolean = false,
-    foot: String? = null,
-) {
-    FoliaSettingsGroup(
-        title = title,
-        first = first,
-        foot = foot,
-    ) {
-        ToneSliderGrid(itemCount = params.size) { index ->
-            val param = params[index]
-            val value = prescription.effectsValue(param)
-            ToneSliderRow(
-                title = effectLabel(param),
-                valueText = effectValueText(param, value),
-                fraction = effectFraction(param, value),
-                noisy = param == EffectParam.CRUSH || param == EffectParam.NOISE,
-                noisyActive = abs(value - effectNeutral(param)) > Prescription.EPSILON,
-                onChange = { fraction -> onEffect(param, effectFromFraction(param, fraction)) },
+        TonePreset.entries.forEach { preset ->
+            FoliaChip(
+                label = preset.label,
+                selected = prescription.copy(enabled = true) == preset.prescription.sanitized(),
+                onClick = { onApplyPreset(preset) },
             )
         }
     }
 }
 
-// ---- 页：母带 ----
+// ---- 我的方案（Android 特有，跟在母带分区之后） ----
 
-/** 「母带」页：前级 / 声像 / 输出三张卡片（Android 特有，样式与效果链一致）+ 引擎状态读数。 */
-@Composable
-private fun ToneMasterPage(
-    prescription: Prescription,
-    snapshot: PlaybackSnapshot,
-    onMaster: (MasterParam, Float) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-    ) {
-        FoliaSettingsGroup(
-            title = "前级",
-            first = true,
-            foot = "RG ${formatSignedDb(prescription.replayGainDb)} dB · ${snapshot.latencyMs} ms · 欠载 ${snapshot.xruns}",
-        ) {
-            MasterGroup(prescription, onMaster, PREAMP_PARAMS)
-        }
-        FoliaSettingsGroup(
-            title = "声像",
-            foot = "戴耳机时用交叉馈送把声场从颅内拉到面前；左右平衡修正声道偏差。",
-        ) {
-            MasterGroup(prescription, onMaster, IMAGE_PARAMS)
-        }
-        FoliaSettingsGroup(
-            title = "输出",
-            foot = "抖动仅在 16-bit 输出生效；限幅与上限双重保护不削波。",
-        ) {
-            MasterGroup(prescription, onMaster, OUTPUT_PARAMS)
-        }
-    }
-}
-
-/** 一组母带滑杆卡片。 */
-@Composable
-private fun MasterGroup(
-    prescription: Prescription,
-    onMaster: (MasterParam, Float) -> Unit,
-    params: List<MasterParam>,
-) {
-    ToneSliderGrid(itemCount = params.size) { index ->
-        val param = params[index]
-        val value = prescription.masterValue(param)
-        ToneSliderRow(
-            title = masterLabel(param),
-            valueText = masterValueText(param, value),
-            fraction = masterFraction(param, value),
-            onChange = { fraction -> onMaster(param, masterFromFraction(param, fraction)) },
-        )
-    }
-}
-
-// ---- 页：方案 ----
-
-/** 「方案」页：出厂预设与我的方案（上游 PresetChips 的 chips 形态）+ 方案管理动作。 */
+/** 「我的方案」分区：方案 chips + 管理/导入导出动作（沿用出厂预设的 chips 形态）。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ToneSchemesPage(
+private fun ToneSchemesSection(
     prescription: Prescription,
     library: SchemeLibrary,
-    onApplyPreset: (TonePreset) -> Unit,
     onSelectScheme: (String) -> Unit,
     onCreateScheme: () -> Unit,
     onRenameScheme: () -> Unit,
@@ -385,84 +274,97 @@ private fun ToneSchemesPage(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+    FoliaSettingsGroup(
+        title = "我的方案",
+        action = { FoliaTextButton(text = "新建", onClick = onCreateScheme) },
     ) {
-        FoliaSettingsGroup(title = "出厂预设", first = true) {
-            FlowRow(
-                modifier = Modifier.padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                TonePreset.entries.forEach { preset ->
-                    FoliaChip(
-                        label = preset.label,
-                        selected = prescription.copy(enabled = true) == preset.prescription.sanitized(),
-                        onClick = { onApplyPreset(preset) },
-                    )
-                }
+        FlowRow(
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            library.schemes.forEach { scheme ->
+                FoliaChip(
+                    label = scheme.name,
+                    selected = scheme.id == library.activeId,
+                    onClick = { onSelectScheme(scheme.id) },
+                )
             }
         }
-        FoliaSettingsGroup(
-            title = "我的方案",
-            action = { FoliaTextButton(text = "新建", onClick = onCreateScheme) },
+        FlowRow(
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FlowRow(
-                modifier = Modifier.padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                library.schemes.forEach { scheme ->
-                    FoliaChip(
-                        label = scheme.name,
-                        selected = scheme.id == library.activeId,
-                        onClick = { onSelectScheme(scheme.id) },
-                    )
-                }
-            }
-            FlowRow(
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FoliaTextButton(text = "重命名", onClick = onRenameScheme)
-                FoliaTextButton(
-                    text = "删除",
-                    onClick = onDeleteScheme,
-                    enabled = library.schemes.size > 1,
-                )
-                FoliaTextButton(text = "导入", onClick = onOpenImport)
-                FoliaTextButton(
-                    text = "导出",
-                    onClick = {
-                        val active = library.active
-                        clipboard.setText(
-                            AnnotatedString(
-                                ToneLibraryCodec.encode(
-                                    SchemeLibrary(schemes = listOf(active), activeId = active.id),
-                                ),
+            FoliaTextButton(text = "重命名", onClick = onRenameScheme)
+            FoliaTextButton(
+                text = "删除",
+                onClick = onDeleteScheme,
+                enabled = library.schemes.size > 1,
+            )
+            FoliaTextButton(text = "导入", onClick = onOpenImport)
+            FoliaTextButton(
+                text = "导出",
+                onClick = {
+                    val active = library.active
+                    clipboard.setText(
+                        AnnotatedString(
+                            ToneLibraryCodec.encode(
+                                SchemeLibrary(schemes = listOf(active), activeId = active.id),
                             ),
-                        )
-                        copied = true
-                    },
-                )
-                FoliaTextButton(text = "恢复默认", onClick = onReset)
-            }
-            if (copied) {
-                Text(
-                    text = "当前方案已复制到剪贴板",
-                    color = colors.textTertiary,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(start = 12.dp, bottom = 12.dp),
-                )
-            }
+                        ),
+                    )
+                    copied = true
+                },
+            )
+            FoliaTextButton(text = "恢复默认", onClick = onReset)
+        }
+        if (copied) {
+            Text(
+                text = "当前方案已复制到剪贴板",
+                color = colors.textTertiary,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(start = 12.dp, bottom = 12.dp),
+            )
         }
     }
 }
 
 // ---- 网格 ----
+
+/** 效果链/细化分区里的一格滑杆（上游 AudioEffectGrid 的网格项）。 */
+@Composable
+private fun ToneEffectSlider(
+    prescription: Prescription,
+    param: EffectParam,
+    onEffect: (EffectParam, Float) -> Unit,
+) {
+    val value = prescription.effectsValue(param)
+    ToneSliderRow(
+        title = effectLabel(param),
+        valueText = effectValueText(param, value),
+        fraction = effectFraction(param, value),
+        noisy = param == EffectParam.CRUSH || param == EffectParam.NOISE,
+        noisyActive = abs(value - effectNeutral(param)) > Prescription.EPSILON,
+        onChange = { fraction -> onEffect(param, effectFromFraction(param, fraction)) },
+    )
+}
+
+/** 母带分区里的一格滑杆。 */
+@Composable
+private fun ToneMasterSlider(
+    prescription: Prescription,
+    param: MasterParam,
+    onMaster: (MasterParam, Float) -> Unit,
+) {
+    val value = prescription.masterValue(param)
+    ToneSliderRow(
+        title = masterLabel(param),
+        valueText = masterValueText(param, value),
+        fraction = masterFraction(param, value),
+        onChange = { fraction -> onMaster(param, masterFromFraction(param, fraction)) },
+    )
+}
 
 /**
  * 滑杆网格（上游 `grid-cols-[repeat(auto-fit,minmax(200px,1fr))]` 的同义实现）：
@@ -568,21 +470,35 @@ private fun ImportSchemeDialog(
 
 // ---- 参数映射与文案（单一真源在 domain，这里只做滑杆位置与展示的映射） ----
 
-/** 音效页四张卡片的滑杆清单（顺序即卡片内展示顺序）。 */
-private val FILTER_PARAMS = listOf(EffectParam.HIGHPASS_HZ, EffectParam.LOWPASS_HZ)
-private val VINTAGE_PARAMS = listOf(
-    EffectParam.DRIVE, EffectParam.CRUSH, EffectParam.WOW, EffectParam.NOISE,
-)
-private val SPACE_PARAMS = listOf(
-    EffectParam.SPACE, EffectParam.REVERB_ROOM, EffectParam.REVERB_DAMP,
-    EffectParam.REVERB_PREDELAY_MS, EffectParam.WIDTH,
-)
-private val DYNAMICS_PARAMS = listOf(
-    EffectParam.PUNCH, EffectParam.COMP_THRESHOLD_DB, EffectParam.COMP_RATIO,
-    EffectParam.COMP_ATTACK_MS, EffectParam.COMP_RELEASE_MS,
+/** 效果链分区：上游 AudioEffectGrid 的九项滑杆，顺序即上游信号流顺序。 */
+private val CHAIN_PARAMS = listOf(
+    EffectParam.HIGHPASS_HZ,
+    EffectParam.LOWPASS_HZ,
+    EffectParam.DRIVE,
+    EffectParam.CRUSH,
+    EffectParam.WOW,
+    EffectParam.NOISE,
+    EffectParam.WIDTH,
+    EffectParam.SPACE,
+    EffectParam.PUNCH,
 )
 
-/** 母带页三张卡片的滑杆清单。 */
+/** 混响细化分区（Android 特有，配合效果链里的「空间混响」）。 */
+private val REVERB_FINE_PARAMS = listOf(
+    EffectParam.REVERB_ROOM,
+    EffectParam.REVERB_DAMP,
+    EffectParam.REVERB_PREDELAY_MS,
+)
+
+/** 压缩细化分区（Android 特有，配合效果链里的「动态压缩」）。 */
+private val COMP_FINE_PARAMS = listOf(
+    EffectParam.COMP_THRESHOLD_DB,
+    EffectParam.COMP_RATIO,
+    EffectParam.COMP_ATTACK_MS,
+    EffectParam.COMP_RELEASE_MS,
+)
+
+/** 母带三分区的滑杆清单。 */
 private val PREAMP_PARAMS = listOf(MasterParam.PREAMP_DB, MasterParam.CLARITY, MasterParam.LOUDNESS)
 private val IMAGE_PARAMS = listOf(MasterParam.CROSSFEED, MasterParam.BALANCE)
 private val OUTPUT_PARAMS = listOf(
@@ -638,8 +554,8 @@ private fun effectLabel(param: EffectParam): String = when (param) {
     EffectParam.WOW -> "抖晃"
     EffectParam.NOISE -> "黑胶噪声"
     EffectParam.WIDTH -> "立体声宽度"
-    EffectParam.SPACE -> "混响湿度"
-    EffectParam.PUNCH -> "压缩强度"
+    EffectParam.SPACE -> "空间混响"
+    EffectParam.PUNCH -> "动态压缩"
     EffectParam.REVERB_ROOM -> "房间大小"
     EffectParam.REVERB_DAMP -> "阻尼"
     EffectParam.REVERB_PREDELAY_MS -> "预延迟"

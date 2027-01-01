@@ -4,10 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -20,7 +18,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.tone.ToneConstants
@@ -30,9 +27,8 @@ import dev.folia.player.ui.theme.FoliaTheme
 private val BAND_COL_WIDTH = 52.dp
 private val SCALE_WIDTH = 44.dp
 private val READOUT_HEIGHT = 22.dp
-private val FADER_MIN_HEIGHT = 192.dp
-/** 推子行程上限：撑满后继续拉长会让推子显得又细又长、滑块移动过于灵敏，观感失衡。 */
-private val FADER_MAX_HEIGHT = 320.dp
+/** 推子行程固定高度：对齐上游「有多少空就多高」在桌面面板里的实际观感（约 200dp），不再撑满整页。 */
+private val FADER_HEIGHT = 200.dp
 private val FREQ_HEIGHT = 22.dp
 private val THUMB_RADIUS = 8.dp
 
@@ -45,8 +41,7 @@ private val BAND_LABELS = ToneConstants.EQ_FREQUENCIES_HZ.map { hz ->
  *
  * 左侧刻度 +10 列推子 + 右端 Hz，曲线穿过滑块；列宽固定、整体横向滚动，
  * 窄屏与横屏也能看到全部十段（上游 grid min-w-[360px] 横滚的同义实现）。
- * [modifier] 传 `fillMaxSize` 时推子尽量长（上游 grow），但有 320dp 行程上限并在
- * 剩余空间内垂直居中，避免高窗里推子拉得过长、比例失衡。
+ * 推子行程固定 200dp，分区卡随内容收缩、整页滚动，不再把推子拉满全屏。
  */
 @Composable
 internal fun ToneEqFaders(
@@ -55,28 +50,16 @@ internal fun ToneEqFaders(
     onBandGain: (Int, Float) -> Unit,
 ) {
     val colors = FoliaTheme.colors
-    val minTotalHeight = READOUT_HEIGHT + FADER_MIN_HEIGHT + FREQ_HEIGHT
+    val totalHeight = READOUT_HEIGHT + FADER_HEIGHT + FREQ_HEIGHT
 
-    BoxWithConstraints(
-        modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center,
+    Row(
+        modifier = modifier
+            .horizontalScroll(rememberScrollState())
+            .padding(top = 14.dp, bottom = 12.dp)
+            .height(totalHeight),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        // 有界高度（卡片撑满剩余空间）时推子加长到上限为止；滚动容器里高度无界，用最小高度。
-        val faderHeight: Dp = if (maxHeight.value.isFinite() && maxHeight > minTotalHeight) {
-            (maxHeight - READOUT_HEIGHT - FREQ_HEIGHT).coerceAtMost(FADER_MAX_HEIGHT)
-        } else {
-            FADER_MIN_HEIGHT
-        }
-        val totalHeight = READOUT_HEIGHT + faderHeight + FREQ_HEIGHT
-
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(top = 14.dp, bottom = 12.dp)
-                .height(totalHeight),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
             // 左侧刻度：+12 dB / 0 / −12 dB，对齐推子行程区（上游 marginBlock = 文本行高）
             Column(
                 modifier = Modifier
@@ -99,7 +82,7 @@ internal fun ToneEqFaders(
             ) {
                 Canvas(Modifier.matchParentSize()) {
                     val top = READOUT_HEIGHT.toPx() + THUMB_RADIUS.toPx()
-                    val travel = faderHeight.toPx() - 2 * THUMB_RADIUS.toPx()
+                    val travel = FADER_HEIGHT.toPx() - 2 * THUMB_RADIUS.toPx()
                     val midY = top + travel * 0.5f
                     val colW = BAND_COL_WIDTH.toPx()
                     drawLine(
@@ -149,7 +132,7 @@ internal fun ToneEqFaders(
                                 value = gain,
                                 range = ToneLimits.BAND_GAIN_DB,
                                 step = 1f,
-                                height = faderHeight,
+                                height = FADER_HEIGHT,
                                 modifier = Modifier.width(40.dp),
                             ) { next -> onBandGain(index, next) }
                             Box(
@@ -186,5 +169,4 @@ internal fun ToneEqFaders(
                 )
             }
         }
-    }
 }
