@@ -126,9 +126,16 @@ class PlaybackService : MediaSessionService() {
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        // media3 1.5.1 的 onStartCommand 完全不管前台，只回 START_STICKY。这里用真实媒体
-        // 通知补一次前台，覆盖「点播后还没进 READY 就被暂停」这类状态不再变化的场景。
-        ensureForeground()
+        // Media3 的 startForeground() 在每次刷新通知时都会先 startForegroundService(self)，
+        // 再在同一调用里写入 startedInForeground。因此它随后投递的这次 onStartCommand
+        // 到达时，isPlaybackOngoing() 已经为真。这里只在「确实尚未在前台」（例如 Activity
+        // 调 start() 拉起服务、或媒体键在暂停状态下唤起）时补一次前台；已在前台就直接跳过。
+        //
+        // 以前这里无条件 ensureForeground()：startForeground → 自启 onStartCommand →
+        // ensureForeground → 刷新通知 → startForeground → 自启…… 在主线程上形成无限
+        // 自激循环，通知/按键/进度全面延迟，音频线程被饿出欠载，播放位置消息也被挤到
+        // 队列后面（表现为暂停恢复时进度/歌词回退）。门控后循环断在这里。
+        if (!isPlaybackOngoing()) ensureForeground()
         return super.onStartCommand(intent, flags, startId)
     }
 

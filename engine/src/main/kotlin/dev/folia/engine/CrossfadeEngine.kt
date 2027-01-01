@@ -213,6 +213,11 @@ internal class CrossfadeEngine(
     /** 上一次发布的播放位置：用来识别 seek 造成的位置跳变。 */
     private var lastPublishedPosition = 0L
 
+    /** 上一次发布的播放态 / 曲目，用于识别「同一段音频内的暂停 ↔ 恢复」（见 [publish] 的位置保护）。 */
+    private var lastPublishedStatus: PlaybackStatus? = null
+    private var lastPublishedTrackId: String? = null
+    private var lastPublishedIndex = -1
+
     /**
      * 锁定后的时长，以及它属于哪首。
      *
@@ -393,10 +398,8 @@ internal class CrossfadeEngine(
             activeDsp.setFadeGain(1f, rampMs = 0)
             active.playWhenReady = true
         }
-        // 只有已经就绪时 currentPosition 才可信；缓冲/IDLE 下保持换曲时钉好的位置。
-        if (active.playbackState == Player.STATE_READY) {
-            clock.seekTo(active.currentPosition.coerceAtLeast(0L))
-        }
+        // 不在这里用 active.currentPosition 重写时钟：恢复瞬间 exoplayer 的位置快照
+        // 可能滞后（见 publish() 的暂停/恢复保护），由 publish() 以连续时钟为地板续接。
         publish()
     }
 
@@ -1403,7 +1406,7 @@ internal class CrossfadeEngine(
         // 合并窗口内（见 [seekTo]）先报目标位置：进度条 / 时钟 / 通知不用等真实
         // seek 落下才跳过去，也不会在 await 期间被轮询拽回旧位置。
         val pendingSeek = pendingSeekMs.takeIf { it >= 0L }
-        val position = (pendingSeek ?: source.currentPosition).coerceAtLeast(0L)
+        val rawPosition = (pendingSeek ?: source.currentPosition).coerceAtLeast(0L)
         val status = when {
             state == Player.STATE_IDLE -> PlaybackStatus.IDLE
             state == Player.STATE_BUFFERING -> PlaybackStatus.PREPARING
@@ -1411,6 +1414,25 @@ internal class CrossfadeEngine(
                 if (playingNow) PlaybackStatus.PLAYING else PlaybackStatus.PAUSED
             state == Player.STATE_ENDED -> PlaybackStatus.ENDED
             else -> PlaybackStatus.IDLE
+        }
+        // 同一段音频内的暂停 ↔ 恢复不该让位置回退：ExoPlayer 主线程的位置快照在
+        // setPlayWhenReady 切换的瞬间会与内部播放线程脱钩（copyWith 产生新对象，
+        // 要等下一次 PlaybackInfo 通知才重新共享），此时 currentPosition 会短暂停在
+        // 旧值上——直接采用就会把进度条 / 时钟 / 歌词往回拽（视觉与听感上都像「退回重播」）。
+        // 这里以连续时钟为地板：暂停时冻结在用户看到的位置，恢复时从该位置继续。
+        // 真实 seek（pendingSeek 非空）、换曲 / 过渡换边（曲目或下标变了）、曲终循环
+        // 等场景不满足 sameSegment，仍按快照位置走，不受这条保护影响。
+        val sameSegment = pendingSeek == null &&
+            lastPublishedStatus != null &&
+            lastPublishedTrackId == track?.stableId &&
+            lastPublishedIndex == index
+        val holdForPauseResume = sameSegment &&
+            (status == PlaybackStatus.PAUSED ||
+                (lastPublishedStatus == PlaybackStatus.PAUSED && status == PlaybackStatus.PLAYING))
+        val position = if (holdForPauseResume) {
+            maxOf(rawPosition, clock.positionMs().coerceAtLeast(0L))
+        } else {
+            rawPosition
         }
         // 统一音频时钟：全应用只此一个时间源。过渡中它跟随淡入那一路，
         // 换边后是同一个实例，位置连续，不会跳。
@@ -1457,6 +1479,9 @@ internal class CrossfadeEngine(
         val structureChanged = key != lastStructureKey || jumped
         lastStructureKey = key
         lastPublishedPosition = position
+        lastPublishedStatus = status
+        lastPublishedTrackId = track?.stableId
+        lastPublishedIndex = index
         onStateChanged?.invoke(structureChanged)
     }
 
