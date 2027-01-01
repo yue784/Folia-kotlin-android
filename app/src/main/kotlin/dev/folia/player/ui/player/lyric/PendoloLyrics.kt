@@ -1,6 +1,5 @@
 package dev.folia.player.ui.player.lyric
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,14 +13,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -34,10 +33,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.model.AnimationIntensity
-import dev.folia.domain.model.LyricStyleSettings
-import dev.folia.domain.model.PendoloGearDecor
-import dev.folia.domain.model.MonetVisuals
 import dev.folia.domain.model.LyricRenderQuality
+import dev.folia.domain.model.LyricStyleSettings
+import dev.folia.domain.model.MonetVisuals
+import dev.folia.domain.model.PendoloGearDecor
 import dev.folia.domain.model.WordColor
 import dev.folia.domain.lyrics.pendolo.PendoloBeatFx
 import dev.folia.domain.lyrics.tempera.TemperaDrumHits
@@ -48,16 +47,44 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** 上游 `pendoloDialProjection.ts`：倾斜角上限与透视视距系数、轮心视角参数。 */
+private const val PENDOLO_TILT_LIMIT_DEG = 70f
+private const val PENDOLO_PERSPECTIVE_FACTOR = 1.2f
+private const val PENDOLO_HUB_VIEW_FOCAL_FACTOR = 0.75f
+private const val PENDOLO_HUB_VIEW_TARGET_X = 0.5f
+private const val PENDOLO_HUB_VIEW_TARGET_Y = 0.42f
+
+/** 上游 `pendoloParallax.ts`：各层离表盘平面的高度（轮盘半径的倍数）。 */
+private const val PENDOLO_LYRIC_LAYER_HEIGHT = 0.1f
+private const val PENDOLO_BALANCE_ICON_HEIGHT = 0.2f
+private const val PENDOLO_TICK_LAYER_HEIGHT = 0.02f
+private const val PENDOLO_ESCAPEMENT_LAYER_HEIGHT = 0.05f
+private const val PENDOLO_SUN_LAYER_HEIGHT = 0.09f
+private const val PENDOLO_IDLER_LAYER_HEIGHT = 0.08f
+private const val PENDOLO_SECOND_LAYER_HEIGHT = 0.1f
+private const val PENDOLO_PLANET_LAYER_HEIGHT = 0.11f
+private const val PENDOLO_TRANS_LAYER_HEIGHT = 0.14f
+private const val PENDOLO_AXIS_LAYER_HEIGHT = 0.1f
+
+/** 上游 `PendoloRotatingLine.tsx` / `VisualizerPendolo.tsx`：轮心视角立起来时的淡出规则。 */
+private const val PENDOLO_STAND_FADE_DEG = 65f
+private const val PENDOLO_STAND_HIDE_DEG = 75f
+private const val PENDOLO_STAND_SIDE_LINE_ALPHA_MIN = 0.18f
+private const val PENDOLO_STAND_SIDE_LINE_FULL_DISTANCE = 4f
 
 /**
- * 时计（上游 `pendolo/VisualizerPendolo.tsx` + `pendoloGeometry.ts` + `pendoloClockworkDraw2d.ts`）。
+ * 时计（上游 `pendolo/VisualizerPendolo.tsx` + `pendoloGeometry.ts` + `pendoloClockworkDraw2d.ts`
+ * + `pendoloDialProjection.ts` + `pendoloParallax.ts`）。
  *
- * 取的是上游**Canvas2D 回退**那条路径（`pendoloClockworkDraw2d.ts`），因为 GLES 版只是把同一套齿轮
- * 几何换成着色器画，几何公式完全一致：
+ * 表盘几何按上游 Canvas2D 回退路径（`pendoloClockworkDraw2d.ts`），透视按上游 WebGL 同一套
+ * 单应矩阵（`pendoloDialProjection.ts`）逐点投影到 Compose 画布上：
  *  - 轮心 `centerX = width * wheelCenterX`（默认 0，贴着左边缘）、`centerY = height * 0.5`；
  *  - 弧半径 `baseRadius = min(width, height) * arcRadius`（默认 0.42），歌词环再外扩
  *    `min(w,h)*0.06`（`VisualizerPendolo.tsx:375-377`）；
@@ -74,6 +101,10 @@ import kotlin.math.sin
  *  - 齿轮 `escapementAngle = spring * angleStep`，主齿轮 / 中心轮 / 行星轮一起转；
  *  - 秒轮每秒进一格（2π/15 牙距，spring 92 / 阻尼 13），摆轮相位
  *    `phase += dt*(2.8 + bass*3.5)`，游丝按 `sin(phase)*0.15` 摆（`pendoloClockworkMotion.ts:107-152`）。
+ *
+ * **视角**：`tiltDeg` / `tiltAxisDeg`（表盘绕轴倾斜）与 `hubView`（轮心后上方顺刻度针看）共用
+ * `PendoloProjection`；非平放时按 `parallaxDepth` 把各层齿轮、焦点轴、歌词沿法线抬起来
+ * （`pendoloParallax.ts`）。轮心视角下歌词立起来正对相机、中点对着刻度针，并淡出两端与近处邻句。
  */
 @Composable
 internal fun PendoloLyrics(
@@ -129,13 +160,44 @@ internal fun PendoloLyrics(
 
     val arcRad = (settings.pendoloArcAngleDeg * PI / 180f).toFloat()
     val stepRad = arcRad / 8f
-    val stepDeg = stepRad * 180f / PI.toFloat()
+
+    // 视角：`VisualizerPendolo.tsx:386-418`。轮心视角代替倾斜；相机至少要比最高的视差层高一截。
+    val parallaxDepth = settings.pendoloParallaxDepth.coerceIn(0f, 2f)
+    val standLyrics = settings.pendoloHubView
+    val hubCameraHeight = baseRadius * max(
+        settings.pendoloHubViewHeight.coerceIn(0.4f, 3f),
+        PENDOLO_BALANCE_ICON_HEIGHT * parallaxDepth + 0.15f,
+    )
+    val hubCameraBack = baseRadius * settings.pendoloHubViewBack.coerceIn(0.2f, 3f)
+    val planeProjection = if (standLyrics) {
+        PendoloProjection.hubView(
+            cameraHeightPx = hubCameraHeight,
+            backDistancePx = hubCameraBack,
+            targetDistancePx = lyricRadius,
+            side = sideSign,
+            hubX = centerX,
+            hubY = centerY,
+            viewportWidth = widthDp,
+            viewportHeight = heightDp,
+        )
+    } else {
+        PendoloProjection.tilt(
+            tiltDeg = settings.pendoloTiltDeg,
+            axisDeg = settings.pendoloTiltAxisDeg,
+            viewportWidth = widthDp,
+            viewportHeight = heightDp,
+        )
+    }
+    // 表盘画布未提前镜像，所以矩阵里再翻一次；歌词已经按 sideSign 排过，用未镜像的平面投影。
+    val dialProjection = if (mirrored) planeProjection.mirrored() else planeProjection
+    val parallaxScale = if (planeProjection.flat) 0f else parallaxDepth * baseRadius
+    val lyricProjection = planeProjection.layer(PENDOLO_LYRIC_LAYER_HEIGHT * parallaxScale)
 
     // 棘轮：spring(180*snappiness / (18+4/snappiness) / mass 0.8)。
     val snappiness = settings.pendoloTickSnappiness.coerceIn(0.5f, 2f)
     val tickStiffness = 180f * snappiness
     val tickDamping = 18f + 4f / snappiness
-    val tickDampingRatio = (tickDamping / (2f * kotlin.math.sqrt(tickStiffness * 0.8f))).coerceIn(0.1f, 1f)
+    val tickDampingRatio = (tickDamping / (2f * sqrt(tickStiffness * 0.8f))).coerceIn(0.1f, 1f)
     val animIndex by animateFloatAsState(
         targetValue = index.toFloat(),
         animationSpec = spring(
@@ -229,15 +291,7 @@ internal fun PendoloLyrics(
         if (drumFx.glow > 0.005) {
             val haloR = r * 2.6f
             val haloColor = colors.accent.copy(alpha = (0.30 * drumFx.glow).toFloat().coerceIn(0f, 0.6f))
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(haloColor, Color.Transparent),
-                    center = Offset(cx, cy),
-                    radius = haloR,
-                ),
-                radius = haloR,
-                center = Offset(cx, cy),
-            )
+            drawDialGlow(dialProjection, centerX, centerY, cx, cy, haloR, densityScale, listOf(haloColor, Color.Transparent))
         }
         withTransform({
             translate(drumFx.shakeX.toFloat() * densityScale, drumFx.shakeY.toFloat() * densityScale)
@@ -246,6 +300,7 @@ internal fun PendoloLyrics(
             scale(drumFx.swellScale.toFloat(), drumFx.swellScale.toFloat())
             translate(-cx, -cy)
         }) {
+        val dial = PendoloCanvas(this, dialProjection, centerX, centerY, densityScale)
         val showGearDecor = settings.pendoloShowGearDecor
         val showCenterGradient = settings.pendoloShowCenterGradient
         val showCover = settings.pendoloShowCoverOnWatchFace && coverImage != null
@@ -253,68 +308,28 @@ internal fun PendoloLyrics(
             // 与上游 `PendoloClockworkCanvas.tsx:503` 一致：三者全关时整个表盘都不画。
         } else {
             if (showCenterGradient) {
-                // 中心暗色径向渐变（`pendoloClockworkDraw2d.ts:198-212`）：背景色 0.72→0.52→0.20→0。
-                val gradientR = r * 1.65f
-                val bg = colors.background
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0f to bg.copy(alpha = 0.72f),
-                            0.35f to bg.copy(alpha = 0.52f),
-                            0.7f to bg.copy(alpha = 0.20f),
-                            1f to bg.copy(alpha = 0f),
-                        ),
-                        center = Offset(cx, cy),
-                        radius = gradientR,
-                    ),
-                    radius = gradientR,
-                    center = Offset(cx, cy),
-                )
+                // 中心暗色径向渐变（`pendoloClockworkDraw2d.ts:198-212` / WebGL `GRAD_FRAG`）：
+                // 背景色 0.72→0.52→0.20→0，透视下按逆投影展开成同心环带。
+                drawPendoloGradient(dial, centerX, centerY, baseRadius * 1.65f, colors.background)
             }
             if (showCover) {
                 // 表盘封面（`pendoloClockworkDraw2d.ts:214-232`）：圆裁剪、0.42×(完整?1:0.6)。
-                val coverRadius = r * 0.88f
-                val coverAlpha = 0.42f * (if (showGearDecor == PendoloGearDecor.FULL) 1f else 0.6f)
-                val clip = Path().apply {
-                    addOval(
-                        androidx.compose.ui.geometry.Rect(
-                            cx - coverRadius, cy - coverRadius, cx + coverRadius, cy + coverRadius,
-                        ),
-                    )
-                }
-                clipPath(clip) {
-                    drawImage(
-                        image = coverImage!!,
-                        srcOffset = IntOffset.Zero,
-                        srcSize = IntSize(coverImage.width, coverImage.height),
-                        dstOffset = IntOffset((cx - coverRadius).toInt(), (cy - coverRadius).toInt()),
-                        dstSize = IntSize((coverRadius * 2f).toInt(), (coverRadius * 2f).toInt()),
-                        alpha = coverAlpha,
-                    )
-                }
+                drawPendoloCover(dial, centerX, centerY, baseRadius * 0.88f, coverImage!!, 0.42f * (if (showGearDecor == PendoloGearDecor.FULL) 1f else 0.6f))
             }
             if (showGearDecor != PendoloGearDecor.NONE) {
                 if (settings.pendoloEnableLineGlow) {
                     // 上游用 CSS drop-shadow（0 0 4px 0.65 + 0 0 12px 0.3）；2D 画布等价画一圈柔和外晕。
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                colors.accent.copy(alpha = 0.16f),
-                                colors.accent.copy(alpha = 0.06f),
-                                Color.Transparent,
-                            ),
-                            center = Offset(cx, cy),
-                            radius = r * 1.2f,
-                        ),
-                        radius = r * 1.2f,
-                        center = Offset(cx, cy),
+                    drawDialGlow(
+                        dialProjection, centerX, centerY, cx, cy, r * 1.2f, densityScale,
+                        listOf(colors.accent.copy(alpha = 0.16f), colors.accent.copy(alpha = 0.06f), Color.Transparent),
                     )
                 }
                 drawPendoloClockwork(
-                    centerX = cx,
-                    centerY = cy,
-                    baseRadius = r,
-                    lyricRadius = lyricRadius * densityScale,
+                    dial = dial,
+                    centerX = centerX,
+                    centerY = centerY,
+                    baseRadius = baseRadius,
+                    lyricRadius = lyricRadius,
                     escapementAngle = escapement,
                     phase = motion.phase,
                     bassOscillation = bassOsc,
@@ -355,10 +370,18 @@ internal fun PendoloLyrics(
             val isFocal = i == index
             val dist = abs(i - index)
             // alpha 按静态 spread 角算（上游 rawAngle 不含 rail 旋转），过渡中不闪变
-            val alpha = max(0.12f, cos(spread[i] * 0.75f).pow(2.5f) * (1f - dist * 0.18f))
+            var alpha = max(0.12f, cos(spread[i] * 0.75f).pow(2.5f) * (1f - dist * 0.18f))
             val scale = if (isFocal) activeScale else max(0.7f, 1f - dist * 0.08f)
-            val x = centerX + sideSign * lyricRadius * cos(angleRad)
-            val y = centerY + lyricRadius * sin(angleRad)
+            val planeX = centerX + sideSign * lyricRadius * cos(angleRad)
+            val planeY = centerY + lyricRadius * sin(angleRad)
+            val projected = lyricProjection.project(planeX - centerX, planeY - centerY)
+            if (standLyrics) {
+                // 上游 VisualizerPendolo.tsx:713 / PendoloRotatingLine.tsx:100：
+                // 立起来后近处句子容易和焦点句重叠，邻句变淡，弧线两端转过 65°→75° 淡出。
+                if (!isFocal) alpha *= resolvePendoloStandSideLineAlpha(dist)
+                alpha *= resolvePendoloStandEdgeFade(angleRad * 180f / PI.toFloat())
+            }
+            if (alpha <= 0.005f || projected.w <= PENDOLO_PROJECTION_NEAR) continue
             val style = if (isFocal) focalStyle else otherStyle
             val textWidth = availableTextWidth / scale
             // 命中词色的词直接用词色显示（未命中用主题基字色），整句也是多色排版。
@@ -374,18 +397,28 @@ internal fun PendoloLyrics(
             val layoutKey = (i.toLong() shl 34) or
                 ((maxWidthPx.toLong() and 0x1FFFFFFFL) shl 1) or
                 (if (isFocal) 1L else 0L)
+            val textScale = if (standLyrics) scale * projected.depthScale else scale
+            val matrix = Matrix().apply {
+                translate((centerX + projected.x) * densityScale, (centerY + projected.y) * densityScale)
+                // 倾斜时把表盘平面的局部透视雅可比接到文字上，字随盘面一起斜过去；
+                // 轮心视角下句子正对相机，不需要平面雅可比，也不再绕平面转角。
+                if (!lyricProjection.flat && !standLyrics) {
+                    timesAssign(lyricProjection.jacobianAt(planeX - centerX, planeY - centerY))
+                }
+                if (!standLyrics) rotateZ(angleRad * 180f / PI.toFloat() * 0.35f)
+                scale(textScale, textScale, 1f)
+            }
             drawPendoloLine(
                 measurer = measurer,
                 style = style,
                 text = coloredText,
-                anchorX = x * densityScale,
-                anchorY = y * densityScale,
-                rotate = angleRad * 180f / PI.toFloat() * 0.35f,
+                matrix = matrix,
                 maxWidthPx = maxWidthPx,
-                scale = scale,
                 layoutCache = layoutCache,
                 layoutKey = layoutKey,
-                alignRight = mirrored,
+                // 轮心视角立起来时以中点对着刻度针、底边落在锚点上；平放时仍从锚点往一侧排开。
+                alignX = if (standLyrics) 0f else if (mirrored) -1f else 1f,
+                alignY = if (standLyrics) 1f else 0.5f,
             )
         }
         }
@@ -402,18 +435,393 @@ private class PendoloSim {
     var secondVelocity = 0f
 }
 
+/** 上游 `pendoloDialProjection.ts` 的行主序 3x3 单应矩阵与抬高方向；坐标均相对轮心。 */
+private data class PendoloProjected(val x: Float, val y: Float, val w: Float, val depthScale: Float)
+
+/** 上游 `pendoloClockworkWebGL.ts` 的近平面：齐次 w 小于等于它的顶点在相机背后，不画。 */
+private const val PENDOLO_PROJECTION_NEAR = 0.02f
+
+private class PendoloProjection(
+    private val m: FloatArray,
+    val flat: Boolean,
+    private val lift: FloatArray,
+    val invFocal: Float,
+) {
+    fun project(x: Float, y: Float): PendoloProjected {
+        val w = m[6] * x + m[7] * y + m[8]
+        val safeW = if (w > 1e-3f) w else 1e-3f
+        return PendoloProjected(
+            x = (m[0] * x + m[1] * y + m[2]) / safeW,
+            y = (m[3] * x + m[4] * y + m[5]) / safeW,
+            w = w,
+            depthScale = 1f / safeW,
+        )
+    }
+
+    /** `buildPendoloDialProjection`：先平面左右镜像，再倾斜（`M · diag(-1, 1, 1)`）。 */
+    fun mirrored(): PendoloProjection = PendoloProjection(
+        m = floatArrayOf(-m[0], m[1], m[2], -m[3], m[4], m[5], -m[6], m[7], m[8]),
+        flat = flat,
+        lift = lift,
+        invFocal = invFocal,
+    )
+
+    /** `buildPendoloLayerProjection`：离表盘平面高 `heightPx` 的一层。 */
+    fun layer(heightPx: Float): PendoloProjection {
+        if (flat || heightPx == 0f) return this
+        val shrink = 1f - heightPx * invFocal
+        return PendoloProjection(
+            m = floatArrayOf(
+                m[0] * shrink, m[1] * shrink, m[2] + heightPx * lift[0],
+                m[3] * shrink, m[4] * shrink, m[5] + heightPx * lift[1],
+                m[6] * shrink, m[7] * shrink, m[8] + heightPx * lift[2],
+            ),
+            flat = false,
+            lift = lift,
+            invFocal = invFocal,
+        )
+    }
+
+    /** 平面点处的局部仿射（行主序 4x4）：两列分别是平面 x、y 基向量投影后的方向。 */
+    fun jacobianAt(x: Float, y: Float): Matrix {
+        val p0 = project(x, y)
+        val px = project(x + 1f, y)
+        val py = project(x, y + 1f)
+        return Matrix(
+            floatArrayOf(
+                px.x - p0.x, py.x - p0.x, 0f, 0f,
+                px.y - p0.y, py.y - p0.y, 0f, 0f,
+                0f, 0f, 1f, 0f,
+                0f, 0f, 0f, 1f,
+            )
+        )
+    }
+
+    companion object {
+        /** `buildPendoloTiltProjection`：绕倾斜轴转出屏幕再透视投回。 */
+        fun tilt(tiltDeg: Float, axisDeg: Float, viewportWidth: Float, viewportHeight: Float): PendoloProjection {
+            val focal = PENDOLO_PERSPECTIVE_FACTOR * max(1f, max(viewportWidth, viewportHeight))
+            val invFocal = 1f / focal
+            if (tiltDeg == 0f) {
+                return PendoloProjection(
+                    m = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f),
+                    flat = true,
+                    lift = floatArrayOf(0f, 0f, -invFocal),
+                    invFocal = invFocal,
+                )
+            }
+            val theta = tiltDeg.coerceIn(-PENDOLO_TILT_LIMIT_DEG, PENDOLO_TILT_LIMIT_DEG) * PI.toFloat() / 180f
+            val phi = axisDeg * PI.toFloat() / 180f
+            val ux = cos(phi)
+            val uy = sin(phi)
+            val c = cos(theta)
+            val s = sin(theta)
+            val k = 1f - c
+            return PendoloProjection(
+                m = floatArrayOf(
+                    c + ux * ux * k, ux * uy * k, 0f,
+                    ux * uy * k, c + uy * uy * k, 0f,
+                    (uy * s) * invFocal, (-ux * s) * invFocal, 1f,
+                ),
+                flat = false,
+                lift = floatArrayOf(uy * s, -ux * s, -c * invFocal),
+                invFocal = invFocal,
+            )
+        }
+
+        /** `buildPendoloHubViewProjection`：相机在轮心后上方，越过轮心看向刻度针上的焦点句。 */
+        fun hubView(
+            cameraHeightPx: Float,
+            backDistancePx: Float,
+            targetDistancePx: Float,
+            side: Float,
+            hubX: Float,
+            hubY: Float,
+            viewportWidth: Float,
+            viewportHeight: Float,
+        ): PendoloProjection {
+            val h = max(1f, cameraHeightPx)
+            val b = max(0f, backDistancePx)
+            val d = max(1f, targetDistancePx)
+            val dc = d + b
+            val l2 = dc * dc + h * h
+            val l = sqrt(l2)
+            val f = PENDOLO_HUB_VIEW_FOCAL_FACTOR * max(1f, max(viewportWidth, viewportHeight))
+            val sx = viewportWidth * PENDOLO_HUB_VIEW_TARGET_X - hubX
+            val sy = viewportHeight * PENDOLO_HUB_VIEW_TARGET_Y - hubY
+            val w0 = side * dc / l2
+            val wc = (dc * b + h * h) / l2
+            val lw = -h / l2
+            return PendoloProjection(
+                m = floatArrayOf(
+                    sx * w0, (f * side) / l, sx * wc,
+                    (-f * side * h) / l2 + sy * w0, 0f, (f * d * h) / l2 + sy * wc,
+                    w0, 0f, wc,
+                ),
+                flat = false,
+                lift = floatArrayOf(sx * lw, (-f * dc) / l2 + sy * lw, lw),
+                invFocal = 0f,
+            )
+        }
+    }
+}
+
+/** 上游 `pendoloParallax.ts` 的分层视差：按部件离表盘平面的高度给一个层投影。 */
+private class PendoloCanvas(
+    val scope: DrawScope,
+    private val projection: PendoloProjection,
+    private val centerX: Float,
+    private val centerY: Float,
+    val densityScale: Float,
+    private val parallaxScale: Float = 0f,
+    heightRatio: Float = 0f,
+) {
+    val layer = projection.layer(heightRatio * parallaxScale)
+
+    fun at(heightRatio: Float): PendoloCanvas = PendoloCanvas(
+        scope, projection, centerX, centerY, densityScale, parallaxScale, heightRatio,
+    )
+
+    /** 平面绝对坐标（dp）→ 屏幕坐标（px）、齐次 w、透视缩放。 */
+    fun mapped(x: Float, y: Float): Triple<Offset, Float, Float> {
+        val p = layer.project(x - centerX, y - centerY)
+        return Triple(
+            Offset((centerX + p.x) * densityScale, (centerY + p.y) * densityScale),
+            p.w,
+            p.depthScale,
+        )
+    }
+
+    fun circlePath(cx: Float, cy: Float, radius: Float): Path {
+        val path = Path()
+        if (layer.flat) {
+            path.addOval(
+                androidx.compose.ui.geometry.Rect(
+                    (cx - radius) * densityScale, (cy - radius) * densityScale,
+                    (cx + radius) * densityScale, (cy + radius) * densityScale,
+                ),
+            )
+            return path
+        }
+        val steps = 72
+        val projected = ArrayList<Offset>(steps)
+        for (i in 0 until steps) {
+            val a = i * (2f * PI.toFloat() / steps)
+            val (p, w, _) = mapped(cx + radius * cos(a), cy + radius * sin(a))
+            if (w <= PENDOLO_PROJECTION_NEAR) return Path()
+            projected.add(p)
+        }
+        for ((i, p) in projected.withIndex()) {
+            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+        }
+        path.close()
+        return path
+    }
+
+    fun circle(cx: Float, cy: Float, radius: Float, color: Color, strokeWidth: Float) {
+        if (layer.flat) {
+            scope.drawCircle(
+                color = color,
+                radius = radius * densityScale,
+                center = Offset(cx * densityScale, cy * densityScale),
+                style = Stroke(width = strokeWidth),
+            )
+            return
+        }
+        val (_, w, depth) = mapped(cx, cy)
+        if (w <= PENDOLO_PROJECTION_NEAR) return
+        scope.drawPath(circlePath(cx, cy, radius), color, style = Stroke(width = strokeWidth * depth))
+    }
+
+    fun line(
+        x0: Float, y0: Float, x1: Float, y1: Float,
+        color: Color, strokeWidth: Float, cap: StrokeCap = StrokeCap.Butt,
+    ) {
+        if (layer.flat) {
+            scope.drawLine(
+                color = color,
+                start = Offset(x0 * densityScale, y0 * densityScale),
+                end = Offset(x1 * densityScale, y1 * densityScale),
+                strokeWidth = strokeWidth,
+                cap = cap,
+            )
+            return
+        }
+        val (p0, w0, d0) = mapped(x0, y0)
+        val (p1, w1, d1) = mapped(x1, y1)
+        if (w0 <= PENDOLO_PROJECTION_NEAR || w1 <= PENDOLO_PROJECTION_NEAR) return
+        scope.drawLine(
+            color = color,
+            start = p0,
+            end = p1,
+            strokeWidth = strokeWidth * (d0 + d1) * 0.5f,
+            cap = cap,
+        )
+    }
+
+    fun path(
+        points: List<Offset>,
+        strokeColor: Color,
+        strokeWidth: Float,
+        fillColor: Color? = null,
+    ) {
+        val path = Path()
+        var depthSum = 0f
+        for ((i, pt) in points.withIndex()) {
+            val (p, w, d) = mapped(pt.x, pt.y)
+            if (w <= PENDOLO_PROJECTION_NEAR) return
+            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+            depthSum += d
+        }
+        path.close()
+        val depth = depthSum / points.size.coerceAtLeast(1)
+        if (fillColor != null) scope.drawPath(path, fillColor)
+        scope.drawPath(path, strokeColor, style = Stroke(width = strokeWidth * depth))
+    }
+
+    /** 在投影后的圆形区域内绘制封面。 */
+    fun clipCircle(cx: Float, cy: Float, radius: Float, draw: (androidx.compose.ui.geometry.Rect) -> Unit) {
+        val path = circlePath(cx, cy, radius)
+        scope.withTransform({ clipPath(path) }) {
+            val corners = listOf(
+                mapped(cx - radius, cy - radius).first,
+                mapped(cx + radius, cy - radius).first,
+                mapped(cx - radius, cy + radius).first,
+                mapped(cx + radius, cy + radius).first,
+            )
+            val left = corners.minOf { it.x }
+            val top = corners.minOf { it.y }
+            val right = corners.maxOf { it.x }
+            val bottom = corners.maxOf { it.y }
+            draw(androidx.compose.ui.geometry.Rect(left, top, right, bottom))
+        }
+    }
+}
+
+/** 表盘平面上的径向光晕，跟随倾斜 / 轮心视角一起变形。 */
+private fun DrawScope.drawDialGlow(
+    projection: PendoloProjection,
+    centerX: Float,
+    centerY: Float,
+    cx: Float,
+    cy: Float,
+    radiusPx: Float,
+    densityScale: Float,
+    colors: List<Color>,
+) {
+    if (projection.flat) {
+        drawCircle(
+            brush = Brush.radialGradient(colors = colors, center = Offset(cx, cy), radius = radiusPx),
+            radius = radiusPx,
+            center = Offset(cx, cy),
+        )
+        return
+    }
+    val radiusDp = radiusPx / densityScale
+    val base = projection.project(0f, 0f)
+    val right = projection.project(radiusDp, 0f)
+    val down = projection.project(0f, radiusDp)
+    val scaleX = hypot(right.x - base.x, right.y - base.y) / radiusDp
+    val scaleY = hypot(down.x - base.x, down.y - base.y) / radiusDp
+    withTransform({
+        translate((centerX + base.x) * densityScale, (centerY + base.y) * densityScale)
+        scale(scaleX, scaleY, Offset.Zero)
+    }) {
+        drawCircle(
+            brush = Brush.radialGradient(colors = colors, center = Offset.Zero, radius = radiusPx),
+            radius = radiusPx,
+            center = Offset.Zero,
+        )
+    }
+}
+
+/** 中心渐变：平放走径向渐变；透视下按 `GRAD_FRAG` 的 alpha 曲线画投影同心环带。 */
+private fun DrawScope.drawPendoloGradient(
+    dial: PendoloCanvas,
+    cx: Float,
+    cy: Float,
+    gradientR: Float,
+    bg: Color,
+) {
+    if (dial.layer.flat) {
+        drawCircle(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0f to bg.copy(alpha = 0.72f),
+                    0.35f to bg.copy(alpha = 0.52f),
+                    0.7f to bg.copy(alpha = 0.20f),
+                    1f to bg.copy(alpha = 0f),
+                ),
+                center = Offset(cx, cy),
+                radius = gradientR,
+            ),
+            radius = gradientR,
+            center = Offset(cx, cy),
+        )
+        return
+    }
+    val steps = 32
+    fun radialAlpha(t: Float): Float = when {
+        t <= 0.35f -> 0.72f + (0.52f - 0.72f) * (t / 0.35f)
+        t <= 0.7f -> 0.52f + (0.20f - 0.52f) * ((t - 0.35f) / 0.35f)
+        else -> 0.20f * (1f - (t - 0.7f) / 0.3f)
+    }
+    for (i in steps - 1 downTo 0) {
+        val t0 = i.toFloat() / steps
+        val t1 = (i + 1).toFloat() / steps
+        val a = radialAlpha((t0 + t1) * 0.5f)
+        if (a <= 0f) continue
+        val outer = dial.circlePath(cx, cy, gradientR * t1)
+        val band = if (t0 > 0f) outer - dial.circlePath(cx, cy, gradientR * t0) else outer
+        drawPath(band, bg.copy(alpha = a))
+    }
+}
+
+/** 表盘封面：平放直接圆裁剪画位图，透视下裁剪轮廓与包围盒都按投影取。 */
+private fun DrawScope.drawPendoloCover(
+    dial: PendoloCanvas,
+    cx: Float,
+    cy: Float,
+    coverRadius: Float,
+    coverImage: ImageBitmap,
+    coverAlpha: Float,
+) {
+    dial.clipCircle(cx, cy, coverRadius) { bounds ->
+        val w = (bounds.right - bounds.left).toInt().coerceAtLeast(1)
+        val h = (bounds.bottom - bounds.top).toInt().coerceAtLeast(1)
+        drawImage(
+            image = coverImage,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(coverImage.width, coverImage.height),
+            dstOffset = IntOffset(bounds.left.toInt(), bounds.top.toInt()),
+            dstSize = IntSize(w, h),
+            alpha = coverAlpha,
+        )
+    }
+}
+
+private fun resolvePendoloStandSideLineAlpha(distance: Int): Float = min(
+    1f,
+    PENDOLO_STAND_SIDE_LINE_ALPHA_MIN
+        + ((1f - PENDOLO_STAND_SIDE_LINE_ALPHA_MIN) * (max(1, distance) - 1)) / (PENDOLO_STAND_SIDE_LINE_FULL_DISTANCE - 1f),
+)
+
+private fun resolvePendoloStandEdgeFade(angleDeg: Float): Float = (
+    (PENDOLO_STAND_HIDE_DEG - abs(angleDeg)) / (PENDOLO_STAND_HIDE_DEG - PENDOLO_STAND_FADE_DEG)
+    ).coerceIn(0f, 1f)
+
 private fun DrawScope.drawPendoloLine(
     measurer: TextMeasurer,
     style: TextStyle,
-    text: androidx.compose.ui.text.AnnotatedString,
-    anchorX: Float,
-    anchorY: Float,
-    rotate: Float,
+    text: AnnotatedString,
+    matrix: Matrix,
     maxWidthPx: Int,
-    scale: Float,
     layoutCache: HashMap<Long, androidx.compose.ui.text.TextLayoutResult>,
     layoutKey: Long,
-    alignRight: Boolean = false,
+    /** -1 右对齐、0 居中、1 左对齐。 */
+    alignX: Float,
+    /** 1 底边落在锚点、0.5 垂直居中。 */
+    alignY: Float,
 ) {
     val layout = layoutCache[layoutKey] ?: measurer.measure(
         text = text,
@@ -425,26 +833,31 @@ private fun DrawScope.drawPendoloLine(
         if (layoutCache.size > 192) layoutCache.clear()
         layoutCache[layoutKey] = it
     }
+    val w = layout.size.width.toFloat()
     val h = layout.size.height.toFloat()
-    withTransform({
-        translate(anchorX, anchorY)
-        rotate(rotate, Offset.Zero)
-        scale(scale, scale, Offset.Zero)
-    }) {
+    withTransform({ transform(matrix) }) {
         drawText(
             textLayoutResult = layout,
-            topLeft = Offset(if (alignRight) -layout.size.width.toFloat() else 0f, -h / 2f),
+            topLeft = Offset(
+                when (alignX) {
+                    0f -> -w / 2f
+                    -1f -> -w
+                    else -> 0f
+                },
+                -h * alignY,
+            ),
             color = Color.Unspecified,
         )
     }
 }
 
 /**
- * 齿轮组，逐条对应上游 `drawPendoloClockwork2d`：
+ * 齿轮组，逐条对应上游 `drawPendoloClockwork2d`，各部件按 `pendoloParallax.ts` 的高度分层：
  * 同心圆 / 60 刻度 / 36 齿主轮 + 6 辐 + 双环 + 48 条日内瓦纹 + 12 铆钉 / 12 齿中心轮 /
  * 3 个行星轮 / 20 齿摆轮 + 游丝 / 24 齿传动轮 + 日内瓦纹 / 15 齿秒轮 / 10 齿惰轮 / 焦点轴线箭头。
  */
-private fun DrawScope.drawPendoloClockwork(
+private fun drawPendoloClockwork(
+    dial: PendoloCanvas,
     centerX: Float,
     centerY: Float,
     baseRadius: Float,
@@ -464,137 +877,136 @@ private fun DrawScope.drawPendoloClockwork(
     fun accent(a: Float) = colors.accent.copy(alpha = a * m)
     val hair = 1f * densityScale
 
-    // 1. 同心参考圆
+    // 1. 同心参考圆（main-static，高度 0）
+    val face = dial.at(0f)
     listOf(0.30f, 0.60f, 0.85f, 1.15f, 1.40f).forEach { k ->
-        drawCircle(
-            color = primary(0.15f),
-            radius = baseRadius * k,
-            center = Offset(centerX, centerY),
-            style = Stroke(width = hair),
-        )
+        face.circle(centerX, centerY, baseRadius * k, primary(0.15f), hair)
     }
 
-    // 2. 60 个刻度（每 5 个为主刻度）
+    // 2. 60 个刻度（每 5 个为主刻度，main-ticks 0.02）
+    val ticks = dial.at(PENDOLO_TICK_LAYER_HEIGHT)
     for (i in 0 until 60) {
         val angle = i * (2f * PI.toFloat() / 60f) + escapementAngle * 0.2f
         val isMajor = i % 5 == 0
         val outer = baseRadius * 1.15f
-        val len = (if (isMajor) 12f else 6f) * densityScale
-        drawLine(
+        val len = (if (isMajor) 12f else 6f)
+        ticks.line(
+            x0 = centerX + outer * cos(angle),
+            y0 = centerY + outer * sin(angle),
+            x1 = centerX + (outer + len) * cos(angle),
+            y1 = centerY + (outer + len) * sin(angle),
             color = if (isMajor) accent(0.35f + 0.55f * tickLight) else primary(0.15f + 0.35f * tickLight),
-            start = Offset(centerX + outer * cos(angle), centerY + outer * sin(angle)),
-            end = Offset(centerX + (outer + len) * cos(angle), centerY + (outer + len) * sin(angle)),
             strokeWidth = (if (isMajor) 1.5f else 1f) * densityScale,
         )
     }
 
-    // 3. 主擒纵轮：36 齿，齿深 10
-    drawGearTeeth(this, centerX, centerY, baseRadius + 8f * densityScale, 36, 10f * densityScale, escapementAngle, accent(0.58f), 2.2f * densityScale, accent(0.08f))
-    drawSpokedWheel(this, centerX, centerY, baseRadius * 0.2f, baseRadius * 0.85f, 6, escapementAngle, primary(0.42f), 1.8f * densityScale)
-    // 双环倒角
-    drawCircle(primary(0.18f), baseRadius * 0.88f, Offset(centerX, centerY), style = Stroke(0.8f * densityScale))
-    drawCircle(primary(0.18f), baseRadius * 0.92f, Offset(centerX, centerY), style = Stroke(0.8f * densityScale))
-
-    // 4. 48 条日内瓦纹（长短交替）
-    rotate(escapementAngle * 180f / PI.toFloat(), pivot = Offset(centerX, centerY)) {
-        for (i in 0 until 48) {
-            val a = i * (2f * PI.toFloat() / 48f)
-            val inner = if (i % 2 == 0) baseRadius * 0.62f else baseRadius * 0.62f + baseRadius * 0.21f * 0.3f
-            drawLine(
-                color = if (i % 2 == 0) primary(0.10f) else primary(0.07f),
-                start = Offset(centerX + inner * cos(a), centerY + inner * sin(a)),
-                end = Offset(centerX + baseRadius * 0.83f * cos(a), centerY + baseRadius * 0.83f * sin(a)),
-                strokeWidth = 0.7f * densityScale,
-            )
-        }
+    // 3. 主擒纵轮（main-esc 0.05）：36 齿 + 6 辐 + 双环 + 48 条日内瓦纹 + 12 铆钉
+    val esc = dial.at(PENDOLO_ESCAPEMENT_LAYER_HEIGHT)
+    drawGearTeeth(esc, centerX, centerY, baseRadius + 8f, 36, 10f, escapementAngle, accent(0.58f), 2.2f * densityScale, accent(0.08f))
+    drawSpokedWheel(esc, centerX, centerY, baseRadius * 0.2f, baseRadius * 0.85f, 6, escapementAngle, primary(0.42f), 1.8f * densityScale)
+    esc.circle(centerX, centerY, baseRadius * 0.88f, primary(0.18f), 0.8f * densityScale)
+    esc.circle(centerX, centerY, baseRadius * 0.92f, primary(0.18f), 0.8f * densityScale)
+    for (i in 0 until 48) {
+        val a = escapementAngle + i * (2f * PI.toFloat() / 48f)
+        val inner = if (i % 2 == 0) baseRadius * 0.62f else baseRadius * 0.62f + baseRadius * 0.21f * 0.3f
+        esc.line(
+            x0 = centerX + inner * cos(a), y0 = centerY + inner * sin(a),
+            x1 = centerX + baseRadius * 0.83f * cos(a), y1 = centerY + baseRadius * 0.83f * sin(a),
+            color = if (i % 2 == 0) primary(0.10f) else primary(0.07f),
+            strokeWidth = 0.7f * densityScale,
+        )
     }
-
-    // 5. 12 个铆钉
     for (i in 0 until 12) {
         val a = i * (2f * PI.toFloat() / 12f) + escapementAngle
-        drawCircle(
-            color = primary(0.25f),
-            radius = 2.2f * densityScale,
-            center = Offset(centerX + baseRadius * 0.96f * cos(a), centerY + baseRadius * 0.96f * sin(a)),
-            style = Stroke(0.8f * densityScale),
+        esc.circle(
+            centerX + baseRadius * 0.96f * cos(a), centerY + baseRadius * 0.96f * sin(a),
+            2.2f, primary(0.25f), 0.8f * densityScale,
         )
     }
 
-    // 6. 中心太阳轮 12 齿 + 宝石
-    drawGearTeeth(this, centerX, centerY, baseRadius * 0.22f, 12, 6f * densityScale, -escapementAngle * 2.5f, accent(0.72f), 2.1f * densityScale, null)
-    drawJewel(this, centerX, centerY, 4.5f * densityScale, 2.5f * densityScale, accent(0.65f), accent(0.28f), 1.2f * densityScale, 0.8f * densityScale)
+    // 4. 中心太阳轮 12 齿 + 宝石（main-sun / main-jewel 0.09）
+    val sun = dial.at(PENDOLO_SUN_LAYER_HEIGHT)
+    drawGearTeeth(sun, centerX, centerY, baseRadius * 0.22f, 12, 6f, -escapementAngle * 2.5f, accent(0.72f), 2.1f * densityScale, null)
+    drawJewel(sun, centerX, centerY, 4.5f, 2.5f, accent(0.65f), accent(0.28f), 1.2f * densityScale, 0.8f * densityScale)
 
-    // 7. 三个行星轮
+    // 5. 三个行星轮（planet- 0.11）
+    val planets = dial.at(PENDOLO_PLANET_LAYER_HEIGHT)
     val orbitR = baseRadius * 0.52f
     val planetR = baseRadius * 0.16f
     for (p in 0 until 3) {
         val a = escapementAngle * 0.4f + p * (2f * PI.toFloat() / 3f)
         val px = centerX + orbitR * cos(a)
         val py = centerY + orbitR * sin(a)
-        drawGearTeeth(this, px, py, planetR, 14, 5f * densityScale, -escapementAngle * 3f + p * 0.5f, primary(0.24f), 1.7f * densityScale, null)
-        drawJewel(this, px, py, 3.5f * densityScale, 1.8f * densityScale, accent(0.65f), accent(0.28f), 1f * densityScale, 0.7f * densityScale)
+        drawGearTeeth(planets, px, py, planetR, 14, 5f, -escapementAngle * 3f + p * 0.5f, primary(0.24f), 1.7f * densityScale, null)
+        drawJewel(planets, px, py, 3.5f, 1.8f, accent(0.65f), accent(0.28f), 1f * densityScale, 0.7f * densityScale)
     }
 
-    // 8. 摆轮（左上）+ 游丝
+    // 6. 摆轮（左上）+ 游丝（balance-* / hairspring 0.2）
+    val balance = dial.at(PENDOLO_BALANCE_ICON_HEIGHT)
     val balanceCx = centerX + baseRadius * 0.2f
     val balanceCy = centerY - baseRadius * 0.75f
     val balanceR = baseRadius * 0.28f
-    drawGearTeeth(this, balanceCx, balanceCy, balanceR, 20, 7f * densityScale, phase * 0.1f, accent(0.72f), 2.1f * densityScale, accent(0.10f))
-    drawCircle(primary(0.32f), balanceR * 0.52f, Offset(balanceCx, balanceCy), style = Stroke(1.8f * densityScale))
+    drawGearTeeth(balance, balanceCx, balanceCy, balanceR, 20, 7f, phase * 0.1f, accent(0.72f), 2.1f * densityScale, accent(0.10f))
+    balance.circle(balanceCx, balanceCy, balanceR * 0.52f, primary(0.32f), 1.8f * densityScale)
     drawHairspring(
-        this, balanceCx, balanceCy, balanceR * 0.56f, balanceR * 0.88f, 3.5f,
+        balance, balanceCx, balanceCy, balanceR * 0.56f, balanceR * 0.88f, 3.5f,
         bassOscillation * 0.6f + phase * 0.1f * 0.3f, accent(0.30f), 0.8f * densityScale,
     )
-    drawJewel(this, balanceCx, balanceCy, 3.5f * densityScale, 1.8f * densityScale, accent(0.65f), accent(0.28f), 1f * densityScale, 0.7f * densityScale)
+    drawJewel(balance, balanceCx, balanceCy, 3.5f, 1.8f, accent(0.65f), accent(0.28f), 1f * densityScale, 0.7f * densityScale)
 
-    // 9. 传动轮（左下）24 齿 + 日内瓦纹
+    // 7. 传动轮（左下）24 齿 + 日内瓦纹（trans-* 0.14）
+    val trans = dial.at(PENDOLO_TRANS_LAYER_HEIGHT)
     val transCx = centerX + baseRadius * 0.32f
     val transCy = centerY + baseRadius * 0.78f
     val transR = baseRadius * 0.34f
     val transAngle = -escapementAngle * 1.4f
-    drawGearTeeth(this, transCx, transCy, transR, 24, 7f * densityScale, transAngle, primary(0.42f), 1.8f * densityScale, null)
-    drawSpokedWheel(this, transCx, transCy, transR * 0.25f, transR * 0.85f, 5, transAngle, primary(0.32f), 1.5f * densityScale)
-    drawCircle(accent(0.65f), 3.5f * densityScale, Offset(transCx, transCy), style = Stroke(1f * densityScale))
-    drawCircle(accent(0.28f), 1.8f * densityScale, Offset(transCx, transCy), style = Stroke(0.7f * densityScale))
+    drawGearTeeth(trans, transCx, transCy, transR, 24, 7f, transAngle, primary(0.42f), 1.8f * densityScale, null)
+    drawSpokedWheel(trans, transCx, transCy, transR * 0.25f, transR * 0.85f, 5, transAngle, primary(0.32f), 1.5f * densityScale)
+    trans.circle(transCx, transCy, 3.5f, accent(0.65f), 1f * densityScale)
+    trans.circle(transCx, transCy, 1.8f, accent(0.28f), 0.7f * densityScale)
 
-    // 10. 秒轮（右下）15 齿
+    // 8. 秒轮（右下）15 齿（second-* 0.1）
+    val seconds = dial.at(PENDOLO_SECOND_LAYER_HEIGHT)
     val secondCx = centerX + baseRadius * 0.68f
     val secondCy = centerY + baseRadius * 0.76f
     val secondR = baseRadius * 0.16f
-    drawGearTeeth(this, secondCx, secondCy, secondR, 15, 5f * densityScale, secondGearAngle, accent(0.58f), 1.8f * densityScale, accent(0.06f))
-    drawSpokedWheel(this, secondCx, secondCy, secondR * 0.28f, secondR * 0.76f, 4, -secondGearAngle, primary(0.32f), 1.3f * densityScale)
-    drawJewel(this, secondCx, secondCy, 2.8f * densityScale, 1.5f * densityScale, accent(0.65f), accent(0.28f), 0.8f * densityScale, 0.6f * densityScale)
+    drawGearTeeth(seconds, secondCx, secondCy, secondR, 15, 5f, secondGearAngle, accent(0.58f), 1.8f * densityScale, accent(0.06f))
+    drawSpokedWheel(seconds, secondCx, secondCy, secondR * 0.28f, secondR * 0.76f, 4, -secondGearAngle, primary(0.32f), 1.3f * densityScale)
+    drawJewel(seconds, secondCx, secondCy, 2.8f, 1.5f, accent(0.65f), accent(0.28f), 0.8f * densityScale, 0.6f * densityScale)
 
-    // 11. 惰轮
+    // 9. 惰轮（idler 0.08）
+    val idler = dial.at(PENDOLO_IDLER_LAYER_HEIGHT)
     val idlerCx = (transCx + secondCx) * 0.5f + baseRadius * 0.04f
     val idlerCy = (transCy + secondCy) * 0.5f - baseRadius * 0.02f
     val idlerR = baseRadius * 0.08f
-    drawGearTeeth(this, idlerCx, idlerCy, idlerR, 10, 3.5f * densityScale, escapementAngle * 2.2f, primary(0.28f), 1.3f * densityScale, null)
-    drawCircle(primary(0.18f), idlerR * 0.45f, Offset(idlerCx, idlerCy), style = Stroke(0.8f * densityScale))
-    drawJewel(this, idlerCx, idlerCy, 2.2f * densityScale, 1.2f * densityScale, accent(0.65f), accent(0.28f), 0.7f * densityScale, 0.5f * densityScale)
+    drawGearTeeth(idler, idlerCx, idlerCy, idlerR, 10, 3.5f, escapementAngle * 2.2f, primary(0.28f), 1.3f * densityScale, null)
+    idler.circle(idlerCx, idlerCy, idlerR * 0.45f, primary(0.18f), 0.8f * densityScale)
+    drawJewel(idler, idlerCx, idlerCy, 2.2f, 1.2f, accent(0.65f), accent(0.28f), 0.7f * densityScale, 0.5f * densityScale)
 
-    // 12. 焦点轴线 + 箭头
-    val endR = lyricRadius - max(14f * densityScale, baseRadius * 0.025f)
-    drawLine(
-        color = accent(0.72f),
-        start = Offset(centerX + baseRadius * 0.8f, centerY),
-        end = Offset(centerX + endR, centerY),
-        strokeWidth = 2f * densityScale,
-        cap = StrokeCap.Round,
+    // 10. 焦点轴线 + 箭头（axis 0.1，与歌词同高）
+    val axis = dial.at(PENDOLO_AXIS_LAYER_HEIGHT)
+    val endR = lyricRadius - max(14f, baseRadius * 0.025f)
+    axis.line(
+        x0 = centerX + baseRadius * 0.8f, y0 = centerY,
+        x1 = centerX + endR, y1 = centerY,
+        color = accent(0.72f), strokeWidth = 2f * densityScale, cap = StrokeCap.Round,
     )
     val arrowX = centerX + endR
-    val arrow = Path().apply {
-        moveTo(arrowX, centerY - 4f * densityScale)
-        lineTo(arrowX + 8f * densityScale, centerY)
-        lineTo(arrowX, centerY + 4f * densityScale)
-        close()
-    }
-    drawPath(arrow, accent(0.72f))
+    axis.path(
+        points = listOf(
+            Offset(arrowX, centerY - 4f),
+            Offset(arrowX + 8f, centerY),
+            Offset(arrowX, centerY + 4f),
+        ),
+        strokeColor = Color.Transparent,
+        strokeWidth = 1f * densityScale,
+        fillColor = accent(0.72f),
+    )
 }
 
 /** 梯形齿（`pendoloClockworkDraw2d.ts:12-65`）。 */
 private fun drawGearTeeth(
-    scope: DrawScope,
+    dial: PendoloCanvas,
     cx: Float,
     cy: Float,
     radius: Float,
@@ -608,39 +1020,29 @@ private fun drawGearTeeth(
     val innerR = radius - depth
     val outerR = radius
     val per = 2f * PI.toFloat() / teeth
-    val path = Path()
+    val c = cos(rotation)
+    val s = sin(rotation)
+    val points = ArrayList<Offset>(teeth * 4)
     for (i in 0 until teeth) {
         val base = i * per
         val a0 = base - per * 0.22f
         val a1 = base - per * 0.12f
         val a2 = base + per * 0.12f
         val a3 = base + per * 0.22f
-        val pts = floatArrayOf(
-            innerR * cos(a0), innerR * sin(a0),
-            outerR * cos(a1), outerR * sin(a1),
-            outerR * cos(a2), outerR * sin(a2),
-            innerR * cos(a3), innerR * sin(a3),
-        )
-        if (i == 0) path.moveTo(pts[0], pts[1]) else path.lineTo(pts[0], pts[1])
-        path.lineTo(pts[2], pts[3])
-        path.lineTo(pts[4], pts[5])
-        path.lineTo(pts[6], pts[7])
-    }
-    path.close()
-    with(scope) {
-        withTransform({
-            translate(cx, cy)
-            rotate(rotation * 180f / PI.toFloat(), Offset.Zero)
-        }) {
-            if (fillColor != null) drawPath(path, fillColor)
-            drawPath(path, strokeColor, style = Stroke(width = lineWidth))
+        for ((r, a) in listOf(
+            innerR to a0, outerR to a1, outerR to a2, innerR to a3,
+        )) {
+            val lx = r * cos(a)
+            val ly = r * sin(a)
+            points.add(Offset(cx + lx * c - ly * s, cy + lx * s + ly * c))
         }
     }
+    dial.path(points, strokeColor, lineWidth, fillColor)
 }
 
 /** 辐条轮 + 减重孔（`pendoloClockworkDraw2d.ts:68-113`）。 */
 private fun drawSpokedWheel(
-    scope: DrawScope,
+    dial: PendoloCanvas,
     cx: Float,
     cy: Float,
     hubR: Float,
@@ -650,36 +1052,28 @@ private fun drawSpokedWheel(
     strokeColor: Color,
     lineWidth: Float,
 ) {
-    with(scope) {
-        withTransform({
-            translate(cx, cy)
-            rotate(rotation * 180f / PI.toFloat(), Offset.Zero)
-        }) {
-            drawCircle(strokeColor, hubR, Offset.Zero, style = Stroke(lineWidth))
-            drawCircle(strokeColor, rimR, Offset.Zero, style = Stroke(lineWidth))
-            val step = 2f * PI.toFloat() / spokes
-            for (i in 0 until spokes) {
-                val a = i * step
-                drawLine(
-                    color = strokeColor,
-                    start = Offset(hubR * cos(a), hubR * sin(a)),
-                    end = Offset(rimR * cos(a), rimR * sin(a)),
-                    strokeWidth = lineWidth,
-                )
-            }
-            val midR = (hubR + rimR) * 0.5f
-            val holeR = (rimR - hubR) * 0.22f
-            for (i in 0 until spokes) {
-                val a = i * step + step * 0.5f
-                drawCircle(strokeColor, holeR, Offset(midR * cos(a), midR * sin(a)), style = Stroke(lineWidth))
-            }
-        }
+    dial.circle(cx, cy, hubR, strokeColor, lineWidth)
+    dial.circle(cx, cy, rimR, strokeColor, lineWidth)
+    val step = 2f * PI.toFloat() / spokes
+    for (i in 0 until spokes) {
+        val a = rotation + i * step
+        dial.line(
+            x0 = cx + hubR * cos(a), y0 = cy + hubR * sin(a),
+            x1 = cx + rimR * cos(a), y1 = cy + rimR * sin(a),
+            color = strokeColor, strokeWidth = lineWidth,
+        )
+    }
+    val midR = (hubR + rimR) * 0.5f
+    val holeR = (rimR - hubR) * 0.22f
+    for (i in 0 until spokes) {
+        val a = rotation + i * step + step * 0.5f
+        dial.circle(cx + midR * cos(a), cy + midR * sin(a), holeR, strokeColor, lineWidth)
     }
 }
 
 /** 游丝（`pendoloClockworkDraw2d.ts:116-147`）。 */
 private fun drawHairspring(
-    scope: DrawScope,
+    dial: PendoloCanvas,
     cx: Float,
     cy: Float,
     startR: Float,
@@ -691,27 +1085,31 @@ private fun drawHairspring(
 ) {
     val steps = (coils * 60).toInt()
     val totalAngle = coils * 2f * PI.toFloat()
-    val path = Path()
+    val c = cos(oscillation)
+    val s = sin(oscillation)
+    val points = ArrayList<Offset>(steps + 1)
     for (i in 0..steps) {
         val t = i.toFloat() / steps
         val angle = t * totalAngle
         val r = startR + (endR - startR) * t.pow(0.9f)
-        val x = r * cos(angle)
-        val y = r * sin(angle)
-        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        val lx = r * cos(angle)
+        val ly = r * sin(angle)
+        points.add(Offset(cx + lx * c - ly * s, cy + lx * s + ly * c))
     }
-    with(scope) {
-        withTransform({
-            translate(cx, cy)
-            rotate(oscillation * 180f / PI.toFloat(), Offset.Zero)
-        }) {
-            drawPath(path, strokeColor, style = Stroke(width = lineWidth))
-        }
+    // 游丝是开口曲线，不闭合。
+    val path = Path()
+    var depthSum = 0f
+    for ((i, pt) in points.withIndex()) {
+        val (p, w, d) = dial.mapped(pt.x, pt.y)
+        if (w <= PENDOLO_PROJECTION_NEAR) return
+        if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+        depthSum += d
     }
+    dial.scope.drawPath(path, strokeColor, style = Stroke(width = lineWidth * depthSum / points.size))
 }
 
 private fun drawJewel(
-    scope: DrawScope,
+    dial: PendoloCanvas,
     cx: Float,
     cy: Float,
     outerR: Float,
@@ -721,8 +1119,6 @@ private fun drawJewel(
     outerWidth: Float,
     innerWidth: Float,
 ) {
-    with(scope) {
-        drawCircle(outerColor, outerR, Offset(cx, cy), style = Stroke(outerWidth))
-        drawCircle(innerColor, innerR, Offset(cx, cy), style = Stroke(innerWidth))
-    }
+    dial.circle(cx, cy, outerR, outerColor, outerWidth)
+    dial.circle(cx, cy, innerR, innerColor, innerWidth)
 }
