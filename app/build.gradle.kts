@@ -10,7 +10,10 @@ import java.util.Properties
 val versionMajor = 0
 val versionMinor = 2
 val versionPatch = 2
-val appVersionName = "$versionMajor.$versionMinor.$versionPatch"
+
+/** 发版迭代后缀：同一 versionName 下的验证包迭代，versionCode 保持不变。 */
+val versionNameSuffix = "-r2"
+val appVersionName = "$versionMajor.$versionMinor.$versionPatch$versionNameSuffix"
 val appVersionCode = versionMajor * 10000 + versionMinor * 100 + versionPatch
 
 plugins {
