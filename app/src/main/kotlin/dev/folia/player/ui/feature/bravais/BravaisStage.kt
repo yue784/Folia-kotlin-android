@@ -2876,20 +2876,10 @@ private fun BravaisTileFace(
                             )
                         }
 
-                        // 歌词（`LatticeLyrics.css .lattice-lyrics`）：手机 `inset: 160px 24px 164px`，
-                        // 宽屏 `128px 24px 110px`。歌词由调用方画，位置严格按这两组数给。
+                        // 歌词覆盖层：由调用方（LatticeLyricsLayer）自己按上游 inset 排版，
+                        // 这里铺满展开卡即可，避免两层 padding 叠加。
                         if (expanded && expandedOverlay != null) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(
-                                        start = 24.dp,
-                                        end = 24.dp,
-                                        top = if (compactScreen) 160.dp else 128.dp,
-                                        bottom = if (compactScreen) 164.dp else 110.dp,
-                                    ),
-                                contentAlignment = Alignment.BottomStart,
-                            ) {
+                            Box(Modifier.fillMaxSize()) {
                                 expandedOverlay(card.id, worldScale)
                             }
                         }

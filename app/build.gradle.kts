@@ -30,6 +30,7 @@ android {
     // targetSdk 仍保持 35：升级 compileSdk 只放宽编译期 API 可见性，
     // 不动运行时行为，避免升级 targetSdk 带来的权限/后台限制变化。
     compileSdk = 37
+    compileSdkMinor = 0
 
     defaultConfig {
         applicationId = "dev.folia.player"

@@ -7,11 +7,14 @@ import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.hypot
 
-/** 电台墙几何（移植自 sonnet `radioWallModel.ts`）：取卡、弧上位置、台线、不重叠。 */
+/** 电台墙（移植自 major `radioWallModel.ts`）：取卡、轨道摆位、弧上位置、台线、打码宽度。 */
 class RadioWallTest {
 
     private val phone = RadioWall.metrics(width = 360f, height = 720f)
     private val tablet = RadioWall.metrics(width = 900f, height = 700f)
+
+    private fun tiles(count: Int, nowIndex: Int): List<RadioTile> =
+        List(count) { index -> RadioTile(id = "t$index", index = index, isNow = index == nowIndex) }
 
     @Test
     fun `正中那张居中且是正方卡`() {
@@ -41,7 +44,6 @@ class RadioWallTest {
 
     @Test
     fun `相邻两张卡不重叠`() {
-        // 原来那套等距横排的间距小于卡宽，视觉上叠在一起；这里逐对检查外框（未旋转）不相交。
         for (offset in -3 until 3) {
             val a = RadioWall.cardRect(offset.toFloat(), phone)
             val b = RadioWall.cardRect(offset + 1f, phone)
@@ -56,15 +58,15 @@ class RadioWallTest {
         val second = RadioWall.cardRect(2f, phone)
         val first = RadioWall.cardRect(1f, phone)
         assertTrue(second.width >= 56f)
-        // 第二张约等于第一张 × taper（取整误差 1dp 内）
         assertTrue(abs(second.width - first.width * RadioWall.CARD_TAPER) <= 1.5f)
     }
 
     @Test
     fun `取卡左二右三且当前曲在正中`() {
-        val cards = RadioWall.cards(count = 10, currentIndex = 4)
+        val cards = RadioWall.buildRadioCards(tiles(10, nowIndex = 4))
         assertEquals(listOf(-2, -1, 0, 1, 2, 3), cards.map { it.offset })
         assertEquals(listOf(2, 3, 4, 5, 6, 7), cards.map { it.index })
+        assertEquals("t2", cards[0].key)
         assertEquals(RadioCardRole.NOW, cards.first { it.offset == 0 }.role)
         assertEquals(2, cards.count { it.role == RadioCardRole.PLAYED })
         assertEquals(3, cards.count { it.role == RadioCardRole.UPCOMING })
@@ -72,35 +74,76 @@ class RadioWallTest {
 
     @Test
     fun `不循环时到队头队尾就停`() {
-        val head = RadioWall.cards(count = 10, currentIndex = 1)
+        val head = RadioWall.buildRadioCards(tiles(10, nowIndex = 1))
         assertEquals(listOf(-1, 0, 1, 2, 3), head.map { it.offset })
-        val tail = RadioWall.cards(count = 10, currentIndex = 8)
+        val tail = RadioWall.buildRadioCards(tiles(10, nowIndex = 8))
         assertEquals(listOf(-2, -1, 0, 1), tail.map { it.offset })
     }
 
     @Test
     fun `列表循环时两边绕过队头队尾且不重复`() {
-        val cards = RadioWall.cards(count = 5, currentIndex = 0, wrap = true)
+        val cards = RadioWall.buildRadioCards(tiles(5, nowIndex = 0), wrap = true)
         assertEquals(listOf(4, 0, 1, 2, 3), cards.map { it.index })
         assertEquals(cards.size, cards.map { it.key }.toSet().size)
         // 队列比视野还短：不会把自己重复摆两次
-        val tiny = RadioWall.cards(count = 2, currentIndex = 0, wrap = true)
+        val tiny = RadioWall.buildRadioCards(tiles(2, nowIndex = 0), wrap = true)
         assertEquals(listOf(0, 1), tiny.map { it.index })
     }
 
     @Test
     fun `当前曲不在队列时右边从队首起摆`() {
-        val cards = RadioWall.cards(count = 4, currentIndex = -1)
+        val cards = RadioWall.buildRadioCards(tiles(4, nowIndex = -1))
         assertEquals(listOf(0, 1, 2), cards.map { it.index })
         assertTrue(cards.none { it.role == RadioCardRole.NOW })
     }
 
     @Test
     fun `浏览范围不越过队列两端`() {
-        assertEquals(-1..8, RadioWall.browseRange(count = 10, currentIndex = 1, wrap = false))
-        assertEquals(-8..1, RadioWall.browseRange(count = 10, currentIndex = 8, wrap = false))
+        assertEquals(-1..8, RadioWall.radioBrowseRange(tiles(10, 1), wrap = false))
+        assertEquals(-8..1, RadioWall.radioBrowseRange(tiles(10, 8), wrap = false))
         // 循环：两边各能绕整整一圈
-        assertEquals(-4..4, RadioWall.browseRange(count = 5, currentIndex = 2, wrap = true))
+        assertEquals(-4..4, RadioWall.radioBrowseRange(tiles(5, 2), wrap = true))
+    }
+
+    @Test
+    fun `摆位优先认正在播那张的旧位置`() {
+        val first = RadioWall.buildRadioCards(tiles(10, nowIndex = 4))
+        val placed = RadioWall.placeRadioRow(first, null)
+        assertEquals(0, placed.anchor)
+        assertEquals(0, placed.positions["t4"])
+
+        // 切到下一首：上一行的 t5 原在 anchor+1，整行沿轨道滑过去，anchor 落到 1。
+        val next = RadioWall.buildRadioCards(tiles(10, nowIndex = 5))
+        val moved = RadioWall.placeRadioRow(next, placed)
+        assertEquals(1, moved.anchor)
+        assertEquals(1, moved.positions["t5"])
+        assertEquals(0, moved.positions["t4"])
+
+        // 往回点：同样认 t4 的旧位置，anchor 回到 0。
+        val back = RadioWall.placeRadioRow(first, moved)
+        assertEquals(0, back.anchor)
+    }
+
+    @Test
+    fun `列表循环浏览超过一圈时带圈数作 key 且角色跟随原本那张`() {
+        val cards = RadioWall.buildRadioBrowseCards(tiles(5, nowIndex = 2), from = -8, to = 2, wrap = true)
+        // 5 首循环：offset -8 对应索引 4 的另一圈。
+        val lap = cards.first { it.offset == -8 }
+        assertEquals("t4@-2", lap.key)
+        assertEquals(4, lap.index)
+        assertEquals(RadioCardRole.UPCOMING, lap.role)
+        // 平常那一行的卡原样保留。
+        assertEquals("t2", cards.first { it.offset == 0 }.key)
+        assertEquals(RadioCardRole.NOW, cards.first { it.offset == 0 }.role)
+    }
+
+    @Test
+    fun `不循环时浏览只向队列两端延伸`() {
+        val cards = RadioWall.buildRadioBrowseCards(tiles(10, nowIndex = 1), from = -5, to = 0, wrap = false)
+        assertEquals(-1, cards.first().offset)
+        assertEquals("t0", cards.first().key)
+        // 往左浏览到尽头时左边多摆几张（BROWSE_REACH），队列本身没变长。
+        assertTrue(cards.size <= 10)
     }
 
     @Test
@@ -144,5 +187,28 @@ class RadioWallTest {
         assertTrue(long.first <= 72f)
         assertTrue(long.second <= 46f)
         assertTrue(short.second >= 14f)
+    }
+
+    @Test
+    fun `可视判定带半张小卡余量`() {
+        val rect = RadioWall.cardRect(1f, phone)
+        assertTrue(RadioWall.cardInView(rect, phone))
+        val far = RadioRect(x = 10000f, y = 0f, width = 100f, height = 100f, rotate = 0f)
+        assertFalse(RadioWall.cardInView(far, phone))
+        // 左边缘刚好在余量内算可见，超出余量不可见。
+        val margin = phone.cardSize / 2f
+        assertTrue(RadioWall.cardInView(RadioRect(-margin + 1f, 0f, 10f, 10f, 0f), phone))
+        // 整张卡都在余量之外（右缘 <= -margin）才算不可见。
+        assertFalse(RadioWall.cardInView(RadioRect(-margin - 10f, 0f, 10f, 10f, 0f), phone))
+    }
+
+    @Test
+    fun `上部轨道圆顶落在正中卡上方`() {
+        val rings = RadioWall.upperRings(tablet)
+        assertEquals(3, rings.size)
+        val cardTop = tablet.centerY - tablet.nowSize / 2f
+        val (_, waveY) = RadioWall.waveCenter(tablet)
+        assertTrue(rings.all { it in cardTop..waveY })
+        assertTrue(rings[0] > rings[1] && rings[1] > rings[2])
     }
 }

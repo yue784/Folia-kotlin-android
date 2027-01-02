@@ -56,10 +56,12 @@ import dev.folia.player.ui.feature.capsule.PlayerCapsule
 import dev.folia.player.ui.feature.chrome.LocalAppChrome
 import dev.folia.player.ui.feature.playlist.PlaylistViewModel
 import dev.folia.player.ui.feature.playlist.toPlaylistEntryRef
+import dev.folia.player.ui.feature.walltools.WallToolsActionEntry
 import dev.folia.player.ui.feature.walltools.WallToolsButton
 import dev.folia.player.ui.feature.walltools.WallToolsDock
 import dev.folia.player.ui.feature.walltools.WallToolsHelpRow
 import dev.folia.player.ui.feature.walltools.WallToolsStandaloneButton
+import dev.folia.player.ui.feature.walltools.WallToolsToggleEntry
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.kit.FoliaBackdrop
 import dev.folia.player.ui.kit.FoliaGlassBox
@@ -133,6 +135,13 @@ fun HomePlayerBar(
     showWallLook: Boolean = true,
     /** 快捷排里的「队列拼贴」格；已经在队列页上时传 false。 */
     showQueueDestination: Boolean = true,
+    /** Lattice 在队列页上时的去处格：主页（major `LatticeFocusButton` destination）。 */
+    onGoHome: (() -> Unit)? = null,
+    /** 面板附加行（Lattice 独有的「墙面形态」「切歌时自动聚焦」）。 */
+    extraActions: List<WallToolsActionEntry> = emptyList(),
+    extraToggles: List<WallToolsToggleEntry> = emptyList(),
+    /** 覆盖默认的「操作提示」行（Lattice 用自己的帮助文案）。 */
+    helpRowsOverride: List<WallToolsHelpRow>? = null,
     /** 工具按钮形态：网格 / Lattice 用内嵌（默认）；Bravais 墙传 [HomePlayerBarToolsMode.Standalone]。 */
     wallToolsMode: HomePlayerBarToolsMode = HomePlayerBarToolsMode.Embedded,
     /**
@@ -463,6 +472,9 @@ fun HomePlayerBar(
             onClearQueue = playerViewModel::clearQueue,
             onOpenPlayer = onOpenPlayer,
             onOpenQueue = if (showQueueDestination) chrome?.openQueue else null,
+            onGoHome = onGoHome,
+            extraActions = extraActions,
+            extraToggles = extraToggles,
             onOpenSettings = chrome?.openSettings,
             onCycleLook = {
                 // sonnet `nextWallLook`：实色 → 部分透明 → 全透明 → 实色。
@@ -492,7 +504,7 @@ fun HomePlayerBar(
             canSaveQueue = canSaveQueue,
             onSaveQueueAsPlaylist = if (canSaveQueue) saveQueueAsPlaylist else null,
             queueReadOnly = queueReadOnly,
-            helpRows = if (showWallLook) WALL_HELP_ROWS else PANEL_HELP_ROWS,
+            helpRows = helpRowsOverride ?: if (showWallLook) WALL_HELP_ROWS else PANEL_HELP_ROWS,
             bottomInset = dockBottom,
             // 与独立形态工具的右缘对齐：默认 16 + 右侧挖孔安全区（Popup 是独立窗口，拿不到宿主 insets）。
             endInset = 16.dp + cutoutRightDp,

@@ -260,4 +260,14 @@ object WordColoring {
         if (span == null) return null
         return colorOfSpan(ranges, span.first, span.last + 1)
     }
+
+    /**
+     * 上游 `utils/colorMix.ts` 的 `resolveGlowColorStrength`：压掉暗色的浑浊光晕，
+     * 中间亮度淡入（按 HSV 明度而非亮度，饱和关键词色也能干净发光）。
+     */
+    fun resolveGlowColorStrength(r: Int, g: Int, b: Int): Float {
+        val value = maxOf(r, g, b).toFloat()
+        val progress = ((value - 110f) / 50f).coerceIn(0f, 1f)
+        return progress * progress * (3f - 2f * progress)
+    }
 }

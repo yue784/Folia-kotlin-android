@@ -100,6 +100,12 @@ fun WallToolsPanel(
     onOpenPlayer: () -> Unit,
     /** 打开队列拼贴（Lattice）；null = 快捷排里没有这一格（已经在队列页上）。 */
     onOpenQueue: (() -> Unit)?,
+    /** 去处格改成「主页」（Lattice 已在队列页上时去首页，major `LatticeFocusButton` destination）。 */
+    onGoHome: (() -> Unit)? = null,
+    /** 面板里的附加动作行（Lattice 的「墙面形态」；插在叠色之前）。 */
+    extraActions: List<WallToolsActionEntry> = emptyList(),
+    /** 面板里的附加开关行（Lattice 的「切歌时自动聚焦」；插在叠色之前）。 */
+    extraToggles: List<WallToolsToggleEntry> = emptyList(),
     /** 打开设置；null = 外壳没给动作，这一格不画。 */
     onOpenSettings: (() -> Unit)?,
     onCycleLook: () -> Unit,
@@ -176,6 +182,7 @@ fun WallToolsPanel(
             onGenerateTheme = onGenerateTheme,
             onToggleQueue = onToggleQueue,
             onOpenQueue = onOpenQueue,
+            onGoHome = onGoHome,
             onOpenPlayer = onOpenPlayer,
             onOpenSettings = onOpenSettings,
             onDismiss = onDismiss,
@@ -202,6 +209,28 @@ fun WallToolsPanel(
                     keepOpen = true,
                     onClick = onCycleLook,
                     onDismiss = onDismiss,
+                )
+            }
+
+            // 宿主附加的条目（Lattice 独有的「墙面形态」「切歌时自动聚焦」）。
+            extraActions.forEach { entry ->
+                ActionRow(
+                    icon = entry.icon,
+                    label = entry.label,
+                    value = entry.value,
+                    enabled = entry.enabled,
+                    keepOpen = entry.keepOpen,
+                    onClick = entry.onClick,
+                    onDismiss = onDismiss,
+                )
+            }
+            extraToggles.forEach { entry ->
+                ToggleRow(
+                    icon = entry.icon,
+                    label = entry.label,
+                    checked = entry.checked,
+                    enabled = entry.enabled,
+                    onToggle = entry.onToggle,
                 )
             }
 
@@ -246,6 +275,7 @@ private fun QuickRow(
     onGenerateTheme: () -> Unit,
     onToggleQueue: () -> Unit,
     onOpenQueue: (() -> Unit)?,
+    onGoHome: (() -> Unit)?,
     onOpenPlayer: () -> Unit,
     onOpenSettings: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -282,9 +312,12 @@ private fun QuickRow(
                 onClick = onToggleQueue,
             ),
         )
-        // 去处格：去队列拼贴（sonnet `destination`，bravais 是 open-lattice，文案 `libraryBravais.toolsLattice`）。
+        // 去处格：去队列拼贴（sonnet `destination`，bravais 是 open-lattice，文案 `libraryBravais.toolsLattice`）；
+        // Lattice 里已经在队列页上，去处格换成「主页」（major `LatticeFocusButton` 的 destination）。
         if (onOpenQueue != null) {
             add(QuickAction(FoliaIcons.PanelsTopLeft, "前往 Lattice", onClick = onOpenQueue))
+        } else if (onGoHome != null) {
+            add(QuickAction(FoliaIcons.Home, "主页", onClick = onGoHome))
         }
         add(QuickAction(FoliaIcons.Album, "打开播放页", enabled = hasCurrent, onClick = onOpenPlayer))
         if (onOpenSettings != null) {
@@ -463,6 +496,7 @@ private fun ActionRow(
     icon: ImageVector,
     label: String,
     value: String?,
+    enabled: Boolean = true,
     keepOpen: Boolean = false,
     onClick: () -> Unit,
     onDismiss: () -> Unit,
@@ -473,23 +507,34 @@ private fun ActionRow(
             .fillMaxWidth()
             .heightIn(min = RowHeight)
             .clip(RowShape)
-            .foliaTap(
-                onClick = {
-                    onClick()
-                    if (!keepOpen) onDismiss()
+            .then(
+                if (enabled) {
+                    Modifier.foliaTap(
+                        onClick = {
+                            onClick()
+                            if (!keepOpen) onDismiss()
+                        },
+                    )
+                } else {
+                    Modifier
                 },
             )
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(17.dp))
-        Text(text = label, color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Icon(icon, contentDescription = null, tint = colors.primary.copy(alpha = if (enabled) 1f else 0.35f), modifier = Modifier.size(17.dp))
+        Text(
+            text = label,
+            color = colors.primary.copy(alpha = if (enabled) 1f else 0.35f),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
         if (value != null) {
             Spacer(Modifier.weight(1f))
             Text(
                 text = value,
-                color = colors.primary.copy(alpha = 0.6f),
+                color = colors.primary.copy(alpha = if (enabled) 0.6f else 0.21f),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -503,6 +548,7 @@ private fun ToggleRow(
     icon: ImageVector,
     label: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onToggle: (Boolean) -> Unit,
 ) {
     val colors = FoliaTheme.colors
@@ -511,7 +557,7 @@ private fun ToggleRow(
             .fillMaxWidth()
             .heightIn(min = RowHeight)
             .clip(RowShape)
-            .foliaTap(onClick = { onToggle(!checked) })
+            .foliaTap(enabled = enabled, onClick = { onToggle(!checked) })
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
@@ -522,6 +568,7 @@ private fun ToggleRow(
         FoliaToggle(
             checked = checked,
             onCheckedChange = onToggle,
+            enabled = enabled,
             size = FoliaToggleSize.Compact,
             contentDescription = label,
         )
@@ -535,6 +582,25 @@ private fun ToggleRow(
  * 本端是纯触屏，标签位放的是手势 / 去向（例如「单指」「双指」），机制与排版照旧。
  */
 data class WallToolsHelpRow(val label: String, val key: String? = null)
+
+/** 宿主附加的动作行（如 Lattice 的「墙面形态」：图标 + 文案 + 右侧当前值）。 */
+data class WallToolsActionEntry(
+    val icon: ImageVector,
+    val label: String,
+    val value: String? = null,
+    val enabled: Boolean = true,
+    val keepOpen: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+/** 宿主附加的开关行（如 Lattice 的「切歌时自动聚焦」）。 */
+data class WallToolsToggleEntry(
+    val icon: ImageVector,
+    val label: String,
+    val checked: Boolean,
+    val enabled: Boolean = true,
+    val onToggle: (Boolean) -> Unit,
+)
 
 /**
  * 面板底部那一块（`.lattice-tools-help-section`）：左边「开灯 / 关灯」两段胶囊（kit 的 Pill 分段），

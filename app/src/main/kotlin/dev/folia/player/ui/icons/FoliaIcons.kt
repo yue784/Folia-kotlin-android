@@ -49,6 +49,7 @@ import com.composables.icons.lucide.Columns3
 import com.composables.icons.lucide.Cone
 import com.composables.icons.lucide.Contrast
 import com.composables.icons.lucide.Frame
+import com.composables.icons.lucide.GalleryHorizontal
 import com.composables.icons.lucide.Ghost
 import com.composables.icons.lucide.Highlighter
 import com.composables.icons.lucide.ImagePlus
@@ -205,6 +206,10 @@ object FoliaIcons {
     val QueueMusic: ImageVector get() = Lucide.ListMusic
     /** 「队列拼贴 / 墙面」——sonnet 墙面工具面板的去处格（`PanelsTopLeft`）。 */
     val PanelsTopLeft: ImageVector get() = Lucide.PanelsTopLeft
+    /** 「墙面形态」（Lattice 面板：海报墙 / 电台墙，`GalleryHorizontal`）。 */
+    val GalleryHorizontal: ImageVector get() = Lucide.GalleryHorizontal
+    /** 「切歌时自动聚焦」（Lattice 面板，`Focus`）。 */
+    val Focus: ImageVector get() = Lucide.Focus
     /** 「墙面外观 → 透光」（`Blinds`）。 */
     val Blinds: ImageVector get() = Lucide.Blinds
     /** 「海报聚焦叠色」（`Layers3`）。 */
