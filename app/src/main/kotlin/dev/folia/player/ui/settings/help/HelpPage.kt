@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,7 +32,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.folia.player.platform.ReleaseChecker
+import androidx.hilt.navigation.compose.hiltViewModel
+import dev.folia.player.platform.AppUpdate
 import dev.folia.player.platform.SystemActions
 import dev.folia.player.ui.kit.FoliaSettingRow
 import dev.folia.player.ui.kit.FoliaSettingsGroup
@@ -46,7 +46,8 @@ import dev.folia.player.ui.theme.FoliaSize
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.theme.FoliaType
-import kotlinx.coroutines.launch
+import dev.folia.player.ui.update.AndroidUpdatePanel
+import dev.folia.player.ui.update.UpdateViewModel
 import dev.folia.player.ui.icons.FoliaIcons
 
 /**
@@ -64,7 +65,7 @@ import dev.folia.player.ui.icons.FoliaIcons
 fun HelpPage(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val colors = FoliaTheme.colors
-    val scope = rememberCoroutineScope()
+    val updateViewModel: UpdateViewModel = hiltViewModel()
 
     val versionName = remember {
         runCatching {
@@ -83,7 +84,6 @@ fun HelpPage(modifier: Modifier = Modifier) {
         append(" · android")
     }
 
-    var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
     var contributorsOpen by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -99,14 +99,14 @@ fun HelpPage(modifier: Modifier = Modifier) {
                 icon = FoliaIcons.AutoAwesome,
                 title = "版本更新",
                 line = "在浏览器里看这个版本带来的变化",
-                onClick = { SystemActions.openUrl(context, ReleaseChecker.RELEASES_PAGE) },
+                onClick = { SystemActions.openUrl(context, AppUpdate.RELEASES_PAGE) },
                 modifier = Modifier.weight(1f),
             )
             EntryCard(
                 icon = FoliaIcons.Lightbulb,
                 title = "项目主页",
                 line = "源码、问题反馈与使用说明",
-                onClick = { SystemActions.openUrl(context, ReleaseChecker.REPOSITORY_PAGE) },
+                onClick = { SystemActions.openUrl(context, AppUpdate.REPOSITORY_PAGE) },
                 modifier = Modifier.weight(1f),
             )
         }
@@ -147,56 +147,18 @@ fun HelpPage(modifier: Modifier = Modifier) {
                 )
             }
 
-            FoliaSettingRow(
-                title = "检查更新",
-                subtitle = when (val state = updateState) {
-                    UpdateState.Idle -> "问 GitHub 上有没有比 $versionName 新的发布"
-                    UpdateState.Checking -> "正在查…"
-                    is UpdateState.Done -> state.text
-                },
-                onClick = {
-                    // 有结果且比本机新：这一行直接变成「去下载」，不再让人多点一次。
-                    val done = updateState as? UpdateState.Done
-                    if (done != null && done.newer) {
-                        SystemActions.openUrl(context, ReleaseChecker.RELEASES_PAGE)
-                        return@FoliaSettingRow
-                    }
-                    if (updateState is UpdateState.Checking) return@FoliaSettingRow
-                    updateState = UpdateState.Checking
-                    scope.launch {
-                        updateState = when (val result = ReleaseChecker.latest(versionName)) {
-                            is ReleaseChecker.Result.Found ->
-                                if (result.newer) {
-                                    UpdateState.Done("有新版本 ${result.tag}（当前 $versionName）· 点开去下载", newer = true)
-                                } else {
-                                    UpdateState.Done("已是最新（${result.tag}）")
-                                }
-
-                            ReleaseChecker.Result.NoRelease -> UpdateState.Done("仓库还没有发布记录")
-                            is ReleaseChecker.Result.Failed -> UpdateState.Done("检查失败：${result.message}")
-                        }
-                    }
-                },
-            ) {
-                Text(
-                    text = when (val state = updateState) {
-                        UpdateState.Checking -> "查询中"
-                        is UpdateState.Done -> if (state.newer) "去下载" else "再查一次"
-                        UpdateState.Idle -> "检查"
-                    },
-                    color = colors.textSecondary,
-                    fontSize = FoliaType.hint,
-                )
-            }
+            // 版本更新面板（`AndroidUpdatePanel.tsx`）：检查 / 下载进度 / 下载 / 安装全在这一块里，
+            // 与启动时的更新弹窗共用同一份状态（UpdateCenter）。
+            AndroidUpdatePanel(viewModel = updateViewModel)
 
             FoliaSettingRow(
                 title = "项目：",
                 subtitle = "yue784/folia-kotlin-android",
-                onClick = { SystemActions.openUrl(context, ReleaseChecker.REPOSITORY_PAGE) },
+                onClick = { SystemActions.openUrl(context, AppUpdate.REPOSITORY_PAGE) },
             ) {
                 FoliaTextButton(
                     text = "打开仓库",
-                    onClick = { SystemActions.openUrl(context, ReleaseChecker.REPOSITORY_PAGE) },
+                    onClick = { SystemActions.openUrl(context, AppUpdate.REPOSITORY_PAGE) },
                     color = colors.onAccent,
                     container = colors.accent,
                     horizontalPadding = 12.dp,
@@ -234,13 +196,6 @@ fun HelpPage(modifier: Modifier = Modifier) {
     if (contributorsOpen) {
         ContributorsScreen(onDismiss = { contributorsOpen = false })
     }
-}
-
-private sealed interface UpdateState {
-    data object Idle : UpdateState
-    data object Checking : UpdateState
-    /** [newer] 为真时这一行就是「去下载」的入口。 */
-    data class Done(val text: String, val newer: Boolean = false) : UpdateState
 }
 
 /** 入口卡：图标 + 标题 + 一行说明 + 右箭头，整卡可点（`HelpPage.tsx:54-69`）。 */
@@ -308,4 +263,4 @@ private fun EntryCard(
 }
 
 /** QQ 群号（`qqCommunity.ts:4`，只在帮助页声明一份）。 */
-private const val QQ_GROUP = "1050229473"
+private const val QQ_GROUP = "1109744014"

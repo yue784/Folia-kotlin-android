@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +77,27 @@ enum class FoliaSheetSize(val width: Dp) {
 enum class FoliaSheetButtonVariant { Fill, Primary, Danger }
 
 /**
+ * 当前打开中的弹窗计数（对应 sonnet `document.querySelector('[data-folia-themed-overlay]')`）。
+ *
+ * 启动时的自动更新提示靠它判断「有没有别的大弹窗开着」——同时开两个弹窗只会让人
+ * 不知道该先关谁。所有 [FoliaSheet] 进出都经过这里，不必在几个弹窗之间传状态。
+ */
+object FoliaDialogTracker {
+    private val openCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** 是否有任意 [FoliaSheet] 正开着。 */
+    fun isAnyOpen(): Boolean = openCount.get() > 0
+
+    internal fun onOpened() {
+        openCount.incrementAndGet()
+    }
+
+    internal fun onClosed() {
+        openCount.updateAndGet { count -> maxOf(0, count - 1) }
+    }
+}
+
+/**
  * 通用弹窗底座（对应 major `shared/Sheet.tsx` + `ThemedDialog.tsx`）。
  *
  * 遮罩：浅 `rgba(24,18,12,.36)` / 深 `rgba(0,0,0,.52)`；面板居中、圆角 16、底 `window`、
@@ -106,6 +128,10 @@ fun FoliaSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!open) return
+    DisposableEffect(Unit) {
+        FoliaDialogTracker.onOpened()
+        onDispose { FoliaDialogTracker.onClosed() }
+    }
     val colors = FoliaTheme.colors
     val panelShape = RoundedCornerShape(16.dp)
     val scrim = if (colors.isDark) {

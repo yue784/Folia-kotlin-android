@@ -138,6 +138,10 @@ import com.composables.icons.lucide.ArrowUp
 import com.composables.icons.lucide.ArrowUpDown
 import com.composables.icons.lucide.CircleX
 import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.CircleAlert
+import com.composables.icons.lucide.CircleArrowUp
+import com.composables.icons.lucide.CircleCheckBig
+import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.Undo2
 import com.composables.icons.lucide.Redo2
 import com.composables.icons.lucide.ArrowUpNarrowWide
@@ -316,6 +320,14 @@ object FoliaIcons {
     val ArrowUpDown: ImageVector get() = Lucide.ArrowUpDown
     val CircleX: ImageVector get() = Lucide.CircleX
     val CircleCheck: ImageVector get() = Lucide.CircleCheck
+    /** 版本更新面板：发现新版本（sonnet `ArrowUpCircle`）。 */
+    val CircleArrowUp: ImageVector get() = Lucide.CircleArrowUp
+    /** 版本更新面板：失败 / 警告（sonnet `AlertCircle`）。 */
+    val CircleAlert: ImageVector get() = Lucide.CircleAlert
+    /** 版本更新面板：下载完成 / 安装（sonnet `CheckCircle2`）。 */
+    val CircleCheckBig: ImageVector get() = Lucide.CircleCheckBig
+    /** 版本更新面板：下载更新（sonnet `Download`）。 */
+    val Download: ImageVector get() = Lucide.Download
     val ListMusicIcon: ImageVector get() = Lucide.ListMusic
 
     /** 删除模式的撤销 / 重做（major `Undo2` / `Redo2`）。 */

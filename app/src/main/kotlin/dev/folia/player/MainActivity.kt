@@ -157,6 +157,7 @@ import dev.folia.player.ui.feature.ponder.PonderViewModel
 import dev.folia.player.ui.screen.ponder.PonderLibraryScreen
 import dev.folia.player.ui.search.SearchScreen
 import dev.folia.player.ui.settings.SettingsScreen
+import dev.folia.player.ui.update.UpdatePromptHost
 import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.settings.ThemeViewModel
 import dev.folia.player.ui.themepark.ThemeParkScreen
@@ -1775,6 +1776,8 @@ private fun AppNav(
                 handlePosition = (settingsValues["scratchpad_handle_position"]?.toFloatOrNull() ?: 0.5f).coerceIn(0f, 1f),
                 onSetting = { key, value -> settingsViewModel.set(key, value) },
             )
+            // 启动时的更新提示（对照 sonnet `useStartupUpdatePrompt`）：挂在导航根上，换页不重置计时。
+            UpdatePromptHost()
             // 封面飞行画在最上层：不拦截指针，落地后自动撤掉。
             BravaisCoverFlightOverlay(coverFlight)
         }
