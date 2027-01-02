@@ -104,6 +104,7 @@ import androidx.compose.ui.zIndex
 import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.lyrics.monet.MonetLyricsMath
 import dev.folia.domain.lyrics.style.LatticeLyricsMath
+import dev.folia.domain.model.BravaisWallHandoff
 import dev.folia.domain.model.FoliaTheme as DomainFoliaTheme
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.RealtimeFrame
@@ -116,6 +117,7 @@ import dev.folia.domain.model.SubtitleSettings
 import dev.folia.domain.model.Track
 import dev.folia.domain.model.WallPanMotion
 import dev.folia.domain.model.WordColor
+import dev.folia.player.ui.feature.bravais.LocalBravaisHandoff
 import dev.folia.player.ui.icons.FoliaIcons
 import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.player.CapsuleSlotActions
@@ -148,8 +150,8 @@ fun LatticeRadioWall(
     tiles: List<LatticeTileUi>,
     currentTile: LatticeTileUi?,
     currentTrack: Track?,
-    snapshot: PlaybackSnapshot,
-    currentTimeMs: Long,
+    snapshotState: State<PlaybackSnapshot>,
+    positionState: State<Long>,
     clock: State<Long>,
     settings: Map<String, String>,
     activeTheme: DomainFoliaTheme,
@@ -238,8 +240,19 @@ fun LatticeRadioWall(
         val cursorLow = floor(railValue).toInt()
         val cursorHigh = ceil(railValue).toInt()
 
+        // 上游 `useRadioWallHandoff`：进 Lattice 的 closing 段先不发牌，
+        // 等主界面翻出、这一行开翻时一起发（对齐逐格翻牌交接的节奏）。
+        val handoffSession = LocalBravaisHandoff.current.session
+        val holdsDeal = handoffSession != null &&
+            BravaisWallHandoff.resolveRole(
+                handoffSession,
+                BravaisWallHandoff.Side.LATTICE,
+            ) == BravaisWallHandoff.Role.IN &&
+            handoffSession.phase == BravaisWallHandoff.Phase.CLOSING
+
         var dealt by remember { mutableStateOf(false) }
-        LaunchedEffect(metrics) {
+        LaunchedEffect(metrics, holdsDeal) {
+            if (holdsDeal) return@LaunchedEffect
             withFrameNanos { }
             dealt = true
         }
@@ -361,8 +374,7 @@ fun LatticeRadioWall(
                             val tile = card?.let { tileByIndex[it.tile.index] }
                             if (tile != null) {
                                 if (safeBrowse == 0 && card.tile.isNow) {
-                                    if (snapshot.status == dev.folia.domain.model.PlaybackStatus.PLAYING) onTogglePlayback()
-                                    else onTogglePlayback()
+                                    onTogglePlayback()
                                 } else {
                                     onPlay(tile)
                                 }
@@ -525,8 +537,8 @@ fun LatticeRadioWall(
                         reducedMotion = reducedMotion,
                         viewportW = viewportW,
                         viewportH = viewportH,
-                        snapshot = snapshot,
-                        currentTimeMs = currentTimeMs,
+                        snapshotState = snapshotState,
+                        positionState = positionState,
                         clock = clock,
                         settings = settings,
                         activeTheme = activeTheme,
@@ -619,8 +631,8 @@ private fun RadioCard(
     reducedMotion: Boolean,
     viewportW: Float,
     viewportH: Float,
-    snapshot: PlaybackSnapshot,
-    currentTimeMs: Long,
+    snapshotState: State<PlaybackSnapshot>,
+    positionState: State<Long>,
     clock: State<Long>,
     settings: Map<String, String>,
     activeTheme: DomainFoliaTheme,
@@ -742,13 +754,14 @@ private fun RadioCard(
     val showsLyrics = expanded && expansionSettled && rests && !dragging && isCurrent && lyrics != null && lyrics.lines.isNotEmpty()
 
     // 取样与封面
-    val sampleBitmap by rememberLoadedCover(tileUi.albumId, 96, loadCover)
-    val sample = rememberCoverSample("${tileUi.albumId}:96", sampleBitmap)
+    val sampleBitmap by rememberLoadedCover(tileUi.albumId, tileUi.coverUrl, 96, loadCover)
+    val sampleKey = "${tileUi.coverUrl ?: tileUi.albumId}:96"
+    val sample = rememberCoverSample(sampleKey, sampleBitmap)
     val tint = sample?.color ?: fallbackRadioTint(tileUi.id)
     val coverSize = remember(rest.width) {
         min(1024, max(128, ceil(max(rest.width, rest.height) * density.density).toInt()))
     }
-    val coverBitmap by rememberLoadedCover(tileUi.albumId, coverSize, loadCover)
+    val coverBitmap by rememberLoadedCover(tileUi.albumId, tileUi.coverUrl, coverSize, loadCover)
 
     val shade = if (isDaylight) Color.White else Color.Black
     val isBack = flipAngle > 90f
@@ -1078,10 +1091,10 @@ private fun RadioCard(
                             ) {
                                 LatticePlaybackControls(
                                     tile = tileUi,
-                                    snapshot = snapshot,
+                                    snapshot = snapshotState.value,
                                     isCurrent = isCurrent,
                                     revealed = chromeRevealed,
-                                    currentTimeMs = currentTimeMs,
+                                    currentTimeMs = positionState.value,
                                     favoriteIds = favoriteIds,
                                     settings = settings,
                                     isFm = isFm,

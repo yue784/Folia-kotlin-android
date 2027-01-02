@@ -56,6 +56,22 @@ class BravaisWallTest {
     }
 
     @Test
+    fun `队列拼贴的排布打破 4x2 周期`() {
+        // SCATTER 下不该再按 4 块 / 2 块复读：抽查一圈，至少要有几处与 GRID 不同。
+        var differences = 0
+        for (column in 0..7) {
+            for (row in 0..5) {
+                if (BravaisWall.orientation(column, row, BravaisLayoutStyle.SCATTER) !=
+                    BravaisWall.orientation(column, row, BravaisLayoutStyle.GRID)
+                ) {
+                    differences += 1
+                }
+            }
+        }
+        assertTrue("SCATTER 与 GRID 应有大量不同，实际 $differences / 48", differences > 24)
+    }
+
+    @Test
     fun `slot 的世界坐标按 pitch 展开、宽高扣掉格缝`() {
         // 不假设 (0,0) 用哪套模板：按它实际用的那套反查格子数。
         val slot = BravaisWall.blockSlots(0, 0).first()
@@ -71,32 +87,47 @@ class BravaisWallTest {
 
     @Test
     fun `块内 12 个槽位映射到 12 首不同的歌`() {
-        // 块内映射必须是双射：否则两首歌会挤进同一格、另有格子空着。
-        for (column in -3..3) {
-            for (row in -3..3) {
-                val indices = BravaisWall.blockSlots(column, row)
-                    .mapNotNull { BravaisWall.wrapIndex(it, 24, 0) }
-                assertEquals(12, indices.size)
-                assertEquals("块 ($column,$row) 有重复", 12, indices.toSet().size)
+        // 块内移位必须是双射：否则两首歌会挤进同一格、另有格子空着。
+        // GRID 是恒等，SCATTER 才真的移位——两种都要满足。
+        for (style in BravaisLayoutStyle.entries) {
+            for (column in -3..3) {
+                for (row in -3..3) {
+                    val indices = BravaisWall.blockSlots(column, row, style)
+                        .mapNotNull { BravaisWall.wrapIndex(it, 24, 0, style) }
+                    assertEquals(12, indices.size)
+                    assertEquals("$style 块 ($column,$row) 有重复", 12, indices.toSet().size)
+                }
             }
         }
     }
 
     @Test
-    fun `块内落位与 slotIndex 一一对应`() {
+    fun `只有队列拼贴做块内移位`() {
+        // 书脊 / 集合页的块内落位必须与 slotIndex 一一对应，位置关系才有意义；
+        // 歌词墙才需要错开，让同一首别总落在同形状的格子上。
         val slot = BravaisWall.blockSlots(2, 1).first()
-        assertEquals(0, BravaisWall.wrapIndex(slot, 24, 0))
-        for (column in -2..2) for (row in -2..2) {
-            val slots = BravaisWall.blockSlots(column, row)
-            val seats = slots.indices.map { index ->
-                BravaisWall.wrapIndex(slots[index], 24, 0)!! % 12
+        assertEquals(0, BravaisWall.wrapIndex(slot, 24, 0, BravaisLayoutStyle.GRID))
+        // 逐块看「第几个格 → 显示第几首」：GRID 必须恒等，SCATTER 至少有一块错开。
+        fun seats(column: Int, row: Int, style: BravaisLayoutStyle): List<Int> {
+            val slots = BravaisWall.blockSlots(column, row, style)
+            return slots.indices.map { index ->
+                BravaisWall.wrapIndex(slots[index], 24, 0, style)!! % 12
             }
+        }
+        for (column in -2..2) for (row in -2..2) {
             assertEquals(
-                "块 ($column,$row) 的落位应与序号一致",
+                "GRID 块 ($column,$row) 的落位应与序号一致",
                 (0 until 12).toList(),
-                seats,
+                seats(column, row, BravaisLayoutStyle.GRID),
             )
         }
+        val shifted = (-2..2).flatMap { column ->
+            (-2..2).map { row -> seats(column, row, BravaisLayoutStyle.SCATTER) }
+        }
+        assertTrue(
+            "SCATTER 应至少有一块错开落位",
+            shifted.any { seat -> seat.withIndex().any { (position, item) -> position != item } },
+        )
     }
 
     @Test
@@ -159,6 +190,18 @@ class BravaisWallTest {
         assertEquals(0.52f, BravaisMetrics.scaleFor(390f))
         assertEquals(0.64f, BravaisMetrics.scaleFor(900f))
         assertEquals(0.76f, BravaisMetrics.scaleFor(1200f))
+    }
+
+    @Test
+    fun `队列拼贴的档位比集合页大一档，横屏按短边压回竖屏档`() {
+        // sonnet PosterWall.getScale：0.52 / 0.64 / 0.76。
+        assertEquals(0.52f, BravaisMetrics.scaleFor(390f, 844f, BravaisScalePolicy.LATTICE))
+        assertEquals(0.64f, BravaisMetrics.scaleFor(900f, 1200f, BravaisScalePolicy.LATTICE))
+        assertEquals(0.76f, BravaisMetrics.scaleFor(1280f, 900f, BravaisScalePolicy.LATTICE))
+        // 手机横屏：宽落进桌面档，短边 < 480 要压回 0.52，否则磁贴大 23%、可见范围小一截。
+        assertEquals(0.52f, BravaisMetrics.scaleFor(844f, 390f, BravaisScalePolicy.LATTICE))
+        // 集合页不看短边。
+        assertEquals(0.64f, BravaisMetrics.scaleFor(844f, 390f, BravaisScalePolicy.BRAVAIS))
     }
 
     @Test

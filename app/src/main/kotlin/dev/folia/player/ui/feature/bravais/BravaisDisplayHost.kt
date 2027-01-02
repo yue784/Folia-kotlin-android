@@ -181,19 +181,19 @@ internal fun BravaisStageLayer.isReservedSlot(slot: BravaisSlot): Boolean =
  * 一个 slot 此刻显示的条目 key（对齐 major `resolveSlotItem`）：有限按 rank 取、无限按循环取，
  * 超出条目数 / 保留位 / 被移除遮掉的都返回 null。
  */
-internal fun BravaisStageLayer.resolveItemKey(slot: BravaisSlot): String? {
+internal fun BravaisStageLayer.resolveItemKey(slot: BravaisSlot, style: dev.folia.domain.model.BravaisLayoutStyle): String? {
     if (itemKeys.isEmpty()) return null
     val index = when (mode) {
         BravaisWallMode.FINITE -> finite?.rankOfSlot?.get(slot.key)
-        BravaisWallMode.INFINITE -> BravaisWall.wrapIndex(slot, itemKeys.size, reservedPerBlock)
+        BravaisWallMode.INFINITE -> BravaisWall.wrapIndex(slot, itemKeys.size, reservedPerBlock, style)
     } ?: return null
     val key = itemKeys.getOrNull(index) ?: return null
     return if (key in hiddenKeys) null else key
 }
 
 /** 一个 slot 的「面」的身份（对齐 major `resolveSlotFaceKey`）：翻牌按它比较前后。 */
-internal fun BravaisStageLayer.resolveFaceKey(slot: BravaisSlot): String? {
-    val itemKey = resolveItemKey(slot)
+internal fun BravaisStageLayer.resolveFaceKey(slot: BravaisSlot, style: dev.folia.domain.model.BravaisLayoutStyle): String? {
+    val itemKey = resolveItemKey(slot, style)
     val kind: BravaisTileKind = if (itemKey != null) {
         BravaisTileKind.CONTENT
     } else {
@@ -204,13 +204,16 @@ internal fun BravaisStageLayer.resolveFaceKey(slot: BravaisSlot): String? {
 }
 
 /** 从 slot key 取回 slot（`shapeSlotFromKey` 的块形状版）。 */
-internal fun slotFromKey(key: String): BravaisSlot? {
+internal fun slotFromKey(
+    key: String,
+    style: dev.folia.domain.model.BravaisLayoutStyle,
+): BravaisSlot? {
     val parts = key.split(',')
     if (parts.size != 3) return null
     val column = parts[0].toIntOrNull() ?: return null
     val row = parts[1].toIntOrNull() ?: return null
     val index = parts[2].toIntOrNull() ?: return null
-    return BravaisWall.blockSlots(column, row).getOrNull(index)
+    return BravaisWall.blockSlots(column, row, style).getOrNull(index)
 }
 
 /**
@@ -221,6 +224,7 @@ internal fun findDisplayItemSlotKey(
     layer: BravaisStageLayer,
     itemKey: String,
     near: BravaisWorldPoint,
+    style: dev.folia.domain.model.BravaisLayoutStyle,
 ): String? {
     val index = layer.itemKeys.indexOf(itemKey)
     if (index < 0) return null
@@ -233,5 +237,6 @@ internal fun findDisplayItemSlotKey(
         reservedPerBlock = layer.reservedPerBlock,
         nearX = near.x,
         nearY = near.y,
+        style = style,
     )?.key
 }

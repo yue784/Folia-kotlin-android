@@ -1,9 +1,10 @@
 package dev.folia.player.ui.screen.lattice
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -17,10 +18,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -31,6 +34,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -63,6 +67,7 @@ import dev.folia.player.ui.screen.home.HomePlayerBar
 import dev.folia.player.ui.screen.home.HomePlayerBarToolsMode
 import dev.folia.player.ui.settings.SettingsViewModel
 import dev.folia.player.ui.settings.ThemeViewModel
+import dev.folia.player.ui.state.suite.LibraryWallLookViewModel
 import dev.folia.player.ui.theme.FoliaRadius
 import dev.folia.player.ui.theme.FoliaSpacing
 import dev.folia.player.ui.theme.FoliaTheme
@@ -83,14 +88,29 @@ fun LatticeScreen(
     settingsViewModel: SettingsViewModel = hiltViewModel(),
     lyricsViewModel: LatticeLyricsViewModel = hiltViewModel(),
     themeViewModel: ThemeViewModel = hiltViewModel(),
+    wallLookViewModel: LibraryWallLookViewModel = hiltViewModel(),
     onBack: () -> Unit = {},
     onOpenPlayer: () -> Unit = {},
     onGoHome: (() -> Unit)? = null,
 ) {
     val queue by viewModel.queue.collectAsStateWithLifecycle()
-    val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+    val snapshotState = viewModel.snapshot.collectAsStateWithLifecycle()
+    // 与 HomePlayerBar / PlayerScreen 一致：结构快照清零进度，进度单独走 positionState。
+    // 进度 50ms 一跳只推动控制条/进度条，不重组整页与两面墙。
+    val snapshot by remember {
+        derivedStateOf {
+            val live = snapshotState.value
+            if (live.positionMs == 0L && live.bufferedPositionMs == 0L) {
+                live
+            } else {
+                live.copy(positionMs = 0L, bufferedPositionMs = 0L)
+            }
+        }
+    }
+    val positionState = remember { derivedStateOf { snapshotState.value.positionMs } }
     val fm by viewModel.fm.collectAsStateWithLifecycle()
     val settings by settingsViewModel.values.collectAsStateWithLifecycle()
+    val wallLook by wallLookViewModel.state.collectAsStateWithLifecycle()
     val lyricsState by lyricsViewModel.state.collectAsStateWithLifecycle()
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
     val realtime = viewModel.realtimeFrame
@@ -167,12 +187,30 @@ fun LatticeScreen(
 
     val playing = snapshot.status == PlaybackStatus.PLAYING
 
+    // 回调统一用稳定引用：LatticeScreen 重组时不连累整面墙跟着重组。
+    val onPlay: (LatticeTileUi) -> Unit = remember(viewModel) {
+        { tile -> viewModel.playQueueAt(tile.queueIndex) }
+    }
+    val onTogglePlayback: () -> Unit = remember(viewModel) { { viewModel.togglePlayback() } }
+    val onSeek: (Long) -> Unit = remember(viewModel) { { ms -> viewModel.seekTo(ms) } }
+    val openPlayerLatest = rememberUpdatedState(onOpenPlayer)
+    val onOpenPlayerStable: () -> Unit = remember { { openPlayerLatest.value() } }
+    val backLatest = rememberUpdatedState(onBack)
+    val onBackStable: () -> Unit = remember { { backLatest.value() } }
+    val playingLatest = rememberUpdatedState(playing)
+    val loadCoverStable = remember(viewModel) { viewModel::loadCover }
+    // 展开中的当前卡双击 = 只「继续播」，从不暂停。
+    val onPlayFromWallResumeOnly: (LatticeTileUi) -> Unit = remember(viewModel) {
+        { if (!playingLatest.value) viewModel.togglePlayback() }
+    }
     // 双击已有动作（Lattice.tsx `wall.onPlayFromWall`）：正在播那张只「继续播」，从不暂停；其余卡播放。
-    val onPlayFromWall: (LatticeTileUi) -> Unit = { tile ->
-        if (tile.section == LatticeTileSection.NOW) {
-            if (!playing) viewModel.togglePlayback()
-        } else {
-            viewModel.playQueueAt(tile.queueIndex)
+    val onPlayFromWall: (LatticeTileUi) -> Unit = remember(viewModel) {
+        { tile ->
+            if (tile.section == LatticeTileSection.NOW) {
+                if (!playingLatest.value) viewModel.togglePlayback()
+            } else {
+                viewModel.playQueueAt(tile.queueIndex)
+            }
         }
     }
 
@@ -254,7 +292,7 @@ fun LatticeScreen(
         } else {
             listOf(
                 WallToolsHelpRow("Enter 展开选中歌曲，再次 Enter 播放", "返回"),
-                WallToolsHelpRow("方向键移动选中"),
+                WallToolsHelpRow("方向键移动选中，双指捏合或 +/- 缩放（0 复位）"),
                 WallToolsHelpRow("打开命令面板以进行操作", "S"),
                 WallToolsHelpRow("退出 Lattice", "Ctrl + B"),
             )
@@ -280,8 +318,16 @@ fun LatticeScreen(
     ) {
         Box(Modifier.fillMaxSize().foliaBackdropSource(backdrop)) {
             // 海报墙有两团氛围光；电台墙只换底色（氛围都在 RadioBackdrop 里）。噪点两种形态都有。
-            if (!isRadio && !incoming) {
-                LatticeAmbientLight(activeTheme)
+            // 切换形态时淡入淡出，避免氛围光突然闪灭。
+            val ambientAlpha by animateFloatAsState(
+                targetValue = if (!isRadio && !incoming) 1f else 0f,
+                animationSpec = tween(240),
+                label = "lattice-ambient-alpha",
+            )
+            if (ambientAlpha > 0.001f) {
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = ambientAlpha }) {
+                    LatticeAmbientLight(activeTheme)
+                }
             }
             if (!incoming) {
                 LatticeNoise(isDaylight = isDaylight)
@@ -290,87 +336,79 @@ fun LatticeScreen(
             if (queue.isEmpty()) {
                 LatticeEmpty()
             } else {
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    when (form) {
-                        LatticeWallForm.POSTER -> LatticePosterWall(
-                            tiles = tiles,
-                            currentTile = currentTile,
-                            currentTrack = currentTrack,
-                            snapshot = snapshot,
-                            currentTimeMs = snapshot.positionMs,
-                            clock = clock,
-                            settings = settings,
-                            activeTheme = activeTheme,
-                            subtitleSettings = subtitleSettings,
-                            lyrics = parsedLyrics,
-                            lyricsEmpty = lyricsEmpty,
-                            wordColors = wordColors,
-                            keywordColoringEnabled = keywordColoringEnabled,
-                            reducedMotion = reducedMotion,
-                            isDaylight = isDaylight,
-                            lightsOn = lightsOn,
-                            vignette = vignette,
-                            posterTintEnabled = tintEnabled,
-                            posterTintUseCustomColor = tintUseCustomColor,
-                            posterTintColor = tintColor,
-                            posterTintIntensity = tintIntensity,
-                            badgeCurrentOnly = badgeCurrentOnly,
-                            favoriteIds = favoriteIds,
-                            slotActions = slotActions,
-                            loadCover = viewModel::loadCover,
-                            // 点卡：切到队列里的那一首（不重建队列；FM 期间也不打断电台续歌）。
-                            onPlay = { tile -> viewModel.playQueueAt(tile.queueIndex) },
-                            onPlayFromWall = onPlayFromWall,
-                            onTogglePlayback = viewModel::togglePlayback,
-                            onSeek = viewModel::seekTo,
-                            onOpenPlayer = onOpenPlayer,
-                            onBack = onBack,
-                            locateNonce = locateNonce,
-                        )
+                // 与上游 Lattice.tsx 一致：两形态直接切换；跨屏过渡由 MainActivity 的
+                // 逐格翻牌交接（Bravais ↔ Lattice）与墙自身入场波次承接，不再叠一层 crossfade。
+                when (form) {
+                    LatticeWallForm.POSTER -> LatticePosterWall(
+                        tiles = tiles,
+                        currentTile = currentTile,
+                        currentTrack = currentTrack,
+                        snapshotState = snapshotState,
+                        positionState = positionState,
+                        clock = clock,
+                        settings = settings,
+                        activeTheme = activeTheme,
+                        subtitleSettings = subtitleSettings,
+                        lyrics = parsedLyrics,
+                        wordColors = wordColors,
+                        keywordColoringEnabled = keywordColoringEnabled,
+                        reducedMotion = reducedMotion,
+                        favoriteIds = favoriteIds,
+                        slotActions = slotActions,
+                        wallLook = wallLook,
+                        locateState = locateState,
+                        loadCover = loadCoverStable,
+                        // 点卡：切到队列里的那一首（不重建队列；FM 期间也不打断电台续歌）。
+                        onPlay = onPlay,
+                        onPlayFromWall = onPlayFromWall,
+                        onToggleFavorite = { id -> viewModel.toggleFavorite(id) },
+                        onTogglePlayback = onTogglePlayback,
+                        onSeek = onSeek,
+                        onOpenPlayer = onOpenPlayerStable,
+                        onBack = onBackStable,
+                        modifier = Modifier.fillMaxSize(),
+                    )
 
-                        LatticeWallForm.RADIO -> LatticeRadioWall(
-                            tiles = tiles,
-                            currentTile = currentTile,
-                            currentTrack = currentTrack,
-                            snapshot = snapshot,
-                            currentTimeMs = snapshot.positionMs,
-                            clock = clock,
-                            settings = settings,
-                            activeTheme = activeTheme,
-                            subtitleSettings = subtitleSettings,
-                            lyrics = parsedLyrics,
-                            wordColors = wordColors,
-                            keywordColoringEnabled = keywordColoringEnabled,
-                            reducedMotion = reducedMotion,
-                            isDaylight = isDaylight,
-                            lightsOn = lightsOn,
-                            posterTintEnabled = tintEnabled,
-                            posterTintUseCustomColor = tintUseCustomColor,
-                            posterTintColor = tintColor,
-                            posterTintIntensity = tintIntensity,
-                            isFm = fm != null,
-                            // 私人 FM 的下一首属于电台，永远遮住；普通队列才看设置（Lattice.tsx `hidesUpcoming`）。
-                            hidesUpcoming = fm != null || settings["lattice_radio_hide_upcoming"] == "true",
-                            // 列表循环时队尾接回队首；FM 永不绕圈（Lattice.tsx `wrapsAround`）。
-                            wrapsAround = fm == null && snapshot.repeatMode == RepeatMode.ALL,
-                            favoriteIds = favoriteIds,
-                            slotActions = slotActions,
-                            realtime = realtime,
-                            loadCover = viewModel::loadCover,
-                            onPlay = { tile -> viewModel.playQueueAt(tile.queueIndex) },
-                            onPlayFromWall = onPlayFromWall,
-                            // 展开中的当前卡双击 = 只「继续播」，从不暂停。
-                            onPlayFromWallResumeOnly = {
-                                if (!playing) viewModel.togglePlayback()
-                            },
-                            onTogglePlayback = viewModel::togglePlayback,
-                            onSeek = viewModel::seekTo,
-                            onOpenPlayer = onOpenPlayer,
-                            onBack = onBack,
-                            playing = playing,
-                            locateNonce = locateNonce,
-                        )
-                    }
+                    LatticeWallForm.RADIO -> LatticeRadioWall(
+                        tiles = tiles,
+                        currentTile = currentTile,
+                        currentTrack = currentTrack,
+                        snapshotState = snapshotState,
+                        positionState = positionState,
+                        clock = clock,
+                        settings = settings,
+                        activeTheme = activeTheme,
+                        subtitleSettings = subtitleSettings,
+                        lyrics = parsedLyrics,
+                        wordColors = wordColors,
+                        keywordColoringEnabled = keywordColoringEnabled,
+                        reducedMotion = reducedMotion,
+                        isDaylight = isDaylight,
+                        lightsOn = lightsOn,
+                        posterTintEnabled = tintEnabled,
+                        posterTintUseCustomColor = tintUseCustomColor,
+                        posterTintColor = tintColor,
+                        posterTintIntensity = tintIntensity,
+                        isFm = fm != null,
+                        // 私人 FM 的下一首属于电台，永远遮住；普通队列才看设置（Lattice.tsx `hidesUpcoming`）。
+                        hidesUpcoming = fm != null || settings["lattice_radio_hide_upcoming"] == "true",
+                        // 列表循环时队尾接回队首；FM 永不绕圈（Lattice.tsx `wrapsAround`）。
+                        wrapsAround = fm == null && snapshot.repeatMode == RepeatMode.ALL,
+                        favoriteIds = favoriteIds,
+                        slotActions = slotActions,
+                        realtime = realtime,
+                        loadCover = loadCoverStable,
+                        onPlay = onPlay,
+                        onPlayFromWall = onPlayFromWall,
+                        onPlayFromWallResumeOnly = onPlayFromWallResumeOnly,
+                        onTogglePlayback = onTogglePlayback,
+                        onSeek = onSeek,
+                        onOpenPlayer = onOpenPlayerStable,
+                        onBack = onBackStable,
+                        playing = playing,
+                        locateNonce = locateNonce,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
 

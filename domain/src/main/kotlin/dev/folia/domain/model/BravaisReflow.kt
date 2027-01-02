@@ -255,9 +255,12 @@ object BravaisReflow {
         column: Int,
         row: Int,
         expandedSlot: Int,
+        style: BravaisLayoutStyle = BravaisLayoutStyle.GRID,
     ): List<BravaisSlotRect>? {
         if (expandedSlot !in 0 until BravaisMetrics.SLOTS_PER_BLOCK) return null
-        val orientation = BravaisWall.orientation(column, row)
+        // 必须与取 slot 时用同一个 style：让位表是按该块实际那套模板（含镜像）算的，
+        // 风格不一致会拿着 A 模板的表去摆 B 模板的格子。
+        val orientation = BravaisWall.orientation(column, row, style)
         val templateIndex = orientation / REFLECTION_COUNT
         val reflection = orientation % REFLECTION_COUNT
         val base = (templateIndex * BravaisMetrics.SLOTS_PER_BLOCK + expandedSlot) * BravaisMetrics.SLOTS_PER_BLOCK
@@ -275,5 +278,6 @@ object BravaisReflow {
         column: Int,
         row: Int,
         expandedSlot: Int,
-    ): BravaisSlotRect? = reflow(column, row, expandedSlot)?.getOrNull(expandedSlot)
+        style: BravaisLayoutStyle = BravaisLayoutStyle.GRID,
+    ): BravaisSlotRect? = reflow(column, row, expandedSlot, style)?.getOrNull(expandedSlot)
 }
