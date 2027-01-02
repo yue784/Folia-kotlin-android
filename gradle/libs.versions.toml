@@ -1,13 +1,13 @@
 [versions]
 agp = "9.1.0"
-kotlin = "2.4.0"
-kotlinxCoroutines = "1.9.0"
+kotlin = "2.5.0"
+kotlinxCoroutines = "1.11.0"
 composeBom = "2026.12.00"
 activityCompose = "1.9.3"
 lifecycle = "2.8.7"
 hilt = "2.60.1"
 hiltNavigationCompose = "1.4.0"
-ksp = "2.3.12"
+ksp = "2.3.16"
 # vendor 自 Egloo 的 GL 底座只用到 RequiresApi / ColorInt 注解，1.7.x 是当前的稳定线。
 androidxAnnotation = "1.11.0"
 # Media3 播放栈：ExoPlayer 负责解码与输出，替换原 C++/Oboe 引擎。
