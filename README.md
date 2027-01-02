@@ -19,7 +19,7 @@
 
 本项目是用 Kotlin 原生复刻上游 [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major)（PC 端 Folia）的 Android 端。与把 Web 界面装进 WebView 的做法不同，本项目用 Kotlin / Jetpack Compose 重写表现层，用 Media3 ExoPlayer 承接解码、输出与媒体会话。
 
-本项目随上游 `folia-major` 实时更新，按 [docs/ui-replication/](docs/ui-replication/) 中的施工文档逐步重建。唯一的 WebView 用途是运行用户主动导入的洛雪 JS 音源（只暴露网络与几个工具函数，碰不到文件与账号）。
+本项目随上游 `folia-major` 实时更新。唯一的 WebView 用途是运行用户主动导入的洛雪 JS 音源（只暴露网络与几个工具函数，碰不到文件与账号）。
 
 ## 核心特性
 
