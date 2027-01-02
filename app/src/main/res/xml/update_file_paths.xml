@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用内更新：只暴露 files/updates/（下载好的 APK）给系统安装器读取。 -->
+<paths>
+    <files-path
+        name="updates"
+        path="updates/" />
+</paths>
