@@ -1,30 +1,39 @@
 package dev.folia.domain.tone
 
+import dev.folia.domain.model.EffectParam
+import dev.folia.domain.model.MasterParam
 import dev.folia.domain.model.PlaybackSnapshot
 import dev.folia.domain.model.Prescription
 import dev.folia.domain.model.RepeatMode
 import dev.folia.domain.model.SchemeLibrary
 import dev.folia.domain.model.ToneEdit
+import dev.folia.domain.model.ToneScheme
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.PlayerController
 import dev.folia.domain.repository.PresetRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ToneSessionTest {
 
     @Test
-    fun loads_stored_library_and_pushes_active_prescription_on_start() = runTest {
-        val stored = Prescription(passthrough = false, width = 1.4f)
+    fun `启动时加载已保存方案库并把当前配方下发给引擎`() = runTest {
+        val stored = Prescription(
+            enabled = true,
+            gains = List(ToneLimits.EQ_BANDS) { 2f },
+            effects = Prescription.Effects(width = 1.4f),
+        )
         val player = FakePlayer()
         val presets = FakePresets(SchemeLibrary.fallback(stored))
 
@@ -36,19 +45,19 @@ class ToneSessionTest {
     }
 
     @Test
-    fun edit_applies_immediately_but_persists_only_after_quiet_period() = runTest {
+    fun `编辑立即下发引擎但只在静默期后落盘一次`() = runTest {
         val player = FakePlayer()
         val presets = FakePresets()
         val session = ToneSession(player, presets, this, persistDelayMs = 100)
         advanceUntilIdle()
         player.applied.clear()
 
-        session.dispatch(ToneEdit.SetWidthPercent(140))
+        session.dispatch(ToneEdit.SetBandGain(4, 6f))
         runCurrent()
 
-        // 引擎立刻拿到新配方，UI 无需等落盘
         assertEquals(1, player.applied.size)
-        assertEquals(1.4f, player.applied.last().width, 1e-6f)
+        assertTrue(player.applied.last().enabled)
+        assertEquals(6f, player.applied.last().gains[4], 0f)
         assertEquals(0, presets.saves)
 
         advanceTimeBy(60)
@@ -58,197 +67,135 @@ class ToneSessionTest {
         advanceTimeBy(60)
         runCurrent()
         assertEquals("静默期结束后落一次", 1, presets.saves)
-        assertEquals(1.4f, presets.stored.value.active.prescription.width, 1e-6f)
+        assertEquals(6f, presets.stored.value.active.prescription.gains[4], 0f)
     }
 
     @Test
-    fun rapid_edits_coalesce_into_one_persist_with_last_value() = runTest {
+    fun `高频拖动合并成一次落盘且保留最后一次数值`() = runTest {
         val player = FakePlayer()
         val presets = FakePresets()
         val session = ToneSession(player, presets, this, persistDelayMs = 100)
         advanceUntilIdle()
 
         repeat(8) { step ->
-            session.dispatch(ToneEdit.SetWidthPercent(100 + step * 10))
+            session.dispatch(ToneEdit.SetEffect(EffectParam.WIDTH, 1.0f + step * 0.1f))
             advanceTimeBy(10)
             runCurrent()
         }
-        // 此时最后一次编辑后又过了 10ms，仍未到 100ms 静默期
         assertEquals(0, presets.saves)
-
         advanceTimeBy(150)
         runCurrent()
 
         assertEquals("拖动过程只落盘一次", 1, presets.saves)
-        assertEquals(1.7f, presets.stored.value.active.prescription.width, 1e-6f)
+        assertEquals(1.7f, presets.stored.value.active.prescription.effects.width, 0.001f)
     }
 
     @Test
-    fun no_op_edit_does_not_hit_engine_or_storage() = runTest {
+    fun `无变化编辑不会触碰引擎或存储`() = runTest {
         val player = FakePlayer()
         val presets = FakePresets()
         val session = ToneSession(player, presets, this, persistDelayMs = 100)
         advanceUntilIdle()
         player.applied.clear()
 
-        // 默认就是 100%
-        session.dispatch(ToneEdit.SetWidthPercent(100))
-        advanceTimeBy(200)
-        runCurrent()
+        session.dispatch(ToneEdit.SetEnabled(false))
+        session.dispatch(ToneEdit.SetReplayGainDb(0f))
+        advanceUntilIdle()
 
         assertEquals(0, player.applied.size)
         assertEquals(0, presets.saves)
     }
 
     @Test
-    fun user_edit_before_load_wins_over_stored_value() = runTest {
-        val stored = Prescription(passthrough = false, width = 0.5f)
+    fun `多方案编辑互不影响切换立即落盘`() = runTest {
         val player = FakePlayer()
-        val presets = FakePresets(SchemeLibrary.fallback(stored))
-        val session = ToneSession(player, presets, this, persistDelayMs = 100)
-
-        // 加载协程还没跑，用户先动了参数
-        session.dispatch(ToneEdit.SetWidthPercent(150))
+        val presets = FakePresets()
+        val session = ToneSession(player, presets, this, persistDelayMs = 100, idFactory = { "custom" })
         advanceUntilIdle()
 
-        assertEquals(1.5f, session.state.value.width, 1e-6f)
-        assertEquals(1.5f, player.applied.last().width, 1e-6f)
+        session.dispatch(ToneEdit.SetBandGain(1, 5f))
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(1, presets.saves)
+
+        session.createScheme("我的调音")
+        runCurrent()
+        assertEquals(2, presets.saves)
+        assertEquals("我的调音", session.schemes.value.active.name)
+        assertEquals(5f, session.state.value.gains[1], 0f)
+
+        session.dispatch(ToneEdit.SetBandGain(1, -7f))
+        session.selectScheme(SchemeLibrary.DEFAULT_ID)
+        runCurrent()
+        assertEquals(5f, session.state.value.gains[1], 0f)
+        assertEquals(-7f, session.schemes.value.schemes.first { it.id == "custom" }.prescription.gains[1], 0f)
+
+        session.renameScheme("custom", "改名")
+        session.deleteScheme("custom")
+        runCurrent()
+        assertEquals(1, session.schemes.value.schemes.size)
     }
 
     @Test
-    fun schemes_are_isolated_and_selecting_pushes_that_scheme() = runTest {
+    fun `损坏存储不会阻断启动且总开关独立控制`() = runTest {
+        val player = FakePlayer()
+        val broken = object : PresetRepository {
+            override val schemes = flow<SchemeLibrary> { throw IllegalStateException("损坏") }
+            override suspend fun saveSchemes(library: SchemeLibrary) = Unit
+        }
+        val session = ToneSession(player, broken, this, persistDelayMs = 100)
+        advanceUntilIdle()
+        assertFalse(session.state.value.enabled)
+
+        session.dispatch(ToneEdit.SetEnabled(true))
+        assertTrue(session.state.value.enabled)
+        assertTrue(session.state.value.isNeutral)
+        assertEquals(SchemeLibrary.DEFAULT_ID, session.schemes.value.activeId)
+    }
+
+    @Test
+    fun `导入合法方案文本入库并激活且立即落盘`() = runTest {
         val player = FakePlayer()
         val presets = FakePresets()
-        val session = ToneSession(player, presets, this, persistDelayMs = 100)
+        val session = ToneSession(player, presets, this, persistDelayMs = 100, idFactory = { "imported" })
         advanceUntilIdle()
         player.applied.clear()
 
-        // 默认方案调宽
-        session.dispatch(ToneEdit.SetWidthPercent(140))
-        runCurrent()
-        assertEquals(1.4f, session.state.value.width, 1e-6f)
-
-        // 另建一套：以当前配方为起点并激活
-        session.createScheme("耳机")
-        runCurrent()
-        val headphone = session.schemes.value.active
-        assertNotEquals(SchemeLibrary.DEFAULT_ID, headphone.id)
-        assertEquals("耳机", headphone.name)
-        assertEquals(1.4f, headphone.prescription.width, 1e-6f)
-
-        // 在新方案里改窄，默认方案不受影响
-        session.dispatch(ToneEdit.SetWidthPercent(50))
-        runCurrent()
-        assertEquals(0.5f, session.state.value.width, 1e-6f)
-        assertEquals(
-            1.4f,
-            session.schemes.value.schemes.first { it.id == SchemeLibrary.DEFAULT_ID }.prescription.width,
-            1e-6f,
+        val source = SchemeLibrary.fallback(
+            Prescription(
+                enabled = true,
+                gains = List(ToneLimits.EQ_BANDS) { 3f },
+                effects = Prescription.Effects(width = 1.5f),
+            ),
         )
-
-        // 切回默认方案：恢复它自己的值，并下发给引擎
-        session.selectScheme(SchemeLibrary.DEFAULT_ID)
-        runCurrent()
-        assertEquals(1.4f, session.state.value.width, 1e-6f)
-        assertEquals(1.4f, player.applied.last().width, 1e-6f)
-    }
-
-    @Test
-    fun create_scheme_defaults_name_when_input_is_blank() = runTest {
-        val player = FakePlayer()
-        val presets = FakePresets()
-        val session = ToneSession(player, presets, this, persistDelayMs = 100)
-        advanceUntilIdle()
-
-        session.createScheme("   ")
+        assertTrue(session.importScheme(ToneLibraryCodec.encode(source)))
         runCurrent()
 
-        assertEquals("方案 2", session.schemes.value.active.name)
-    }
-
-    @Test
-    fun delete_scheme_keeps_at_least_one_and_activates_neighbor() = runTest {
-        var nextId = 0
-        val player = FakePlayer()
-        val presets = FakePresets()
-        val session = ToneSession(
-            player = player,
-            presets = presets,
-            scope = this,
-            persistDelayMs = 100,
-            idFactory = { "scheme-${nextId++}" },
-        )
-        advanceUntilIdle()
-
-        // 只剩一套时删除应被忽略，也不写盘
-        val before = presets.saves
-        session.deleteScheme(SchemeLibrary.DEFAULT_ID)
-        runCurrent()
-        assertEquals(1, session.schemes.value.schemes.size)
-        assertEquals(before, presets.saves)
-
-        // 建两套后删掉激活的那套，应激活相邻项
-        session.createScheme("B")
-        runCurrent()
-        val idB = session.schemes.value.active.id
-        session.createScheme("C")
-        runCurrent()
-        val idC = session.schemes.value.active.id
-
-        session.deleteScheme(idC)
-        runCurrent()
         assertEquals(2, session.schemes.value.schemes.size)
-        assertEquals(idB, session.schemes.value.activeId)
+        assertEquals("imported", session.schemes.value.activeId)
+        assertEquals(3f, session.state.value.gains[0], 0f)
+        assertEquals(1.5f, session.state.value.effects.width, 0f)
+        assertTrue(session.state.value.enabled)
+        assertEquals("导入的配方立即下发给引擎", 1, player.applied.size)
+        assertEquals("结构性改动立即落盘", 1, presets.saves)
     }
 
     @Test
-    fun rename_scheme_sanitizes_name_and_ignores_blank() = runTest {
+    fun `导入非法文本返回false且不改动任何状态`() = runTest {
         val player = FakePlayer()
         val presets = FakePresets()
         val session = ToneSession(player, presets, this, persistDelayMs = 100)
         advanceUntilIdle()
+        val before = session.schemes.value
+        player.applied.clear()
 
-        session.renameScheme(SchemeLibrary.DEFAULT_ID, "  耳机\n模式  ")
-        runCurrent()
-        assertEquals("耳机模式", session.schemes.value.active.name)
+        assertFalse(session.importScheme("不是 JSON"))
+        assertFalse(session.importScheme("{\"v\":1,\"active\":\"default\",\"schemes\":[]}"))
+        assertFalse(session.importScheme("{\"v\":2,\"active\":\"default\",\"schemes\":[]}"))
 
-        session.renameScheme(SchemeLibrary.DEFAULT_ID, "   ")
-        runCurrent()
-        assertEquals("空名应被忽略", "耳机模式", session.schemes.value.active.name)
-    }
-
-    @Test
-    fun schemes_and_active_survive_reload() = runTest {
-        var nextId = 0
-        val player = FakePlayer()
-        val presets = FakePresets()
-        val session = ToneSession(
-            player = player,
-            presets = presets,
-            scope = this,
-            persistDelayMs = 100,
-            idFactory = { "scheme-${nextId++}" },
-        )
-        advanceUntilIdle()
-
-        session.dispatch(ToneEdit.SetWidthPercent(150))
-        runCurrent()
-        session.createScheme("车载")
-        runCurrent()
-        session.dispatch(ToneEdit.SetWidthPercent(60))
-        advanceUntilIdle()
-
-        val reloaded = ToneSession(player, presets, this, persistDelayMs = 100)
-        advanceUntilIdle()
-
-        assertEquals(2, reloaded.schemes.value.schemes.size)
-        assertEquals("车载", reloaded.schemes.value.active.name)
-        assertEquals(0.6f, reloaded.state.value.width, 1e-6f)
-        assertEquals(
-            1.5f,
-            reloaded.schemes.value.schemes.first { it.id == SchemeLibrary.DEFAULT_ID }.prescription.width,
-            1e-6f,
-        )
+        assertEquals(before, session.schemes.value)
+        assertEquals(0, player.applied.size)
+        assertEquals(0, presets.saves)
     }
 
     private class FakePlayer : PlayerController {

@@ -1,222 +1,121 @@
 package dev.folia.domain.tone
 
-import dev.folia.domain.model.AudioChain
-import dev.folia.domain.model.FilterType
-import dev.folia.domain.model.GraphicEq
-import dev.folia.domain.model.PeqBand
+import dev.folia.domain.model.EffectParam
+import dev.folia.domain.model.MasterParam
 import dev.folia.domain.model.Prescription
+import dev.folia.domain.model.Prescription.Companion.clampFinite
 import dev.folia.domain.model.ToneEdit
 import dev.folia.domain.model.TonePreset
 
 /**
- * 纯函数 reducer：`(当前配方, 编辑意图) -> 新配方`。
+ * 纯函数状态机：所有调音编辑经此裁决后得到一份合法的新 [Prescription]。
  *
- * 它没有协程、没有 Android、没有引擎依赖，因此可以逐条单测——
- * "跨视图切换不丢参数 / 状态一致" 的验收就落在这里，而不是靠人工点界面。
- *
- * 唯一的副作用约定：除 [ToneEdit.SetPassthrough] 外，任何真正改变参数的编辑都会
- * 自动解除直通（用户动滑块即表示"想听处理后的声音"）。空操作不算改变，不会解直通。
+ * 规则：
+ *  - 总开关是唯一不会自动打开的编辑；任何滑杆或预设编辑都会自动开始处理（与上游 major 一致）；
+ *  - 滑杆值逐项夹取，非法索引/非有限值不会污染状态；
+ *  - 每个分支都返回新实例（无变化时返回原实例），便于 StateFlow 去重与防抖落盘。
  */
 object ToneReducer {
 
     fun reduce(current: Prescription, edit: ToneEdit): Prescription = when (edit) {
-        is ToneEdit.SetPassthrough ->
-            current.copy(passthrough = edit.enabled)
+        is ToneEdit.SetEnabled -> current.copy(enabled = edit.enabled)
 
-        is ToneEdit.SetWidthPercent -> tuning(
-            current,
-            current.withWidthPercent(edit.percent.coerceIn(ToneLimits.WIDTH_PERCENT)),
-        )
-
-        is ToneEdit.SetPreampDb -> tuning(
-            current,
-            current.copy(preampDb = clampFinite(edit.db, ToneLimits.PREAMP_DB, 0f)),
-        )
-
-        is ToneEdit.SetReplayGainDb -> tuning(
-            current,
-            current.copy(replayGainDb = clampFinite(edit.db, ToneLimits.REPLAY_GAIN_DB, 0f)),
-        )
-
-        is ToneEdit.SetBassDb -> tuning(
-            current,
-            current.copy(bassDb = clampFinite(edit.db, ToneLimits.BASS_DB, 0f)),
-        )
-
-        is ToneEdit.SetTrebleDb -> tuning(
-            current,
-            current.copy(trebleDb = clampFinite(edit.db, ToneLimits.TREBLE_DB, 0f)),
-        )
-
-        is ToneEdit.SetCrossfeed -> tuning(
-            current,
-            current.copy(crossfeed = clampFinite(edit.amount, ToneLimits.CROSSFEED, 0f)),
-        )
-
-        is ToneEdit.SetLimiterEnabled -> tuning(current, current.copy(limiterEnabled = edit.enabled))
-
-        is ToneEdit.SetLimiterThresholdDb -> tuning(
-            current,
-            current.copy(limiterThresholdDb = clampFinite(edit.db, ToneLimits.LIMITER_THRESHOLD_DB, -1f)),
-        )
-
-        is ToneEdit.SetLoudnessAmount -> tuning(
-            current,
-            current.copy(loudnessAmount = clampFinite(edit.amount, ToneLimits.LOUDNESS_AMOUNT, 0f)),
-        )
-
-        is ToneEdit.SetMonoMode -> tuning(current, current.copy(monoMode = edit.mode))
-
-        is ToneEdit.SetBalance -> tuning(
-            current,
-            current.copy(balance = clampFinite(edit.value, ToneLimits.BALANCE, 0f)),
-        )
-
-        is ToneEdit.SetDitherEnabled -> tuning(current, current.copy(ditherEnabled = edit.enabled))
-
-        is ToneEdit.ApplyPreset -> applyPreset(edit.preset)
-
-        is ToneEdit.SetStageEnabled -> tuning(
-            current,
-            AudioChain.setEnabled(current, edit.stage, edit.enabled),
-        )
-
-        is ToneEdit.SetBandEnabled -> tuning(
-            current,
-            current.updateBand(edit.index) { it.copy(enabled = edit.enabled) },
-        )
-
-        is ToneEdit.SetBandType -> tuning(
-            current,
-            current.updateBand(edit.index) { it.copy(type = edit.type) },
-        )
-
-        is ToneEdit.SetBandFrequency -> tuning(
-            current,
-            current.updateBand(edit.index) {
-                it.copy(freqHz = clampFinite(edit.hz, ToneLimits.BAND_FREQ_HZ, 1000f))
-            },
-        )
-
-        is ToneEdit.SetBandGain -> tuning(
-            current,
-            current.updateBand(edit.index) {
-                it.copy(gainDb = clampFinite(edit.db, ToneLimits.BAND_GAIN_DB, 0f))
-            },
-        )
-
-        is ToneEdit.SetBandQ -> tuning(
-            current,
-            current.updateBand(edit.index) {
-                it.copy(q = clampFinite(edit.q, ToneLimits.BAND_Q, 0.707f))
-            },
-        )
-
-        is ToneEdit.ConfigureCut -> tuning(
-            current,
-            RepairCuts.configure(
-                prescription = current,
-                cut = edit.cut,
-                enabled = edit.enabled,
-                hz = edit.hz,
-                q = edit.q,
-            ),
-        )
-
-        is ToneEdit.MoveBand -> tuning(
-            current,
-            current.updateBand(edit.index) {
-                it.copy(
-                    freqHz = clampFinite(edit.hz, ToneLimits.BAND_FREQ_HZ, 1000f),
-                    gainDb = clampFinite(edit.db, ToneLimits.BAND_GAIN_DB, 0f),
-                )
-            },
-        )
-
-        is ToneEdit.AddBand -> when {
-            current.peq.size >= ToneLimits.MAX_PEQ_BANDS -> current
-            else -> tuning(
-                current,
-                current.copy(
-                    // 新高段默认启用：用户加段就是为了调它；
-                    // gain 为 0 的 PEAK 在引擎里仍判为中性，不会偷偷染色。
-                    peq = current.peq + PeqBand(type = edit.type, enabled = true),
-                ),
+        is ToneEdit.SetBandGain -> {
+            if (edit.index !in 0 until ToneLimits.EQ_BANDS) return current
+            val next = clampFinite(edit.db, ToneLimits.BAND_GAIN_DB, 0f)
+            if (current.gains[edit.index] == next && current.enabled) return current
+            current.copy(
+                enabled = true,
+                gains = current.gains.toMutableList().also { it[edit.index] = next },
             )
         }
 
-        is ToneEdit.SetGraphicGain -> tuning(
-            current,
-            GraphicEq.withGain(
-                prescription = current,
-                index = edit.index,
-                db = edit.db,
-                maxBands = ToneLimits.MAX_PEQ_BANDS,
-            ),
-        )
+        is ToneEdit.SetEffect -> {
+            val effects = when (edit.param) {
+                EffectParam.HIGHPASS_HZ -> current.effects.copy(
+                    highpassHz = clampFinite(edit.value, ToneLimits.HIGHPASS_HZ, ToneLimits.HIGHPASS_NEUTRAL_HZ),
+                )
+                EffectParam.LOWPASS_HZ -> current.effects.copy(
+                    lowpassHz = clampFinite(edit.value, ToneLimits.LOWPASS_HZ, ToneLimits.LOWPASS_NEUTRAL_HZ),
+                )
+                EffectParam.DRIVE -> current.effects.copy(drive = clampFinite(edit.value, ToneLimits.AMOUNT, 0f))
+                EffectParam.CRUSH -> current.effects.copy(crush = clampFinite(edit.value, ToneLimits.AMOUNT, 0f))
+                EffectParam.WOW -> current.effects.copy(wow = clampFinite(edit.value, ToneLimits.AMOUNT, 0f))
+                EffectParam.NOISE -> current.effects.copy(noise = clampFinite(edit.value, ToneLimits.AMOUNT, 0f))
+                EffectParam.WIDTH -> current.effects.copy(
+                    width = clampFinite(edit.value, ToneLimits.WIDTH, ToneLimits.WIDTH_NEUTRAL),
+                )
+                EffectParam.SPACE -> current.effects.copy(space = clampFinite(edit.value, ToneLimits.AMOUNT, 0f))
+                EffectParam.PUNCH -> current.effects.copy(punch = clampFinite(edit.value, ToneLimits.AMOUNT, 0f))
+                EffectParam.REVERB_ROOM -> current.effects.copy(
+                    reverbRoom = clampFinite(edit.value, ToneLimits.REVERB_ROOM, ToneLimits.REVERB_ROOM_DEFAULT),
+                )
+                EffectParam.REVERB_DAMP -> current.effects.copy(
+                    reverbDamp = clampFinite(edit.value, ToneLimits.REVERB_DAMP, ToneLimits.REVERB_DAMP_DEFAULT),
+                )
+                EffectParam.REVERB_PREDELAY_MS -> current.effects.copy(
+                    reverbPreDelayMs = clampFinite(edit.value, ToneLimits.REVERB_PREDELAY_MS, 0f),
+                )
+                EffectParam.COMP_THRESHOLD_DB -> current.effects.copy(
+                    compThresholdDb = autoOrClamp(edit.value, ToneLimits.COMP_THRESHOLD_DB),
+                )
+                EffectParam.COMP_RATIO -> current.effects.copy(
+                    compRatio = autoOrClamp(edit.value, ToneLimits.COMP_RATIO),
+                )
+                EffectParam.COMP_ATTACK_MS -> current.effects.copy(
+                    compAttackMs = autoOrClamp(edit.value, ToneLimits.COMP_ATTACK_MS),
+                )
+                EffectParam.COMP_RELEASE_MS -> current.effects.copy(
+                    compReleaseMs = autoOrClamp(edit.value, ToneLimits.COMP_RELEASE_MS),
+                )
+            }
+            if (effects == current.effects && current.enabled) return current
+            current.copy(enabled = true, effects = effects)
+        }
 
-        ToneEdit.FlattenGraphicEq -> tuning(current, GraphicEq.flattened(current))
+        is ToneEdit.SetMaster -> {
+            val master = when (edit.param) {
+                MasterParam.PREAMP_DB -> current.master.copy(
+                    preampDb = clampFinite(edit.value, ToneLimits.PREAMP_DB, 0f),
+                )
+                MasterParam.CLARITY -> current.master.copy(clarity = clampFinite(edit.value, ToneLimits.CLARITY, 0f))
+                MasterParam.LOUDNESS -> current.master.copy(loudness = clampFinite(edit.value, ToneLimits.LOUDNESS, 0f))
+                MasterParam.CROSSFEED -> current.master.copy(
+                    crossfeed = clampFinite(edit.value, ToneLimits.CROSSFEED, 0f),
+                )
+                MasterParam.BALANCE -> current.master.copy(balance = clampFinite(edit.value, ToneLimits.BALANCE, 0f))
+                MasterParam.LIMITER_THRESHOLD_DB -> current.master.copy(
+                    limiterThresholdDb = clampFinite(edit.value, ToneLimits.LIMITER_THRESHOLD_DB, 0f),
+                )
+                MasterParam.OUTPUT_CEILING_DB -> current.master.copy(
+                    outputCeilingDb = clampFinite(edit.value, ToneLimits.OUTPUT_CEILING_DB, 0f),
+                )
+                MasterParam.DITHER -> current.master.copy(dither = clampFinite(edit.value, ToneLimits.DITHER, 0f))
+            }
+            if (master == current.master && current.enabled) return current
+            current.copy(enabled = true, master = master)
+        }
 
-        is ToneEdit.RemoveBand -> when (edit.index) {
-            !in current.peq.indices -> current
-            else -> tuning(
-                current,
-                current.copy(peq = current.peq.filterIndexed { index, _ -> index != edit.index }),
-            )
+        is ToneEdit.SetReplayGainDb -> {
+            val db = clampFinite(edit.db, ToneLimits.REPLAY_GAIN_DB, 0f)
+            if (current.replayGainDb == db) return current
+            current.copy(replayGainDb = db)
+        }
+
+        is ToneEdit.ApplyPreset -> {
+            val next = edit.preset.prescription.sanitized()
+            if (next == current) return current
+            next
         }
 
         ToneEdit.Reset -> if (current == Prescription()) current else Prescription()
     }
 
     /**
-     * 套用预设：把模板夹到合法区间后作为新配方。
-     * 走与手动调音相同的 param 约束，避免某个预设手滑写了越界值送进引擎。
+     * 压缩细化滑杆的裁决：0（[ToneLimits.COMP_AUTO]）是合法的「自动」位置，原样保留；
+     * 其余值夹取到显式区间，非法值回到自动。
      */
-    private fun applyPreset(preset: TonePreset): Prescription = sanitize(preset.prescription)
-
-    /** 把一份配方夹到所有合法区间；NaN/越界一律回中性值。 */
-    private fun sanitize(p: Prescription): Prescription = p.copy(
-        passthrough = p.passthrough,
-        replayGainDb = clampFinite(p.replayGainDb, ToneLimits.REPLAY_GAIN_DB, 0f),
-        preampDb = clampFinite(p.preampDb, ToneLimits.PREAMP_DB, 0f),
-        width = clampFinite(p.width, 0f..2f, 1f),
-        bassDb = clampFinite(p.bassDb, ToneLimits.BASS_DB, 0f),
-        trebleDb = clampFinite(p.trebleDb, ToneLimits.TREBLE_DB, 0f),
-        crossfeed = clampFinite(p.crossfeed, ToneLimits.CROSSFEED, 0f),
-        limiterEnabled = p.limiterEnabled,
-        limiterThresholdDb = clampFinite(p.limiterThresholdDb, ToneLimits.LIMITER_THRESHOLD_DB, -1f),
-        loudnessAmount = clampFinite(p.loudnessAmount, ToneLimits.LOUDNESS_AMOUNT, 0f),
-        monoMode = p.monoMode,
-        balance = clampFinite(p.balance, ToneLimits.BALANCE, 0f),
-        ditherEnabled = p.ditherEnabled,
-        peq = p.peq.take(ToneLimits.MAX_PEQ_BANDS).map { band ->
-            band.copy(
-                freqHz = clampFinite(band.freqHz, ToneLimits.BAND_FREQ_HZ, 1000f),
-                gainDb = clampFinite(band.gainDb, ToneLimits.BAND_GAIN_DB, 0f),
-                q = clampFinite(band.q, ToneLimits.BAND_Q, 0.707f),
-            )
-        },
-    )
-
-    /** 真正改了参数就顺手解除直通；没改（空操作）则原样返回，避免误关直通。 */
-    private fun tuning(current: Prescription, candidate: Prescription): Prescription {
-        if (candidate == current) return current
-        return if (candidate.passthrough) candidate.copy(passthrough = false) else candidate
-    }
-
-    private inline fun Prescription.updateBand(
-        index: Int,
-        transform: (PeqBand) -> PeqBand,
-    ): Prescription {
-        if (index !in peq.indices) return this
-        val bands = peq.toMutableList()
-        bands[index] = transform(bands[index])
-        return copy(peq = bands)
-    }
-
-    private fun clampFinite(
-        value: Float,
-        range: ClosedFloatingPointRange<Float>,
-        fallback: Float,
-    ): Float = if (!value.isFinite()) fallback else value.coerceIn(range.start, range.endInclusive)
+    private fun autoOrClamp(value: Float, range: ClosedFloatingPointRange<Float>): Float =
+        if (value == ToneLimits.COMP_AUTO) ToneLimits.COMP_AUTO
+        else clampFinite(value, range, ToneLimits.COMP_AUTO)
 }

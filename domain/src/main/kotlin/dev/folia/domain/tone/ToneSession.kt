@@ -124,6 +124,21 @@ class ToneSession(
         apply(next, next.active.prescription, immediate = true)
     }
 
+    /** 导入方案：解码取激活项，换新 id 入库并激活；解码失败原样返回 false。 */
+    override fun importScheme(encoded: String): Boolean {
+        val decoded = runCatching { ToneLibraryCodec.decode(encoded) }.getOrNull() ?: return false
+        val source = decoded.schemes.firstOrNull { it.id == decoded.activeId } ?: decoded.schemes.first()
+        val library = _schemes.value
+        val name = SchemeLibrary.sanitizeName(source.name)
+            .ifEmpty { SchemeLibrary.defaultSchemeName(library.schemes.size + 1) }
+        val scheme = ToneScheme(id = idFactory(), name = name, prescription = source.prescription)
+        val next = library.adding(scheme).normalized()
+        if (next.schemes == library.schemes) return false
+        touched = true
+        apply(next, next.active.prescription, immediate = true)
+        return true
+    }
+
     /** 统一提交：更新方案库与配方镜像、下发引擎、按需落盘。 */
     private fun apply(library: SchemeLibrary, prescription: Prescription, immediate: Boolean) {
         val safe = prescription.sanitized()

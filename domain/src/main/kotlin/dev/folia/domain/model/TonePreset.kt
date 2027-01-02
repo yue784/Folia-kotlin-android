@@ -1,112 +1,103 @@
 package dev.folia.domain.model
 
+import dev.folia.domain.tone.ToneLimits
+
 /**
- * 出厂调音预设（阶段 3）。
- *
- * 每个预设就是一份 [Prescription] 模板——不是第二套参数结构。套用时由
- * `ToneReducer` 把模板转成配方，走与手动调音完全相同的下发/落盘路径，
- * 因此"预设"与"手动调出来的相同参数"在引擎看来毫无区别。
- *
- * 前六个与 sonnet `AUDIO_SOUND_PRESETS`（flat / lofi / radio / hall / vocal / bass）对齐；
- * 后三个是本端补充的听音场景。低频/高频截止用 PEQ 的 `LOW_PASS/HIGH_PASS` 段表达，
- * 与「修复」页写的是同一份数据。
- *
- * 新增预设 = 在 [entries] 里加一项，UI 列表直接从 entries 派生（单一真源）。
+ * 出厂音效预设：曲线（十段增益）与效果链一起给出，数值与 Folium major 的
+ * `AUDIO_SOUND_PRESETS` 完全一致，保证同一预设在桌面端和 Android 端听感一致。
  */
-enum class TonePreset(val label: String, val prescription: Prescription) {
-    FLAT("原声", Prescription()),
-
+enum class TonePreset(
+    val label: String,
+    val summary: String,
+    val prescription: Prescription,
+) {
+    FLAT(
+        label = "原声",
+        summary = "十段平直 · 效果链中性",
+        prescription = Prescription(enabled = true),
+    ),
     LOFI(
-        "低保真",
-        // sonnet lofi：低频抬、高频砍，带宽收窄 + 6000 Hz 低通 + 90 Hz 高通。
-        Prescription(
-            passthrough = false,
-            bassDb = -4f,
-            trebleDb = -6f,
-            width = 0.7f,
-            peq = listOf(
-                PeqBand(type = FilterType.HIGH_PASS, enabled = true, freqHz = 90f, q = 0.707f),
-                PeqBand(type = FilterType.LOW_PASS, enabled = true, freqHz = 6000f, q = 0.707f),
+        label = "Lo-Fi",
+        summary = "低通 6 kHz · 饱和 · 抖晃 · 黑胶底噪",
+        prescription = Prescription(
+            enabled = true,
+            gains = gains(-4, -2, 0, 2, 3, 2, 0, -3, -7, -10),
+            effects = Prescription.Effects(
+                highpassHz = 90f,
+                lowpassHz = 6000f,
+                drive = 0.28f,
+                crush = 0.45f,
+                wow = 0.32f,
+                noise = 0.22f,
+                width = 0.7f,
+                space = 0.16f,
+                punch = 0.4f,
             ),
         ),
     ),
-
     RADIO(
-        "收音机",
-        // sonnet radio：420–3800 Hz 的窄带 + 几乎收成单声道 + 一点前级驱动。
-        Prescription(
-            passthrough = false,
-            bassDb = -8f,
-            trebleDb = -8f,
-            width = 0.12f,
-            preampDb = -2f,
-            peq = listOf(
-                PeqBand(type = FilterType.HIGH_PASS, enabled = true, freqHz = 420f, q = 0.707f),
-                PeqBand(type = FilterType.LOW_PASS, enabled = true, freqHz = 3800f, q = 0.707f),
+        label = "收音机",
+        summary = "420 Hz ~ 3.8 kHz 带通 · 饱和与动态",
+        prescription = Prescription(
+            enabled = true,
+            gains = gains(-12, -8, -3, 2, 4, 4, 2, -3, -8, -12),
+            effects = Prescription.Effects(
+                highpassHz = 420f,
+                lowpassHz = 3800f,
+                drive = 0.42f,
+                crush = 0.3f,
+                wow = 0.1f,
+                noise = 0.2f,
+                width = 0.12f,
+                punch = 0.6f,
             ),
         ),
     ),
-
     HALL(
-        "大厅",
-        // sonnet hall 的空间感：宽度拉大 + 16 kHz 低通 + 少量响度补偿。
-        Prescription(
-            passthrough = false,
-            bassDb = 1f,
-            trebleDb = 1f,
-            width = 1.3f,
-            loudnessAmount = 0.2f,
-            peq = listOf(
-                PeqBand(type = FilterType.LOW_PASS, enabled = true, freqHz = 16000f, q = 0.707f),
+        label = "大厅",
+        summary = "空间混响 · 宽度 130%",
+        prescription = Prescription(
+            enabled = true,
+            gains = gains(1, 1, 0, 0, 0, 0, 1, 1, 1, 0),
+            effects = Prescription.Effects(
+                lowpassHz = 16000f,
+                width = 1.3f,
+                space = 0.55f,
+                punch = 0.15f,
             ),
         ),
     ),
-
     VOCAL(
-        "人声",
-        // 轻微抬中高频、压低频浑浊：用两段 PEQ + 音调近似
-        Prescription(
-            passthrough = false,
-            bassDb = -2f,
-            trebleDb = 2f,
-            peq = listOf(PeqBand(type = FilterType.PEAK, enabled = true, freqHz = 3000f, gainDb = 2.5f, q = 1f)),
+        label = "人声",
+        summary = "高通 110 Hz · 中频提亮",
+        prescription = Prescription(
+            enabled = true,
+            gains = gains(-2, -1, 0, 2, 4, 4, 3, 1, 0, -1),
+            effects = Prescription.Effects(
+                highpassHz = 110f,
+                width = 0.9f,
+                space = 0.08f,
+                punch = 0.35f,
+            ),
         ),
     ),
-
-    BASS_BOOST(
-        "低音",
-        Prescription(passthrough = false, bassDb = 4f, trebleDb = 1f),
-    ),
-
-    HEADPHONE(
-        "耳机",
-        // 交叉馈送缓解头中效应
-        Prescription(passthrough = false, crossfeed = 0.6f, width = 1.15f),
-    ),
-
-    ROCK(
-        "摇滚",
-        Prescription(
-            passthrough = false,
-            bassDb = 3f,
-            trebleDb = 3f,
-            peq = listOf(PeqBand(type = FilterType.PEAK, enabled = true, freqHz = 400f, gainDb = -2f, q = 0.9f)),
-        ),
-    ),
-
-    NIGHT(
-        "夜间轻听",
-        // 小音量场景：响度补偿找回高低频，限幅防止前级抬升削波，抖动打散量化失真。
-        Prescription(
-            passthrough = false,
-            loudnessAmount = 0.6f,
-            limiterEnabled = true,
-            limiterThresholdDb = -2f,
-            ditherEnabled = true,
-            preampDb = -3f,
+    BASS(
+        label = "低音增强",
+        summary = "低频抬升 · 轻微饱和与动态",
+        prescription = Prescription(
+            enabled = true,
+            gains = gains(6, 5, 3, 1, 0, -1, -1, 0, 1, 2),
+            effects = Prescription.Effects(
+                drive = 0.1f,
+                width = 1.15f,
+                punch = 0.45f,
+            ),
         ),
     ),
     ;
+}
 
-    // UI 列表直接用 TonePreset.entries（Kotlin 枚举自带，声明顺序即展示顺序）。
+private fun gains(vararg values: Int): List<Float> {
+    require(values.size == ToneLimits.EQ_BANDS)
+    return values.map { it.toFloat() }
 }
