@@ -6,7 +6,7 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.0-7F52FF.svg?logo=kotlin)](https://kotlinlang.org/)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
-> **Folia 风格的 Android 原生音乐播放器。** Kotlin 2.4 + Jetpack Compose 构建界面，Media3 ExoPlayer 驱动解码与输出；以 MediaStore 本地曲库为底座，同时接入网易云、酷狗、QQ、飞牛（fnOS）与洛雪音源。调音链以 Media3 `AudioProcessor` 的形式插在音频输出路径上，不含 native 库。
+> **用 Kotlin 复刻上游 Folia 的 Android 原生端。** Kotlin 2.4 + Jetpack Compose 构建界面，Media3 ExoPlayer 驱动解码与输出；以 MediaStore 本地曲库为底座，同时接入网易云、酷狗、QQ、飞牛（fnOS）与洛雪音源。调音链以 Media3 `AudioProcessor` 的形式插在音频输出路径上，不含 native 库。
 
 > [!WARNING]
 > **当前为测试版（v0.1.0），尚未正式发布。** 功能与在线接口仍在验证中，可能存在不稳定或未完成的部分，仅供测试与体验，请勿用于生产环境。正式版发布后本提示会移除。
@@ -17,9 +17,9 @@
 
 > 项目目前处于**测试阶段**，当前版本 0.1.0（versionCode 14）为测试版，接口与功能持续迭代中。
 
-本项目是 [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major)（PC 端 Folia）设计语言的 Android 原生移植。与把 Web 界面装进 WebView 的做法不同，本项目用原生 Kotlin/Compose 重写表现层，用 Media3 ExoPlayer 承接解码、输出与媒体会话。
+本项目是用 Kotlin 原生复刻上游 [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major)（PC 端 Folia）的 Android 端。与把 Web 界面装进 WebView 的做法不同，本项目用 Kotlin / Jetpack Compose 重写表现层，用 Media3 ExoPlayer 承接解码、输出与媒体会话。
 
-早期 UI 曾参考 [folia-sonnet](https://github.com/yue784/folia-sonnet)；当前以 `folia-major` 0.8.2 为设计基准，按 [docs/ui-replication/](docs/ui-replication/) 中的施工文档逐步重建。唯一的 WebView 用途是运行用户主动导入的洛雪 JS 音源（只暴露网络与几个工具函数，碰不到文件与账号）。
+当前以 `folia-major` 0.8.2 为设计基准，按 [docs/ui-replication/](docs/ui-replication/) 中的施工文档逐步重建。唯一的 WebView 用途是运行用户主动导入的洛雪 JS 音源（只暴露网络与几个工具函数，碰不到文件与账号）。
 
 ## 核心特性
 
@@ -141,14 +141,21 @@ Release 开启 R8 与资源压缩：`material-icons-extended` 提供 1.1 万个�
 
 ## 上游与致谢
 
-| 项目 | 关系 | 协议 |
+本项目是对上游 Folia 的复刻与致敬：界面语言、交互结构与功能设计均来自 [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major)（PC 端 Folia）。没有上游原作与社区的开源工作，就不会有这一个项目。
+
+| 项目 / 技术 | 在本项目中的角色 | 协议 |
 | --- | --- | --- |
-| [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major) | PC 原版与设计参照（`main` @ `0.8.2`，只读） | 见上游仓库 |
-| [yue784/folia-sonnet](https://github.com/yue784/folia-sonnet) | 早期 Android 参考实现，UI 结构曾借鉴 | 见上游仓库 |
+| [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major) | 上游原版：设计语言、界面与功能参照（`main` @ `0.8.2`，只读） | 见上游仓库 |
 | [AndroidX Media3](https://github.com/androidx/media) | ExoPlayer 解码/输出、MediaSessionService 会话与通知 | Apache-2.0 |
+| Jetpack Compose | 全部界面的声明式 UI 框架 | Apache-2.0 |
+| Kotlin / Coroutines | 开发语言与异步运行时 | Apache-2.0 |
+| Hilt (Dagger) | 依赖注入 | Apache-2.0 |
+| Room / DataStore / WorkManager | 歌单与配方存储、设置与现场持久化、后台分析调度 | Apache-2.0 |
+| [Lucide Icons](https://github.com/lucide-icons/lucide) | 线性图标（`icons-lucide` Compose 移植） | ISC |
+| [ZXing](https://github.com/zxing/zxing) | 网易云扫码登录的二维码编码 | Apache-2.0 |
 | Android MediaCodec | 平台音频解码后端 | Android SDK |
 
-同时感谢 Kotlin、Jetpack Compose、AndroidX、Hilt、DataStore 等开源项目。
+同时感谢所有上游与社区开源项目的作者和贡献者。
 
 ## 开源协议
 
