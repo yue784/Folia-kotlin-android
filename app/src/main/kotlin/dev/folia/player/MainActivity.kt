@@ -1523,6 +1523,7 @@ private fun AppNav(
                 Screen.Lattice -> LatticeScreen(
                     onBack = ::back,
                     onOpenPlayer = { navigate(Screen.Player) },
+                    onGoHome = { navigate(Screen.Home) },
                 )
 
                 // 调音页已并入播放页的调音台 Sheet（契约 06 附决策）：这个路由只保留槽位，

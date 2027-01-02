@@ -6,16 +6,18 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.folia.data.lyrics.LocalLyricFileResolver
 import dev.folia.domain.lyrics.LocalLyricFileFormat
 import dev.folia.domain.lyrics.LocalLyricFormatOrder
-import dev.folia.domain.lyrics.toTimedLines
+import dev.folia.domain.lyrics.LyricAssembler
+import dev.folia.domain.lyrics.ParsedLyricLine
+import dev.folia.domain.lyrics.ParsedLyrics
 import dev.folia.domain.model.OnlineAlbum
 import dev.folia.domain.model.OnlineArtist
 import dev.folia.domain.model.OnlineSong
 import dev.folia.domain.model.PlaybackSourceRef
-import dev.folia.domain.model.TimedLine
 import dev.folia.domain.model.Track
 import dev.folia.domain.repository.OnlineMusicFacade
 import dev.folia.domain.repository.OnlineTrackUri
 import dev.folia.domain.repository.SettingsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,27 +28,28 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
-/** 队列拼贴里当前卡要画的歌词。 */
+/** 队列拼贴里当前卡要画的歌词（保留逐字时间轴 / 翻译 / 罗马音 / 副歌标记）。 */
 sealed interface LatticeLyricsState {
     data object Idle : LatticeLyricsState
     data object Loading : LatticeLyricsState
-    data class Ready(val lines: List<TimedLine>) : LatticeLyricsState
+    data class Ready(val lyrics: ParsedLyrics) : LatticeLyricsState
     data class Empty(val message: String) : LatticeLyricsState
 }
 
 /**
  * 队列拼贴的歌词数据源。
  *
- * 本地识别：交给 [LocalLyricFileResolver]（支持 lrc / 增强 lrc / vtt / ttml / qrc / yrc / krc
- * 与 `.t.lrc` 翻译，按设置的格式顺序取最优 sidecar），不再只认同名 `.lrc`。
- * 在线曲按 `Track.uri` 里的 `folia-online://` 身份回查平台歌词。
+ * 与 `MonetLyricsViewModel` 同样的取数顺序与装配：
+ *  1. 本地 sidecar（[LocalLyricFileResolver.resolveDetailed]，支持 lrc / 增强 lrc / vtt / ttml / qrc / yrc / krc
+ *     与 `.t.lrc` 翻译，按设置的格式顺序取最优 sidecar）；
+ *  2. 在线曲按 `Track.uri` 里的 `folia-online://` 身份回查平台歌词；本地曲可按设置先匹配在线歌词；
+ *  3. 行级歌词用 [LyricAssembler] 补逐字，套用全局时间轴偏移，输出完整 [ParsedLyrics]。
  *
- * 设置联动（对齐上游歌词页能真实生效的项）：
- *  - `local_lyric_format_order`：本地 sidecar 的首选格式（排到最前）；
- *  - `global_lyric_timeline_offset_ms`：整段歌词时间轴偏移（毫秒）。
- *
- * 上游歌词页第 8 项「歌词过滤」是弹对话框填正则的工具行，本端没有这个对话框，
- * 因此这里不读 `lyricFilterRegex`——空读一个不存在的键只会是一段永远不生效的代码。
+ * 设置联动：
+ *  - `local_lyric_format_order`：本地 sidecar 的首选格式；
+ *  - `global_lyric_timeline_offset_ms`：整段歌词时间轴偏移；
+ *  - `keep_provider_word_timing`：丢弃平台逐字后按行时长重新均匀铺开；
+ *  - `auto_use_best_lyric` / `lyric_match_priority` / `local_lyrics_priority`：在线匹配与先后。
  */
 @HiltViewModel
 class LatticeLyricsViewModel @Inject constructor(
@@ -75,110 +78,148 @@ class LatticeLyricsViewModel @Inject constructor(
 
         job = viewModelScope.launch {
             _state.value = LatticeLyricsState.Loading
-
-            val values = settings.values.first()
-            val order = resolveFormatOrder(values)
-            val offsetMs = values[GLOBAL_OFFSET_KEY]?.toLongOrNull() ?: 0L
-            val keepWordTiming = values[KEEP_PROVIDER_WORD_TIMING_KEY] != "false"
-            val autoBest = values[AUTO_USE_BEST_LYRIC_KEY] != "false"
-            val preferred = values[LYRIC_MATCH_PRIORITY_KEY]?.takeIf { it.isNotBlank() }
-            val localPriority = values[LOCAL_LYRICS_PRIORITY_KEY] ?: "local"
-
-            val local = withContext(Dispatchers.IO) {
-                localLyrics.resolve(track, order)
-            }?.takeIf { it.lines.isNotEmpty() }
-            val localLines = local?.let { parsed ->
-                val lines = if (keepWordTiming) parsed.lines else parsed.lines.map { it.copy(words = emptyList()) }
-                lines.map { TimedLine(timeMs = it.startMs, text = it.text) }
-            }
-
-            // 本地文件曲：可跨平台匹配在线歌词；按「本地歌词优先」决定先后。
-            suspend fun matchedLines(): List<TimedLine>? {
-                val result = runCatching {
-                    online.matchLyrics(
-                        title = track.title,
-                        artist = track.artist,
-                        album = track.album,
-                        durationMs = track.durationMs,
-                        preferredProviderId = preferred,
-                        autoUseBest = autoBest,
-                        keepProviderWordTiming = keepWordTiming,
-                    )
-                }.getOrNull() ?: return null
-                if (result.isPureMusic) return emptyList()
-                val parsed = result.parsed
-                val lines = if (parsed != null && parsed.lines.isNotEmpty()) {
-                    parsed.lines.map { TimedLine(timeMs = it.startMs, text = it.text) }
-                } else {
-                    result.lyrics.orEmpty()
-                }
-                return lines
-            }
-
-            val song = track.toOnlineSong()
-            if (song == null) {
-                if (localPriority == "online") {
-                    val online = matchedLines()
-                    if (!online.isNullOrEmpty()) {
-                        _state.value = LatticeLyricsState.Ready(decorate(online, offsetMs))
-                        return@launch
-                    }
-                    if (!localLines.isNullOrEmpty()) {
-                        _state.value = LatticeLyricsState.Ready(decorate(localLines, offsetMs))
-                        return@launch
-                    }
-                    _state.value = LatticeLyricsState.Empty("暂无歌词")
-                    return@launch
-                }
-                if (!localLines.isNullOrEmpty()) {
-                    _state.value = LatticeLyricsState.Ready(decorate(localLines, offsetMs))
-                    return@launch
-                }
-                val online = matchedLines()
-                if (!online.isNullOrEmpty()) {
-                    _state.value = LatticeLyricsState.Ready(decorate(online, offsetMs))
-                } else {
-                    _state.value = LatticeLyricsState.Empty("本地歌曲暂无歌词")
-                }
-                return@launch
-            }
-            if (!localLines.isNullOrEmpty()) {
-                _state.value = LatticeLyricsState.Ready(decorate(localLines, offsetMs))
-                return@launch
-            }
-
-            _state.value = try {
-                val result = online.getLyrics(song)
-                val parsed = result.parsed
-                val lines = if (parsed != null && parsed.lines.isNotEmpty()) {
-                    parsed.lines.map { TimedLine(timeMs = it.startMs, text = it.text) }
-                } else {
-                    result.lyrics.orEmpty()
-                }
-                when {
-                    result.isPureMusic -> LatticeLyricsState.Empty("纯音乐，无歌词")
-                    lines.isEmpty() -> LatticeLyricsState.Empty("暂无歌词")
-                    else -> LatticeLyricsState.Ready(decorate(lines, offsetMs))
-                }
+            val loaded = try {
+                loadLyrics(track)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                LatticeLyricsState.Empty(
-                    error.message?.takeIf { it.isNotBlank() } ?: "歌词加载失败",
-                )
+                LyricLoad.None(error.message?.takeIf { it.isNotBlank() } ?: "歌词加载失败")
+            }
+            when (loaded) {
+                is LyricLoad.Ready -> _state.value = LatticeLyricsState.Ready(loaded.lyrics)
+                is LyricLoad.None -> _state.value = LatticeLyricsState.Empty(loaded.message)
             }
         }
     }
 
-    /** 设置里的首选格式排到最前，其余按默认顺序补齐。缺省时即默认顺序。 */
+    private sealed interface LyricLoad {
+        data class Ready(val lyrics: ParsedLyrics) : LyricLoad
+        data class None(val message: String) : LyricLoad
+    }
+
+    private suspend fun loadLyrics(track: Track): LyricLoad {
+        val values = settings.values.first()
+        val order = resolveFormatOrder(values)
+        val offsetMs = values[GLOBAL_OFFSET_KEY]?.toLongOrNull() ?: 0L
+        val keepWordTiming = values[KEEP_PROVIDER_WORD_TIMING_KEY] != "false"
+        val autoBest = values[AUTO_USE_BEST_LYRIC_KEY] != "false"
+        val preferred = values[LYRIC_MATCH_PRIORITY_KEY]?.takeIf { it.isNotBlank() }
+        val localPriority = values[LOCAL_LYRICS_PRIORITY_KEY] ?: "local"
+
+        val local = withContext(Dispatchers.IO) {
+            localLyrics.resolveDetailed(track, order)
+        }?.takeIf { it.lyrics.lines.isNotEmpty() }
+        fun localReady(): LyricLoad.Ready =
+            LyricLoad.Ready(assembleParsed(local!!.lyrics, offsetMs, keepWordTiming))
+
+        val song = track.toOnlineSong()
+        if (song != null) {
+            if (local != null) return localReady()
+            return loadOnlineLyrics(song, offsetMs, keepWordTiming, preferred, autoBest)
+        }
+
+        suspend fun onlineMatched(): LyricLoad? {
+            val result = runCatching {
+                online.matchLyrics(
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    durationMs = track.durationMs,
+                    preferredProviderId = preferred,
+                    autoUseBest = autoBest,
+                    keepProviderWordTiming = keepWordTiming,
+                )
+            }.getOrNull() ?: return null
+            if (result.isPureMusic) return LyricLoad.None("纯音乐，无歌词")
+            result.parsed?.takeIf { it.lines.isNotEmpty() }?.let {
+                return LyricLoad.Ready(assembleParsed(it, offsetMs, keepWordTiming))
+            }
+            val lines = result.lyrics?.takeIf { it.isNotEmpty() } ?: return null
+            return LyricLoad.Ready(assembleTimedLines(lines, offsetMs, keepWordTiming))
+        }
+
+        if (localPriority == "online") {
+            onlineMatched()?.let { return it }
+            if (local != null) return localReady()
+            return LyricLoad.None("暂无歌词")
+        }
+        if (local != null) return localReady()
+        onlineMatched()?.let { return it }
+        return LyricLoad.None("本地歌曲暂无歌词")
+    }
+
+    private suspend fun loadOnlineLyrics(
+        song: OnlineSong,
+        offsetMs: Long,
+        keepWordTiming: Boolean,
+        preferred: String?,
+        autoBest: Boolean,
+    ): LyricLoad = try {
+        val result = online.getLyrics(song)
+        val lines = result.lyrics.orEmpty()
+        val parsed = result.parsed
+        when {
+            result.isPureMusic -> LyricLoad.None("纯音乐，无歌词")
+            parsed != null && parsed.lines.isNotEmpty() ->
+                LyricLoad.Ready(assembleParsed(parsed, offsetMs, keepWordTiming))
+            lines.isNotEmpty() ->
+                LyricLoad.Ready(assembleTimedLines(lines, offsetMs, keepWordTiming))
+            else -> {
+                // 平台按 id 取词失败时再按「歌名 + 歌手 + 时长」严格匹配一次。
+                val matched = runCatching {
+                    online.matchLyrics(
+                        title = song.name,
+                        artist = song.artists.firstOrNull()?.name.orEmpty(),
+                        album = song.album?.name.orEmpty(),
+                        durationMs = song.durationMs,
+                        preferredProviderId = preferred ?: song.sourceRef.providerId,
+                        autoUseBest = autoBest,
+                        keepProviderWordTiming = keepWordTiming,
+                    )
+                }.getOrNull()
+                when {
+                    matched?.isPureMusic == true -> LyricLoad.None("纯音乐，无歌词")
+                    matched?.parsed?.lines?.isNotEmpty() == true ->
+                        LyricLoad.Ready(assembleParsed(matched.parsed!!, offsetMs, keepWordTiming))
+                    !matched?.lyrics.isNullOrEmpty() ->
+                        LyricLoad.Ready(assembleTimedLines(matched.lyrics.orEmpty(), offsetMs, keepWordTiming))
+                    else -> LyricLoad.None("暂无歌词")
+                }
+            }
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        LyricLoad.None(error.message?.takeIf { it.isNotBlank() } ?: "歌词加载失败")
+    }
+
+    private fun assembleTimedLines(
+        lines: List<dev.folia.domain.model.TimedLine>,
+        offsetMs: Long,
+        keepWordTiming: Boolean,
+    ): ParsedLyrics {
+        val assembled = LyricAssembler.fromTimedLines(lines, offsetMs)
+        return assembleParsed(assembled, 0L, keepWordTiming)
+    }
+
+    /** 解析好的逐字歌词：保留已有时轴与翻译 / 罗马音，仅补偏移和缺的逐字。 */
+    private fun assembleParsed(parsed: ParsedLyrics, offsetMs: Long, keepWordTiming: Boolean): ParsedLyrics {
+        val baseLines = if (keepWordTiming) parsed.lines else parsed.lines.map { it.copy(words = emptyList()) }
+        val shifted: List<ParsedLyricLine> = LyricAssembler.offset(baseLines, offsetMs)
+        val withWords = LyricAssembler.withEstimatedWords(shifted)
+        return ParsedLyrics(
+            lines = withWords,
+            isWordByWord = withWords.any { it.words.isNotEmpty() },
+        )
+    }
+
+    /** 设置里的首选格式排到最前，其余按默认顺序补齐。 */
     private fun resolveFormatOrder(values: Map<String, String>): List<LocalLyricFileFormat> {
         val preferred = values[FORMAT_ORDER_KEY]
             ?.let { ext -> LocalLyricFileFormat.entries.firstOrNull { it.extension == ext } }
             ?: return LocalLyricFormatOrder.DEFAULT
         return LocalLyricFormatOrder.normalize(listOf(preferred) + LocalLyricFormatOrder.DEFAULT)
     }
-
-    private fun decorate(lines: List<TimedLine>, offsetMs: Long): List<TimedLine> =
-        if (offsetMs == 0L) lines
-        else lines.map { TimedLine(timeMs = it.timeMs + offsetMs, text = it.text) }
 
     /** 队列里的 [Track] 是 UI 形状；在线歌词仍按平台侧身份回查。 */
     private fun Track.toOnlineSong(): OnlineSong? {

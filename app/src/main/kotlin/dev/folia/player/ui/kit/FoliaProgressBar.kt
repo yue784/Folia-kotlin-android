@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -22,7 +23,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +39,15 @@ import dev.folia.player.ui.theme.FoliaTheme
 import dev.folia.player.ui.util.formatClock
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+
+/** 轨道端点样式（对齐上游 `ProgressBar.tsx` 的 `edgeStyle`）。 */
+enum class FoliaProgressEdge {
+    /** 圆角胶囊端点（默认）。 */
+    Rounded,
+
+    /** 方角端点（上游 `edgeStyle="square"`，Lattice 控制条用）。 */
+    Square,
+}
 
 /** 进度条档位（对齐上游 `ProgressBar.tsx` 的 `variant`）。 */
 enum class FoliaProgressVariant {
@@ -77,12 +90,41 @@ fun FoliaProgressBar(
     trackColor: Color? = null,
     fillColor: Color? = null,
     textColor: Color? = null,
+    /** 轨道端点（默认圆角；[FoliaProgressEdge.Square] 为方角）。 */
+    edgeStyle: FoliaProgressEdge = FoliaProgressEdge.Rounded,
+    /** 覆盖拖动命中区高度（null = 默认 28 / Line 15）。 */
+    hitHeightOverride: Dp? = null,
+    /**
+     * 命中区向上下溢出轨道、不占布局高度（对齐上游 `ProgressBar.tsx` 的绝对定位 input：
+     * 轨道元素本身只有 2px 高，命中区悬在它上面）。Lattice 控制条用。
+     */
+    overhangHitArea: Boolean = false,
+    /** 覆盖轨道不透明度（null = 沿用旧行为：可用 1、禁用 0.38）。 */
+    trackOpacity: Float? = null,
+    /** 覆盖填充不透明度（null = 沿用旧行为：可用 1、禁用 0.38）。 */
+    fillOpacity: Float? = null,
+    /**
+     * 禁用时整体淡出的比例（null = 旧行为 0.38，只作用于填充/轨道自身）。
+     * 非 null 时按 container opacity 计算：轨道与填充同时乘以该比例。
+     */
+    disabledOpacity: Float? = null,
+    /** 副歌起点在 [0,1] 的位置（null = 不画标记）。 */
+    chorusFraction: Float? = null,
 ) {
     val colors = FoliaTheme.colors
-    val alpha = if (enabled) 1f else 0.38f
     val isLine = variant == FoliaProgressVariant.Line
     val resolvedTrackHeight = if (isLine) LINE_TRACK_HEIGHT else trackHeight
-    val hitHeight = if (isLine) LINE_HIT_HEIGHT else HIT_HEIGHT
+    val hitHeight = hitHeightOverride ?: if (isLine) LINE_HIT_HEIGHT else HIT_HEIGHT
+    // 默认调用（三个透明度都不传）保持原语义：可用 1 / 禁用填充 0.38 且轨道保持 1；
+    // 传了 disabledOpacity 的新调用（Lattice）按上游容器 opacity 走：轨道、填充一起乘。
+    val legacyAlpha = if (enabled) 1f else 0.38f
+    val resolvedTrackAlpha = if (trackOpacity == null) {
+        legacyAlpha
+    } else {
+        trackOpacity * (if (enabled) 1f else (disabledOpacity ?: 1f))
+    }
+    val resolvedFillAlpha = (fillOpacity ?: 1f) * (if (enabled) 1f else (disabledOpacity ?: 0.38f))
+    val trackShape = if (edgeStyle == FoliaProgressEdge.Square) RectangleShape else FoliaRadius.pill
 
     /** 手指按下期间的预览位置（null = 未在拖）。 */
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
@@ -102,28 +144,9 @@ fun FoliaProgressBar(
     val displayed = (scrubFraction ?: settleFraction ?: progress).coerceIn(0f, 1f)
     val shownPosition = scrubFraction?.let { (it * durationMs).toLong() } ?: positionMs
 
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        if (showTimes && !isLine) {
-            Text(
-                text = formatClock(shownPosition),
-                color = (textColor ?: colors.textSecondary).copy(alpha = 0.6f),
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                modifier = Modifier.width(TimeWidth),
-            )
-        }
+    val hitInput = @Composable { boxModifier: Modifier ->
         Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(hitHeight)
+            modifier = boxModifier
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     awaitEachGesture {
@@ -161,6 +184,32 @@ fun FoliaProgressBar(
                         onSeekFraction(committed)
                     }
                 },
+        )
+    }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (showTimes && !isLine) {
+            Text(
+                text = formatClock(shownPosition),
+                color = (textColor ?: colors.textSecondary).copy(alpha = 0.6f),
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.width(TimeWidth),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(if (overhangHitArea) resolvedTrackHeight else hitHeight),
+            contentAlignment = Alignment.CenterStart,
         ) {
             // 轨道
             Box(
@@ -168,23 +217,23 @@ fun FoliaProgressBar(
                     .align(Alignment.CenterStart)
                     .fillMaxWidth()
                     .height(resolvedTrackHeight)
-                    .clip(FoliaRadius.pill)
-                    .background((trackColor ?: colors.track).copy(alpha = alpha)),
+                    .clip(trackShape)
+                    .background((trackColor ?: colors.track).copy(alpha = resolvedTrackAlpha)),
             )
             // 填充（+ 可选圆点）
             Box(
                 Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxWidth(displayed)
-                    .height(hitHeight),
+                    .height(if (overhangHitArea) resolvedTrackHeight else hitHeight),
             ) {
                 Box(
                     Modifier
                         .align(Alignment.CenterStart)
                         .fillMaxWidth()
                         .height(resolvedTrackHeight)
-                        .clip(FoliaRadius.pill)
-                        .background((fillColor ?: colors.accent).copy(alpha = alpha)),
+                        .clip(trackShape)
+                        .background((fillColor ?: colors.accent).copy(alpha = resolvedFillAlpha)),
                 )
                 if (showThumb) {
                     Box(
@@ -192,9 +241,37 @@ fun FoliaProgressBar(
                             .align(Alignment.CenterEnd)
                             .size(thumbDiameter)
                             .clip(CircleShape)
-                            .background((fillColor ?: colors.accent).copy(alpha = alpha)),
+                            .background((fillColor ?: colors.accent).copy(alpha = resolvedFillAlpha)),
                     )
                 }
+            }
+            if (chorusFraction != null && chorusFraction in 0f..1f) {
+                androidx.compose.foundation.Canvas(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(if (overhangHitArea) resolvedTrackHeight else hitHeight),
+                ) {
+                    val cx = size.width * chorusFraction
+                    val markerH = (if (isLine) 7.dp else 10.dp).toPx()
+                    val markerW = 2.dp.toPx()
+                    val cy = size.height / 2f
+                    drawRoundRect(
+                        color = (fillColor ?: colors.accent).copy(alpha = 0.5f),
+                        topLeft = Offset(cx - markerW / 2f, cy - markerH / 2f),
+                        size = Size(markerW, markerH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(markerW / 2f, markerW / 2f),
+                    )
+                }
+            }
+            // 命中层：常规模式铺满命中高；溢出模式只做 2px 视觉高，命中区用 requiredHeight 向上下悬出。
+            if (overhangHitArea) {
+                hitInput(
+                    Modifier
+                        .fillMaxWidth()
+                        .requiredHeight(hitHeight),
+                )
+            } else {
+                hitInput(Modifier.matchParentSize())
             }
         }
         if (showTimes && !isLine) {

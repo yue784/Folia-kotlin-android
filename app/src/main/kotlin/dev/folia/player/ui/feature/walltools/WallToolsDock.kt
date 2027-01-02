@@ -154,6 +154,11 @@ fun WallToolsDock(
     showWallLook: Boolean = true,
     /** 快捷排里的「队列拼贴」格；null = 这一格不画。 */
     onOpenQueue: (() -> Unit)? = null,
+    /** 快捷排去处格改成「主页」（Lattice 已在队列页上时）。 */
+    onGoHome: (() -> Unit)? = null,
+    /** 面板里的附加动作行 / 开关行（Lattice 独有的墙面形态、自动聚焦）。 */
+    extraActions: List<WallToolsActionEntry> = emptyList(),
+    extraToggles: List<WallToolsToggleEntry> = emptyList(),
     /** 打开设置；null = 外壳没给动作（组件探针），这一格不画。 */
     onOpenSettings: (() -> Unit)? = null,
     /** 墙面灯光：面板底部「开灯 / 关灯」。 */
@@ -288,6 +293,9 @@ fun WallToolsDock(
                     onToggleQueue = { onQueueOpenChange(!queueOpen) },
                     // 收起面板由面板自己按 keepOpen 决定：洗牌 / 主题 / 透光 / 队列留下，其余动作点了收起。
                     onOpenQueue = onOpenQueue,
+                    onGoHome = onGoHome,
+                    extraActions = extraActions,
+                    extraToggles = extraToggles,
                     onOpenPlayer = onOpenPlayer,
                     onOpenSettings = onOpenSettings,
                     onCycleLook = onCycleLook,

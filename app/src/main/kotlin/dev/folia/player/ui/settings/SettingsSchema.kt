@@ -146,9 +146,10 @@ object SettingsSchema {
                 ),
             ),
             seg(
-                "lattice_wall_form", "队列拼贴形态", "wall",
-                opts("wall" to "歌词墙", "poster" to "浮卡", "radio" to "电台"),
+                "lattice_wall_form", "墙面形态", "poster",
+                opts("poster" to "海报墙", "radio" to "电台墙"),
             ),
+            toggle("lattice_radio_hide_upcoming", "接下来的歌先不揭晓", false),
             toggle("lattice_vignette", "拼贴暗角", true),
             toggle("lattice_poster_tint", "海报叠色", true),
             toggle(
